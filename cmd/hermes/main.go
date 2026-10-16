@@ -51,6 +51,7 @@ Usage: hermes <command>
 Commands:
   version                    print the version
   manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
+  manifest hosts <file>      list the hosts (name, SSH alias, tailnet address, role) for scripts
   run [flags]                serve this host's catalog and the fleet view on the tailnet (the daemon)
   icons check <checkout>     check that every icon the manifest declares exists in a rootiest-icons checkout
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)

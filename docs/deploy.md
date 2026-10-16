@@ -1,0 +1,67 @@
+# Deploying Hermes
+
+Hermes runs on every host as a **systemd user service** for the `rootiest` account. Nothing needs root except one command per host, once.
+
+## One-time, per host (owner, needs sudo)
+
+```sh
+sudo loginctl enable-linger rootiest
+```
+
+Without lingering, the user's service manager stops when the last login ends and does not start at boot. The installer notices and prints this
+command (`ACTION NEEDED`) when it is missing; `deploy.sh` repeats it at the end.
+
+## Deploy
+
+From a clean checkout of `hermes` with `rootiest-infra` next to it:
+
+```sh
+make deploy                       # every host in the manifest, canary first
+make deploy HOSTS="prometheus"    # just those hosts (the first one named is the canary)
+make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
+make deploy MANIFEST=/path/to/manifest.yaml
+```
+
+`deploy/deploy.sh` builds a static binary stamped with `git describe`, validates the manifest, and for each host in turn copies the binary, the
+manifest, the unit and `install-on-host.sh` into `~/.local/share/hermes/staging/<version>/` and runs the installer there over SSH. It stops at the
+first host that fails, so a broken release never leaves the canary. It needs the workstation and SSH and **nothing else: not Gitea, not CI**.
+That is deliberate, so a deploy still works when the thing being deployed is what broke.
+
+## What the installer does on a host
+
+`deploy/install-on-host.sh` (it can be run by hand from a staged directory too):
+
+1. Verifies the binary's SHA-256, that it reports the expected version, and that the manifest passes `hermes manifest check`. Any failure here changes nothing.
+2. Installs the release into `~/.local/share/hermes/releases/<version>/`, the manifest into `~/.config/hermes/manifest.yaml` (the previous one is kept as
+   `manifest.yaml.bak`), and the unit into `~/.config/systemd/user/hermes.service`.
+3. Swaps the `current` symlink atomically (the previous release stays as `previous`), enables and restarts the service.
+4. Waits up to 40 seconds for `http://<tailnet address>:8421/healthz` to report the new version.
+5. **If the restart or the health check fails it rolls back**: `current` goes back to the previous release, the old manifest is restored, the service is
+   restarted. A failed first install stops the service (nothing was running before).
+6. Keeps the three newest releases (never removing `current` or `previous`).
+
+```
+~/.local/share/hermes/releases/<version>/hermes   current -> releases/<version>   previous -> releases/<older>
+~/.config/hermes/manifest.yaml                    ~/.config/systemd/user/hermes.service
+```
+
+## Operating it
+
+```sh
+systemctl --user status hermes        journalctl --user -u hermes -f
+curl http://<tailnet address>:8421/healthz          # open to the tailnet; the other endpoints need a manifest host or device
+hermes drift                                        # run on the host: the same checks the daemon serves
+```
+
+Manual rollback: `ln -sfn "$(readlink ~/.local/share/hermes/previous)" ~/.local/share/hermes/current` then `systemctl --user restart hermes`.
+
+## Tests
+
+`tests/test-deploy.sh` runs the installer in a sandbox with stub `systemctl`, `curl` and `loginctl` and real binaries of several versions: first install,
+upgrade, an unhealthy release rolled back, a manifest change rolled back with it, a wrong checksum, an invalid manifest, a restart failure, pruning
+and the lingering warning. It is part of `make test`.
+
+## Later
+
+A CI deploy (build and test on merge, canary host, then the rest, through a deploy key limited to the installer) is planned; it will call the same
+scripts and never be required for a deploy to be possible. See [design.md](design.md), section 11.

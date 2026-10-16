@@ -35,7 +35,7 @@ func runDaemonCmd(args []string, stdout, stderr io.Writer) int {
 	var o runOptions
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&o.manifest, "manifest", defaultManifest, "manifest file")
+	fs.StringVar(&o.manifest, "manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
 	fs.StringVar(&o.host, "host", "", "this host's name in the manifest (default: found from the tailnet address)")
 	fs.StringVar(&o.docker, "docker", catalog.DefaultSocket, "Docker socket")
 	fs.StringVar(&o.listen, "listen", "", "address to serve on (default: this host's tailnet address, port "+strconv.Itoa(api.DefaultPort)+")")
@@ -54,6 +54,11 @@ func runDaemonCmd(args []string, stdout, stderr io.Writer) int {
 
 // runDaemon serves until ctx ends. ready, if not nil, receives the address once the API is listening.
 func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
+	if o.manifest == "" {
+		if o.manifest = defaultManifestPath(); o.manifest == "" {
+			return fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
+		}
+	}
 	m, err := manifest.Load(o.manifest)
 	if err != nil {
 		return err

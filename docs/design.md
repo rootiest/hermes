@@ -200,9 +200,11 @@ a brand change touches about 20 places on 5 hosts, several of them hard to see i
 3. **CI**: a workflow in `rootiest-infra` triggered by icons changes runs `hermes icons check` and the staleness check and opens an issue
    or pings ntfy. Whether it may also run the deploy is left as an owner decision per service; the recommendation is that it does not.
 
-**Open:** Pocket ID tiles. Seventeen OIDC clients each show a service's logo. Either each service lists its client (`oidc_client:`) and the
-adapter derives the tile from the service's `logo`, or the tiles are `icons:` entries of Pocket ID itself. The first avoids stating an
-icon twice.
+**Pocket ID tiles** (decided 2026-10-16). Seventeen OIDC clients each show a service's icon. A service names its client (`oidc_client:`) and the
+adapter derives the tile from the service's own `logo`, so an icon is stated once. The owner is considering pointing some or all tiles at the
+**emblem** alone (the small mark without the Rootiest logo; most emblems are not exported into the icons repository yet, though their sources
+exist). If that happens it is a second field, `emblem:`, next to `logo:`, with the same rules throughout: the same checks, records and staleness
+tracking, and an adapter option saying which of the two a target uses. The singular name is deliberate, to match `logo`.
 
 ## 6. State, authority and fencing
 
@@ -340,12 +342,14 @@ deploy/            systemd user unit, install and update scripts
 Dependencies stay few: a pure-Go SQLite driver, a YAML library, and the standard library for HTTP and the Docker Engine API over its Unix
 socket (a handful of calls). A single static `linux/amd64` binary; versioned and stamped with the commit.
 
-**Deploy.** Hermes runs as a systemd **user** service for `rootiest` (with linger enabled once per host by the owner; no sudo is needed after
-that). `just deploy [host...]` builds, copies, verifies the checksum, swaps a symlink, restarts, checks `/healthz` and the version, and rolls
-back to the previous binary on failure. CI deploys on merge to `main`: build and test, publish the artifact, then deploy to a canary host, wait,
-then the rest, using a deploy key restricted to the installer. The **local one-liner must work with Gitea down**; CI deploy is a convenience and
-is never needed for failover. There is no unattended self-update. **The manifest is pushed with the binary** (decided 2026-10-16): deploy ships both, validated, to `/etc/hermes`, so a host
-never needs Gitea or the network to know its own configuration.
+**Deploy.** Hermes runs as a systemd **user** service for `rootiest`, with `loginctl enable-linger` run once per host by the owner (a user service
+cannot start at boot without it); after that nothing needs sudo. Files live under the user's directories: releases in `~/.local/share/hermes/`
+(a `current` symlink, swapped atomically, and `previous`) and the manifest in `~/.config/hermes/manifest.yaml`. `make deploy` builds, checks the
+manifest, and installs host by host, canary first: each host verifies the checksum, restarts, waits for `/healthz` to report the new version and
+**rolls back by itself** on failure. The local command must work with Gitea down; CI deploy on merge to `main` (build and test, canary, then the rest,
+through a deploy key restricted to the installer) is a convenience that calls the same scripts and is never needed for failover. There is no unattended
+self-update. **The manifest is pushed with the binary** (decided 2026-10-16): deploy ships both, validated, so a host never needs Gitea or the network to
+know its own configuration. Details: [deploy.md](deploy.md).
 
 ## 12. Migration plan (strangler, shadow first)
 

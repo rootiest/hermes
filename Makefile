@@ -1,12 +1,17 @@
 # Common tasks. `make test` is what CI runs.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build test clean
+.PHONY: build test deploy clean
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/hermes ./cmd/hermes
 
 test:
 	./tests/run-tests.sh
+
+# make deploy                 every host in the manifest, canary first
+# make deploy HOSTS="prometheus"   just those; DRY=1 builds and checks only; MANIFEST=... overrides the manifest file
+deploy:
+	deploy/deploy.sh $(if $(MANIFEST),-m $(MANIFEST)) $(if $(DRY),-n) $(HOSTS)
 
 clean:
 	rm -rf bin

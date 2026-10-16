@@ -309,3 +309,40 @@ services:
 		}
 	}
 }
+
+func TestMaintenance(t *testing.T) {
+	with := func(task string) string {
+		return strings.Replace(base, "b: {tailnet: 100.64.0.2, role: witness}",
+			"b: {tailnet: 100.64.0.2, role: witness, maintenance: {selftest: "+task+"}}", 1)
+	}
+	for name, task := range map[string]string{
+		"defaults":         `{schedule: "every 1h"}`,
+		"everything":       `{mode: on, schedule: "sun 04:13", timeout: 30m, max_objects: 50, max_gb: 5}`,
+		"dry-run, daily":   `{mode: dry-run, schedule: "daily 03:00"}`,
+		"switched off":     `{mode: "off", schedule: "every 5m"}`,
+		"shortest timeout": `{schedule: "every 1m", timeout: 1s}`,
+	} {
+		if err := parse(t, with(task)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, task := range map[string]string{
+		"no schedule":        `{mode: on}`,
+		"unknown mode":       `{mode: maybe, schedule: "every 1h"}`,
+		"bad schedule":       `{schedule: "whenever"}`,
+		"schedule too short": `{schedule: "every 10s"}`,
+		"bad timeout":        `{schedule: "every 1h", timeout: soon}`,
+		"timeout too long":   `{schedule: "every 1h", timeout: 25h}`,
+		"negative objects":   `{schedule: "every 1h", max_objects: -1}`,
+		"negative gigabytes": `{schedule: "every 1h", max_gb: -2}`,
+	} {
+		err := parse(t, with(task)).Validate()
+		if err == nil || !strings.Contains(err.Error(), "hosts.b.maintenance.selftest") {
+			t.Errorf("%s must be rejected, naming the field: %v", name, err)
+		}
+	}
+	// An unknown task is a typo, not a silent no-op.
+	if _, err := Parse(strings.NewReader(strings.Replace(base, "role: witness}", "role: witness, maintenance: {prune: {schedule: \"every 1h\"}}}", 1))); err == nil {
+		t.Error("a task Hermes does not have must be rejected by the strict parser")
+	}
+}

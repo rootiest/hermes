@@ -74,6 +74,28 @@ type Host struct {
 	Units            []string         `yaml:"units,omitempty"`             // systemd units that must be active
 	Backups          []Backup         `yaml:"backups,omitempty"`           // backup reports this host publishes at /backup/<id>.json for the status page
 	Checks           map[string]Check `yaml:"checks,omitempty"`            // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
+	Maintenance      *Maintenance     `yaml:"maintenance,omitempty"`       // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
+}
+
+// Task modes. A task that is off never runs; a dry-run builds and records its plan but changes nothing (the default); on applies the plan.
+const (
+	ModeOff    = "off"
+	ModeDryRun = "dry-run"
+	ModeOn     = "on"
+)
+
+// Maintenance is a host's scheduled upkeep. Each field is one task; a task that is not listed does not run on this host.
+type Maintenance struct {
+	Selftest *TaskConfig `yaml:"selftest,omitempty"` // does nothing: proves the scheduler, the state database and the status of a task on this host
+}
+
+// TaskConfig is what every task takes. Mode defaults to dry-run, Timeout to 10m, MaxObjects to 200 and MaxGB to 20.
+type TaskConfig struct {
+	Mode       string `yaml:"mode,omitempty"`
+	Schedule   string `yaml:"schedule"`          // see internal/schedule (UTC)
+	Timeout    string `yaml:"timeout,omitempty"` // a Go duration, 1s to 24h
+	MaxObjects int    `yaml:"max_objects,omitempty"`
+	MaxGB      int    `yaml:"max_gb,omitempty"`
 }
 
 // Check kinds for components without a hostname. Target is a container name (z2m), the border router's base URL (otbr), or

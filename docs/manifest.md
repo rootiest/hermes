@@ -39,6 +39,28 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of |
 | `checks` | Component checks for things with no hostname of their own, served at `/checks`: a map of id to `{kind, target}`. Kinds: `z2m` (a Zigbee2MQTT container: running, not unhealthy, web frontend answering; target is the container name), `otbr` (a Thread border router: its REST API's `/node` says leader, router or child; target is its base URL), `matter` (a Matter server: container running and not unhealthy, port answering; target is `container:port`). They run every minute |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
+| `maintenance` | Scheduled upkeep tasks (below). A task that is not listed does not run on this host |
+
+## Maintenance
+
+Tasks run inside the daemon on a schedule (design: [m2.md](m2.md)). Each is a key under the host's `maintenance`; the only task so far is `selftest`, which does nothing and exists to prove the scheduler, the state database and how a task shows up.
+Every task takes:
+
+| Field | |
+|---|---|
+| `mode` | `off` (never runs), `dry-run` (the default: builds and records its plan, changes nothing) or `on` |
+| `schedule` | Required, UTC: `every 90m` (1 minute to 30 days, counted from the last run), `daily 04:13`, or a weekday and a time, `sun 04:13` (`mon` to `sun`). A calendar slot missed while Hermes was down is skipped, not caught up |
+| `timeout` | A Go duration from `1s` to `24h`. Default `10m` |
+| `max_objects`, `max_gb` | The most one run may remove (defaults 200 objects and 20 GB); a larger plan is refused unless a person runs it by hand with `--large` |
+
+```yaml
+hosts:
+  atlas:
+    maintenance:
+      selftest: {mode: on, schedule: "every 1h"}
+```
+
+An unknown task name is rejected, like any unknown field.
 
 ## Service
 

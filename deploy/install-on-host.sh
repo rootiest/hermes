@@ -12,7 +12,9 @@
 #   ~/.config/hermes/manifest.yaml (previous kept as manifest.yaml.bak)    ~/.config/systemd/user/hermes.service
 set -euo pipefail
 
-STAGE=$(cd "$(dirname "$0")" && pwd)
+# With CDPATH set (Atlas exports one) a bare `cd` prints the directory too, and STAGE would be two lines.
+unset CDPATH
+STAGE=$(cd -- "$(dirname -- "$0")" && pwd)
 VERSION=${VERSION:?VERSION is required}
 SHA256=${SHA256:?SHA256 is required}
 TAILNET=${TAILNET:-}

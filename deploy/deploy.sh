@@ -11,7 +11,8 @@
 # This is the local, break-glass path: it needs the workstation, SSH and the manifest file, nothing else (not Gitea, not CI).
 # Each host's install-on-host.sh verifies the checksum, installs, restarts, waits for /healthz and rolls back on failure.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
+cd -- "$(dirname -- "$0")/.." || exit 1
 
 MANIFEST=${HERMES_MANIFEST:-../rootiest-infra/manifest/manifest.yaml}
 DRY=0

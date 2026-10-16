@@ -37,6 +37,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `heartbeat_compare` | The old heartbeat's port (8099). The daemon compares its own heartbeat pages with it every minute and logs a difference that lasts three samples, its all-clear, and an hourly summary (`journalctl --user -u hermes \| grep shadow`): the evidence for the cutover. Needs `heartbeat_port` |
 | `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
 | `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of |
+| `checks` | Component checks for things with no hostname of their own, served at `/checks`: a map of id to `{kind, target}`. Kinds: `z2m` (a Zigbee2MQTT container: running, not unhealthy, web frontend answering; target is the container name), `otbr` (a Thread border router: its REST API's `/node` says leader, router or child; target is its base URL), `matter` (a Matter server: container running and not unhealthy, port answering; target is `container:port`). They run every minute |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 
 ## Service

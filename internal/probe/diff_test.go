@@ -108,3 +108,18 @@ func TestShadowReportsAnUnreachableHeartbeat(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestDiffIgnoresResponseTimesInChecks(t *testing.T) {
+	mk := func(checks string) map[string]string {
+		return map[string]string{"/": "ok\n", "/problems": "", "/vitals": "", "/checks": checks}
+	}
+	if d := Diff(mk("ma-zigbee up 1ms 7 devices\nma-thread up 2ms router, 5 routers on x\n"), mk("ma-zigbee up 13ms 7 devices\nma-thread up 1ms router, 5 routers on x\n")); len(d) != 0 {
+		t.Errorf("only the timings differ: %v", d)
+	}
+	if d := Diff(mk("ma-zigbee up 1ms 7 devices\n"), mk("ma-zigbee up 1ms 6 devices\n")); len(d) != 2 {
+		t.Errorf("a changed device count is a difference: %v", d)
+	}
+	if d := Diff(mk("ma-zigbee up 1ms 7 devices\n"), mk("ma-zigbee down frontend not answering\n")); len(d) == 0 {
+		t.Error("up versus down is a difference")
+	}
+}

@@ -236,10 +236,13 @@ func TestFleetPeerNeverSeen(t *testing.T) {
 	f := &Fleet{Self: "alpha", Manifest: m, Local: func() *catalog.View { return nil }, Timeout: 200 * time.Millisecond,
 		PeerURL: func(manifest.Host) string { return "http://127.0.0.1:1" }}
 	hosts := f.Collect(context.Background())
-	if hosts[0].Error != "no scan yet" {
+	if hosts[0].Error != "no scan yet" || hosts[0].AgeSeconds != -1 {
 		t.Errorf("self before the first scan: %+v", hosts[0])
 	}
 	if hosts[1].View != nil || !hosts[1].Stale || hosts[1].Error == "" {
 		t.Errorf("an unreachable peer with no history: %+v", hosts[1])
+	}
+	if hosts[1].AgeSeconds != -1 {
+		t.Errorf("a peer that never answered has no age, so -1 (0 would read as \"just now\"): %d", hosts[1].AgeSeconds)
 	}
 }

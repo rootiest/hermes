@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +61,9 @@ func Diff(old, nw map[string]string) []string {
 	}
 	for _, p := range []string{"/problems", "/checks"} {
 		a, b := lineSet(old[p]), lineSet(nw[p])
+		if p == "/checks" {
+			a, b = lineSet(timeless(old[p])), lineSet(timeless(nw[p])) // the response time differs between any two samples
+		}
 		for _, l := range sortedBool(a) {
 			if !b[l] {
 				out = append(out, fmt.Sprintf("%s: only in old: %s", p, l))
@@ -135,6 +139,11 @@ func diffBackups(old, nw map[string]string) []string {
 	}
 	return out
 }
+
+var msRE = regexp.MustCompile(`\b\d+ms\b`)
+
+// timeless replaces the "<n>ms" response times in /checks lines with "Nms".
+func timeless(s string) string { return msRE.ReplaceAllString(s, "Nms") }
 
 func lineSet(s string) map[string]bool {
 	m := map[string]bool{}

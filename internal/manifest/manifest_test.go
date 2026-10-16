@@ -284,3 +284,28 @@ services:
 		}
 	}
 }
+
+func TestChecks(t *testing.T) {
+	const ck = `
+version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: witness, checks: {ma-zigbee: {kind: z2m, target: app_z2m}, ma-thread: {kind: otbr, target: "http://127.0.0.1:8081"}, ma-matter: {kind: matter, target: "app_matter:5580"}}}
+services:
+  svc: {compose: docker/svc, home: a}
+`
+	if err := parse(t, ck).Validate(); err != nil {
+		t.Fatalf("valid checks: %v", err)
+	}
+	for name, edit := range map[string]func(string) string{
+		"unknown kind":      func(s string) string { return strings.Replace(s, "kind: z2m", "kind: ping", 1) },
+		"z2m with a port":   func(s string) string { return strings.Replace(s, "target: app_z2m", "target: app_z2m:80", 1) },
+		"otbr not a URL":    func(s string) string { return strings.Replace(s, "http://127.0.0.1:8081", "127.0.0.1:8081", 1) },
+		"matter no port":    func(s string) string { return strings.Replace(s, "app_matter:5580", "app_matter", 1) },
+		"matter port range": func(s string) string { return strings.Replace(s, "app_matter:5580", "app_matter:70000", 1) },
+		"bad id":            func(s string) string { return strings.Replace(s, "ma-zigbee:", "Ma_Zigbee:", 1) },
+	} {
+		if err := parse(t, edit(ck)).Validate(); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+}

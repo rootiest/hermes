@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -92,6 +93,30 @@ func (m *Manifest) Validate() error {
 		}
 		if h.HeartbeatPort != 0 && (h.HeartbeatPort < 1 || h.HeartbeatPort > 65535 || h.HeartbeatPort == 8421) {
 			add(where+".heartbeat_port", "not a usable port (1 to 65535, and not the API's 8421): %d", h.HeartbeatPort)
+		}
+		for _, id := range sortedKeys(h.Checks) {
+			c := h.Checks[id]
+			cw := where + ".checks." + id
+			if !nameRE.MatchString(id) {
+				add(cw, "id must match %s", nameRE)
+			}
+			switch c.Kind {
+			case CheckZ2M:
+				if c.Target == "" || strings.ContainsAny(c.Target, " /:") {
+					add(cw+".target", "z2m needs a container name, got %q", c.Target)
+				}
+			case CheckOTBR:
+				if u, err := url.Parse(c.Target); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+					add(cw+".target", "otbr needs the border router's http(s) URL, got %q", c.Target)
+				}
+			case CheckMatter:
+				name, port, ok := strings.Cut(c.Target, ":")
+				if p, err := strconv.Atoi(port); !ok || name == "" || err != nil || p < 1 || p > 65535 {
+					add(cw+".target", "matter needs container:port, got %q", c.Target)
+				}
+			default:
+				add(cw+".kind", "must be z2m, otbr or matter, got %q", c.Kind)
+			}
 		}
 		if h.HeartbeatCompare != 0 {
 			if h.HeartbeatPort == 0 {

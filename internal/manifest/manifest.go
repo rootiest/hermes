@@ -68,11 +68,26 @@ type Host struct {
 	Edge     bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
 	RAMMB    int      `yaml:"ram_mb,omitempty"`
 	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
-	HeartbeatPort    int      `yaml:"heartbeat_port,omitempty"`    // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
-	HeartbeatCompare int      `yaml:"heartbeat_compare,omitempty"` // the old heartbeat's port (8099): compare this host's pages with it every minute and log persistent differences (the shadow run)
-	PromotedMarker   string   `yaml:"promoted_marker,omitempty"`   // a file whose existence means this host is serving its standby copies (until the controller exists)
-	Units            []string `yaml:"units,omitempty"`             // systemd units that must be active
-	Backups          []Backup `yaml:"backups,omitempty"`           // backup reports this host publishes at /backup/<id>.json for the status page
+	HeartbeatPort    int              `yaml:"heartbeat_port,omitempty"`    // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
+	HeartbeatCompare int              `yaml:"heartbeat_compare,omitempty"` // the old heartbeat's port (8099): compare this host's pages with it every minute and log persistent differences (the shadow run)
+	PromotedMarker   string           `yaml:"promoted_marker,omitempty"`   // a file whose existence means this host is serving its standby copies (until the controller exists)
+	Units            []string         `yaml:"units,omitempty"`             // systemd units that must be active
+	Backups          []Backup         `yaml:"backups,omitempty"`           // backup reports this host publishes at /backup/<id>.json for the status page
+	Checks           map[string]Check `yaml:"checks,omitempty"`            // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
+}
+
+// Check kinds for components without a hostname. Target is a container name (z2m), the border router's base URL (otbr), or
+// container:port (matter).
+const (
+	CheckZ2M    = "z2m"    // Zigbee2MQTT: the container runs and is not unhealthy, its web frontend answers; detail: paired devices
+	CheckOTBR   = "otbr"   // Thread border router: its REST API says leader, router or child; detail: role and routers
+	CheckMatter = "matter" // Matter server: the container runs and is not unhealthy and its port answers; detail: nodes
+)
+
+// Check is one component check.
+type Check struct {
+	Kind   string `yaml:"kind"`
+	Target string `yaml:"target"`
 }
 
 // Backup is a backup report (the JSON restic's job writes) that the host passes on to the status page at /backup/<id>.json. The id is the

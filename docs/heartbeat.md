@@ -13,7 +13,7 @@ heartbeat they replace (it logs `heartbeat pages on <addr>`):
 | `/` | `ok`, or `unhealthy` when neither google.com nor cloudflare.com can be resolved and reached on port 443 (checked every 30 s). The bash heartbeat sent an ICMP ping, which an unprivileged service cannot; this is the one deliberate difference |
 | `/problems` | one line per container or unit that should be running and is not, sorted; empty when all is well |
 | `/vitals` | `beat <epoch>` (the scan loop's clock), then `mem_avail_pct`, `swap_used_pct`, `psi_some`, `psi_full`, `temp`, `load <1m> <cores>`, `disk_used_pct`, each left out when its source is missing |
-| `/checks` | empty (component checks arrive with the next M1b step) |
+| `/checks` | the host's `checks` (Zigbee2MQTT, Thread border router, Matter server), one line each: `<id> up <n>ms <detail>` (the response time, rounded up to at least 1, which the status page charts) or `<id> down <why>`; empty when there are none or the results are over five minutes old |
 | `/backup/<id>.json` | the backup reports in the host's `backups`, passed on as they are |
 
 A backup report is accepted when it is JSON with a numeric `last_backup_epoch`. A file that is missing or being rewritten is replaced by the last good copy, so a stopped backup job goes stale on the status page instead of vanishing; an id that was never readable answers 404.
@@ -43,7 +43,7 @@ hermes probe diff [-v] [-backups git,vault] OLD_ADDR NEW_ADDR   # fetch / /probl
 ```
 
 `probe diff` ignores the clock line and lets vitals differ by a small tolerance (they are measured at different moments); problems are compared as sets, so
-any problem one side reports and the other does not is listed. Backup reports must have the same service, source and destination, and the new side may be newer than the old one (the old heartbeat copies a report at most every 15 minutes) but never older. It exits 1 when anything differs, so a shadow run can be scripted.
+any problem one side reports and the other does not is listed; `/checks` lines are compared without their response times. Backup reports must have the same service, source and destination, and the new side may be newer than the old one (the old heartbeat copies a report at most every 15 minutes) but never older. It exits 1 when anything differs, so a shadow run can be scripted.
 
 ## The shadow run
 

@@ -36,8 +36,9 @@ type Server struct {
 	Proc     string // /proc, /sys and the root filesystem; overridable for tests
 	Sys      string
 	Root     string
-	Online   func() bool // the cached internet check
-	Backups  *Backups    // backup reports to publish at /backup/<id>.json (nil: none)
+	Online   func() bool     // the cached internet check
+	Backups  *Backups        // backup reports to publish at /backup/<id>.json (nil: none)
+	Checks   func() []string // the cached component checks for /checks (nil: none)
 	Now      func() time.Time
 }
 
@@ -48,7 +49,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /problems", s.problems)
 	mux.HandleFunc("GET /vitals", s.vitals)
-	mux.HandleFunc("GET /checks", func(w http.ResponseWriter, r *http.Request) { text(w, nil) }) // component checks arrive with M1b
+	mux.HandleFunc("GET /checks", func(w http.ResponseWriter, r *http.Request) {
+		if s.Checks == nil {
+			text(w, nil)
+			return
+		}
+		text(w, s.Checks())
+	})
 	if s.Backups != nil {
 		mux.Handle("GET /backup/", s.Backups.Handler())
 	}

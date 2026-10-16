@@ -35,16 +35,18 @@ type HostFacts struct {
 
 // Service is a Compose project (or a lone container), with the manifest's view of it when there is one.
 type Service struct {
-	ID          string      `json:"id"`
-	Declared    bool        `json:"declared"`       // present in the manifest
-	Compose     bool        `json:"compose"`        // a Compose project; false for a container started by hand or by a supervisor
-	Role        string      `json:"role,omitempty"` // owner, standby, live or unexpected (declared services only)
-	Name        string      `json:"name,omitempty"` // display name from the manifest
-	Group       string      `json:"group,omitempty"`
-	Dir         string      `json:"dir,omitempty"` // Compose working directory
-	Criticality string      `json:"criticality,omitempty"`
-	Hostnames   []string    `json:"hostnames,omitempty"`
-	Containers  []Container `json:"containers"`
+	ID          string            `json:"id"`
+	Declared    bool              `json:"declared"`       // present in the manifest
+	Compose     bool              `json:"compose"`        // a Compose project; false for a container started by hand or by a supervisor
+	Role        string            `json:"role,omitempty"` // owner, standby, live or unexpected (declared services only)
+	Name        string            `json:"name,omitempty"` // display name from the manifest
+	Group       string            `json:"group,omitempty"`
+	Dir         string            `json:"dir,omitempty"` // Compose working directory
+	Criticality string            `json:"criticality,omitempty"`
+	Hostnames   []string          `json:"hostnames,omitempty"`
+	Logo        string            `json:"logo,omitempty"`  // declared icon (a rootiest-icons file name), "none" if it has none
+	Icons       map[string]string `json:"icons,omitempty"` // further declared icons by role
+	Containers  []Container       `json:"containers"`
 }
 
 // Container is the observed state of one container.

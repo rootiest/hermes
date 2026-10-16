@@ -71,6 +71,8 @@ type Service struct {
 	Live        []string          `yaml:"live,omitempty"` // run on all of these at once (instead of home)
 	Budget      Budget            `yaml:"budget,omitempty"`
 	Criticality string            `yaml:"criticality,omitempty"` // low, medium or high
+	Logo        string            `yaml:"logo,omitempty"`        // an icon from rootiest-icons, by file name without .svg (rootiest-status); "none" if it has no logo
+	Icons       map[string]string `yaml:"icons,omitempty"`       // further icons by role (favicon-ok: icon-ok), same names
 	Health      Health            `yaml:"health,omitempty"`
 	Data        []Data            `yaml:"data,omitempty"`
 	PublicPorts []int             `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
@@ -147,4 +149,18 @@ func (s Service) ComposeDir(host string) string {
 		return d
 	}
 	return s.Compose
+}
+
+// NoLogo is the explicit "this service has no logo" value of Service.Logo.
+const NoLogo = "none"
+
+// Lint returns advisory notes that do not make a manifest invalid: currently, services that have not said whether they have a logo.
+func (m *Manifest) Lint() []string {
+	var notes []string
+	for _, id := range sortedKeys(m.Services) {
+		if m.Services[id].Logo == "" {
+			notes = append(notes, fmt.Sprintf("services.%s.logo: not set (use an icon from rootiest-icons, or %q if it has none)", id, NoLogo))
+		}
+	}
+	return notes
 }

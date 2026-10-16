@@ -24,6 +24,9 @@ func runManifest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: %s is not valid: %v\n", args[1], err)
 		return 1
 	}
+	for _, n := range m.Lint() {
+		fmt.Fprintf(stdout, "note: %s\n", n)
+	}
 	fmt.Fprintf(stdout, "ok: %d hosts, %d services\n", len(m.Hosts), len(m.Services))
 	return 0
 }

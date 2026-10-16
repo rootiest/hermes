@@ -1,0 +1,64 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+
+	"git.rootiest.dev/rootiest/hermes/internal/icons"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+func runIcons(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] != "check" {
+		fmt.Fprintln(stderr, "usage: hermes icons check [--manifest FILE] [--json] <rootiest-icons checkout>")
+		return 2
+	}
+	fs := flag.NewFlagSet("icons check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	mf := fs.String("manifest", defaultManifest, "manifest file")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: hermes icons check [--manifest FILE] [--json] <rootiest-icons checkout>")
+		return 2
+	}
+	m, err := manifest.Load(*mf)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	if err := m.Validate(); err != nil {
+		fmt.Fprintf(stderr, "hermes: %s is not valid: %v\n", *mf, err)
+		return 1
+	}
+	res, err := icons.Check(m, fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		if code := printJSON(stdout, stderr, res); code != 0 {
+			return code
+		}
+	} else {
+		for _, u := range res.Missing {
+			fmt.Fprintf(stdout, "MISSING  %s: %s is %q, which is not in icons/color/\n", u.Service, u.Role, u.Name)
+		}
+		for _, n := range res.Unused {
+			fmt.Fprintf(stdout, "unused   %s (no service declares it)\n", n)
+		}
+		if len(res.Missing) == 0 {
+			fmt.Fprintf(stdout, "ok: every declared icon exists (%d uses)\n", len(icons.Uses(m)))
+		}
+	}
+	if len(res.Missing) > 0 {
+		return 1
+	}
+	return 0
+}

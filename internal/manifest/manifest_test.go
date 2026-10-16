@@ -71,6 +71,9 @@ func TestValidateProblems(t *testing.T) {
 		{"bad public port", func(s string) string { return s + "    public_ports: [0]\n" }, "public_ports"},
 		{"compose_on unknown host", func(s string) string { return s + "    compose_on: {zz: docker/x}\n" }, "compose_on"},
 		{"compose_on escapes home", func(s string) string { return s + "    compose_on: {a: ../x}\n" }, "compose_on.a"},
+		{"bad logo", func(s string) string { return s + "    logo: Rootiest Status.svg\n" }, "services.svc.logo"},
+		{"bad icon role", func(s string) string { return s + "    icons: {Bad_Role: icon-ok}\n" }, "role must match"},
+		{"bad icon name", func(s string) string { return s + "    icons: {ok: ../icon-ok}\n" }, "services.svc.icons.ok"},
 		{"bad criticality", func(s string) string { return s + "    criticality: urgent\n" }, "criticality"},
 		{"negative budget", func(s string) string { return s + "    budget: {ram_mb: -1}\n" }, "budget"},
 		{"health both", func(s string) string { return s + "    health: {http: \"http://{host}/\", tcp: \"{host}:1\"}\n" }, "http or tcp, not both"},
@@ -162,5 +165,23 @@ func TestDevices(t *testing.T) {
 		if err := parse(t, y).Validate(); err == nil {
 			t.Errorf("%s must be rejected", name)
 		}
+	}
+}
+
+func TestLogoAndLint(t *testing.T) {
+	m := parse(t, base+"    logo: rootiest-status\n    icons: {ok: icon-ok, warn: icon-warn}\n")
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if notes := m.Lint(); len(notes) != 0 {
+		t.Errorf("a service with a logo needs no note: %v", notes)
+	}
+	none := parse(t, base+"    logo: none\n")
+	if err := none.Validate(); err != nil || len(none.Lint()) != 0 {
+		t.Errorf("logo: none is a decision: %v / %v", err, none.Lint())
+	}
+	unset := parse(t, base)
+	if notes := unset.Lint(); len(notes) != 1 || !strings.Contains(notes[0], "services.svc.logo") {
+		t.Errorf("a service with no logo field gets a note: %v", notes)
 	}
 }

@@ -97,3 +97,32 @@ func TestCatalogAndDriftErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestIconsCheckCommand(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "icons", "color"), 0o755)
+	os.WriteFile(filepath.Join(dir, "icons", "color", "rootiest-status.svg"), []byte("<svg/>"), 0o644)
+	mf := filepath.Join(t.TempDir(), "m.yaml")
+	os.WriteFile(mf, []byte("version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\nservices:\n  s: {compose: docker/s, home: a, logo: rootiest-status}\n  t: {compose: docker/t, home: a, logo: rootiest-gone}\n"), 0o600)
+	var out, errb bytes.Buffer
+	if code := run([]string{"icons", "check", "--manifest", mf, dir}, &out, &errb); code != 1 || !strings.Contains(out.String(), "MISSING  t: logo is \"rootiest-gone\"") {
+		t.Errorf("a missing icon fails the check: code %d out %q err %q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	os.WriteFile(filepath.Join(dir, "icons", "color", "rootiest-gone.svg"), []byte("<svg/>"), 0o644)
+	if code := run([]string{"icons", "check", "--manifest", mf, dir}, &out, &errb); code != 0 || !strings.Contains(out.String(), "ok: every declared icon exists") {
+		t.Errorf("code %d out %q", code, out.String())
+	}
+	if code := run([]string{"icons"}, &out, &errb); code != 2 {
+		t.Errorf("usage error expected, got %d", code)
+	}
+}
+
+func TestManifestCheckPrintsNotesForServicesWithoutALogo(t *testing.T) {
+	mf := filepath.Join(t.TempDir(), "m.yaml")
+	os.WriteFile(mf, []byte("version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\nservices:\n  s: {compose: docker/s, home: a}\n"), 0o600)
+	var out, errb bytes.Buffer
+	if code := run([]string{"manifest", "check", mf}, &out, &errb); code != 0 || !strings.Contains(out.String(), "note: services.s.logo") {
+		t.Errorf("code %d out %q", code, out.String())
+	}
+}

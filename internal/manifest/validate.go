@@ -17,6 +17,7 @@ import (
 
 var (
 	nameRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	iconRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	hostnameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
 )
 
@@ -107,6 +108,17 @@ func (m *Manifest) Validate() error {
 		m.validatePlacement(where, s, add)
 		if s.Budget.RAMMB < 0 || s.Budget.DiskGB < 0 {
 			add(where+".budget", "must not be negative")
+		}
+		if s.Logo != "" && s.Logo != NoLogo && !iconRE.MatchString(s.Logo) {
+			add(where+".logo", "must be an icon file name without .svg (lowercase letters, digits, -), or %q: %q", NoLogo, s.Logo)
+		}
+		for role, icon := range s.Icons {
+			if !nameRE.MatchString(role) {
+				add(where+".icons", "role must match %s: %q", nameRE, role)
+			}
+			if !iconRE.MatchString(icon) {
+				add(where+".icons."+role, "must be an icon file name without .svg: %q", icon)
+			}
 		}
 		if !slices.Contains([]string{"", "low", "medium", "high"}, s.Criticality) {
 			add(where+".criticality", "must be low, medium or high, got %q", s.Criticality)

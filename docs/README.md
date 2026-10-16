@@ -14,6 +14,7 @@ the source and regenerate.
 - [catalog.md](catalog.md): `hermes catalog` and `hermes drift`, what they record and the drift codes.
 - [api.md](api.md): `hermes run`, the endpoints and who may call them.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
+- [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 More documents (operations, API reference) are added as each milestone lands.

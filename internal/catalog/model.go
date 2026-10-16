@@ -12,6 +12,13 @@ type Snapshot struct {
 	TakenAt  time.Time `json:"taken_at"`
 	Host     HostFacts `json:"host"`
 	Services []Service `json:"services"`
+	Units    []Unit    `json:"units,omitempty"` // systemd units the manifest says must be active, with their state
+}
+
+// Unit is the state of one systemd unit, as `systemctl is-active` reports it.
+type Unit struct {
+	Name  string `json:"name"`
+	State string `json:"state"` // active, inactive, failed, ... or unknown
 }
 
 // HostFacts describes the machine.
@@ -65,6 +72,9 @@ type Container struct {
 	Privileged   bool       `json:"privileged,omitempty"`
 	DockerSocket bool       `json:"docker_socket,omitempty"` // the host's Docker socket is mounted into it
 	Ephemeral    bool       `json:"ephemeral,omitempty"`     // a CI job container or a one-off job
+	ExitCode     int        `json:"exit_code,omitempty"`     // of the last run, when it is not running
+	NetworkMode  string     `json:"network_mode,omitempty"`  // default, host, none, container:<name>, or a network name
+	Heartbeat    string     `json:"heartbeat,omitempty"`     // the rootiest.heartbeat label: "watch" or "ignore" (the only label besides Compose's that is read)
 }
 
 // Port is a published port.

@@ -63,7 +63,7 @@ func scan(ctx context.Context, f *scanFlags, stderr io.Writer) (*catalog.Snapsho
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	snap, err := catalog.Collect(ctx, catalog.NewDocker(f.docker), catalog.Options{
-		Self: self, Home: home, Manifest: m, Version: version, Memory: true,
+		Self: self, Home: home, Manifest: m, Version: version, Memory: true, Units: unitsOf(m, self),
 	})
 	return snap, m, self, err
 }
@@ -211,4 +211,12 @@ func megabytes(b uint64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%d MB", b>>20)
+}
+
+// unitsOf returns the systemd units the manifest wants watched on host self.
+func unitsOf(m *manifest.Manifest, self string) []string {
+	if m == nil || self == "" {
+		return nil
+	}
+	return m.Hosts[self].Units
 }

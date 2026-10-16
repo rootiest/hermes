@@ -17,6 +17,7 @@ import (
 
 var (
 	nameRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	unitRE     = regexp.MustCompile(`^[A-Za-z0-9@._:-]+$`)
 	tagRE      = regexp.MustCompile(`^tag:[a-z][a-z0-9-]*$`)
 	iconRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	hostnameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
@@ -89,6 +90,19 @@ func (m *Manifest) Validate() error {
 		if h.Edge && h.Role == RoleStandalone {
 			add(where+".edge", "a standalone host cannot be an edge")
 		}
+		if h.HeartbeatPort != 0 && (h.HeartbeatPort < 1 || h.HeartbeatPort > 65535 || h.HeartbeatPort == 8421) {
+			add(where+".heartbeat_port", "not a usable port (1 to 65535, and not the API's 8421): %d", h.HeartbeatPort)
+		}
+		if h.PromotedMarker != "" {
+			if err := checkDirPath(h.PromotedMarker); err != nil {
+				add(where+".promoted_marker", "%v", err)
+			}
+		}
+		for _, u := range h.Units {
+			if !unitRE.MatchString(u) {
+				add(where+".units", "not a unit name: %q", u)
+			}
+		}
 		if h.RAMMB < 0 {
 			add(where+".ram_mb", "must not be negative")
 		}
@@ -116,6 +130,19 @@ func (m *Manifest) Validate() error {
 			}
 		}
 		m.validatePlacement(where, s, add)
+		if s.Watch != "" && s.Watch != "ignore" {
+			add(where+".watch", "must be ignore or empty, got %q", s.Watch)
+		}
+		for host, names := range s.StandbyContainers {
+			if _, ok := m.Hosts[host]; !ok {
+				add(where+".standby_containers", "unknown host %q", host)
+			}
+			for _, n := range names {
+				if n == "" || strings.ContainsAny(n, " /") {
+					add(where+".standby_containers."+host, "not a container name: %q", n)
+				}
+			}
+		}
 		if s.Budget.RAMMB < 0 || s.Budget.DiskGB < 0 {
 			add(where+".budget", "must not be negative")
 		}

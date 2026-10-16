@@ -189,6 +189,10 @@ mechanism, what gets recorded is the same:
 - Deployments that are byte-identical copies at a known path (Opengist's `logo.svg`, the Caddy static files) can later be verified by
   hashing the deployed file itself, with no record at all.
 
+*Refined 2026-10-16 (see [m2.md](m2.md), M2e):* each host fetches upstream for the icons its own services declare (the witness only sends the digest); a record is per deployment **target**
+(a service can show one icon as several rasters of different sizes, each linked to the icon and size it was rendered from); and a byte-identical copy declares `verify: <path>` so the deployed file is
+hashed directly instead of recorded. A rendered raster can never be verified by hash against its SVG, which is why records hold the *source* hash at render time.
+
 **Deploying** is separate from tracking, and is deliberately an explicit action rather than something that happens on every icons commit:
 a brand change touches about 20 places on 5 hosts, several of them hard to see if wrong. Three stages, each useful on its own:
 

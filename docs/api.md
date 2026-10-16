@@ -15,10 +15,17 @@ hermes run [--manifest FILE] [--host NAME] [--docker SOCKET] [--listen ADDR] [--
 
 ## Who may call
 
-The listener binds only the tailnet address, so a connection can only arrive over the tailnet, where the source address is authenticated by
-the node key. A caller is admitted when its address is that of a **host** or a **device** in the manifest; anything else gets `403`. Only
-`/healthz` is open. Tailscale ACL tags (through tailscaled's whois) will add a second layer, and are required before any action endpoint
-exists (design.md section 5.4). There are no write endpoints yet.
+The listener binds only the tailnet address, so a connection can only arrive over the tailnet. Who the caller is depends on the manifest:
+
+- **With an `access` block** (the intended setup, `tag` and `owner`): the daemon asks tailscaled who is behind the connection (`whois` on the local API
+  socket, `--tailscale-socket`, open to any local user) and **fails closed**, so anything doubtful is refused with `403`:
+  - a node carrying the access tag **and** an address that is a manifest host's tailnet address is that **host**;
+  - an untagged node owned by the owner's login is a **device** (the manifest's `devices` list is not used in this mode);
+  - another tag, another owner, a tagged node that is not a manifest host, a node the tailnet does not know, or tailscaled being unavailable are all refused.
+- **Without it**: the manifest's hosts and `devices` are admitted by their tailnet addresses (the earlier mode, kept as the way back).
+
+Only `/healthz` is open. The startup log says which mode is in use. Tag and ownership are the tailnet's facts, so a stolen address on another node does
+not help, and an untagged or differently owned machine cannot read anything. There are no write endpoints yet; any that come will require the tag mode.
 
 ## Endpoints
 

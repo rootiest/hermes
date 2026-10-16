@@ -28,6 +28,7 @@ type runOptions struct {
 	host     string
 	docker   string
 	listen   string
+	tsSocket string
 	interval time.Duration
 }
 
@@ -39,6 +40,7 @@ func runDaemonCmd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&o.host, "host", "", "this host's name in the manifest (default: found from the tailnet address)")
 	fs.StringVar(&o.docker, "docker", catalog.DefaultSocket, "Docker socket")
 	fs.StringVar(&o.listen, "listen", "", "address to serve on (default: this host's tailnet address, port "+strconv.Itoa(api.DefaultPort)+")")
+	fs.StringVar(&o.tsSocket, "tailscale-socket", api.DefaultTailscaleSocket, "tailscaled local API socket (used when the manifest has an access block)")
 	fs.DurationVar(&o.interval, "interval", 15*time.Second, "time between scans (Docker events trigger one sooner)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -95,8 +97,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	go w.Run(ctx)
 
+	var auth api.Authorizer = api.NewAllowlist(m)
+	authMode := "allowlist of the manifest's host and device addresses"
+	if m.Access != nil {
+		auth = api.NewTailscaleAuth(m, api.NewLocalClient(o.tsSocket).WhoIs)
+		authMode = fmt.Sprintf("Tailscale identity (hosts tagged %s, devices owned by %s), failing closed", m.Access.Tag, m.Access.Owner)
+	}
 	srv := &api.Server{
-		Self: self, Manifest: m, Watcher: w, Version: version, Auth: api.NewAllowlist(m),
+		Self: self, Manifest: m, Watcher: w, Version: version, Auth: auth,
 		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest},
 	}
 	ln, err := listenRetry(ctx, addr)
@@ -104,6 +112,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		return err
 	}
 	log.Printf("hermes %s: host %s, serving on %s", version, self, ln.Addr())
+	log.Printf("hermes: callers are identified by the %s", authMode)
 	if ready != nil {
 		ready <- ln.Addr().String()
 	}

@@ -1,0 +1,61 @@
+# Manifest reference
+
+The manifest is the declared intent for the estate: which hosts exist, what role each has, and which services run where, with their
+fallbacks, data and health checks. It lives in the private `rootiest-infra` repository, is validated in CI with
+`hermes manifest check`, and is pushed to every host with the binary (`/etc/hermes/manifest.yaml`). A worked example with generic names
+is [examples/manifest.example.yaml](examples/manifest.example.yaml); the unit test suite keeps it valid.
+
+```sh
+hermes manifest check manifest.yaml     # prints "ok: N hosts, M services" or every problem, exit 1
+```
+
+Unknown fields are rejected, so a typo cannot silently do nothing.
+
+## Top level
+
+| Field | Meaning |
+|---|---|
+| `version` | Schema version. Must be `1` |
+| `hosts` | Map of host name to host (below). Names are lowercase letters, digits and `-`, starting with a letter |
+| `services` | Map of service id to service (below), same naming rule |
+
+## Host
+
+| Field | Meaning |
+|---|---|
+| `nickname` | Display name |
+| `tailnet` | Tailnet IP address. Hermes and its API bind here |
+| `public` | Public IP address, if any |
+| `ssh` | SSH config aliases |
+| `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
+| `edge` | `true` if the host serves public traffic through Caddy (not allowed on a standalone host) |
+| `ram_mb` | Memory, for the capacity check |
+
+## Service
+
+A service is one Compose project, or several joined by `group`.
+
+| Field | Meaning |
+|---|---|
+| `name`, `group`, `notes` | Display name, stack grouping, free text |
+| `compose` | Compose directory, relative to the host's home (no leading `/`, no `..`) |
+| `home` | The preferred host for a single-owner service |
+| `fallbacks` | Ordered hosts that may take over. Not the home, no duplicates, none standalone |
+| `live` | Hosts that run the service at the same time (instead of `home`; no fallbacks) |
+| `budget` | `ram_mb` and `disk_gb` a fallback must have free |
+| `criticality` | `low`, `medium` or `high` |
+| `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
+| `data` | List of things to keep a standby copy of (below) |
+| `edge` | `hostnames` (unique across services) and optional `flip` names for the per-node Caddy and SSH-shim files |
+| `version_lock` | `image` a standby must run so it matches the owner |
+
+Exactly one of `home` and `live` is required. A service whose home is a standalone host cannot have fallbacks.
+
+## Data
+
+| Field | Meaning |
+|---|---|
+| `kind` | `sqlite`, `boltdb`, `postgres`, `couchdb`, `files` or `none` (how a standby copy is kept: docs/design.md, section 7.2) |
+| `path` | Path under the host's home (required except for `none`, which must have none) |
+| `exclude` | Paths to skip (`files` only) |
+| `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |

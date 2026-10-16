@@ -10,6 +10,7 @@ the source and regenerate.
 
 ## Contents
 
+- [manifest.md](manifest.md): the manifest schema and how to validate one.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 More documents (operations, API reference) are added as each milestone lands.

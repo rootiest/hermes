@@ -1,0 +1,126 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package manifest
+
+import (
+	"strings"
+	"testing"
+)
+
+const base = `
+version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: worker, edge: true}
+  b: {tailnet: 100.64.0.2, role: witness}
+  h: {tailnet: 100.64.0.9, role: standalone}
+services:
+  svc:
+    compose: docker/svc
+    home: a
+    fallbacks: [b]
+`
+
+func parse(t *testing.T, y string) *Manifest {
+	t.Helper()
+	m, err := Parse(strings.NewReader(y))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return m
+}
+
+func TestExampleIsValid(t *testing.T) {
+	m, err := Load("../../docs/examples/manifest.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("the example manifest must stay valid: %v", err)
+	}
+}
+
+func TestBaseIsValid(t *testing.T) {
+	if err := parse(t, base).Validate(); err != nil {
+		t.Fatalf("base manifest: %v", err)
+	}
+}
+
+func TestValidateProblems(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(string) string
+		want string
+	}{
+		{"wrong version", func(s string) string { return strings.Replace(s, "version: 1", "version: 2", 1) }, "version: must be 1"},
+		{"bad role", func(s string) string { return strings.Replace(s, "role: worker", "role: boss", 1) }, "hosts.a.role"},
+		{"no witness", func(s string) string { return strings.Replace(s, "role: witness", "role: worker", 1) }, "exactly one host must have role witness, found 0"},
+		{"two witnesses", func(s string) string { return strings.Replace(s, "role: worker", "role: witness", 1) }, "found 2"},
+		{"bad tailnet address", func(s string) string { return strings.Replace(s, "100.64.0.1", "not-an-ip", 1) }, "hosts.a.tailnet"},
+		{"standalone edge", func(s string) string {
+			return strings.Replace(s, "h: {tailnet: 100.64.0.9, role: standalone}", "h: {tailnet: 100.64.0.9, role: standalone, edge: true}", 1)
+		}, "standalone host cannot be an edge"},
+		{"unknown home", func(s string) string { return strings.Replace(s, "home: a", "home: zz", 1) }, `unknown host "zz"`},
+		{"home in fallbacks", func(s string) string { return strings.Replace(s, "fallbacks: [b]", "fallbacks: [a]", 1) }, "is the home host"},
+		{"duplicate fallback", func(s string) string { return strings.Replace(s, "fallbacks: [b]", "fallbacks: [b, b]", 1) }, "listed twice"},
+		{"standalone fallback", func(s string) string { return strings.Replace(s, "fallbacks: [b]", "fallbacks: [h]", 1) }, "standalone and cannot take over"},
+		{"no placement", func(s string) string { return strings.Replace(s, "    home: a\n    fallbacks: [b]\n", "", 1) }, "set home"},
+		{"home and live", func(s string) string { return strings.Replace(s, "home: a", "home: a\n    live: [a, b]", 1) }, "either home or live"},
+		{"absolute compose", func(s string) string { return strings.Replace(s, "docker/svc", "/srv/svc", 1) }, "relative to the host's home"},
+		{"compose escapes home", func(s string) string { return strings.Replace(s, "docker/svc", "../svc", 1) }, "clean path inside the home"},
+		{"bad criticality", func(s string) string { return s + "    criticality: urgent\n" }, "criticality"},
+		{"negative budget", func(s string) string { return s + "    budget: {ram_mb: -1}\n" }, "budget"},
+		{"health both", func(s string) string { return s + "    health: {http: \"http://{host}/\", tcp: \"{host}:1\"}\n" }, "http or tcp, not both"},
+		{"health not a url", func(s string) string { return s + "    health: {http: \"ftp://{host}/\"}\n" }, "not an http(s) URL"},
+		{"health bad tcp", func(s string) string { return s + "    health: {tcp: \"{host}\"}\n" }, "not host:port"},
+		{"data kind", func(s string) string { return s + "    data: [{path: x, kind: magic}]\n" }, "data[0].kind"},
+		{"data none with path", func(s string) string { return s + "    data: [{path: x, kind: none}]\n" }, "empty for kind none"},
+		{"exclude on sqlite", func(s string) string { return s + "    data: [{path: x, kind: sqlite, exclude: [y]}]\n" }, "only valid for kind files"},
+		{"interval too short", func(s string) string { return s + "    data: [{path: x, kind: sqlite, interval: 10s}]\n" }, "at least 1m"},
+		{"bad hostname", func(s string) string { return s + "    edge: {hostnames: [Not_A_Name]}\n" }, "not a lowercase DNS name"},
+		{"empty edge hostnames", func(s string) string { return s + "    edge: {hostnames: []}\n" }, "at least one hostname"},
+		{"empty version lock", func(s string) string { return s + "    version_lock: {image: \"\"}\n" }, "version_lock.image"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := parse(t, tc.edit(base)).Validate()
+			if err == nil {
+				t.Fatalf("expected a problem containing %q, got none", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDuplicateHostnameAcrossServices(t *testing.T) {
+	y := base + "    edge: {hostnames: [x.example.com]}\n  other:\n    compose: docker/other\n    home: a\n    edge: {hostnames: [x.example.com]}\n"
+	err := parse(t, y).Validate()
+	if err == nil || !strings.Contains(err.Error(), "already served by") {
+		t.Fatalf("want a duplicate hostname problem, got %v", err)
+	}
+}
+
+func TestReportsEveryProblemSorted(t *testing.T) {
+	y := strings.Replace(strings.Replace(base, "home: a", "home: zz", 1), "role: witness", "role: boss", 1)
+	err := parse(t, y).Validate()
+	p, ok := err.(Problems)
+	if !ok || len(p) < 2 {
+		t.Fatalf("want several problems, got %v", err)
+	}
+	for i := 1; i < len(p); i++ {
+		if p[i-1] > p[i] {
+			t.Errorf("problems are not sorted: %q before %q", p[i-1], p[i])
+		}
+	}
+}
+
+func TestParseRejectsUnknownFieldsAndEmpty(t *testing.T) {
+	if _, err := Parse(strings.NewReader(base + "    typo_field: 1\n")); err == nil {
+		t.Error("an unknown field must be rejected")
+	}
+	if _, err := Parse(strings.NewReader("")); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("an empty manifest must be rejected, got %v", err)
+	}
+}

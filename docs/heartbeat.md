@@ -43,6 +43,16 @@ hermes probe diff [-v] OLD_ADDR NEW_ADDR   # fetch / /problems /vitals /checks f
 `probe diff` ignores the clock line and lets vitals differ by a small tolerance (they are measured at different moments); problems are compared as sets, so
 any problem one side reports and the other does not is listed. It exits 1 when anything differs, so a shadow run can be scripted.
 
+## The shadow run
+
+With `heartbeat_port: 8098` and `heartbeat_compare: 8099` on a host, the daemon compares its pages with the old heartbeat's every minute and logs to the journal only
+what matters (`journalctl --user -u hermes | grep shadow`):
+
+- `shadow: differs from the old heartbeat for N samples: ...` when the same kind of difference has lasted three samples in a row (the old heartbeat refreshes its report
+  once a minute and copies it every 30 seconds, so a single differing sample is normally that lag), again whenever the difference changes;
+- `shadow: matches the old heartbeat again` when it clears;
+- every hour, `shadow: last hour: N samples, M with a difference`: the evidence a cutover is judged on. Clean hours for a week is the gate.
+
 ## Checked
 
 Run on the workstation with the original `report.sh` and `hermes probe show` at the same moment: identical vitals (memory, swap, pressure, temperature, load,

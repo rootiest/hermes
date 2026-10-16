@@ -68,9 +68,10 @@ type Host struct {
 	Edge     bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
 	RAMMB    int      `yaml:"ram_mb,omitempty"`
 	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
-	HeartbeatPort  int      `yaml:"heartbeat_port,omitempty"`  // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
-	PromotedMarker string   `yaml:"promoted_marker,omitempty"` // a file whose existence means this host is serving its standby copies (until the controller exists)
-	Units          []string `yaml:"units,omitempty"`           // systemd units that must be active
+	HeartbeatPort    int      `yaml:"heartbeat_port,omitempty"`    // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
+	HeartbeatCompare int      `yaml:"heartbeat_compare,omitempty"` // the old heartbeat's port (8099): compare this host's pages with it every minute and log persistent differences (the shadow run)
+	PromotedMarker   string   `yaml:"promoted_marker,omitempty"`   // a file whose existence means this host is serving its standby copies (until the controller exists)
+	Units            []string `yaml:"units,omitempty"`             // systemd units that must be active
 }
 
 // Service is one Compose project, or a group of them.

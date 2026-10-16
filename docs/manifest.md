@@ -34,6 +34,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `edge` | `true` if the host serves public traffic through Caddy (not allowed on a standalone host) |
 | `ram_mb` | Memory, for the capacity check |
 | `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [heartbeat.md](heartbeat.md) |
+| `heartbeat_compare` | The old heartbeat's port (8099). The daemon compares its own heartbeat pages with it every minute and logs a difference that lasts three samples, its all-clear, and an hourly summary (`journalctl --user -u hermes \| grep shadow`): the evidence for the cutover. Needs `heartbeat_port` |
 | `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 

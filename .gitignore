@@ -12,3 +12,6 @@ docs/plans
 docs/specs
 docs/devlogs
 #   ────────────────────────────────────────────────────────
+
+# Build output
+/bin/

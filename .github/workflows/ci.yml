@@ -9,7 +9,10 @@ jobs:
   test:
     if: github.server_url != 'https://github.com'
     runs-on: ubuntu-latest
+    # Go and node with warm caches. This is rootiest-hub's CI image, reused until Hermes has its own (go.mod is the same toolchain).
+    container:
+      image: git.rootiest.dev/rootiest/rootiest-hub-ci:latest
     steps:
       - uses: actions/checkout@v4
       - name: Test
-        run: ./tests/run-tests.sh   # replace with the project's documented test command
+        run: ./tests/run-tests.sh

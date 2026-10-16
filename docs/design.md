@@ -148,10 +148,11 @@ Any host can answer `/v1/fleet`, so the answer does not depend on one host being
 The listener binds only the host's tailnet address (never `0.0.0.0`). Each request is identified through the local `tailscaled` socket
 (`whois` on the peer address), giving the node name and its ACL tags. Policy per endpoint is "reads: any tagged Rootiest node or the
 owner's own devices; actions: witness tag or the owner's devices, and per-action scopes". No tokens or certificates to rotate. This
-Decided 2026-10-16: **start with a node-name allowlist** from the manifest (peers by host name, actions by the owner's named devices), only so M0 is not
-blocked, then **move to Tailscale ACL tags** as soon as they exist. The tags are an owner task (define them in the tailnet policy, check how they
-interact with Tailnet Lock signing) and must be in place before any `POST` action (M4) ships; read-only endpoints may stay on the allowlist until
-then.
+Decided 2026-10-16: **start with a node-name allowlist** from the manifest so M0 was not blocked, then **move to Tailscale tags**. Done the same day: every host
+carries `tag:rootiest-server`, and the manifest's `access` block (tag and owner) switches the API to checking Tailscale's own answer: a host is a tagged node
+whose address is a manifest host's, a device is an untagged node owned by the owner, and everything else, including tailscaled being unavailable, is refused
+(fails closed). The tailnet policy itself stays allow-all, so this check is the access control. It must be on before any `POST` action (M4) ships, and removing
+the block is the way back to the allowlist.
 
 ### 5.5 What it replaces and what stays
 

@@ -17,6 +17,7 @@ import (
 
 var (
 	nameRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	tagRE      = regexp.MustCompile(`^tag:[a-z][a-z0-9-]*$`)
 	iconRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	hostnameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
 )
@@ -51,6 +52,15 @@ func (m *Manifest) Validate() error {
 		}
 		if _, err := netip.ParseAddr(d.Tailnet); err != nil {
 			add(where+".tailnet", "not an IP address: %q", d.Tailnet)
+		}
+	}
+
+	if a := m.Access; a != nil {
+		if !tagRE.MatchString(a.Tag) {
+			add("access.tag", "must look like tag:name (lowercase letters, digits, -), got %q", a.Tag)
+		}
+		if !strings.Contains(a.Owner, "@") || strings.ContainsAny(a.Owner, " \t") {
+			add("access.owner", "must be the owner's login (an email address), got %q", a.Owner)
 		}
 	}
 

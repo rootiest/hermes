@@ -185,3 +185,20 @@ func TestLogoAndLint(t *testing.T) {
 		t.Errorf("a service with no logo field gets a note: %v", notes)
 	}
 }
+
+func TestAccess(t *testing.T) {
+	ok := parse(t, base+"access:\n  tag: tag:rootiest-server\n  owner: me@example.com\n")
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid access: %v", err)
+	}
+	for name, y := range map[string]string{
+		"tag without the prefix": base + "access:\n  tag: rootiest-server\n  owner: me@example.com\n",
+		"uppercase tag":          base + "access:\n  tag: tag:Servers\n  owner: me@example.com\n",
+		"owner is not a login":   base + "access:\n  tag: tag:s\n  owner: me\n",
+		"empty access":           base + "access: {}\n",
+	} {
+		if err := parse(t, y).Validate(); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+}

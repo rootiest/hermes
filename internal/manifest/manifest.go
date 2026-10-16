@@ -40,7 +40,16 @@ type Manifest struct {
 	Version  int                `yaml:"version"`
 	Hosts    map[string]Host    `yaml:"hosts"`
 	Devices  map[string]Device  `yaml:"devices,omitempty"`
+	Access   *Access            `yaml:"access,omitempty"`
 	Services map[string]Service `yaml:"services"`
+}
+
+// Access says how the API identifies callers through Tailscale (docs/design.md, section 5.4). Without it the API admits only the
+// addresses of the hosts and devices in this manifest. With it, the caller's identity comes from tailscaled's whois and the check fails
+// closed: a host is a node carrying Tag whose address is a manifest host's, a device is any untagged node owned by Owner.
+type Access struct {
+	Tag   string `yaml:"tag"`   // the ACL tag every host carries (tag:rootiest-server)
+	Owner string `yaml:"owner"` // the login that owns the devices allowed to read the API
 }
 
 // Device is one of the owner's own machines (a workstation, a phone): allowed to read the Hermes API, never a host.

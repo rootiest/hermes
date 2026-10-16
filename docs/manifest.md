@@ -19,6 +19,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `version` | Schema version. Must be `1` |
 | `hosts` | Map of host name to host (below). Names are lowercase letters, digits and `-`, starting with a letter |
 | `devices` | Optional map of the owner's own machines (`nickname`, `tailnet`) that may read the Hermes API. Not hosts: they run no services |
+| `access` | Optional. `tag` (the ACL tag every host carries) and `owner` (the login whose devices may read the API): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
 
 ## Host

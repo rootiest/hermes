@@ -27,6 +27,11 @@ hosts:
     tailnet: 100.64.0.4
     role: standalone    # observed only, never failed over
 
+# How the API identifies callers: hosts are nodes carrying this tag, devices are untagged nodes owned by this login.
+access:
+  tag: tag:example-server
+  owner: owner@example.com
+
 services:
   git:
     name: Git forge

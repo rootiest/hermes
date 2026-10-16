@@ -1,0 +1,138 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+type runOptions struct {
+	manifest string
+	host     string
+	docker   string
+	listen   string
+	interval time.Duration
+}
+
+func runDaemonCmd(args []string, stdout, stderr io.Writer) int {
+	var o runOptions
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&o.manifest, "manifest", defaultManifest, "manifest file")
+	fs.StringVar(&o.host, "host", "", "this host's name in the manifest (default: found from the tailnet address)")
+	fs.StringVar(&o.docker, "docker", catalog.DefaultSocket, "Docker socket")
+	fs.StringVar(&o.listen, "listen", "", "address to serve on (default: this host's tailnet address, port "+strconv.Itoa(api.DefaultPort)+")")
+	fs.DurationVar(&o.interval, "interval", 15*time.Second, "time between scans (Docker events trigger one sooner)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runDaemon(ctx, o, nil); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// runDaemon serves until ctx ends. ready, if not nil, receives the address once the API is listening.
+func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
+	m, err := manifest.Load(o.manifest)
+	if err != nil {
+		return err
+	}
+	if err := m.Validate(); err != nil {
+		return fmt.Errorf("%s is not valid: %w", o.manifest, err)
+	}
+	self := o.host
+	if self == "" {
+		if self = catalog.Self(m); self == "" {
+			return errors.New("this host's tailnet address is not in the manifest; use --host to say which host this is")
+		}
+	}
+	if _, ok := m.Hosts[self]; !ok {
+		return fmt.Errorf("host %q is not in the manifest", self)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	addr := o.listen
+	if addr == "" {
+		addr = net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(api.DefaultPort))
+	}
+
+	docker := catalog.NewDocker(o.docker)
+	w := &catalog.Watcher{
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events,
+		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
+			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Memory: true})
+		},
+	}
+	go w.Run(ctx)
+
+	srv := &api.Server{
+		Self: self, Manifest: m, Watcher: w, Version: version, Auth: api.NewAllowlist(m),
+		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest},
+	}
+	ln, err := listenRetry(ctx, addr)
+	if err != nil {
+		return err
+	}
+	log.Printf("hermes %s: host %s, serving on %s", version, self, ln.Addr())
+	if ready != nil {
+		ready <- ln.Addr().String()
+	}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- hs.Serve(ln) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(sctx)
+		return nil
+	}
+}
+
+// listenRetry binds addr, retrying while the address does not exist yet: at boot the tailnet address can appear after Hermes starts
+// (the same problem net.ipv4.ip_nonlocal_bind solves for containers). Scanning and everything else is already running meanwhile.
+func listenRetry(ctx context.Context, addr string) (net.Listener, error) {
+	logged := false
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			return ln, nil
+		}
+		if !logged {
+			log.Printf("cannot listen on %s yet (%v); retrying", addr, err)
+			logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+}

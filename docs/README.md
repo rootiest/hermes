@@ -12,6 +12,7 @@ the source and regenerate.
 
 - [manifest.md](manifest.md): the manifest schema and how to validate one.
 - [catalog.md](catalog.md): `hermes catalog` and `hermes drift`, what they record and the drift codes.
+- [api.md](api.md): `hermes run`, the endpoints and who may call them.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 More documents (operations, API reference) are added as each milestone lands.

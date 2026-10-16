@@ -148,3 +148,33 @@ func (d *Docker) Version(ctx context.Context) (string, error) {
 	}
 	return v.Version, nil
 }
+
+// Events calls onEvent for every container event (start, stop, die, health change, ...) until ctx ends or the stream breaks. It is a
+// trigger only: the caller rescans, so the event contents are never kept.
+func (d *Docker) Events(ctx context.Context, onEvent func()) error {
+	// No client timeout: the stream is long-lived.
+	hc := &http.Client{Transport: d.hc.Transport}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, `http://docker/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D`, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker events: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("docker events: %s", resp.Status)
+	}
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var ev struct{}
+		if err := dec.Decode(&ev); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("docker events: %w", err)
+		}
+		onEvent()
+	}
+}

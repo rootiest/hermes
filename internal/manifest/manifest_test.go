@@ -148,3 +148,19 @@ func TestAbsoluteComposeDirIsAllowed(t *testing.T) {
 		t.Fatalf("an absolute, clean Compose directory is allowed: %v", err)
 	}
 }
+
+func TestDevices(t *testing.T) {
+	ok := parse(t, base+"devices:\n  laptop: {tailnet: 100.64.0.50}\n")
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid device: %v", err)
+	}
+	for name, y := range map[string]string{
+		"bad address":     base + "devices:\n  laptop: {tailnet: nope}\n",
+		"clashes a host":  base + "devices:\n  a: {tailnet: 100.64.0.50}\n",
+		"bad device name": base + "devices:\n  Laptop: {tailnet: 100.64.0.50}\n",
+	} {
+		if err := parse(t, y).Validate(); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+}

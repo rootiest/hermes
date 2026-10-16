@@ -1,0 +1,189 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+// Server is the read-only API (docs/design.md, section 5.3).
+type Server struct {
+	Self     string
+	Manifest *manifest.Manifest
+	Watcher  *catalog.Watcher
+	Fleet    *Fleet
+	Auth     Authorizer
+	Version  string
+}
+
+// Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /v1/host", s.authed(s.host))
+	mux.HandleFunc("GET /v1/services", s.authed(s.services))
+	mux.HandleFunc("GET /v1/services/{id}", s.authed(s.service))
+	mux.HandleFunc("GET /v1/drift", s.authed(s.drift))
+	mux.HandleFunc("GET /v1/snapshot", s.authed(s.snapshot))
+	mux.HandleFunc("GET /v1/fleet", s.authed(s.fleet))
+	mux.HandleFunc("GET /v1/events", s.authed(s.events))
+	return mux
+}
+
+func (s *Server) authed(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.Auth.Identify(r); !ok {
+			log.Printf("api: refused %s from %s", r.URL.Path, r.RemoteAddr)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
+			return
+		}
+		h(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
+}
+
+// view returns the latest view or answers 503 when there is none yet.
+func (s *Server) view(w http.ResponseWriter) *catalog.View {
+	v := s.Watcher.Latest()
+	if v == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no scan yet"})
+	}
+	return v
+}
+
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	v := s.Watcher.Latest()
+	if v == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "version": s.Version, "error": "no scan yet"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "version": s.Version, "host": s.Self, "scan_age_seconds": int64(time.Since(v.Snapshot.TakenAt).Seconds()),
+	})
+}
+
+func (s *Server) host(w http.ResponseWriter, r *http.Request) {
+	if v := s.view(w); v != nil {
+		writeJSON(w, http.StatusOK, v.Snapshot.Host)
+	}
+}
+
+// visible reports whether a service belongs in the default listing: Compose and declared services with at least one non-CI container.
+func visible(sv catalog.Service) bool {
+	if !sv.Compose && !sv.Declared {
+		return false
+	}
+	for _, c := range sv.Containers {
+		if !c.Ephemeral {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) services(w http.ResponseWriter, r *http.Request) {
+	v := s.view(w)
+	if v == nil {
+		return
+	}
+	all := r.URL.Query().Get("all") != ""
+	out := []catalog.Service{}
+	for _, sv := range v.Snapshot.Services {
+		if all || visible(sv) {
+			out = append(out, sv)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) service(w http.ResponseWriter, r *http.Request) {
+	v := s.view(w)
+	if v == nil {
+		return
+	}
+	id := r.PathValue("id")
+	for _, sv := range v.Snapshot.Services {
+		if sv.ID == id {
+			writeJSON(w, http.StatusOK, sv)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such service on this host"})
+}
+
+func (s *Server) drift(w http.ResponseWriter, r *http.Request) {
+	v := s.view(w)
+	if v == nil {
+		return
+	}
+	all := r.URL.Query().Get("all") != ""
+	out := []catalog.Drift{}
+	for _, d := range v.Drift {
+		if all || d.Severity != catalog.Info {
+			out = append(out, d)
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// snapshot is what peers fetch to build the fleet view: the whole view of this host.
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	if v := s.view(w); v != nil {
+		writeJSON(w, http.StatusOK, v)
+	}
+}
+
+func (s *Server) fleet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"taken_at": time.Now().UTC(), "hosts": s.Fleet.Collect(r.Context())})
+}
+
+// events streams a short notice after every scan (server-sent events), so a client can refetch what it cares about.
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming is not supported"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	ch, cancel := s.Watcher.Subscribe()
+	defer cancel()
+	send := func() {
+		if v := s.Watcher.Latest(); v != nil {
+			b, _ := json.Marshal(map[string]any{"taken_at": v.Snapshot.TakenAt, "services": len(v.Snapshot.Services), "drift": len(v.Drift)})
+			fmt.Fprintf(w, "event: scan\ndata: %s\n\n", b)
+			fl.Flush()
+		}
+	}
+	send()
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			send()
+		case <-keepalive.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			fl.Flush()
+		}
+	}
+}

@@ -1,0 +1,77 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+const daemonManifest = `
+version: 1
+hosts:
+  alpha: {tailnet: 100.64.0.1, role: witness}
+`
+
+func TestRunDaemonServesAndStops(t *testing.T) {
+	dir := t.TempDir()
+	mf := filepath.Join(dir, "m.yaml")
+	if err := os.WriteFile(mf, []byte(daemonManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	// Docker is unreachable here, so no scan succeeds: the API must still come up and say so.
+	go func() {
+		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not start listening")
+	}
+	resp, err := http.Get("http://" + addr + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("healthz = %d, want 503 while no scan has succeeded", resp.StatusCode)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}
+
+func TestRunDaemonRejectsBadInput(t *testing.T) {
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.yaml")
+	os.WriteFile(bad, []byte("version: 1\nhosts: {}\n"), 0o600)
+	good := filepath.Join(dir, "good.yaml")
+	os.WriteFile(good, []byte(daemonManifest), 0o600)
+	for name, o := range map[string]runOptions{
+		"missing manifest":  {manifest: filepath.Join(dir, "none.yaml")},
+		"invalid manifest":  {manifest: bad},
+		"unknown host":      {manifest: good, host: "zz"},
+		"host not detected": {manifest: good}, // no interface has the example address
+	} {
+		if err := runDaemon(context.Background(), o, nil); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

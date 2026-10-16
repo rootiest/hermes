@@ -35,8 +35,9 @@ That is deliberate, so a deploy still works when the thing being deployed is wha
 2. Installs the release into `~/.local/share/hermes/releases/<version>/`, the manifest into `~/.config/hermes/manifest.yaml` (the previous one is kept as
    `manifest.yaml.bak`), and the unit into `~/.config/systemd/user/hermes.service`.
 3. Swaps the `current` symlink atomically (the previous release stays as `previous`), enables and restarts the service.
-4. Waits up to 40 seconds for `http://<tailnet address>:8421/healthz` to report the new version.
-5. **If the restart or the health check fails it rolls back**: `current` goes back to the previous release, the old manifest is restored, the service is
+4. Waits up to 40 seconds for `http://<tailnet address>:8421/healthz` to report the new version, then (on a host whose manifest sets `heartbeat_port`) up to 40
+   seconds for `/` and `/problems` on that port to answer: `/healthz` is a different listener from the pages the status page reads.
+5. **If the restart or either check fails it rolls back**: `current` goes back to the previous release, the old manifest is restored, the service is
    restarted. A failed first install stops the service (nothing was running before).
 6. Keeps the three newest releases (never removing `current` or `previous`).
 
@@ -58,7 +59,7 @@ Manual rollback: `ln -sfn "$(readlink ~/.local/share/hermes/previous)" ~/.local/
 ## Tests
 
 `tests/test-deploy.sh` runs the installer in a sandbox with stub `systemctl`, `curl` and `loginctl` and real binaries of several versions: first install,
-upgrade, an unhealthy release rolled back, a manifest change rolled back with it, a wrong checksum, an invalid manifest, a restart failure, pruning
+upgrade, an unhealthy release rolled back, heartbeat pages that do not answer, a manifest change rolled back with it, a wrong checksum, an invalid manifest, a restart failure, pruning
 and the lingering warning. It is part of `make test`.
 
 ## Later

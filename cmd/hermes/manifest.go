@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
@@ -26,7 +27,7 @@ func runManifest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if args[0] == "hosts" {
-		// One line per host for scripts: name, SSH alias, tailnet address, role. Sorted by name.
+		// One line per host for scripts: name, SSH alias, tailnet address, role, heartbeat port (- when the host serves no heartbeat pages). Sorted by name.
 		names := make([]string, 0, len(m.Hosts))
 		for n := range m.Hosts {
 			names = append(names, n)
@@ -38,7 +39,11 @@ func runManifest(args []string, stdout, stderr io.Writer) int {
 			if len(h.SSH) > 0 {
 				alias = h.SSH[0]
 			}
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", n, alias, h.Tailnet, h.Role)
+			hb := "-"
+			if h.HeartbeatPort != 0 {
+				hb = strconv.Itoa(h.HeartbeatPort)
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", n, alias, h.Tailnet, h.Role, hb)
 		}
 		return 0
 	}

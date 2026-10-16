@@ -4,9 +4,10 @@
 #
 # The directory it sits in is the stage and must hold:  hermes (the binary)  hermes.service  [manifest.yaml]
 # Environment:  VERSION  SHA256 (of the binary)  TAILNET (this host's tailnet address, for the health check)  [PORT=8421]
+#   [HEARTBEAT_PORT]  the host's heartbeat_port: when set, `/` and `/problems` on it must answer too, or the install rolls back
 #
 # Steps: verify the binary and the manifest, install both, swap the `current` symlink atomically, restart the service and wait for
-# /healthz to report the new version. If anything after the swap fails it puts the previous release (and manifest) back and exits 1.
+# /healthz to report the new version (and the heartbeat pages to answer). If anything after the swap fails it puts the previous release (and manifest) back and exits 1.
 # Layout (no root needed):
 #   ~/.local/share/hermes/releases/<version>/hermes   ~/.local/share/hermes/current -> releases/<version>   .../previous -> the one before
 #   ~/.config/hermes/manifest.yaml (previous kept as manifest.yaml.bak)    ~/.config/systemd/user/hermes.service
@@ -19,6 +20,7 @@ VERSION=${VERSION:?VERSION is required}
 SHA256=${SHA256:?SHA256 is required}
 TAILNET=${TAILNET:-}
 PORT=${PORT:-8421}
+HEARTBEAT_PORT=${HEARTBEAT_PORT:-}
 ROOT=${HERMES_ROOT:-$HOME/.local/share/hermes}
 CONFIG=${HERMES_CONFIG:-$HOME/.config/hermes}
 UNITDIR=${SYSTEMD_DIR:-$HOME/.config/systemd/user}
@@ -121,6 +123,27 @@ if [ "$ok" != 1 ]; then
   exit 1
 fi
 [ -n "$TAILNET" ] || say "install: no TAILNET given, so the health check was skipped"
+
+# /healthz does not cover the heartbeat pages the status page reads (a different listener), so check them too.
+pages_ok() {
+  local p
+  for p in "" problems; do
+    "$CURL" -fsS --max-time 3 -o /dev/null "http://$TAILNET:$HEARTBEAT_PORT/$p" 2>/dev/null || return 1
+  done
+}
+if [ -n "$TAILNET" ] && [ -n "$HEARTBEAT_PORT" ]; then
+  ok=0
+  for _ in $(seq 1 "$WAIT"); do
+    if pages_ok; then ok=1; break; fi
+    sleep 1
+  done
+  if [ "$ok" != 1 ]; then
+    say "install: $VERSION is healthy but the heartbeat pages on :$HEARTBEAT_PORT did not answer within ${WAIT}s"
+    rollback
+    exit 1
+  fi
+  say "install: the heartbeat pages answer on :$HEARTBEAT_PORT"
+fi
 
 # ---- tidy ---------------------------------------------------------------------------------------------------------------------
 # Keep the newest releases; never remove the current or the previous one.

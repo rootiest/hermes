@@ -161,6 +161,49 @@ then.
 - **Feeds**: the status page (instead of `catalog.json` plus heartbeat lines), the Portainer/Dockge views (no change), and the infra skills.
 - **Does not replace** the manifest: the catalog says what is, not what was intended or why.
 
+### 5.6 Icons
+
+`rootiest-icons` is the source of truth for every logo and icon. The manifest says which icon each service uses, so the estate can answer
+"which services show this icon" and notice when a deployed copy has gone stale.
+
+**Declared.** Each service has `logo:` (an icon's file name without `.svg`, for example `rootiest-status`, or `none` if the service has no
+logo) and may list more icons by role under `icons:` (the status page: `logo: rootiest-status`, `icons: {ok: icon-ok, warn: icon-warn,
+bad: icon-bad}` for its favicons). `hermes manifest check` notes a service that has not said either way, and `hermes icons check <checkout>`
+fails if a declared icon is not in `icons/color/` of a rootiest-icons checkout, so removing an icon from that repository is checked against
+who uses it. The catalog carries the declared `logo` and `icons`.
+
+**Tracking staleness** (milestone M2, after the catalog is on every host). A deployment is a copy, a rendering or an upload of an icon
+into a service: a file in Caddy's static directory, a Pocket ID tile, a file in a volume, an image baked into a container. Whatever the
+mechanism, what gets recorded is the same:
+
+- When an icon is deployed, a **deployment record** is written next to the service: `{service, deployed_at, source_commit, icons: {role: {name, sha256}}}`.
+  The hash is of the **source SVG as it was in rootiest-icons**, not of the output, so a transformed deployment (an SVG wrapped for
+  Vaultwarden, a PNG rendered for Kutt, an icon embedded in the hub image) is still comparable. Initially the record is written by
+  `hermes icons mark <service> --commit <sha>` after a manual deployment.
+- The witness fetches the **current** hash and last-changing commit of each declared icon from rootiest-icons (the published copy at
+  `https://pages.rootiest.fyi/icons/` for the hash, Gitea's API for the commit and date), hourly.
+- The catalog compares them: `icon-stale` (warn: "rootiest-vault changed in `4f1c2d8` on 2026-10-14, deployed from `9a8b7c6`"),
+  `icon-unrecorded` (info: declared but no record yet), `icon-missing-upstream` (error: the icon no longer exists in rootiest-icons).
+  A digest of stale icons goes to the owner through ntfy; nothing is changed automatically.
+- Deployments that are byte-identical copies at a known path (Opengist's `logo.svg`, the Caddy static files) can later be verified by
+  hashing the deployed file itself, with no record at all.
+
+**Deploying** is separate from tracking, and is deliberately an explicit action rather than something that happens on every icons commit:
+a brand change touches about 20 places on 5 hosts, several of them hard to see if wrong. Three stages, each useful on its own:
+
+1. **Record and alert** (the tracking above). Small, and enough to stop icons going stale unnoticed. This is the default.
+2. **`hermes icons deploy <service>`** with an **adapter** per deployment kind, each reproducing a procedure that
+   `rootiest-icons/docs/deployments.md` documents today, backing up what it replaces and writing the record: copy a file or a rendered
+   raster into a path on a host (Caddy's `static/` directories, Opengist's `custom/`, Dockge, Portainer, the Kutt volume), set a Pocket ID
+   client logo or the app image (the API calls `rid.sh` already makes), wrap an SVG for Vaultwarden. The hub's own icons are embedded in its
+   image, so they stay a hub release, but Hermes can verify them. Each adapter is a few dozen lines and testable against a fake filesystem.
+3. **CI**: a workflow in `rootiest-infra` triggered by icons changes runs `hermes icons check` and the staleness check and opens an issue
+   or pings ntfy. Whether it may also run the deploy is left as an owner decision per service; the recommendation is that it does not.
+
+**Open:** Pocket ID tiles. Seventeen OIDC clients each show a service's logo. Either each service lists its client (`oidc_client:`) and the
+adapter derives the tile from the service's `logo`, or the tiles are `icons:` entries of Pocket ID itself. The first avoids stating an
+icon twice.
+
 ## 6. State, authority and fencing
 
 - **Manifest** (git, reviewed): hosts, roles, services, fallbacks, budgets, data, health checks, policy values.
@@ -312,10 +355,10 @@ Each stage ends in a state where the old scripts still work and can be switched 
 |---|---|---|
 | **M0** | Repo scaffold, manifest schema and `manifest check`, `hermes catalog` and the read-only API on every host (user service), `just deploy`, CI. No actions | Catalog matches `docker ps` on all five hosts; drift report understood; deploy and rollback exercised |
 | **M1** | Heartbeat parity, status page reads the catalog | Outputs match the bash heartbeat for a week on each host; old script retired host by host |
-| **M2** | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed |
+| **M2** | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
 | **M3** | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
 | **M4** | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
-| **M5** | Backup scheduling and report generation around restic | Reports identical to today's; restore tests unchanged |
+| **M5** | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
 | **M6** | Docs generated from the catalog; infra skills use the API; Iolaus retired | `rootiest-ai-private` facts reduced to narrative |
 
 The Gitea move (issue #55 in `rootiest-ai-private`, plan on file) is paused and becomes the pilot of M4 so the group C bash scripts are never

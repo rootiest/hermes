@@ -30,6 +30,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runCatalog(args[1:], stdout, stderr)
 	case "drift":
 		return runDrift(args[1:], stdout, stderr)
+	case "icons":
+		return runIcons(args[1:], stdout, stderr)
 	case "manifest":
 		return runManifest(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -50,6 +52,7 @@ Commands:
   version                    print the version
   manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
   run [flags]                serve this host's catalog and the fleet view on the tailnet (the daemon)
+  icons check <checkout>     check that every icon the manifest declares exists in a rootiest-icons checkout
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   help                       print this help

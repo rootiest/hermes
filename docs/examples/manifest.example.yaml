@@ -30,6 +30,8 @@ hosts:
 services:
   git:
     name: Git forge
+    logo: example-git                  # an icon in the icons repository; `none` if the service has no logo
+    icons: {favicon-ok: example-ok}    # further icons by role
     compose: docker/git
     home: gamma
     fallbacks: [alpha, beta]      # first healthy host with a fresh copy and enough free memory
@@ -45,6 +47,7 @@ services:
     version_lock: {image: "gitea/gitea:28.1.0"}
 
   chat:
+    logo: example-chat
     compose: docker/chat
     home: gamma
     fallbacks: [alpha]
@@ -57,6 +60,7 @@ services:
       hostnames: [chat.example.com]
 
   notes-sync:
+    logo: none
     compose: docker/notes-sync
     live: [alpha, beta]           # runs on both at once; the data replicates itself
     health: {tcp: "{host}:5984"}
@@ -64,6 +68,7 @@ services:
       - {kind: none}
 
   photos:
+    logo: example-photos
     compose: docks/photos
     home: home                    # standalone host: no fallbacks
     criticality: low

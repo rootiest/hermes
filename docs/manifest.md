@@ -6,7 +6,8 @@ fallbacks, data and health checks. It lives in the private `rootiest-infra` repo
 is [examples/manifest.example.yaml](examples/manifest.example.yaml); the unit test suite keeps it valid.
 
 ```sh
-hermes manifest check manifest.yaml     # prints "ok: N hosts, M services" or every problem, exit 1
+hermes manifest check manifest.yaml     # prints "ok: N hosts, M services" (and notes) or every problem, exit 1
+hermes icons check manifest.yaml ~/projects/rootiest-icons   # every declared icon exists in icons/color/ (see below)
 ```
 
 Unknown fields are rejected, so a typo cannot silently do nothing.
@@ -45,6 +46,8 @@ A service is one Compose project, or several joined by `group`.
 | `fallbacks` | Ordered hosts that may take over. Not the home, no duplicates, none standalone |
 | `live` | Hosts that run the service at the same time (instead of `home`; no fallbacks) |
 | `budget` | `ram_mb` and `disk_gb` a fallback must have free |
+| `logo` | The service's icon in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons), by file name without `.svg` (`rootiest-status`), or `none` if it has no logo. `hermes manifest check` notes a service that sets neither |
+| `icons` | Further icons by role, same names (`ok: icon-ok`, `warn: icon-warn`). See design.md section 5.6 |
 | `criticality` | `low`, `medium` or `high` |
 | `public_ports` | Host ports the service may publish on every interface (for example 80 and 443 for Caddy). Anything else bound publicly is reported as drift |
 | `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
@@ -62,3 +65,9 @@ Exactly one of `home` and `live` is required. A service whose home is a standalo
 | `path` | Path under the host's home (required except for `none`, which must have none) |
 | `exclude` | Paths to skip (`files` only) |
 | `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |
+
+## Icons
+
+`logo` and `icons` name files in `icons/color/` of the rootiest-icons repository. `hermes icons check [--manifest FILE] [--json] <checkout>`
+exits 1 and lists every declared icon that is not there, and lists icons that no service declares (informational: an icon can be used
+by hand elsewhere). How staleness of deployed icons is tracked and how they are deployed: [design.md](design.md), section 5.6.

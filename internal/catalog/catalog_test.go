@@ -28,6 +28,8 @@ hosts:
 services:
   git:
     name: Git forge
+    logo: rootiest-gitea
+    icons: {favicon: rootiest-gitea}
     compose: docker/git
     home: gamma
     fallbacks: [alpha, beta]
@@ -151,7 +153,7 @@ func TestCollect(t *testing.T) {
 	}
 
 	git := byID["git"]
-	if !git.Declared || !git.Compose || git.Role != RoleOwner || git.Name != "Git forge" || git.Criticality != "high" || git.Hostnames[0] != "git.example.com" {
+	if !git.Declared || !git.Compose || git.Role != RoleOwner || git.Name != "Git forge" || git.Criticality != "high" || git.Logo != "rootiest-gitea" || git.Icons["favicon"] != "rootiest-gitea" || git.Hostnames[0] != "git.example.com" {
 		t.Errorf("git: %+v", git)
 	}
 	c := git.Containers[0]

@@ -153,6 +153,7 @@ func mergeManifest(s *Service, o Options) {
 	if best.Edge != nil {
 		s.Hostnames = best.Edge.Hostnames
 	}
+	s.Logo, s.Icons = best.Logo, best.Icons
 }
 
 // composePath resolves a manifest Compose directory: absolute paths stand, relative ones are under the home directory.

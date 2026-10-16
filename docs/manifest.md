@@ -33,6 +33,9 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
 | `edge` | `true` if the host serves public traffic through Caddy (not allowed on a standalone host) |
 | `ram_mb` | Memory, for the capacity check |
+| `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [m1.md](m1.md) |
+| `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
+| `units` | systemd units that must be active; one that is not shows up in `/problems` |
 
 ## Service
 
@@ -51,6 +54,9 @@ A service is one Compose project, or several joined by `group`.
 | `icons` | Further icons by role, same names (`ok: icon-ok`, `warn: icon-warn`). See design.md section 5.6 |
 | `criticality` | `low`, `medium` or `high` |
 | `public_ports` | Host ports the service may publish on every interface (for example 80 and 443 for Caddy). Anything else bound publicly is reported as drift |
+| `standby_containers` | Map of host name to containers there that are standby copies although the service runs live (the hub's support desk on Atlas) |
+| `paused_when_promoted` | `true` if the service is expected stopped while this host's promoted marker exists (a CI runner) |
+| `watch` | `ignore`: never reported in `/problems` |
 | `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
 | `data` | List of things to keep a standby copy of (below) |
 | `edge` | `hostnames` (unique across services) and optional `flip` names for the per-node Caddy and SSH-shim files |

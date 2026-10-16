@@ -67,6 +67,10 @@ type Host struct {
 	Role     string   `yaml:"role"`
 	Edge     bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
 	RAMMB    int      `yaml:"ram_mb,omitempty"`
+	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
+	HeartbeatPort  int      `yaml:"heartbeat_port,omitempty"`  // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
+	PromotedMarker string   `yaml:"promoted_marker,omitempty"` // a file whose existence means this host is serving its standby copies (until the controller exists)
+	Units          []string `yaml:"units,omitempty"`           // systemd units that must be active
 }
 
 // Service is one Compose project, or a group of them.
@@ -87,7 +91,11 @@ type Service struct {
 	PublicPorts []int             `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
 	Edge        *Edge             `yaml:"edge,omitempty"`
 	VersionLock *Lock             `yaml:"version_lock,omitempty"`
-	Notes       string            `yaml:"notes,omitempty"`
+	// Heartbeat behavior (docs/m1.md).
+	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
+	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
+	Watch              string              `yaml:"watch,omitempty"`                // "ignore": never reported as a problem
+	Notes              string              `yaml:"notes,omitempty"`
 }
 
 // Budget is what a fallback host must have free before it may take the service.

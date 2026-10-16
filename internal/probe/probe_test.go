@@ -1,0 +1,255 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package probe
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+const man = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+services:
+  hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}}
+  runner: {compose: docker/act-runner, home: heracles, paused_when_promoted: true}
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles]}
+  quiet: {compose: docker/quiet, home: atlas, watch: ignore}
+`
+
+func testMan(t *testing.T) *manifest.Manifest {
+	t.Helper()
+	m, err := manifest.Parse(strings.NewReader(man))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func ctr(name, restart, state string, mods ...func(*catalog.Container)) catalog.Container {
+	c := catalog.Container{Name: name, Restart: restart, State: state, Networks: []string{"caddy_net"}}
+	for _, m := range mods {
+		m(&c)
+	}
+	return c
+}
+
+func svc(id, role string, declared bool, cs ...catalog.Container) catalog.Service {
+	return catalog.Service{ID: id, Role: role, Declared: declared, Compose: true, Containers: cs}
+}
+
+func TestProblems(t *testing.T) {
+	m := testMan(t)
+	exited := func(c *catalog.Container) { c.ExitCode = 137 }
+	unhealthy := func(c *catalog.Container) { c.Health = "unhealthy" }
+	noNet := func(c *catalog.Container) { c.Networks = nil; c.NetworkMode = "none" }
+	sharedNet := func(c *catalog.Container) { c.Networks = nil; c.NetworkMode = "container:other" }
+	hostNet := func(c *catalog.Container) { c.Networks = []string{"host"}; c.NetworkMode = "host" }
+	watch := func(c *catalog.Container) { c.Heartbeat = "watch" }
+	ignore := func(c *catalog.Container) { c.Heartbeat = "ignore" }
+
+	tests := []struct {
+		name     string
+		self     string
+		promoted bool
+		svcs     []catalog.Service
+		units    []catalog.Unit
+		want     []string
+	}{
+		{"all well is empty", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "running"))}, nil, nil},
+		{"exited with its code", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "unless-stopped", "exited", exited))}, nil, []string{"container gitea exited (code 137)"}},
+		{"a state that is neither", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "restarting"))}, nil, []string{"container gitea restarting"}},
+		{"unhealthy", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "running", unhealthy))}, nil, []string{"container gitea unhealthy"}},
+		{"no network", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "running", noNet))}, nil, []string{"container gitea no network"}},
+		{"sharing another container's network is fine", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "running", sharedNet))}, nil, nil},
+		{"host networking is fine", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "running", hostNet))}, nil, nil},
+		{"restart policy no is never reported", "atlas", false, []catalog.Service{svc("job", "", false, ctr("job", "no", "exited", exited))}, nil, nil},
+		{"the watch label overrides the policy", "atlas", false, []catalog.Service{svc("job", "", false, ctr("job", "no", "exited", exited, watch))}, nil, []string{"container job exited (code 137)"}},
+		{"the ignore label wins", "atlas", false, []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "exited", ignore))}, nil, nil},
+		{"watch: ignore in the manifest", "atlas", false, []catalog.Service{svc("quiet", "owner", true, ctr("quiet", "always", "exited"))}, nil, nil},
+		{"a standby service is expected stopped", "heracles", false, []catalog.Service{svc("gitea", "standby", true, ctr("gitea", "always", "exited"))}, nil, nil},
+		{"and reported once the host is promoted", "heracles", true, []catalog.Service{svc("gitea", "standby", true, ctr("gitea", "always", "exited"))}, nil, []string{"container gitea exited (code 0)"}},
+		{"a single standby container among live ones", "atlas", false, []catalog.Service{svc("hub", "live", true, ctr("hub-support", "unless-stopped", "exited"), ctr("hub-status", "unless-stopped", "running"))}, nil, nil},
+		{"that container on another host is reported", "heracles", false, []catalog.Service{svc("hub", "live", true, ctr("hub-support", "unless-stopped", "exited"))}, nil, []string{"container hub-support exited (code 0)"}},
+		{"paused when promoted", "heracles", true, []catalog.Service{svc("runner", "owner", true, ctr("act-runner", "unless-stopped", "exited"))}, nil, nil},
+		{"but reported when not promoted", "heracles", false, []catalog.Service{svc("runner", "owner", true, ctr("act-runner", "unless-stopped", "exited"))}, nil, []string{"container act-runner exited (code 0)"}},
+		{"units that are not active", "atlas", false, nil, []catalog.Unit{{Name: "act_runner", State: "failed"}, {Name: "ok", State: "active"}}, []string{"unit act_runner failed"}},
+		{"lines are sorted", "atlas", false, []catalog.Service{svc("b", "", false, ctr("zz", "always", "exited")), svc("a", "", false, ctr("aa", "always", "exited"))}, nil,
+			[]string{"container aa exited (code 0)", "container zz exited (code 0)"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Problems(&catalog.Snapshot{Services: tc.svcs, Units: tc.units}, Rules{Self: tc.self, Manifest: m, Promoted: tc.promoted})
+			if !reflect.DeepEqual(got, tc.want) && !(len(got) == 0 && len(tc.want) == 0) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadVitals(t *testing.T) {
+	d := t.TempDir()
+	put := func(rel, content string) {
+		p := filepath.Join(d, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("proc/meminfo", "MemTotal:       12288000 kB\nMemAvailable:    4608000 kB\nSwapTotal:       4096000 kB\nSwapFree:        3686400 kB\n")
+	put("proc/pressure/memory", "some avg10=0.50 avg60=0.12 avg300=0.04 total=123\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+	put("proc/loadavg", "0.13 0.08 0.07 1/200 1234\n")
+	put("sys/class/hwmon/hwmon0/name", "nvme\n")
+	put("sys/class/hwmon/hwmon0/temp1_input", "30000\n")
+	put("sys/class/hwmon/hwmon1/name", "coretemp\n")
+	put("sys/class/hwmon/hwmon1/temp1_input", "41500\n")
+	v := ReadVitals(filepath.Join(d, "proc"), filepath.Join(d, "sys"), "/")
+	lines := v.Lines()
+	want := []string{"mem_avail_pct 37", "swap_used_pct 10", "psi_some 0.12", "psi_full 0.00", "temp 41"}
+	if !reflect.DeepEqual(lines[:5], want) {
+		t.Errorf("first lines:\n got %q\nwant %q", lines[:5], want)
+	}
+	if !strings.HasPrefix(lines[5], "load 0.13 ") || !strings.HasPrefix(lines[6], "disk_used_pct ") || len(lines) != 7 {
+		t.Errorf("load and disk lines: %q", lines[5:])
+	}
+}
+
+func TestVitalsLeaveOutWhatIsMissing(t *testing.T) {
+	v := ReadVitals(t.TempDir(), t.TempDir(), "/")
+	for _, l := range v.Lines() {
+		if strings.HasPrefix(l, "mem_") || strings.HasPrefix(l, "swap_") || strings.HasPrefix(l, "psi_") || strings.HasPrefix(l, "temp") || strings.HasPrefix(l, "load") {
+			t.Errorf("%q should not be reported without its source file", l)
+		}
+	}
+}
+
+func TestCeilPercentMatchesDf(t *testing.T) {
+	for _, tc := range []struct {
+		used, avail uint64
+		want        int
+		ok          bool
+	}{{0, 0, 0, false}, {1, 99, 1, true}, {1, 100, 1, true}, {50, 50, 50, true}, {333, 667, 34, true}, {100, 0, 100, true}, {63, 937, 7, true}} {
+		got, ok := ceilPercent(tc.used, tc.avail)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("ceilPercent(%d, %d) = %d, %v; want %d, %v", tc.used, tc.avail, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+func TestOnline(t *testing.T) {
+	var asked []string
+	dialer := func(okHost string) DialFunc {
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			asked = append(asked, addr)
+			if strings.HasPrefix(addr, okHost) {
+				c1, c2 := net.Pipe()
+				go c2.Close()
+				return c1, nil
+			}
+			return nil, errors.New("unreachable")
+		}
+	}
+	if !Online(context.Background(), dialer("cloudflare.com")) || !reflect.DeepEqual(asked, []string{"google.com:443", "cloudflare.com:443"}) {
+		t.Errorf("the second name must be tried when the first fails: asked %v", asked)
+	}
+	if Online(context.Background(), dialer("nowhere")) {
+		t.Error("offline when neither name connects")
+	}
+}
+
+type fakeSource struct {
+	view        *catalog.View
+	attempt, ok time.Time
+	err         error
+}
+
+func (f *fakeSource) Latest() *catalog.View                     { return f.view }
+func (f *fakeSource) ScanStatus() (time.Time, time.Time, error) { return f.attempt, f.ok, f.err }
+
+func serve(t *testing.T, s *Server, path string) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	b, _ := io.ReadAll(rec.Body)
+	return rec.Code, string(b)
+}
+
+func TestPages(t *testing.T) {
+	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	m := testMan(t)
+	view := &catalog.View{Snapshot: &catalog.Snapshot{
+		Services: []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "exited"))},
+		Units:    []catalog.Unit{{Name: "act_runner", State: "failed"}},
+	}}
+	src := &fakeSource{view: view, attempt: now.Add(-10 * time.Second), ok: now.Add(-10 * time.Second)}
+	online := true
+	s := &Server{Source: src, Manifest: m, Self: "atlas", Home: home, Proc: t.TempDir(), Sys: t.TempDir(), Root: "/",
+		Online: func() bool { return online }, Now: func() time.Time { return now }}
+
+	if code, body := serve(t, s, "/"); code != 200 || body != "ok\n" {
+		t.Errorf("/ = %d %q", code, body)
+	}
+	online = false
+	if _, body := serve(t, s, "/"); body != "unhealthy\n" {
+		t.Errorf("/ offline = %q", body)
+	}
+	if _, body := serve(t, s, "/problems"); body != "container gitea exited (code 0)\nunit act_runner failed\n" {
+		t.Errorf("/problems = %q", body)
+	}
+	if _, body := serve(t, s, "/vitals"); !strings.HasPrefix(body, "beat "+strconv.FormatInt(now.Add(-10*time.Second).Unix(), 10)+"\n") {
+		t.Errorf("/vitals must begin with the loop's clock: %q", body)
+	}
+	if code, body := serve(t, s, "/checks"); code != 200 || body != "" {
+		t.Errorf("/checks = %d %q (empty until M1b)", code, body)
+	}
+
+	// Promoted: the marker file turns the standby rules on.
+	os.MkdirAll(filepath.Join(home, "docker", "failover"), 0o755)
+	os.WriteFile(filepath.Join(home, "docker", "failover", "PROMOTED-REV"), nil, 0o644)
+	if !s.promoted() {
+		t.Error("the marker exists, so the host is promoted")
+	}
+
+	// Docker stopped answering: say so, and keep the units from the last good scan.
+	src.err = errors.New("docker: connection refused")
+	src.attempt = now.Add(-2 * time.Second)
+	if _, body := serve(t, s, "/problems"); body != "docker daemon not answering\nunit act_runner failed\n" {
+		t.Errorf("/problems with docker down = %q", body)
+	}
+
+	// No successful scan for five minutes: stale, and no vitals (but the clock line stays, which is how a frozen host is seen).
+	src.ok = now.Add(-6 * time.Minute)
+	src.err = nil
+	if _, body := serve(t, s, "/problems"); !strings.HasPrefix(body, "report heartbeat stale") {
+		t.Errorf("/problems stale = %q", body)
+	}
+	if _, body := serve(t, s, "/vitals"); strings.Count(body, "\n") != 1 || !strings.HasPrefix(body, "beat ") {
+		t.Errorf("/vitals stale = %q", body)
+	}
+	// Never scanned at all.
+	src.ok, src.attempt = time.Time{}, time.Time{}
+	if _, body := serve(t, s, "/problems"); !strings.HasPrefix(body, "report heartbeat stale") {
+		t.Errorf("/problems before the first scan = %q", body)
+	}
+}

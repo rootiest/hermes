@@ -5,6 +5,7 @@ package catalog
 
 import (
 	"context"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -18,13 +19,15 @@ import (
 
 // Options configure a scan.
 type Options struct {
-	Self     string             // this host's name in the manifest ("" if unknown)
-	Home     string             // the home directory Compose paths in the manifest are relative to
-	Manifest *manifest.Manifest // may be nil: the catalog then reports everything as undeclared
-	Proc     string             // /proc, overridable for tests
-	Version  string             // Hermes version
-	Memory   bool               // also read each running container's memory use (one Engine call per container)
-	Now      func() time.Time
+	Self      string                   // this host's name in the manifest ("" if unknown)
+	Home      string                   // the home directory Compose paths in the manifest are relative to
+	Manifest  *manifest.Manifest       // may be nil: the catalog then reports everything as undeclared
+	Proc      string                   // /proc, overridable for tests
+	Version   string                   // Hermes version
+	Memory    bool                     // also read each running container's memory use (one Engine call per container)
+	Units     []string                 // systemd units to report the state of
+	UnitState func(name string) string // state of a unit; default runs `systemctl is-active` (overridable for tests)
+	Now       func() time.Time
 }
 
 // Compose labels set by `docker compose`.
@@ -88,6 +91,15 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 	snap := &Snapshot{TakenAt: o.Now().UTC(), Host: ReadHost(o.Proc, o.Version)}
 	snap.Host.Name = o.Self
 	snap.Host.DockerVersion, _ = d.Version(ctx)
+	if len(o.Units) > 0 {
+		state := o.UnitState
+		if state == nil {
+			state = systemctlIsActive
+		}
+		for _, u := range o.Units {
+			snap.Units = append(snap.Units, Unit{Name: u, State: state(u)})
+		}
+	}
 
 	byKey := map[string]*Service{}
 	var order []string
@@ -207,14 +219,17 @@ func contains(l []string, v string) bool {
 
 func toContainer(i *dockerInspect, mem uint64) Container {
 	c := Container{
-		Name:       strings.TrimPrefix(i.Name, "/"),
-		Image:      i.Config.Image,
-		ImageID:    i.Image,
-		State:      i.State.Status,
-		Restart:    i.HostConfig.RestartPolicy.Name,
-		MemBytes:   mem,
-		Privileged: i.HostConfig.Privileged,
-		Ephemeral:  ephemeralRE.MatchString(i.Name),
+		Name:        strings.TrimPrefix(i.Name, "/"),
+		Image:       i.Config.Image,
+		ImageID:     i.Image,
+		State:       i.State.Status,
+		Restart:     i.HostConfig.RestartPolicy.Name,
+		MemBytes:    mem,
+		Privileged:  i.HostConfig.Privileged,
+		Ephemeral:   ephemeralRE.MatchString(i.Name),
+		ExitCode:    i.State.ExitCode,
+		NetworkMode: i.HostConfig.NetworkMode,
+		Heartbeat:   i.Config.Labels["rootiest.heartbeat"],
 	}
 	if c.Restart == "" {
 		c.Restart = "no"
@@ -255,4 +270,13 @@ func toContainer(i *dockerInspect, mem uint64) Container {
 		return c.Ports[a].HostIP < c.Ports[b].HostIP
 	})
 	return c
+}
+
+// systemctlIsActive asks systemd for a unit's state ("active", "inactive", "failed", ...). It needs no privileges.
+func systemctlIsActive(unit string) string {
+	out, _ := exec.Command("systemctl", "is-active", unit).Output() // a non-zero exit still prints the state
+	if st := strings.TrimSpace(string(out)); st != "" {
+		return st
+	}
+	return "unknown"
 }

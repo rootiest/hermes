@@ -202,3 +202,36 @@ func TestAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestHeartbeatFields(t *testing.T) {
+	ok := parse(t, `
+version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: witness, heartbeat_port: 8098, promoted_marker: docker/failover/PROMOTED-REV, units: [act_runner, "docker.service"]}
+  b: {tailnet: 100.64.0.2, role: worker}
+services:
+  hub: {compose: docker/hub, live: [a, b], standby_containers: {a: [hub-support]}, paused_when_promoted: true, watch: ignore}
+`)
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("valid heartbeat fields: %v", err)
+	}
+	for name, edit := range map[string]func(string) string{
+		"port collides with the API": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, heartbeat_port: 8421", 1)
+		},
+		"port out of range": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, heartbeat_port: 70000", 1)
+		},
+		"unclean marker": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, promoted_marker: ../x", 1)
+		},
+		"bad unit":                  func(s string) string { return strings.Replace(s, "role: worker", "role: worker, units: [\"a b\"]", 1) },
+		"bad watch":                 func(s string) string { return s + "    watch: always\n" },
+		"standby host unknown":      func(s string) string { return s + "    standby_containers: {zz: [x]}\n" },
+		"standby name with a space": func(s string) string { return s + "    standby_containers: {a: [\"x y\"]}\n" },
+	} {
+		if err := parse(t, edit(base)).Validate(); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+}

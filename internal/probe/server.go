@@ -1,0 +1,162 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package probe
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+// staleAfter is how old the last scan may be before the pages say so: the bash heartbeat used five minutes for its report.
+const staleAfter = 5 * time.Minute
+
+// Source is what the pages are built from: the catalog watcher.
+type Source interface {
+	Latest() *catalog.View
+	ScanStatus() (attempt, ok time.Time, err error)
+}
+
+// Server serves the heartbeat pages the status page reads (docs/m1.md). It is unauthenticated, like the heartbeat it replaces, and is
+// meant to be bound to the host's tailnet address only.
+type Server struct {
+	Source   Source
+	Manifest *manifest.Manifest
+	Self     string
+	Home     string // the home directory the promoted marker is relative to
+	Proc     string // /proc, /sys and the root filesystem; overridable for tests
+	Sys      string
+	Root     string
+	Online   func() bool // the cached internet check
+	Now      func() time.Time
+}
+
+// Handler returns the handler for /, /problems, /vitals, /checks and, later, /backup/.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.index)
+	mux.HandleFunc("GET /index.html", s.index)
+	mux.HandleFunc("GET /problems", s.problems)
+	mux.HandleFunc("GET /vitals", s.vitals)
+	mux.HandleFunc("GET /checks", func(w http.ResponseWriter, r *http.Request) { text(w, nil) }) // component checks arrive with M1b
+	return mux
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func text(w http.ResponseWriter, lines []string) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if len(lines) > 0 {
+		fmt.Fprintln(w, strings.Join(lines, "\n"))
+	}
+}
+
+func (s *Server) index(w http.ResponseWriter, r *http.Request) {
+	state := "ok"
+	if s.Online != nil && !s.Online() {
+		state = "unhealthy"
+	}
+	text(w, []string{state})
+}
+
+func (s *Server) promoted() bool {
+	if s.Manifest == nil {
+		return false
+	}
+	m := s.Manifest.Hosts[s.Self].PromotedMarker
+	if m == "" {
+		return false
+	}
+	if !filepath.IsAbs(m) {
+		m = filepath.Join(s.Home, m)
+	}
+	_, err := os.Stat(m)
+	return err == nil
+}
+
+// fresh reports whether a scan succeeded recently enough to be believed.
+func (s *Server) fresh() bool {
+	_, ok, _ := s.Source.ScanStatus()
+	return !ok.IsZero() && s.now().Sub(ok) < staleAfter
+}
+
+func (s *Server) problems(w http.ResponseWriter, r *http.Request) {
+	if !s.fresh() {
+		text(w, []string{"report heartbeat stale (hermes has not completed a scan for 5 minutes)"})
+		return
+	}
+	v := s.Source.Latest()
+	_, _, err := s.Source.ScanStatus()
+	if err != nil {
+		// The last scan failed (Docker did not answer): say so, and keep reporting the units from the last good scan.
+		lines := []string{"docker daemon not answering"}
+		for _, l := range Problems(&catalog.Snapshot{Units: v.Snapshot.Units}, Rules{}) {
+			lines = append(lines, l)
+		}
+		text(w, lines)
+		return
+	}
+	text(w, Problems(v.Snapshot, Rules{Self: s.Self, Manifest: s.Manifest, Promoted: s.promoted()}))
+}
+
+func (s *Server) vitals(w http.ResponseWriter, r *http.Request) {
+	attempt, _, _ := s.Source.ScanStatus()
+	if attempt.IsZero() {
+		attempt = s.now()
+	}
+	lines := []string{fmt.Sprintf("beat %d", attempt.Unix())}
+	if s.fresh() {
+		proc, sys, root := orDefault(s.Proc, "/proc"), orDefault(s.Sys, "/sys"), orDefault(s.Root, "/")
+		lines = append(lines, ReadVitals(proc, sys, root).Lines()...)
+	}
+	text(w, lines)
+}
+
+func orDefault(v, d string) string {
+	if v == "" {
+		return d
+	}
+	return v
+}
+
+// OnlineCache runs the internet check now and every 30 seconds, so a request never waits for it.
+type OnlineCache struct {
+	ok atomic.Bool
+}
+
+// NewOnlineCache starts the checks; they stop when ctx ends.
+func NewOnlineCache(ctx context.Context, dial DialFunc) *OnlineCache {
+	c := &OnlineCache{}
+	c.ok.Store(Online(ctx, dial))
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c.ok.Store(Online(ctx, dial))
+			}
+		}
+	}()
+	return c
+}
+
+// Get returns the latest result.
+func (c *OnlineCache) Get() bool { return c.ok.Load() }

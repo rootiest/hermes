@@ -63,6 +63,7 @@ type dockerInspect struct {
 	Created string `json:"Created"`
 	State   struct {
 		Status    string `json:"Status"`
+		ExitCode  int    `json:"ExitCode"`
 		StartedAt string `json:"StartedAt"`
 		Health    *struct {
 			Status string `json:"Status"`
@@ -79,6 +80,7 @@ type dockerInspect struct {
 			Name string `json:"Name"`
 		} `json:"RestartPolicy"`
 		PortBindings map[string][]dockerBinding `json:"PortBindings"`
+		NetworkMode  string                     `json:"NetworkMode"`
 	} `json:"HostConfig"`
 	Mounts []struct {
 		Source string `json:"Source"`

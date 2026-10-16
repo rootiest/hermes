@@ -28,10 +28,13 @@ type Watcher struct {
 	Debounce time.Duration // quiet time after an event before rescanning (default 2s)
 	Events   func(ctx context.Context, onEvent func()) error
 
-	mu     sync.RWMutex
-	latest *View
-	subs   map[chan struct{}]struct{}
-	kick   chan struct{}
+	mu          sync.RWMutex
+	latest      *View
+	lastAttempt time.Time // the last time a scan was tried: the loop's clock, so a stalled loop is visible
+	lastOK      time.Time
+	lastErr     error
+	subs        map[chan struct{}]struct{}
+	kick        chan struct{}
 }
 
 // Latest returns the most recent view, or nil before the first scan.
@@ -39,6 +42,13 @@ func (w *Watcher) Latest() *View {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	return w.latest
+}
+
+// ScanStatus says when a scan was last tried, when one last succeeded, and why the last one failed (nil if it did not).
+func (w *Watcher) ScanStatus() (attempt, ok time.Time, err error) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.lastAttempt, w.lastOK, w.lastErr
 }
 
 // Subscribe returns a channel that receives a value after each scan (never blocks the watcher), and a function that ends the subscription.
@@ -61,6 +71,9 @@ func (w *Watcher) Subscribe() (<-chan struct{}, func()) {
 func (w *Watcher) Refresh(ctx context.Context) error {
 	snap, err := w.Scan(ctx)
 	if err != nil {
+		w.mu.Lock()
+		w.lastAttempt, w.lastErr = time.Now(), err
+		w.mu.Unlock()
 		return err
 	}
 	v := &View{Snapshot: snap, Drift: Drifts(snap, w.Manifest, w.Self)}
@@ -69,6 +82,7 @@ func (w *Watcher) Refresh(ctx context.Context) error {
 	}
 	w.mu.Lock()
 	w.latest = v
+	w.lastAttempt, w.lastOK, w.lastErr = time.Now(), time.Now(), nil
 	for ch := range w.subs {
 		select {
 		case ch <- struct{}{}:

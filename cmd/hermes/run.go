@@ -21,6 +21,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/probe"
 )
 
 type runOptions struct {
@@ -92,7 +93,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
-			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Memory: true})
+			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Memory: true, Units: m.Hosts[self].Units})
 		},
 	}
 	go w.Run(ctx)
@@ -115,6 +116,18 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	log.Printf("hermes: callers are identified by the %s", authMode)
 	if ready != nil {
 		ready <- ln.Addr().String()
+	}
+	if port := m.Hosts[self].HeartbeatPort; port > 0 {
+		// The heartbeat pages the status page reads (docs/m1.md): unauthenticated and tailnet-only, like the heartbeat they replace.
+		hln, err := listenRetry(ctx, net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(port)))
+		if err != nil {
+			return err
+		}
+		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get}
+		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() { _ = hh.Serve(hln) }()
+		defer hh.Close()
+		log.Printf("hermes: heartbeat pages on %s", hln.Addr())
 	}
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)

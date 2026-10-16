@@ -1,0 +1,81 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package probe produces the pages the status page reads from each host's heartbeat (docs/m1.md): /problems, /vitals and the
+// internet check behind /, in the formats the bash heartbeat used, from the catalog's snapshot.
+package probe
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+// Rules are what Problems needs besides the snapshot.
+type Rules struct {
+	Self     string
+	Manifest *manifest.Manifest // may be nil
+	Promoted bool               // this host's promoted marker exists: its standby copies are serving
+}
+
+// Problems returns the lines of /problems: every container or unit that should be running and is not. It reproduces report.sh:
+//
+//   - a container is considered only if its restart policy is always or unless-stopped, or its label rootiest.heartbeat is watch;
+//     never if the label is ignore or the service is marked watch: ignore;
+//   - standby copies (a standby service here, or a container named in the service's standby_containers for this host) are skipped
+//     unless the host is promoted; containers of a service that is paused_when_promoted are skipped while it is;
+//   - not running: "exited (code N)" or the state; running and unhealthy; running with no network (and not sharing another container's).
+//
+// The lines are sorted, so two runs compare equal.
+func Problems(snap *catalog.Snapshot, r Rules) []string {
+	var out []string
+	for _, svc := range snap.Services {
+		var ms *manifest.Service
+		if r.Manifest != nil && svc.Declared {
+			v := r.Manifest.Services[svc.ID]
+			ms = &v
+		}
+		for _, c := range svc.Containers {
+			if c.Heartbeat == "ignore" || (ms != nil && ms.Watch == "ignore") {
+				continue
+			}
+			if c.Restart != "always" && c.Restart != "unless-stopped" && c.Heartbeat != "watch" {
+				continue
+			}
+			standby := svc.Role == catalog.RoleStandby
+			if ms != nil {
+				for _, n := range ms.StandbyContainers[r.Self] {
+					if n == c.Name {
+						standby = true
+					}
+				}
+			}
+			if standby && !r.Promoted {
+				continue
+			}
+			if ms != nil && ms.PausedWhenPromoted && r.Promoted {
+				continue
+			}
+			switch {
+			case c.State == "exited":
+				out = append(out, fmt.Sprintf("container %s exited (code %d)", c.Name, c.ExitCode))
+			case c.State != "running":
+				out = append(out, fmt.Sprintf("container %s %s", c.Name, c.State))
+			case c.Health == "unhealthy":
+				out = append(out, fmt.Sprintf("container %s unhealthy", c.Name))
+			case len(c.Networks) == 0 && !strings.HasPrefix(c.NetworkMode, "container:"):
+				out = append(out, fmt.Sprintf("container %s no network", c.Name))
+			}
+		}
+	}
+	for _, u := range snap.Units {
+		if u.State != "active" {
+			out = append(out, fmt.Sprintf("unit %s %s", u.Name, u.State))
+		}
+	}
+	sort.Strings(out)
+	return out
+}

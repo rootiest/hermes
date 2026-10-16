@@ -125,23 +125,51 @@ func serviceFor(i *dockerInspect) (string, Service) {
 	return "container:" + name, Service{ID: name}
 }
 
-// mergeManifest marks a service declared when a manifest service's Compose directory matches its working directory.
+// mergeManifest marks a service declared when a manifest service's Compose directory for this host matches its working directory.
+// Several manifest services can name the same relative directory on different hosts (every host has docker/act-runner), so a match
+// that belongs on this host (owner, live or standby) wins over one that does not.
 func mergeManifest(s *Service, o Options) {
 	if o.Manifest == nil || !s.Compose {
 		return
 	}
-	for id, ms := range o.Manifest.Services {
-		if filepath.Join(o.Home, ms.Compose) != s.Dir {
+	var bestID string
+	var best manifest.Service
+	var bestRole string
+	for _, id := range sortedIDs(o.Manifest.Services) {
+		ms := o.Manifest.Services[id]
+		if composePath(o.Home, ms.ComposeDir(o.Self)) != s.Dir {
 			continue
 		}
-		s.ID, s.Declared = id, true
-		s.Name, s.Group, s.Criticality = ms.Name, ms.Group, ms.Criticality
-		if ms.Edge != nil {
-			s.Hostnames = ms.Edge.Hostnames
+		role := RoleOn(ms, o.Self)
+		if bestID == "" || (bestRole == RoleUnexpected && role != RoleUnexpected) {
+			bestID, best, bestRole = id, ms, role
 		}
-		s.Role = RoleOn(ms, o.Self)
+	}
+	if bestID == "" {
 		return
 	}
+	s.ID, s.Declared, s.Role = bestID, true, bestRole
+	s.Name, s.Group, s.Criticality = best.Name, best.Group, best.Criticality
+	if best.Edge != nil {
+		s.Hostnames = best.Edge.Hostnames
+	}
+}
+
+// composePath resolves a manifest Compose directory: absolute paths stand, relative ones are under the home directory.
+func composePath(home, dir string) string {
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(home, dir)
+}
+
+func sortedIDs(m map[string]manifest.Service) []string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // Roles of a declared service on this host.

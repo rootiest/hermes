@@ -36,6 +36,7 @@ services:
     edge: {hostnames: [git.example.com]}
   proxy:
     compose: docker/caddy
+    compose_on: {beta: docks/caddy}
     live: [alpha, beta]
     public_ports: [80, 443]
 `
@@ -240,5 +241,63 @@ func TestSelfFrom(t *testing.T) {
 	}
 	if got := selfFrom(m, []netip.Addr{netip.MustParseAddr("10.0.0.1")}); got != "" {
 		t.Errorf("self = %q, want empty", got)
+	}
+}
+
+func TestCollectUsesPerHostComposeDir(t *testing.T) {
+	d := fakeDocker(t, container("caddy", "caddy", "caddy", "/home/u/docks/caddy", "no", nil))
+	snap, err := Collect(context.Background(), d, Options{Self: "beta", Home: "/home/u", Manifest: testMan(t), Proc: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := snap.Services[0]; s.ID != "proxy" || !s.Declared || s.Role != RoleLive {
+		t.Errorf("on beta the proxy lives in docks/caddy: %+v", s)
+	}
+}
+
+// Two services name the same relative directory on different hosts (every host has docker/runner); the one that belongs on this host wins.
+func TestCollectPrefersTheServiceThatBelongsOnThisHost(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(`
+version: 1
+hosts:
+  alpha: {tailnet: 100.64.0.1, role: worker}
+  beta:  {tailnet: 100.64.0.2, role: witness}
+services:
+  runner-a: {compose: docker/runner, home: alpha}
+  runner-b: {compose: docker/runner, home: beta}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := fakeDocker(t, container("runner", "r", "runner", "/home/u/docker/runner", "no", nil))
+	for self, want := range map[string]string{"alpha": "runner-a", "beta": "runner-b"} {
+		snap, err := Collect(context.Background(), d, Options{Self: self, Home: "/home/u", Manifest: m, Proc: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := snap.Services[0]; got.ID != want || got.Role != RoleOwner {
+			t.Errorf("on %s: id %q role %q, want %s owner", self, got.ID, got.Role, want)
+		}
+	}
+}
+
+func TestCollectAbsoluteComposeDir(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(`
+version: 1
+hosts:
+  alpha: {tailnet: 100.64.0.1, role: witness}
+services:
+  files: {compose: /var/lib/portainer/compose/15, home: alpha}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := fakeDocker(t, container("files", "f", "files", "/var/lib/portainer/compose/15", "no", nil))
+	snap, err := Collect(context.Background(), d, Options{Self: "alpha", Home: "/home/u", Manifest: m, Proc: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := snap.Services[0]; got.ID != "files" || !got.Declared {
+		t.Errorf("an absolute Compose directory must match: %+v", got)
 	}
 }

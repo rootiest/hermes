@@ -55,20 +55,21 @@ type Host struct {
 
 // Service is one Compose project, or a group of them.
 type Service struct {
-	Name        string   `yaml:"name,omitempty"`
-	Group       string   `yaml:"group,omitempty"` // joins projects that form one stack
-	Compose     string   `yaml:"compose"`         // directory under the host's home
-	Home        string   `yaml:"home,omitempty"`  // single-owner services: the preferred host
-	Fallbacks   []string `yaml:"fallbacks,omitempty"`
-	Live        []string `yaml:"live,omitempty"` // run on all of these at once (instead of home)
-	Budget      Budget   `yaml:"budget,omitempty"`
-	Criticality string   `yaml:"criticality,omitempty"` // low, medium or high
-	Health      Health   `yaml:"health,omitempty"`
-	Data        []Data   `yaml:"data,omitempty"`
-	PublicPorts []int    `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
-	Edge        *Edge    `yaml:"edge,omitempty"`
-	VersionLock *Lock    `yaml:"version_lock,omitempty"`
-	Notes       string   `yaml:"notes,omitempty"`
+	Name        string            `yaml:"name,omitempty"`
+	Group       string            `yaml:"group,omitempty"`      // joins projects that form one stack
+	Compose     string            `yaml:"compose"`              // directory under the host's home
+	ComposeOn   map[string]string `yaml:"compose_on,omitempty"` // per-host override of compose, where a host keeps it elsewhere
+	Home        string            `yaml:"home,omitempty"`       // single-owner services: the preferred host
+	Fallbacks   []string          `yaml:"fallbacks,omitempty"`
+	Live        []string          `yaml:"live,omitempty"` // run on all of these at once (instead of home)
+	Budget      Budget            `yaml:"budget,omitempty"`
+	Criticality string            `yaml:"criticality,omitempty"` // low, medium or high
+	Health      Health            `yaml:"health,omitempty"`
+	Data        []Data            `yaml:"data,omitempty"`
+	PublicPorts []int             `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
+	Edge        *Edge             `yaml:"edge,omitempty"`
+	VersionLock *Lock             `yaml:"version_lock,omitempty"`
+	Notes       string            `yaml:"notes,omitempty"`
 }
 
 // Budget is what a fallback host must have free before it may take the service.
@@ -131,4 +132,12 @@ func Load(path string) (*Manifest, error) {
 	}
 	defer f.Close()
 	return Parse(f)
+}
+
+// ComposeDir is the Compose directory of the service on host: the per-host override if there is one, else the default.
+func (s Service) ComposeDir(host string) string {
+	if d, ok := s.ComposeOn[host]; ok {
+		return d
+	}
+	return s.Compose
 }

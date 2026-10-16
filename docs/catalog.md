@@ -32,10 +32,12 @@ fallback) or `unexpected` (none of those). Placement changes made at run time (f
 
 ## Drift findings
 
+Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `privileged`) look at running containers only; a stopped container's last health status and configured ports say nothing about the host now.
+
 | Code | Severity | Meaning |
 |---|---|---|
 | `not-running` | error | This host is the owner (or a live host) of a service that is not running here |
-| `unhealthy` | error | A container reports `unhealthy` |
+| `unhealthy` | error | A running container reports `unhealthy` |
 | `undeclared-service` | warn | A Compose project is running that the manifest does not list |
 | `unexpected-host` | warn | A declared service runs on a host that is neither its home, a fallback nor a live host |
 | `standby-running` | warn | A standby copy is running (expected stopped unless the service has been promoted here) |

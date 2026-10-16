@@ -89,7 +89,7 @@ func Drifts(snap *Snapshot, m *manifest.Manifest, self string) []Drift {
 			}
 		}
 
-		for _, c := range live {
+		for _, c := range runningOf(s) {
 			if c.Health == "unhealthy" {
 				add(Error, "unhealthy", s.ID, c.Name, "container reports unhealthy")
 			}
@@ -187,7 +187,7 @@ func nonlocalBindDrift(snap *Snapshot) (Drift, bool) {
 		return Drift{}, false
 	}
 	for _, s := range snap.Services {
-		for _, c := range liveContainers(s) {
+		for _, c := range runningOf(s) {
 			for _, p := range c.Ports {
 				if a, err := netip.ParseAddr(p.HostIP); err == nil && !p.Public && !a.IsLoopback() {
 					return Drift{Severity: Warn, Code: "nonlocal-bind-off", Service: s.ID, Container: c.Name,

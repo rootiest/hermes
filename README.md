@@ -2,6 +2,10 @@
 
 Per-host agent for the Rootiest servers: service catalog, heartbeat, replication and failover, deploy. One Go binary on every host.
 
+## Status
+
+Design phase. Nothing is built yet: see [docs/design.md](docs/design.md).
+
 ## Setup
 
 Clone the repository and enter it:

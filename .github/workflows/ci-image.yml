@@ -1,0 +1,63 @@
+# Builds the CI image (ci/Dockerfile) and pushes it to the Gitea container registry; ci.yml runs in it once this exists.
+# Runs on the `docker` label, the only runner label whose job containers get the host's docker socket
+# (racknerd-dock on Atlas); runners serving `ubuntu-latest` set docker_host: "-" so PR code there cannot reach it.
+# Needs the repository secret REGISTRY_TOKEN (a Gitea token that can write packages) to push; pull requests build and test only.
+# GitHub sees this file through the mirror; the guard skips it there.
+name: CI image
+on:
+  push:
+    branches: [main]
+    paths:
+      - go.mod
+      - go.sum
+      - ci/**
+      - .github/workflows/ci-image.yml
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+      - ci/**
+      - .github/workflows/ci-image.yml
+  # Weekly rebuild re-warms the build cache against current code and picks up Debian security updates.
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+env:
+  REGISTRY: git.rootiest.dev
+  IMAGE: git.rootiest.dev/rootiest/hermes-ci
+jobs:
+  build:
+    if: github.server_url != 'https://github.com'
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          nocache=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then nocache="--no-cache"; fi
+          docker build --pull $nocache -f ci/Dockerfile -t "$IMAGE:candidate" .
+      # Piped over stdin: the job shares only the host's docker socket, so a -v path from this workspace does not exist for the daemon.
+      - name: Smoke test
+        run: docker run --rm -i "$IMAGE:candidate" bash -s < ci/smoke-test.sh
+      - name: Log in to registry
+        if: github.event_name != 'pull_request'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          test -n "$REGISTRY_TOKEN" || { echo "REGISTRY_TOKEN secret is not set" >&2; exit 1; }
+          printf '%s' "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "${{ github.repository_owner }}" --password-stdin
+      # :latest is what ci.yml uses; the sha tag allows pinning and rollback.
+      - name: Push
+        if: github.event_name != 'pull_request'
+        run: |
+          short=$(printf '%s' "${{ github.sha }}" | cut -c1-8)
+          docker tag "$IMAGE:candidate" "$IMAGE:latest"
+          docker tag "$IMAGE:candidate" "$IMAGE:$short"
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:$short"
+      # The runner hosts have little disk; do not leave build layers behind.
+      - name: Clean up
+        if: always()
+        run: |
+          docker rmi -f "$IMAGE:candidate" "$IMAGE:latest" 2>/dev/null || true
+          docker image prune -f >/dev/null 2>&1 || true

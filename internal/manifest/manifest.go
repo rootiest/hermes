@@ -1,0 +1,133 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package manifest is the declared intent for the estate: the hosts, their roles, and the services with their home,
+// fallbacks, data and health checks. It is kept in git (rootiest-infra), validated in CI, and pushed to every host with the
+// binary. What actually runs is the catalog's business; the difference between the two is the drift report.
+package manifest
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	yaml "go.yaml.in/yaml/v3"
+)
+
+// Version is the schema version this build understands.
+const Version = 1
+
+// Roles a host can have.
+const (
+	RoleWorker     = "worker"     // runs services, can be a home or a fallback
+	RoleWitness    = "witness"    // controller and watchers; also an edge fallback and may run light services
+	RoleStandalone = "standalone" // observed and monitored, never failed over
+)
+
+// Kinds of data, and how a standby copy of each is kept (docs/design.md, section 7.2).
+const (
+	KindSQLite   = "sqlite"
+	KindBoltDB   = "boltdb"
+	KindPostgres = "postgres"
+	KindCouchDB  = "couchdb"
+	KindFiles    = "files"
+	KindNone     = "none"
+)
+
+// Manifest is the whole file.
+type Manifest struct {
+	Version  int                `yaml:"version"`
+	Hosts    map[string]Host    `yaml:"hosts"`
+	Services map[string]Service `yaml:"services"`
+}
+
+// Host is one machine.
+type Host struct {
+	Nickname string   `yaml:"nickname,omitempty"` // display name (Atlas, Heracles, ...)
+	Tailnet  string   `yaml:"tailnet"`            // tailnet address Hermes and the API bind to
+	Public   string   `yaml:"public,omitempty"`   // public address, if any
+	SSH      []string `yaml:"ssh,omitempty"`      // SSH config aliases
+	Role     string   `yaml:"role"`
+	Edge     bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
+	RAMMB    int      `yaml:"ram_mb,omitempty"`
+}
+
+// Service is one Compose project, or a group of them.
+type Service struct {
+	Name        string   `yaml:"name,omitempty"`
+	Group       string   `yaml:"group,omitempty"` // joins projects that form one stack
+	Compose     string   `yaml:"compose"`         // directory under the host's home
+	Home        string   `yaml:"home,omitempty"`  // single-owner services: the preferred host
+	Fallbacks   []string `yaml:"fallbacks,omitempty"`
+	Live        []string `yaml:"live,omitempty"` // run on all of these at once (instead of home)
+	Budget      Budget   `yaml:"budget,omitempty"`
+	Criticality string   `yaml:"criticality,omitempty"` // low, medium or high
+	Health      Health   `yaml:"health,omitempty"`
+	Data        []Data   `yaml:"data,omitempty"`
+	Edge        *Edge    `yaml:"edge,omitempty"`
+	VersionLock *Lock    `yaml:"version_lock,omitempty"`
+	Notes       string   `yaml:"notes,omitempty"`
+}
+
+// Budget is what a fallback host must have free before it may take the service.
+type Budget struct {
+	RAMMB  int `yaml:"ram_mb,omitempty"`
+	DiskGB int `yaml:"disk_gb,omitempty"`
+}
+
+// Health is how the service's own health is probed. {host} is replaced with the tailnet address of the host being probed.
+type Health struct {
+	HTTP string `yaml:"http,omitempty"`
+	TCP  string `yaml:"tcp,omitempty"`
+}
+
+// Data is one thing to keep a standby copy of.
+type Data struct {
+	Path     string   `yaml:"path,omitempty"` // under the host's home
+	Kind     string   `yaml:"kind"`
+	Exclude  []string `yaml:"exclude,omitempty"`  // files only
+	Interval string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
+}
+
+// Edge is how the service is reached from outside.
+type Edge struct {
+	Hostnames []string `yaml:"hostnames"`
+	Flip      *Flip    `yaml:"flip,omitempty"`
+}
+
+// Flip names the per-node files that switch where an edge host sends the service's traffic.
+type Flip struct {
+	Caddy string `yaml:"caddy,omitempty"`
+	Shim  string `yaml:"shim,omitempty"`
+}
+
+// Lock pins what a standby must run so it matches the owner.
+type Lock struct {
+	Image string `yaml:"image"`
+}
+
+// Parse reads a manifest and rejects unknown fields (a typo must not silently do nothing). It does not validate the content;
+// call Validate.
+func Parse(r io.Reader) (*Manifest, error) {
+	dec := yaml.NewDecoder(r)
+	dec.KnownFields(true)
+	var m Manifest
+	if err := dec.Decode(&m); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, errors.New("manifest is empty")
+		}
+		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	return &m, nil
+}
+
+// Load reads and parses the manifest at path.
+func Load(path string) (*Manifest, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return Parse(f)
+}

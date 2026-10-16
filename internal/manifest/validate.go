@@ -1,0 +1,236 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package manifest
+
+import (
+	"fmt"
+	"net/netip"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+var (
+	nameRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+	hostnameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
+)
+
+// Problems is the list of things wrong with a manifest. Each reads "where: what".
+type Problems []string
+
+func (p Problems) Error() string {
+	return fmt.Sprintf("%d problems:\n  %s", len(p), strings.Join(p, "\n  "))
+}
+
+// Validate checks the manifest against the rules in docs/design.md and returns every problem found, or nil.
+func (m *Manifest) Validate() error {
+	var p Problems
+	add := func(where, format string, a ...any) { p = append(p, where+": "+fmt.Sprintf(format, a...)) }
+
+	if m.Version != Version {
+		add("version", "must be %d, got %d", Version, m.Version)
+	}
+	if len(m.Hosts) == 0 {
+		add("hosts", "at least one host is required")
+	}
+
+	witnesses := 0
+	for _, name := range sortedKeys(m.Hosts) {
+		h := m.Hosts[name]
+		where := "hosts." + name
+		if !nameRE.MatchString(name) {
+			add(where, "name must match %s", nameRE)
+		}
+		if _, err := netip.ParseAddr(h.Tailnet); err != nil {
+			add(where+".tailnet", "not an IP address: %q", h.Tailnet)
+		}
+		if h.Public != "" {
+			if _, err := netip.ParseAddr(h.Public); err != nil {
+				add(where+".public", "not an IP address: %q", h.Public)
+			}
+		}
+		switch h.Role {
+		case RoleWitness:
+			witnesses++
+		case RoleWorker, RoleStandalone:
+		default:
+			add(where+".role", "must be %s, %s or %s, got %q", RoleWorker, RoleWitness, RoleStandalone, h.Role)
+		}
+		if h.Edge && h.Role == RoleStandalone {
+			add(where+".edge", "a standalone host cannot be an edge")
+		}
+		if h.RAMMB < 0 {
+			add(where+".ram_mb", "must not be negative")
+		}
+	}
+	if len(m.Hosts) > 0 && witnesses != 1 {
+		add("hosts", "exactly one host must have role %s, found %d", RoleWitness, witnesses)
+	}
+
+	seenHostnames := map[string]string{}
+	for _, id := range sortedKeys(m.Services) {
+		s := m.Services[id]
+		where := "services." + id
+		if !nameRE.MatchString(id) {
+			add(where, "id must match %s", nameRE)
+		}
+		if err := checkRelPath(s.Compose); err != nil {
+			add(where+".compose", "%v", err)
+		}
+		m.validatePlacement(where, s, add)
+		if s.Budget.RAMMB < 0 || s.Budget.DiskGB < 0 {
+			add(where+".budget", "must not be negative")
+		}
+		if !slices.Contains([]string{"", "low", "medium", "high"}, s.Criticality) {
+			add(where+".criticality", "must be low, medium or high, got %q", s.Criticality)
+		}
+		validateHealth(where+".health", s.Health, add)
+		for i, d := range s.Data {
+			validateData(fmt.Sprintf("%s.data[%d]", where, i), d, add)
+		}
+		if s.Edge != nil {
+			if len(s.Edge.Hostnames) == 0 {
+				add(where+".edge.hostnames", "at least one hostname is required")
+			}
+			for _, hn := range s.Edge.Hostnames {
+				if !hostnameRE.MatchString(hn) {
+					add(where+".edge.hostnames", "not a lowercase DNS name: %q", hn)
+				}
+				if other, dup := seenHostnames[hn]; dup {
+					add(where+".edge.hostnames", "%q is already served by %s", hn, other)
+				}
+				seenHostnames[hn] = id
+			}
+			if s.Edge.Flip != nil {
+				for _, n := range []string{s.Edge.Flip.Caddy, s.Edge.Flip.Shim} {
+					if n != "" && !nameRE.MatchString(n) {
+						add(where+".edge.flip", "name must match %s: %q", nameRE, n)
+					}
+				}
+			}
+		}
+		if s.VersionLock != nil && s.VersionLock.Image == "" {
+			add(where+".version_lock.image", "must not be empty")
+		}
+	}
+	if len(p) == 0 {
+		return nil
+	}
+	sort.Strings(p)
+	return p
+}
+
+// validatePlacement checks home/fallbacks/live: a service has either a home (with ordered fallbacks) or runs live on several hosts.
+func (m *Manifest) validatePlacement(where string, s Service, add func(string, string, ...any)) {
+	known := func(w, host string) (Host, bool) {
+		h, ok := m.Hosts[host]
+		if !ok {
+			add(w, "unknown host %q", host)
+		}
+		return h, ok
+	}
+	switch {
+	case s.Home != "" && len(s.Live) > 0:
+		add(where, "set either home or live, not both")
+	case s.Home == "" && len(s.Live) == 0:
+		add(where, "set home (single owner) or live (several hosts)")
+	}
+	if s.Home != "" {
+		h, ok := known(where+".home", s.Home)
+		if ok && h.Role == RoleStandalone && len(s.Fallbacks) > 0 {
+			add(where+".fallbacks", "a service on a standalone host cannot have fallbacks")
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range s.Fallbacks {
+		if f == s.Home {
+			add(where+".fallbacks", "%q is the home host", f)
+		}
+		if seen[f] {
+			add(where+".fallbacks", "%q is listed twice", f)
+		}
+		seen[f] = true
+		if h, ok := known(where+".fallbacks", f); ok && h.Role == RoleStandalone {
+			add(where+".fallbacks", "%q is standalone and cannot take over services", f)
+		}
+	}
+	seen = map[string]bool{}
+	for _, l := range s.Live {
+		if seen[l] {
+			add(where+".live", "%q is listed twice", l)
+		}
+		seen[l] = true
+		known(where+".live", l)
+	}
+	if len(s.Live) > 0 && len(s.Fallbacks) > 0 {
+		add(where+".fallbacks", "a live service runs on all its hosts and has no fallbacks")
+	}
+}
+
+func validateHealth(where string, h Health, add func(string, string, ...any)) {
+	if h.HTTP != "" && h.TCP != "" {
+		add(where, "set http or tcp, not both")
+	}
+	if h.HTTP != "" {
+		u, err := url.Parse(strings.ReplaceAll(h.HTTP, "{host}", "example"))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			add(where+".http", "not an http(s) URL: %q", h.HTTP)
+		}
+	}
+	if h.TCP != "" {
+		hp := strings.ReplaceAll(h.TCP, "{host}", "example")
+		if _, err := netip.ParseAddrPort(strings.Replace(hp, "example", "192.0.2.1", 1)); err != nil {
+			add(where+".tcp", "not host:port: %q", h.TCP)
+		}
+	}
+}
+
+func validateData(where string, d Data, add func(string, string, ...any)) {
+	switch d.Kind {
+	case KindSQLite, KindBoltDB, KindPostgres, KindCouchDB, KindFiles:
+		if err := checkRelPath(d.Path); err != nil {
+			add(where+".path", "%v", err)
+		}
+	case KindNone:
+		if d.Path != "" {
+			add(where+".path", "must be empty for kind none")
+		}
+	default:
+		add(where+".kind", "must be sqlite, boltdb, postgres, couchdb, files or none, got %q", d.Kind)
+	}
+	if len(d.Exclude) > 0 && d.Kind != KindFiles {
+		add(where+".exclude", "only valid for kind files")
+	}
+	if d.Interval != "" {
+		if iv, err := time.ParseDuration(d.Interval); err != nil || iv < time.Minute {
+			add(where+".interval", "must be a duration of at least 1m, got %q", d.Interval)
+		}
+	}
+}
+
+// checkRelPath accepts a clean relative path that stays under the host's home.
+func checkRelPath(p string) error {
+	switch {
+	case p == "":
+		return fmt.Errorf("must not be empty")
+	case path.IsAbs(p):
+		return fmt.Errorf("must be relative to the host's home, got %q", p)
+	case path.Clean(p) != p || p == "." || strings.HasPrefix(p, "../"):
+		return fmt.Errorf("must be a clean path inside the home directory, got %q", p)
+	}
+	return nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

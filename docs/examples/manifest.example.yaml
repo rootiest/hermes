@@ -1,0 +1,69 @@
+# Example manifest (generic names and addresses). The real one lives in the private rootiest-infra repository.
+# Check a manifest with:  hermes manifest check <file>
+version: 1
+
+hosts:
+  alpha:
+    nickname: Alpha
+    tailnet: 100.64.0.1
+    public: 203.0.113.10
+    ssh: [alpha-vps]
+    role: worker
+    edge: true          # serves public traffic through Caddy
+    ram_mb: 4096
+  beta:
+    nickname: Beta
+    tailnet: 100.64.0.2
+    role: witness       # controller and watchers; also an edge fallback
+    edge: true
+    ram_mb: 2048
+  gamma:
+    nickname: Gamma
+    tailnet: 100.64.0.3
+    role: worker
+    ram_mb: 12288
+  home:
+    nickname: Home
+    tailnet: 100.64.0.4
+    role: standalone    # observed only, never failed over
+
+services:
+  git:
+    name: Git forge
+    compose: docker/git
+    home: gamma
+    fallbacks: [alpha, beta]      # first healthy host with a fresh copy and enough free memory
+    budget: {ram_mb: 900, disk_gb: 12}
+    criticality: high
+    health: {http: "http://{host}:3675/api/healthz"}
+    data:
+      - {path: docker/git/data/gitea/gitea.db, kind: sqlite}
+      - {path: docker/git/data, kind: files, exclude: [gitea/queues, gitea/indexers, gitea/sessions, gitea/log]}
+    edge:
+      hostnames: [git.example.com]
+      flip: {caddy: git, shim: git}
+    version_lock: {image: "gitea/gitea:28.1.0"}
+
+  chat:
+    compose: docker/chat
+    home: gamma
+    fallbacks: [alpha]
+    budget: {ram_mb: 1200}
+    criticality: medium
+    health: {http: "http://{host}:8065/api/v4/system/ping"}
+    data:
+      - {path: docker/chat/data, kind: postgres, interval: 5m}
+    edge:
+      hostnames: [chat.example.com]
+
+  notes-sync:
+    compose: docker/notes-sync
+    live: [alpha, beta]           # runs on both at once; the data replicates itself
+    health: {tcp: "{host}:5984"}
+    data:
+      - {kind: none}
+
+  photos:
+    compose: docks/photos
+    home: home                    # standalone host: no fallbacks
+    criticality: low

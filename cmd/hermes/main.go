@@ -24,6 +24,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		fmt.Fprintln(stdout, "hermes", version)
 		return 0
+	case "manifest":
+		return runManifest(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -39,8 +41,9 @@ func usage(w io.Writer) {
 Usage: hermes <command>
 
 Commands:
-  version   print the version
-  help      print this help
+  version                    print the version
+  manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
+  help                       print this help
 
 More commands arrive with each milestone (see docs/design.md, section 12).
 `)

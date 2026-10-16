@@ -70,3 +70,30 @@ func TestManifestCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogAndDriftErrors(t *testing.T) {
+	for _, cmd := range []string{"catalog", "drift"} {
+		t.Run(cmd+" with an unreachable Docker socket fails cleanly", func(t *testing.T) {
+			var out, errb bytes.Buffer
+			code := run([]string{cmd, "--docker", filepath.Join(t.TempDir(), "none.sock")}, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "docker") {
+				t.Fatalf("code %d, stderr %q", code, errb.String())
+			}
+		})
+		t.Run(cmd+" with a bad flag is a usage error", func(t *testing.T) {
+			var out, errb bytes.Buffer
+			if code := run([]string{cmd, "--nope"}, &out, &errb); code != 2 {
+				t.Fatalf("code %d", code)
+			}
+		})
+		t.Run(cmd+" rejects an invalid manifest", func(t *testing.T) {
+			bad := filepath.Join(t.TempDir(), "bad.yaml")
+			os.WriteFile(bad, []byte("version: 1\nhosts: {}\n"), 0o600)
+			var out, errb bytes.Buffer
+			code := run([]string{cmd, "--manifest", bad}, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), "not valid") {
+				t.Fatalf("code %d, stderr %q", code, errb.String())
+			}
+		})
+	}
+}

@@ -89,6 +89,11 @@ func (m *Manifest) Validate() error {
 		if !slices.Contains([]string{"", "low", "medium", "high"}, s.Criticality) {
 			add(where+".criticality", "must be low, medium or high, got %q", s.Criticality)
 		}
+		for _, port := range s.PublicPorts {
+			if port < 1 || port > 65535 {
+				add(where+".public_ports", "not a port: %d", port)
+			}
+		}
 		validateHealth(where+".health", s.Health, add)
 		for i, d := range s.Data {
 			validateData(fmt.Sprintf("%s.data[%d]", where, i), d, add)

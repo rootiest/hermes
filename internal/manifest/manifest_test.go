@@ -68,6 +68,7 @@ func TestValidateProblems(t *testing.T) {
 		{"home and live", func(s string) string { return strings.Replace(s, "home: a", "home: a\n    live: [a, b]", 1) }, "either home or live"},
 		{"absolute compose", func(s string) string { return strings.Replace(s, "docker/svc", "/srv/svc", 1) }, "relative to the host's home"},
 		{"compose escapes home", func(s string) string { return strings.Replace(s, "docker/svc", "../svc", 1) }, "clean path inside the home"},
+		{"bad public port", func(s string) string { return s + "    public_ports: [0]\n" }, "public_ports"},
 		{"bad criticality", func(s string) string { return s + "    criticality: urgent\n" }, "criticality"},
 		{"negative budget", func(s string) string { return s + "    budget: {ram_mb: -1}\n" }, "budget"},
 		{"health both", func(s string) string { return s + "    health: {http: \"http://{host}/\", tcp: \"{host}:1\"}\n" }, "http or tcp, not both"},

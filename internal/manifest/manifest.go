@@ -65,6 +65,7 @@ type Service struct {
 	Criticality string   `yaml:"criticality,omitempty"` // low, medium or high
 	Health      Health   `yaml:"health,omitempty"`
 	Data        []Data   `yaml:"data,omitempty"`
+	PublicPorts []int    `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
 	Edge        *Edge    `yaml:"edge,omitempty"`
 	VersionLock *Lock    `yaml:"version_lock,omitempty"`
 	Notes       string   `yaml:"notes,omitempty"`

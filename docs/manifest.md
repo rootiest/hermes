@@ -44,6 +44,7 @@ A service is one Compose project, or several joined by `group`.
 | `live` | Hosts that run the service at the same time (instead of `home`; no fallbacks) |
 | `budget` | `ram_mb` and `disk_gb` a fallback must have free |
 | `criticality` | `low`, `medium` or `high` |
+| `public_ports` | Host ports the service may publish on every interface (for example 80 and 443 for Caddy). Anything else bound publicly is reported as drift |
 | `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
 | `data` | List of things to keep a standby copy of (below) |
 | `edge` | `hostnames` (unique across services) and optional `flip` names for the per-node Caddy and SSH-shim files |

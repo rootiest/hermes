@@ -8,7 +8,9 @@ on:
 jobs:
   test:
     if: github.server_url != 'https://github.com'
-    runs-on: ubuntu-latest
+    # The `prometheus` runner (6 CPUs, jobs capped at 2 GB): the test run compiles a pure-Go SQLite driver with the race detector, which froze Iolaus
+    # (1 GB, uncapped runner) on 2026-10-16 and would strain the witness host. Go back to ubuntu-latest once the warm CI image (ci/) is in use.
+    runs-on: prometheus
     # Go and node with warm caches. This is rootiest-hub's CI image, reused until Hermes has its own (go.mod is the same toolchain).
     container:
       image: git.rootiest.dev/rootiest/rootiest-hub-ci:latest

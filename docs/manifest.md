@@ -36,6 +36,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [heartbeat.md](heartbeat.md) |
 | `heartbeat_compare` | The old heartbeat's port (8099). The daemon compares its own heartbeat pages with it every minute and logs a difference that lasts three samples, its all-clear, and an hourly summary (`journalctl --user -u hermes \| grep shadow`): the evidence for the cutover. Needs `heartbeat_port` |
 | `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
+| `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 
 ## Service
@@ -57,6 +58,7 @@ A service is one Compose project, or several joined by `group`.
 | `public_ports` | Host ports the service may publish on every interface (for example 80 and 443 for Caddy). Anything else bound publicly is reported as drift |
 | `standby_containers` | Map of host name to containers there that are standby copies although the service runs live (the hub's support desk on Atlas) |
 | `paused_when_promoted` | `true` if the service is expected stopped while this host's promoted marker exists (a CI runner) |
+| `runner_db` | Gitea's SQLite database (relative to the home directory): where a running container named `gitea` exists, it is opened read-only to find CI runners Gitea has not heard from for five minutes (they appear in `/problems`) |
 | `watch` | `ignore`: never reported in `/problems` |
 | `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
 | `data` | List of things to keep a standby copy of (below) |

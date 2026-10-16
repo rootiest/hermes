@@ -24,6 +24,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		fmt.Fprintln(stdout, "hermes", version)
 		return 0
+	case "run":
+		return runDaemonCmd(args[1:], stdout, stderr)
 	case "catalog":
 		return runCatalog(args[1:], stdout, stderr)
 	case "drift":
@@ -47,6 +49,7 @@ Usage: hermes <command>
 Commands:
   version                    print the version
   manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
+  run [flags]                serve this host's catalog and the fleet view on the tailnet (the daemon)
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   help                       print this help

@@ -39,6 +39,20 @@ func (m *Manifest) Validate() error {
 		add("hosts", "at least one host is required")
 	}
 
+	for _, name := range sortedKeys(m.Devices) {
+		d := m.Devices[name]
+		where := "devices." + name
+		if !nameRE.MatchString(name) {
+			add(where, "name must match %s", nameRE)
+		}
+		if _, clash := m.Hosts[name]; clash {
+			add(where, "a device cannot share a name with a host")
+		}
+		if _, err := netip.ParseAddr(d.Tailnet); err != nil {
+			add(where+".tailnet", "not an IP address: %q", d.Tailnet)
+		}
+	}
+
 	witnesses := 0
 	for _, name := range sortedKeys(m.Hosts) {
 		h := m.Hosts[name]

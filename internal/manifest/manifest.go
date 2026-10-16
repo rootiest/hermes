@@ -39,7 +39,14 @@ const (
 type Manifest struct {
 	Version  int                `yaml:"version"`
 	Hosts    map[string]Host    `yaml:"hosts"`
+	Devices  map[string]Device  `yaml:"devices,omitempty"`
 	Services map[string]Service `yaml:"services"`
+}
+
+// Device is one of the owner's own machines (a workstation, a phone): allowed to read the Hermes API, never a host.
+type Device struct {
+	Nickname string `yaml:"nickname,omitempty"`
+	Tailnet  string `yaml:"tailnet"`
 }
 
 // Host is one machine.

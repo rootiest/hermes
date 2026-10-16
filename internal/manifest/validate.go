@@ -93,6 +93,14 @@ func (m *Manifest) Validate() error {
 		if h.HeartbeatPort != 0 && (h.HeartbeatPort < 1 || h.HeartbeatPort > 65535 || h.HeartbeatPort == 8421) {
 			add(where+".heartbeat_port", "not a usable port (1 to 65535, and not the API's 8421): %d", h.HeartbeatPort)
 		}
+		if h.HeartbeatCompare != 0 {
+			if h.HeartbeatPort == 0 {
+				add(where+".heartbeat_compare", "needs heartbeat_port: there is nothing to compare without Hermes's own pages")
+			}
+			if h.HeartbeatCompare < 1 || h.HeartbeatCompare > 65535 || h.HeartbeatCompare == h.HeartbeatPort {
+				add(where+".heartbeat_compare", "must be the old heartbeat's port (1 to 65535) and differ from heartbeat_port: %d", h.HeartbeatCompare)
+			}
+		}
 		if h.PromotedMarker != "" {
 			if err := checkDirPath(h.PromotedMarker); err != nil {
 				add(where+".promoted_marker", "%v", err)

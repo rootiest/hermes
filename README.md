@@ -20,8 +20,8 @@ Describe any further setup (dependencies, environment variables by name, service
 
 ## Build and test
 
-- Build: document the build command here (or state that there is no build step).
-- Test: `./tests/run-tests.sh`. CI runs the same command.
+- Build: `make build` produces a static `bin/hermes` (needs Go 1.27, see `go.mod`; version stamped from `git describe`).
+- Test: `make test` or `./tests/run-tests.sh` (gofmt, `go vet`, `go test -race`, a build). CI runs the same command.
 
 ## Conventions
 

@@ -15,6 +15,8 @@ the source and regenerate.
 - [api.md](api.md): `hermes run`, the endpoints and who may call them.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
 - [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
+- [m1.md](m1.md): the heartbeat milestone (done): what the hub reads and how the cutover went.
+- [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 More documents (operations, API reference) are added as each milestone lands.

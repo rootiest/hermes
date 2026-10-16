@@ -358,9 +358,9 @@ Each stage ends in a state where the old scripts still work and can be switched 
 
 | Milestone | Delivers | Exit criteria |
 |---|---|---|
-| **M0** | Repo scaffold, manifest schema and `manifest check`, `hermes catalog` and the read-only API on every host (user service), `just deploy`, CI. No actions | Catalog matches `docker ps` on all five hosts; drift report understood; deploy and rollback exercised |
-| **M1** | Heartbeat parity, status page reads the catalog | Outputs match the bash heartbeat for a week on each host; old script retired host by host |
-| **M2** | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
+| **M0** (done 2026-10-16) | Repo scaffold, manifest schema and `manifest check`, `hermes catalog` and the read-only API on every host (user service), `just deploy`, CI. No actions | Catalog matches `docker ps` on all five hosts; drift report understood; deploy and rollback exercised |
+| **M1** (done 2026-10-16, see [m1.md](m1.md)) | Heartbeat parity, status page reads the heartbeat pages | Outputs match the bash heartbeat on each host; old script retired host by host. Talos keeps the old heartbeat (HAOS cannot run Hermes) |
+| **M2** (plan: [m2.md](m2.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
 | **M3** | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
 | **M4** | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
 | **M5** | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |

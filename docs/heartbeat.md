@@ -1,7 +1,8 @@
 # Heartbeat pages and `hermes probe`
 
-Hermes can serve what the bash heartbeat (`rootiest-hub/deploy/heartbeat`) serves, in the same formats, so the status page needs no change. The plan,
-the parity rules and the cutover are in `m1.md` (the M1 plan); this page is what exists.
+Hermes serves what the old bash heartbeat served, in the same formats, so the status page needed no change. The bash heartbeat (`rootiest-hub/deploy/heartbeat`: `report.sh`,
+`install.sh`, `compose.yaml`) was retired on 2026-10-16 and removed from that repository (it is in git history; only Talos's variant remains). The plan, the parity rules and the
+cutover are in `m1.md`; this page is what exists.
 
 ## The pages
 

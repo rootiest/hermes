@@ -33,7 +33,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
 | `edge` | `true` if the host serves public traffic through Caddy (not allowed on a standalone host) |
 | `ram_mb` | Memory, for the capacity check |
-| `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [m1.md](m1.md) |
+| `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [heartbeat.md](heartbeat.md) |
 | `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 

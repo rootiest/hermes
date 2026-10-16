@@ -39,6 +39,8 @@ exit 0
 EOF
 cat > "$T/bin/curl" <<EOF
 #!/bin/sh
+# The heartbeat pages (port 8098) answer unless $T/pages says down; anything else is /healthz.
+case "\$*" in *:8098/*) [ "\$(cat "$T/pages" 2>/dev/null)" = down ] && exit 22; exit 0 ;; esac
 v=\$(cat "$T/health")
 [ "\$v" = down ] && exit 7
 printf '{\n  "ok": true,\n  "version": "%s"\n}\n' "\$v"
@@ -58,7 +60,7 @@ install_release() {
   cp "$REPO/deploy/hermes.service" "$REPO/deploy/install-on-host.sh" "$stage/"
   [ -n "$mf" ] && cp "$mf" "$stage/manifest.yaml"
   HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
-    VERSION=$v SHA256=${sha:-$(sha256sum "$T/hermes-$v" | cut -d' ' -f1)} TAILNET=100.64.0.1 HEALTH_WAIT=2 \
+    VERSION=$v SHA256=${sha:-$(sha256sum "$T/hermes-$v" | cut -d' ' -f1)} TAILNET=100.64.0.1 HEALTH_WAIT=2 HEARTBEAT_PORT=${HB:-} \
     bash "$stage/install-on-host.sh" 2>&1
 }
 cur() { readlink "$T/root/current"; }
@@ -127,6 +129,21 @@ check "the installer works with CDPATH set" test "$r" = 0
 echo no > "$T/linger"; echo t6 > "$T/health"
 out=$(install_release t6)
 check "a missing linger is reported with the command to run" grep -q 'sudo loginctl enable-linger' <<<"$out"
+
+# 10. the heartbeat pages are checked when the host serves them
+echo t5 > "$T/health"; echo yes > "$T/linger"; echo down > "$T/pages"
+before=$(cur)
+out=$(HB=8098 install_release t5) && r=0 || r=$?
+check "pages that do not answer fail the install" test "$r" = 1
+check "and roll back" test "$(cur)" = "$before"
+check "and say which pages" grep -q 'heartbeat pages on :8098 did not answer' <<<"$out"
+echo up > "$T/pages"; echo t5 > "$T/health"
+out=$(HB=8098 install_release t5) && r=0 || r=$?
+check "pages that answer pass" test "$r" = 0
+check "and are reported" grep -q 'heartbeat pages answer on :8098' <<<"$out"
+echo down > "$T/pages"; echo t6 > "$T/health"
+install_release t6 >/dev/null && r=0 || r=$?
+check "with no heartbeat port the pages are not checked" test "$r" = 0
 
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

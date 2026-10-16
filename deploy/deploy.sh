@@ -35,7 +35,7 @@ SHA256=$(sha256sum "$BIN" | cut -d' ' -f1)
 "$BIN" manifest check "$MANIFEST" | grep -v '^note:' || true
 "$BIN" manifest check "$MANIFEST" >/dev/null
 
-# host table: name <TAB> ssh alias <TAB> tailnet address <TAB> role
+# host table: name <TAB> ssh alias <TAB> tailnet address <TAB> role <TAB> heartbeat port (- for none)
 table=$("$BIN" manifest hosts "$MANIFEST")
 want=("$@")
 if [ ${#want[@]} -eq 0 ]; then mapfile -t want < <(printf '%s\n' "$table" | cut -f1); fi
@@ -49,7 +49,7 @@ echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary:
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 linger_notes=()
 for h in "${want[@]}"; do
-  IFS=$'\t' read -r _ alias tailnet _ < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
+  IFS=$'\t' read -r _ alias tailnet _ hbport < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
   stage=".local/share/hermes/staging/$VERSION"
   echo "== $h ($alias)"
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env, bash).
@@ -58,7 +58,7 @@ for h in "${want[@]}"; do
   scp -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml"
   scp -q "${SSH_OPTS[@]}" deploy/hermes.service deploy/install-on-host.sh "${alias}:$stage/"
   # shellcheck disable=SC2029  # the remote command is meant to be built here, on the client
-  if out=$(ssh "${SSH_OPTS[@]}" "$alias" env "VERSION=$VERSION" "SHA256=$SHA256" "TAILNET=$tailnet" bash "$stage/install-on-host.sh" 2>&1); then
+  if out=$(ssh "${SSH_OPTS[@]}" "$alias" env "VERSION=$VERSION" "SHA256=$SHA256" "TAILNET=$tailnet" "HEARTBEAT_PORT=${hbport#-}" bash "$stage/install-on-host.sh" 2>&1); then
     printf '%s\n' "$out" | sed 's/^/   /'
     if printf '%s\n' "$out" | grep -q '^ACTION NEEDED'; then linger_notes+=("$h"); fi
   else

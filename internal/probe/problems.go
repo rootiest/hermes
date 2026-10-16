@@ -76,6 +76,9 @@ func Problems(snap *catalog.Snapshot, r Rules) []string {
 			out = append(out, fmt.Sprintf("unit %s %s", u.Name, u.State))
 		}
 	}
+	for _, r := range snap.Runners {
+		out = append(out, fmt.Sprintf("runner %s offline in Gitea since %s UTC", r.Name, r.LastOnline))
+	}
 	sort.Strings(out)
 	return out
 }

@@ -251,3 +251,36 @@ func TestHeartbeatCompare(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupsAndRunnerDB(t *testing.T) {
+	const bk = `
+version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: witness, backups: [{id: git, report: docker/restic/stage/reports/git.json, service: svc}, {id: orphan, report: /abs/report.json}]}
+  b: {tailnet: 100.64.0.2, role: worker}
+services:
+  svc: {compose: docker/svc, home: a, runner_db: docker/svc/data/gitea.db}
+`
+	if err := parse(t, bk).Validate(); err != nil {
+		t.Fatalf("valid backups: %v", err)
+	}
+	for name, edit := range map[string]func(string) string{
+		"duplicate id across hosts": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, backups: [{id: git, report: x/y.json}]", 1)
+		},
+		"bad id": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, backups: [{id: Bad_ID, report: x/y.json}]", 1)
+		},
+		"unclean report": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, backups: [{id: x, report: ../y.json}]", 1)
+		},
+		"unknown service": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, backups: [{id: x, report: y/z.json, service: nope}]", 1)
+		},
+		"bad runner_db": func(s string) string { return strings.Replace(s, "docker/svc/data/gitea.db", "../gitea.db", 1) },
+	} {
+		if err := parse(t, edit(bk)).Validate(); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+}

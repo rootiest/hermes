@@ -65,6 +65,7 @@ func runProbeDiff(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("probe diff", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	verbose := fs.Bool("v", false, "also print the vitals side by side")
+	backups := fs.String("backups", "", "comma-separated backup report ids to compare as well (/backup/<id>.json)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -72,12 +73,18 @@ func runProbeDiff(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: hermes probe diff [-v] <old host:port> <new host:port>")
 		return 2
 	}
-	old, err := probe.Fetch(fs.Arg(0))
+	var ids []string
+	for _, id := range strings.Split(*backups, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	old, err := probe.Fetch(fs.Arg(0), ids...)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", fs.Arg(0), err)
 		return 1
 	}
-	nw, err := probe.Fetch(fs.Arg(1))
+	nw, err := probe.Fetch(fs.Arg(1), ids...)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", fs.Arg(1), err)
 		return 1

@@ -119,6 +119,28 @@ func (m *Manifest) Validate() error {
 		add("hosts", "exactly one host must have role %s, found %d", RoleWitness, witnesses)
 	}
 
+	seenBackup := map[string]string{}
+	for _, name := range sortedKeys(m.Hosts) {
+		for i, b := range m.Hosts[name].Backups {
+			where := fmt.Sprintf("hosts.%s.backups[%d]", name, i)
+			if !nameRE.MatchString(b.ID) {
+				add(where+".id", "must match %s: %q", nameRE, b.ID)
+			}
+			if other, dup := seenBackup[b.ID]; dup {
+				add(where+".id", "%q is already published by %s", b.ID, other)
+			}
+			seenBackup[b.ID] = name
+			if err := checkDirPath(b.Report); err != nil {
+				add(where+".report", "%v", err)
+			}
+			if b.Service != "" {
+				if _, ok := m.Services[b.Service]; !ok {
+					add(where+".service", "unknown service %q", b.Service)
+				}
+			}
+		}
+	}
+
 	seenHostnames := map[string]string{}
 	for _, id := range sortedKeys(m.Services) {
 		s := m.Services[id]
@@ -138,6 +160,11 @@ func (m *Manifest) Validate() error {
 			}
 		}
 		m.validatePlacement(where, s, add)
+		if s.RunnerDB != "" {
+			if err := checkDirPath(s.RunnerDB); err != nil {
+				add(where+".runner_db", "%v", err)
+			}
+		}
 		if s.Watch != "" && s.Watch != "ignore" {
 			add(where+".watch", "must be ignore or empty, got %q", s.Watch)
 		}

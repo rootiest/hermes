@@ -12,7 +12,8 @@ type Snapshot struct {
 	TakenAt  time.Time `json:"taken_at"`
 	Host     HostFacts `json:"host"`
 	Services []Service `json:"services"`
-	Units    []Unit    `json:"units,omitempty"` // systemd units the manifest says must be active, with their state
+	Units    []Unit    `json:"units,omitempty"`           // systemd units the manifest says must be active, with their state
+	Runners  []Runner  `json:"runners_offline,omitempty"` // CI runners Gitea has not heard from (only on the host that runs Gitea)
 }
 
 // Unit is the state of one systemd unit, as `systemctl is-active` reports it.

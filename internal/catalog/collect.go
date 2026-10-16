@@ -125,6 +125,7 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 		snap.Services = append(snap.Services, *s)
 	}
 	sort.Slice(snap.Services, func(i, j int) bool { return snap.Services[i].ID < snap.Services[j].ID })
+	snap.Runners = runnersFor(ctx, snap, o)
 	return snap, nil
 }
 
@@ -279,4 +280,27 @@ func systemctlIsActive(unit string) string {
 		return st
 	}
 	return "unknown"
+}
+
+// runnersFor finds CI runners Gitea has not heard from, on the host where a declared service with runner_db has a running container named
+// gitea (the database is only read where Gitea runs, and not while it is stopped).
+func runnersFor(ctx context.Context, snap *Snapshot, o Options) []Runner {
+	if o.Manifest == nil {
+		return nil
+	}
+	for _, s := range snap.Services {
+		if !s.Declared {
+			continue
+		}
+		ms := o.Manifest.Services[s.ID]
+		if ms.RunnerDB == "" {
+			continue
+		}
+		for _, c := range s.Containers {
+			if c.Name == "gitea" && c.Running() {
+				return cachedOfflineRunners(ctx, composePath(o.Home, ms.RunnerDB), o.Now())
+			}
+		}
+	}
+	return nil
 }

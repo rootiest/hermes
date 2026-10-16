@@ -5,6 +5,7 @@ package probe
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -18,17 +19,25 @@ import (
 // Pages are what the status page reads from a heartbeat. /backup/<id>.json is not compared (it arrives with M1b).
 var Pages = []string{"/", "/problems", "/vitals", "/checks"}
 
-// Fetch GETs every page from a heartbeat ("host:port").
-func Fetch(addr string) (map[string]string, error) {
+// Fetch GETs every page from a heartbeat ("host:port"), and the backup reports with the given ids (keyed "/backup/<id>.json"). A backup
+// report that answers 404 is simply absent from the result, so Diff can say which side has it.
+func Fetch(addr string, backups ...string) (map[string]string, error) {
 	out := map[string]string{}
 	c := &http.Client{Timeout: 5 * time.Second}
-	for _, p := range Pages {
+	pages := append([]string(nil), Pages...)
+	for _, id := range backups {
+		pages = append(pages, "/backup/"+id+".json")
+	}
+	for _, p := range pages {
 		resp, err := c.Get("http://" + addr + p)
 		if err != nil {
 			return nil, err
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound && strings.HasPrefix(p, "/backup/") {
+			continue
+		}
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("%s answered %s", p, resp.Status)
 		}
@@ -62,6 +71,7 @@ func Diff(old, nw map[string]string) []string {
 			}
 		}
 	}
+	out = append(out, diffBackups(old, nw)...)
 	ov, nv := vitalMap(old["/vitals"]), vitalMap(nw["/vitals"])
 	for _, k := range sortedNums(ov) {
 		nvv, ok := nv[k]
@@ -78,6 +88,49 @@ func Diff(old, nw map[string]string) []string {
 	for _, k := range sortedNums(nv) {
 		if _, ok := ov[k]; !ok {
 			out = append(out, fmt.Sprintf("/vitals: %s only in new", k))
+		}
+	}
+	return out
+}
+
+// diffBackups compares the backup reports present on either side. The old heartbeat copies a report at most every 15 minutes, so the new
+// side may be newer than the old; it must never be older, and the identity fields must agree.
+func diffBackups(old, nw map[string]string) []string {
+	keys := map[string]bool{}
+	for k := range old {
+		if strings.HasPrefix(k, "/backup/") {
+			keys[k] = true
+		}
+	}
+	for k := range nw {
+		if strings.HasPrefix(k, "/backup/") {
+			keys[k] = true
+		}
+	}
+	var out []string
+	for _, k := range sortedBool(keys) {
+		o, hasOld := old[k]
+		n, hasNew := nw[k]
+		switch {
+		case hasOld && !hasNew:
+			out = append(out, k+": only in old")
+		case !hasOld && hasNew:
+			out = append(out, k+": only in new")
+		default:
+			var a, b struct {
+				Service, Source, Destination string
+				Epoch                        float64 `json:"last_backup_epoch"`
+			}
+			if json.Unmarshal([]byte(o), &a) != nil || json.Unmarshal([]byte(n), &b) != nil {
+				out = append(out, k+": not valid JSON on one side")
+				continue
+			}
+			if a.Service != b.Service || a.Source != b.Source || a.Destination != b.Destination {
+				out = append(out, fmt.Sprintf("%s: identity differs: old %s/%s/%s, new %s/%s/%s", k, a.Service, a.Source, a.Destination, b.Service, b.Source, b.Destination))
+			}
+			if b.Epoch < a.Epoch {
+				out = append(out, fmt.Sprintf("%s: new report is older than the old one (%v < %v)", k, b.Epoch, a.Epoch))
+			}
 		}
 	}
 	return out
@@ -141,7 +194,7 @@ const persistent = 3
 // cutover is judged on.
 func Shadow(ctx context.Context, fetch FetchFunc, oldAddr, newAddr string, interval time.Duration, logf func(format string, args ...any)) {
 	if fetch == nil {
-		fetch = Fetch
+		fetch = func(addr string) (map[string]string, error) { return Fetch(addr) }
 	}
 	if logf == nil {
 		logf = log.Printf

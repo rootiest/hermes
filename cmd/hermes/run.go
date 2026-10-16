@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -123,14 +124,25 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		if err != nil {
 			return err
 		}
-		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get}
+		var reports []probe.BackupReport
+		for _, b := range m.Hosts[self].Backups {
+			p := b.Report
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(home, p)
+			}
+			reports = append(reports, probe.BackupReport{ID: b.ID, Path: p})
+		}
+		backups := probe.NewBackups(reports)
+		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups}
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()
 		log.Printf("hermes: heartbeat pages on %s", hln.Addr())
 		if cmp := m.Hosts[self].HeartbeatCompare; cmp > 0 {
 			tail := m.Hosts[self].Tailnet
-			go probe.Shadow(ctx, nil, net.JoinHostPort(tail, strconv.Itoa(cmp)), net.JoinHostPort(tail, strconv.Itoa(port)), time.Minute, log.Printf)
+			ids := backups.IDs()
+			fetch := func(addr string) (map[string]string, error) { return probe.Fetch(addr, ids...) }
+			go probe.Shadow(ctx, fetch, net.JoinHostPort(tail, strconv.Itoa(cmp)), net.JoinHostPort(tail, strconv.Itoa(port)), time.Minute, log.Printf)
 			log.Printf("hermes: shadow run: comparing with the old heartbeat on port %d every minute", cmp)
 		}
 	}

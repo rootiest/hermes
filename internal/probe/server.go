@@ -37,6 +37,7 @@ type Server struct {
 	Sys      string
 	Root     string
 	Online   func() bool // the cached internet check
+	Backups  *Backups    // backup reports to publish at /backup/<id>.json (nil: none)
 	Now      func() time.Time
 }
 
@@ -48,6 +49,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /problems", s.problems)
 	mux.HandleFunc("GET /vitals", s.vitals)
 	mux.HandleFunc("GET /checks", func(w http.ResponseWriter, r *http.Request) { text(w, nil) }) // component checks arrive with M1b
+	if s.Backups != nil {
+		mux.Handle("GET /backup/", s.Backups.Handler())
+	}
 	return mux
 }
 

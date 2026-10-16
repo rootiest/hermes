@@ -13,9 +13,10 @@ heartbeat they replace (it logs `heartbeat pages on <addr>`):
 | `/` | `ok`, or `unhealthy` when neither google.com nor cloudflare.com can be resolved and reached on port 443 (checked every 30 s). The bash heartbeat sent an ICMP ping, which an unprivileged service cannot; this is the one deliberate difference |
 | `/problems` | one line per container or unit that should be running and is not, sorted; empty when all is well |
 | `/vitals` | `beat <epoch>` (the scan loop's clock), then `mem_avail_pct`, `swap_used_pct`, `psi_some`, `psi_full`, `temp`, `load <1m> <cores>`, `disk_used_pct`, each left out when its source is missing |
-| `/checks` | empty (component checks arrive with M1b) |
+| `/checks` | empty (component checks arrive with the next M1b step) |
+| `/backup/<id>.json` | the backup reports in the host's `backups`, passed on as they are |
 
-`/backup/<id>.json` is not served yet (M1b).
+A backup report is accepted when it is JSON with a numeric `last_backup_epoch`. A file that is missing or being rewritten is replaced by the last good copy, so a stopped backup job goes stale on the status page instead of vanishing; an id that was never readable answers 404.
 
 ### What `/problems` reports
 
@@ -31,17 +32,18 @@ host) are skipped unless the host's `promoted_marker` file exists, and container
 | `container <name> no network` | running with no network attached, unless it shares another container's network |
 | `unit <name> <state>` | a unit in the host's `units` that is not active |
 | `docker daemon not answering` | the last scan failed (the units from the last good scan are still listed) |
+| `runner <name> offline in Gitea since <time> UTC` | on the host that runs Gitea (a service with `runner_db` and a running `gitea` container): a CI runner that is not deleted, disabled or ephemeral and has not been seen for five minutes; the database is opened read-only and read at most once a minute |
 | `report heartbeat stale (...)` | no successful scan for five minutes (and then nothing else is said) |
 
 ## Commands
 
 ```sh
 hermes probe show                          # what this host's pages would say right now (needs Docker access, like `hermes catalog`)
-hermes probe diff [-v] OLD_ADDR NEW_ADDR   # fetch / /problems /vitals /checks from two heartbeats and list the differences
+hermes probe diff [-v] [-backups git,vault] OLD_ADDR NEW_ADDR   # fetch / /problems /vitals /checks (and the named backup reports) from two heartbeats and list the differences
 ```
 
 `probe diff` ignores the clock line and lets vitals differ by a small tolerance (they are measured at different moments); problems are compared as sets, so
-any problem one side reports and the other does not is listed. It exits 1 when anything differs, so a shadow run can be scripted.
+any problem one side reports and the other does not is listed. Backup reports must have the same service, source and destination, and the new side may be newer than the old one (the old heartbeat copies a report at most every 15 minutes) but never older. It exits 1 when anything differs, so a shadow run can be scripted.
 
 ## The shadow run
 

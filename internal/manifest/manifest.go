@@ -72,6 +72,15 @@ type Host struct {
 	HeartbeatCompare int      `yaml:"heartbeat_compare,omitempty"` // the old heartbeat's port (8099): compare this host's pages with it every minute and log persistent differences (the shadow run)
 	PromotedMarker   string   `yaml:"promoted_marker,omitempty"`   // a file whose existence means this host is serving its standby copies (until the controller exists)
 	Units            []string `yaml:"units,omitempty"`             // systemd units that must be active
+	Backups          []Backup `yaml:"backups,omitempty"`           // backup reports this host publishes at /backup/<id>.json for the status page
+}
+
+// Backup is a backup report (the JSON restic's job writes) that the host passes on to the status page at /backup/<id>.json. The id is the
+// one the hub's catalog uses for the service; Service, when set, names the manifest service the backup is of.
+type Backup struct {
+	ID      string `yaml:"id"`
+	Report  string `yaml:"report"` // path of the report file, relative to the home directory (or absolute)
+	Service string `yaml:"service,omitempty"`
 }
 
 // Service is one Compose project, or a group of them.
@@ -96,6 +105,7 @@ type Service struct {
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
 	Watch              string              `yaml:"watch,omitempty"`                // "ignore": never reported as a problem
+	RunnerDB           string              `yaml:"runner_db,omitempty"`            // Gitea's SQLite database (relative to the home directory), opened read-only to find CI runners it has not heard from
 	Notes              string              `yaml:"notes,omitempty"`
 }
 

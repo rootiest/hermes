@@ -37,7 +37,7 @@ not help, and an untagged or differently owned machine cannot read anything. The
 | `GET /v1/services/{id}` | One service, `404` if it is not on this host |
 | `GET /v1/drift` | Findings from [catalog.md](catalog.md). `?all=1` adds the info-level ones |
 | `GET /v1/snapshot` | This host's whole view (snapshot plus drift): what peers fetch |
-| `GET /v1/fleet` | Every host in the manifest. This host's view is live; each peer is queried (3 s) and shown with its age. A peer that does not answer shows its **last-known view** with `stale: true` and the error, or no view if it has never answered since this daemon started |
+| `GET /v1/fleet` | Every host in the manifest. This host's view is live; each peer is queried (3 s) and shown with its age. A peer that does not answer shows its **last-known view** with `stale: true` and the error, or no view if it has never answered since this daemon started. `age_seconds` is the age of the view's scan, or **-1** when there is no view |
 | `GET /v1/events` | Server-sent events: `event: scan` with `{taken_at, services, drift}` after every scan, a keep-alive every 25 s |
 
 Responses are JSON with `Cache-Control: no-store`. Errors are `{"error": "..."}` with the right status code.

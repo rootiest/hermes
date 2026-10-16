@@ -26,7 +26,7 @@ type HostEntry struct {
 	Name       string        `json:"name"`
 	Self       bool          `json:"self,omitempty"`
 	Stale      bool          `json:"stale,omitempty"`
-	AgeSeconds int64         `json:"age_seconds"`
+	AgeSeconds int64         `json:"age_seconds"` // seconds since the view's scan; -1 when there is no view (the peer never answered, or this host has not scanned yet)
 	Error      string        `json:"error,omitempty"`
 	View       *catalog.View `json:"view,omitempty"`
 }
@@ -77,7 +77,7 @@ func (f *Fleet) Collect(ctx context.Context) []HostEntry {
 	out := make([]HostEntry, len(names))
 	var wg sync.WaitGroup
 	for i, n := range names {
-		out[i] = HostEntry{Name: n}
+		out[i] = HostEntry{Name: n, AgeSeconds: -1}
 		if n == f.Self {
 			out[i].Self = true
 			if v := f.Local(); v != nil {

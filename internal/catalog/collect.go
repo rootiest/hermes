@@ -131,7 +131,7 @@ func mergeManifest(s *Service, o Options) {
 		return
 	}
 	for id, ms := range o.Manifest.Services {
-		if filepath.Join(o.Home, ms.Compose) != s.Dir {
+		if filepath.Join(o.Home, ms.ComposeDir(o.Self)) != s.Dir {
 			continue
 		}
 		s.ID, s.Declared = id, true

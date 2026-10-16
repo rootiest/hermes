@@ -69,6 +69,8 @@ func TestValidateProblems(t *testing.T) {
 		{"absolute compose", func(s string) string { return strings.Replace(s, "docker/svc", "/srv/svc", 1) }, "relative to the host's home"},
 		{"compose escapes home", func(s string) string { return strings.Replace(s, "docker/svc", "../svc", 1) }, "clean path inside the home"},
 		{"bad public port", func(s string) string { return s + "    public_ports: [0]\n" }, "public_ports"},
+		{"compose_on unknown host", func(s string) string { return s + "    compose_on: {zz: docker/x}\n" }, "compose_on"},
+		{"compose_on absolute", func(s string) string { return s + "    compose_on: {a: /abs}\n" }, "compose_on.a"},
 		{"bad criticality", func(s string) string { return s + "    criticality: urgent\n" }, "criticality"},
 		{"negative budget", func(s string) string { return s + "    budget: {ram_mb: -1}\n" }, "budget"},
 		{"health both", func(s string) string { return s + "    health: {http: \"http://{host}/\", tcp: \"{host}:1\"}\n" }, "http or tcp, not both"},
@@ -123,5 +125,19 @@ func TestParseRejectsUnknownFieldsAndEmpty(t *testing.T) {
 	}
 	if _, err := Parse(strings.NewReader("")); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Errorf("an empty manifest must be rejected, got %v", err)
+	}
+}
+
+func TestComposeDir(t *testing.T) {
+	m := parse(t, base+"    compose_on: {b: docks/svc}\n")
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Services["svc"]
+	if got := s.ComposeDir("a"); got != "docker/svc" {
+		t.Errorf("default dir = %q", got)
+	}
+	if got := s.ComposeDir("b"); got != "docks/svc" {
+		t.Errorf("override dir = %q", got)
 	}
 }

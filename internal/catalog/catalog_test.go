@@ -36,6 +36,7 @@ services:
     edge: {hostnames: [git.example.com]}
   proxy:
     compose: docker/caddy
+    compose_on: {beta: docks/caddy}
     live: [alpha, beta]
     public_ports: [80, 443]
 `
@@ -240,5 +241,16 @@ func TestSelfFrom(t *testing.T) {
 	}
 	if got := selfFrom(m, []netip.Addr{netip.MustParseAddr("10.0.0.1")}); got != "" {
 		t.Errorf("self = %q, want empty", got)
+	}
+}
+
+func TestCollectUsesPerHostComposeDir(t *testing.T) {
+	d := fakeDocker(t, container("caddy", "caddy", "caddy", "/home/u/docks/caddy", "no", nil))
+	snap, err := Collect(context.Background(), d, Options{Self: "beta", Home: "/home/u", Manifest: testMan(t), Proc: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := snap.Services[0]; s.ID != "proxy" || !s.Declared || s.Role != RoleLive {
+		t.Errorf("on beta the proxy lives in docks/caddy: %+v", s)
 	}
 }

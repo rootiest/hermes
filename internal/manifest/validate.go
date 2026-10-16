@@ -82,6 +82,14 @@ func (m *Manifest) Validate() error {
 		if err := checkRelPath(s.Compose); err != nil {
 			add(where+".compose", "%v", err)
 		}
+		for host, dir := range s.ComposeOn {
+			if _, ok := m.Hosts[host]; !ok {
+				add(where+".compose_on", "unknown host %q", host)
+			}
+			if err := checkRelPath(dir); err != nil {
+				add(where+".compose_on."+host, "%v", err)
+			}
+		}
 		m.validatePlacement(where, s, add)
 		if s.Budget.RAMMB < 0 || s.Budget.DiskGB < 0 {
 			add(where+".budget", "must not be negative")

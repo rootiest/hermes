@@ -38,7 +38,7 @@ A service is one Compose project, or several joined by `group`.
 | Field | Meaning |
 |---|---|
 | `name`, `group`, `notes` | Display name, stack grouping, free text |
-| `compose` | Compose directory, relative to the host's home (no leading `/`, no `..`) |
+| `compose` | Compose directory: relative to the host's home (no `..`), or a clean absolute path for a stack kept elsewhere (for example one Portainer manages). Several services may name the same relative directory when they live on different hosts: a running project is matched to the one that belongs on this host |
 | `compose_on` | Per-host override of `compose`, for a host that keeps the project elsewhere (a map of host name to path) |
 | `home` | The preferred host for a single-owner service |
 | `fallbacks` | Ordered hosts that may take over. Not the home, no duplicates, none standalone |

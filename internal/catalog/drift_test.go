@@ -79,6 +79,9 @@ func TestDrifts(t *testing.T) {
 		{"docker socket and privileged are noted", "gamma",
 			&Snapshot{Services: []Service{svc("stray", false, true, "", Container{Name: "r", State: "running", Restart: "no", DockerSocket: true, Privileged: true})}},
 			[]string{"docker-socket/stray", "privileged/stray"}, nil},
+		{"an exited container keeps no unhealthy, public bind or socket findings", "gamma",
+			&Snapshot{Services: []Service{svc("stray", false, true, "", Container{Name: "old", State: "exited", Health: "unhealthy", Restart: "no", DockerSocket: true, Ports: []Port{pub}})}},
+			nil, []string{"unhealthy/stray", "public-bind/stray", "docker-socket/stray"}},
 		{"ephemeral containers are ignored", "gamma",
 			&Snapshot{Services: []Service{svc("GITEA-ACTIONS-TASK-1", false, false, "", Container{Name: "GITEA-ACTIONS-TASK-1", State: "running", Ephemeral: true})}},
 			nil, []string{"unmanaged-container/GITEA-ACTIONS-TASK-1"}},
@@ -139,5 +142,14 @@ func TestDriftsAreOrderedBySeverity(t *testing.T) {
 	}
 	if ds[0].Severity != Error {
 		t.Errorf("the missing owner (an error) must come first: %+v", ds[0])
+	}
+}
+
+func TestNonlocalBindIgnoresStoppedContainers(t *testing.T) {
+	off := false
+	stopped := Container{Name: "old", State: "exited", Ports: []Port{{HostIP: "100.64.0.3", HostPort: 9000, Proto: "tcp"}}}
+	snap := &Snapshot{Host: HostFacts{NonlocalBind: &off}, Services: []Service{svc("old", false, true, "", stopped)}}
+	if _, ok := codes(Drifts(snap, nil, ""))["nonlocal-bind-off/old"]; ok {
+		t.Error("a stopped container does not bind anything now")
 	}
 }

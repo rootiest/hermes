@@ -79,14 +79,14 @@ func (m *Manifest) Validate() error {
 		if !nameRE.MatchString(id) {
 			add(where, "id must match %s", nameRE)
 		}
-		if err := checkRelPath(s.Compose); err != nil {
+		if err := checkDirPath(s.Compose); err != nil {
 			add(where+".compose", "%v", err)
 		}
 		for host, dir := range s.ComposeOn {
 			if _, ok := m.Hosts[host]; !ok {
 				add(where+".compose_on", "unknown host %q", host)
 			}
-			if err := checkRelPath(dir); err != nil {
+			if err := checkDirPath(dir); err != nil {
 				add(where+".compose_on."+host, "%v", err)
 			}
 		}
@@ -224,6 +224,18 @@ func validateData(where string, d Data, add func(string, string, ...any)) {
 			add(where+".interval", "must be a duration of at least 1m, got %q", d.Interval)
 		}
 	}
+}
+
+// checkDirPath accepts a Compose directory: a clean absolute path (a stack kept outside the home directory, for example one managed by
+// Portainer) or a clean relative path under the home directory.
+func checkDirPath(p string) error {
+	if path.IsAbs(p) {
+		if path.Clean(p) != p || p == "/" {
+			return fmt.Errorf("must be a clean path, got %q", p)
+		}
+		return nil
+	}
+	return checkRelPath(p)
 }
 
 // checkRelPath accepts a clean relative path that stays under the host's home.

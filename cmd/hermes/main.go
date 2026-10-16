@@ -24,6 +24,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		fmt.Fprintln(stdout, "hermes", version)
 		return 0
+	case "catalog":
+		return runCatalog(args[1:], stdout, stderr)
+	case "drift":
+		return runDrift(args[1:], stdout, stderr)
 	case "manifest":
 		return runManifest(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
@@ -43,6 +47,8 @@ Usage: hermes <command>
 Commands:
   version                    print the version
   manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
+  catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
+  drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   help                       print this help
 
 More commands arrive with each milestone (see docs/design.md, section 12).

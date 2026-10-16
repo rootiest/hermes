@@ -1,0 +1,78 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package catalog observes what actually runs on this host (Docker plus host facts), merges it with the manifest's intent,
+// and reports the difference as drift. It never records environment values, labels or file contents.
+package catalog
+
+import "time"
+
+// Snapshot is one observation of this host.
+type Snapshot struct {
+	TakenAt  time.Time `json:"taken_at"`
+	Host     HostFacts `json:"host"`
+	Services []Service `json:"services"`
+}
+
+// HostFacts describes the machine.
+type HostFacts struct {
+	Name          string     `json:"name,omitempty"` // manifest name, if this host was identified
+	Hostname      string     `json:"hostname"`
+	Kernel        string     `json:"kernel,omitempty"`
+	CPUs          int        `json:"cpus"`
+	MemTotalMB    int        `json:"mem_total_mb"`
+	MemAvailMB    int        `json:"mem_available_mb"`
+	SwapTotalMB   int        `json:"swap_total_mb"`
+	SwapUsedMB    int        `json:"swap_used_mb"`
+	DiskTotalGB   float64    `json:"disk_total_gb"`
+	DiskFreeGB    float64    `json:"disk_free_gb"`
+	Load          [3]float64 `json:"load"`
+	UptimeSeconds int64      `json:"uptime_seconds"`
+	DockerVersion string     `json:"docker_version,omitempty"`
+	NonlocalBind  *bool      `json:"ip_nonlocal_bind,omitempty"` // lets a container bind a tailnet address before Tailscale is up
+	Hermes        string     `json:"hermes_version"`
+}
+
+// Service is a Compose project (or a lone container), with the manifest's view of it when there is one.
+type Service struct {
+	ID          string      `json:"id"`
+	Declared    bool        `json:"declared"`       // present in the manifest
+	Compose     bool        `json:"compose"`        // a Compose project; false for a container started by hand or by a supervisor
+	Role        string      `json:"role,omitempty"` // owner, standby, live or unexpected (declared services only)
+	Name        string      `json:"name,omitempty"` // display name from the manifest
+	Group       string      `json:"group,omitempty"`
+	Dir         string      `json:"dir,omitempty"` // Compose working directory
+	Criticality string      `json:"criticality,omitempty"`
+	Hostnames   []string    `json:"hostnames,omitempty"`
+	Containers  []Container `json:"containers"`
+}
+
+// Container is the observed state of one container.
+type Container struct {
+	Name         string     `json:"name"`
+	Image        string     `json:"image"`
+	ImageID      string     `json:"image_id"`
+	State        string     `json:"state"`            // running, exited, ...
+	Health       string     `json:"health,omitempty"` // healthy, unhealthy, starting
+	Restart      string     `json:"restart"`          // restart policy
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	MemBytes     uint64     `json:"mem_bytes,omitempty"`
+	MemLimit     uint64     `json:"mem_limit,omitempty"` // 0 = none
+	Ports        []Port     `json:"ports,omitempty"`
+	Networks     []string   `json:"networks,omitempty"`
+	Privileged   bool       `json:"privileged,omitempty"`
+	DockerSocket bool       `json:"docker_socket,omitempty"` // the host's Docker socket is mounted into it
+	Ephemeral    bool       `json:"ephemeral,omitempty"`     // a CI job container or a one-off job
+}
+
+// Port is a published port.
+type Port struct {
+	HostIP        string `json:"host_ip"`
+	HostPort      int    `json:"host_port"`
+	ContainerPort int    `json:"container_port"`
+	Proto         string `json:"proto"`
+	Public        bool   `json:"public"` // bound to every interface
+}
+
+// Running reports whether the container is running.
+func (c Container) Running() bool { return c.State == "running" }

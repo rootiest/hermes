@@ -1,0 +1,244 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package catalog
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+const testManifest = `
+version: 1
+hosts:
+  alpha: {tailnet: 100.64.0.1, role: worker, edge: true}
+  beta:  {tailnet: 100.64.0.2, role: witness}
+  gamma: {tailnet: 100.64.0.3, role: worker}
+services:
+  git:
+    name: Git forge
+    compose: docker/git
+    home: gamma
+    fallbacks: [alpha, beta]
+    criticality: high
+    version_lock: {image: "gitea/gitea:28.1.0"}
+    edge: {hostnames: [git.example.com]}
+  proxy:
+    compose: docker/caddy
+    live: [alpha, beta]
+    public_ports: [80, 443]
+`
+
+func testMan(t *testing.T) *manifest.Manifest {
+	t.Helper()
+	m, err := manifest.Parse(strings.NewReader(testManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// container builds a Docker inspect document.
+func container(name, image, project, dir, restart string, binds map[string][]map[string]string, mounts ...string) map[string]any {
+	labels := map[string]string{}
+	if project != "" {
+		labels["com.docker.compose.project"] = project
+		labels["com.docker.compose.project.working_dir"] = dir
+	}
+	var ms []map[string]string
+	for _, m := range mounts {
+		ms = append(ms, map[string]string{"Source": m})
+	}
+	return map[string]any{
+		"Id": "id-" + name, "Name": "/" + name, "Image": "sha256:" + name,
+		"State":  map[string]any{"Status": "running", "StartedAt": "2026-10-16T01:02:03.5Z", "Health": map[string]string{"Status": "healthy"}},
+		"Config": map[string]any{"Image": image, "Labels": labels, "Env": []string{"SECRET=do-not-read"}},
+		"HostConfig": map[string]any{
+			"Memory": 134217728, "RestartPolicy": map[string]string{"Name": restart}, "PortBindings": binds,
+		},
+		"Mounts":          ms,
+		"NetworkSettings": map[string]any{"Networks": map[string]any{"caddy_net": map[string]string{}}},
+	}
+}
+
+// fakeDocker serves the given inspect documents over a Unix socket and returns a client for it.
+func fakeDocker(t *testing.T, cs ...map[string]any) *Docker {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "hd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	var list []map[string]string
+	for _, c := range cs {
+		id := c["Id"].(string)
+		byID[id] = c
+		list = append(list, map[string]string{"Id": id})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/containers/json", func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(list) })
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"Version":"29.0.0"}`)) })
+	mux.HandleFunc("/containers/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/containers/")
+		id, what, _ := strings.Cut(rest, "/")
+		c, ok := byID[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		switch what {
+		case "json":
+			json.NewEncoder(w).Encode(c)
+		case "stats":
+			w.Write([]byte(`{"memory_stats":{"usage":300,"stats":{"inactive_file":100}}}`))
+		}
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Listener = l
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return NewDocker(sock)
+}
+
+func tailBind(port string) map[string][]map[string]string {
+	return map[string][]map[string]string{"3000/tcp": {{"HostIp": "100.64.0.3", "HostPort": port}}}
+}
+
+func TestCollect(t *testing.T) {
+	d := fakeDocker(t,
+		container("gitea", "gitea/gitea:28.1.0", "git", "/home/u/docker/git", "unless-stopped", tailBind("3675"), "/var/run/docker.sock"),
+		container("stray", "nginx", "stray", "/home/u/docker/stray", "no", map[string][]map[string]string{"80/tcp": {{"HostIp": "", "HostPort": "8080"}}}),
+		container("hassio_dns", "ha/dns", "", "", "no", nil),
+		container("GITEA-ACTIONS-TASK-1-x", "runner", "", "", "no", nil),
+	)
+	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	snap, err := Collect(context.Background(), d, Options{
+		Self: "gamma", Home: "/home/u", Manifest: testMan(t), Proc: t.TempDir(), Version: "test", Memory: true, Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.TakenAt.Equal(now) || snap.Host.Name != "gamma" || snap.Host.DockerVersion != "29.0.0" || snap.Host.Hermes != "test" {
+		t.Errorf("host facts: %+v at %v", snap.Host, snap.TakenAt)
+	}
+	byID := map[string]Service{}
+	for _, s := range snap.Services {
+		byID[s.ID] = s
+	}
+	if len(byID) != 4 {
+		t.Fatalf("services = %d, want 4: %+v", len(byID), snap.Services)
+	}
+
+	git := byID["git"]
+	if !git.Declared || !git.Compose || git.Role != RoleOwner || git.Name != "Git forge" || git.Criticality != "high" || git.Hostnames[0] != "git.example.com" {
+		t.Errorf("git: %+v", git)
+	}
+	c := git.Containers[0]
+	if c.Image != "gitea/gitea:28.1.0" || c.Health != "healthy" || c.Restart != "unless-stopped" || !c.DockerSocket || c.MemLimit != 134217728 {
+		t.Errorf("git container: %+v", c)
+	}
+	if c.MemBytes != 200 {
+		t.Errorf("memory = %d, want usage minus inactive file = 200", c.MemBytes)
+	}
+	if c.StartedAt == nil || c.StartedAt.Second() != 3 {
+		t.Errorf("started at: %v", c.StartedAt)
+	}
+	if len(c.Ports) != 1 || c.Ports[0].HostIP != "100.64.0.3" || c.Ports[0].HostPort != 3675 || c.Ports[0].ContainerPort != 3000 || c.Ports[0].Public {
+		t.Errorf("ports: %+v", c.Ports)
+	}
+
+	if s := byID["stray"]; s.Declared || !s.Compose || len(s.Containers[0].Ports) != 1 || !s.Containers[0].Ports[0].Public {
+		t.Errorf("stray: %+v", s)
+	}
+	if s := byID["hassio_dns"]; s.Compose || s.Declared {
+		t.Errorf("a lone container is neither compose nor declared: %+v", s)
+	}
+	if s := byID["GITEA-ACTIONS-TASK-1-x"]; !s.Containers[0].Ephemeral {
+		t.Errorf("CI job container should be ephemeral: %+v", s)
+	}
+
+	// Nothing from the container's environment may reach the output.
+	b, _ := json.Marshal(snap)
+	if strings.Contains(string(b), "do-not-read") {
+		t.Error("environment values leaked into the snapshot")
+	}
+}
+
+func TestRoleOn(t *testing.T) {
+	m := testMan(t)
+	git, proxy := m.Services["git"], m.Services["proxy"]
+	cases := []struct {
+		s    manifest.Service
+		host string
+		want string
+	}{
+		{git, "gamma", RoleOwner}, {git, "alpha", RoleStandby}, {git, "beta", RoleStandby},
+		{proxy, "alpha", RoleLive}, {proxy, "gamma", RoleUnexpected}, {git, "", ""},
+	}
+	for _, tc := range cases {
+		if got := RoleOn(tc.s, tc.host); got != tc.want {
+			t.Errorf("RoleOn(%q) = %q, want %q", tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestReadHost(t *testing.T) {
+	proc := t.TempDir()
+	write := func(rel, content string) {
+		p := filepath.Join(proc, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("meminfo", "MemTotal:       12288000 kB\nMemFree: 1 kB\nMemAvailable:   10240000 kB\nSwapTotal:       4096000 kB\nSwapFree:        4000000 kB\n")
+	write("loadavg", "0.13 0.08 0.07 1/200 1234\n")
+	write("uptime", "7989.50 30000.00\n")
+	write("sys/kernel/osrelease", "6.8.0-test\n")
+	write("sys/net/ipv4/ip_nonlocal_bind", "1\n")
+	h := ReadHost(proc, "v")
+	if h.MemTotalMB != 12000 || h.MemAvailMB != 10000 || h.SwapTotalMB != 4000 || h.SwapUsedMB != 93 {
+		t.Errorf("memory: %+v", h)
+	}
+	if h.Load != [3]float64{0.13, 0.08, 0.07} || h.UptimeSeconds != 7989 || h.Kernel != "6.8.0-test" {
+		t.Errorf("load/uptime/kernel: %+v", h)
+	}
+	if h.NonlocalBind == nil || !*h.NonlocalBind {
+		t.Errorf("ip_nonlocal_bind: %v", h.NonlocalBind)
+	}
+	if h.DiskTotalGB <= 0 || h.CPUs < 1 {
+		t.Errorf("disk/cpu: %+v", h)
+	}
+}
+
+func TestSelfFrom(t *testing.T) {
+	m := testMan(t)
+	if got := selfFrom(m, []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("100.64.0.2")}); got != "beta" {
+		t.Errorf("self = %q, want beta", got)
+	}
+	if got := selfFrom(m, []netip.Addr{netip.MustParseAddr("10.0.0.1")}); got != "" {
+		t.Errorf("self = %q, want empty", got)
+	}
+}

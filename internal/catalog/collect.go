@@ -1,0 +1,229 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package catalog
+
+import (
+	"context"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+// Options configure a scan.
+type Options struct {
+	Self     string             // this host's name in the manifest ("" if unknown)
+	Home     string             // the home directory Compose paths in the manifest are relative to
+	Manifest *manifest.Manifest // may be nil: the catalog then reports everything as undeclared
+	Proc     string             // /proc, overridable for tests
+	Version  string             // Hermes version
+	Memory   bool               // also read each running container's memory use (one Engine call per container)
+	Now      func() time.Time
+}
+
+// Compose labels set by `docker compose`.
+const (
+	labelProject = "com.docker.compose.project"
+	labelDir     = "com.docker.compose.project.working_dir"
+)
+
+// A CI job container or a one-off helper: it comes and goes and is never part of an inventory.
+var ephemeralRE = regexp.MustCompile(`^/?(GITEA-ACTIONS-|job-)`)
+
+// Collect scans Docker and the host and returns a snapshot merged with the manifest.
+func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Proc == "" {
+		o.Proc = "/proc"
+	}
+	ids, err := d.ContainerIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// Inspect every container (and read memory for running ones) with a small amount of concurrency.
+	type result struct {
+		insp *dockerInspect
+		mem  uint64
+	}
+	results := make([]result, len(ids))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	var firstErr error
+	var mu sync.Mutex
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			insp, err := d.inspect(ctx, id)
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				return
+			}
+			results[i].insp = insp
+			if o.Memory && insp.State.Status == "running" {
+				results[i].mem, _ = d.memory(ctx, id) // best effort: a container that exits mid-scan has no stats
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	snap := &Snapshot{TakenAt: o.Now().UTC(), Host: ReadHost(o.Proc, o.Version)}
+	snap.Host.Name = o.Self
+	snap.Host.DockerVersion, _ = d.Version(ctx)
+
+	byKey := map[string]*Service{}
+	var order []string
+	for _, r := range results {
+		if r.insp == nil {
+			continue
+		}
+		c := toContainer(r.insp, r.mem)
+		key, svc := serviceFor(r.insp)
+		s, ok := byKey[key]
+		if !ok {
+			s = &svc
+			byKey[key] = s
+			order = append(order, key)
+		}
+		s.Containers = append(s.Containers, c)
+	}
+
+	for _, key := range order {
+		s := byKey[key]
+		sort.Slice(s.Containers, func(i, j int) bool { return s.Containers[i].Name < s.Containers[j].Name })
+		mergeManifest(s, o)
+		snap.Services = append(snap.Services, *s)
+	}
+	sort.Slice(snap.Services, func(i, j int) bool { return snap.Services[i].ID < snap.Services[j].ID })
+	return snap, nil
+}
+
+// serviceFor groups a container: by Compose project when it has one, otherwise on its own.
+func serviceFor(i *dockerInspect) (string, Service) {
+	if p := i.Config.Labels[labelProject]; p != "" {
+		return "compose:" + p + "@" + i.Config.Labels[labelDir], Service{ID: p, Compose: true, Dir: i.Config.Labels[labelDir]}
+	}
+	name := strings.TrimPrefix(i.Name, "/")
+	return "container:" + name, Service{ID: name}
+}
+
+// mergeManifest marks a service declared when a manifest service's Compose directory matches its working directory.
+func mergeManifest(s *Service, o Options) {
+	if o.Manifest == nil || !s.Compose {
+		return
+	}
+	for id, ms := range o.Manifest.Services {
+		if filepath.Join(o.Home, ms.Compose) != s.Dir {
+			continue
+		}
+		s.ID, s.Declared = id, true
+		s.Name, s.Group, s.Criticality = ms.Name, ms.Group, ms.Criticality
+		if ms.Edge != nil {
+			s.Hostnames = ms.Edge.Hostnames
+		}
+		s.Role = RoleOn(ms, o.Self)
+		return
+	}
+}
+
+// Roles of a declared service on this host.
+const (
+	RoleOwner      = "owner"      // this host is the service's home
+	RoleStandby    = "standby"    // this host is one of its fallbacks
+	RoleLive       = "live"       // it runs here and elsewhere at the same time
+	RoleUnexpected = "unexpected" // neither: the service has no business on this host
+)
+
+// RoleOn reports what host self is to the service, from the manifest alone (placement changes arrive with the controller).
+func RoleOn(s manifest.Service, self string) string {
+	switch {
+	case self == "":
+		return ""
+	case s.Home == self:
+		return RoleOwner
+	case contains(s.Live, self):
+		return RoleLive
+	case contains(s.Fallbacks, self):
+		return RoleStandby
+	}
+	return RoleUnexpected
+}
+
+func contains(l []string, v string) bool {
+	for _, x := range l {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func toContainer(i *dockerInspect, mem uint64) Container {
+	c := Container{
+		Name:       strings.TrimPrefix(i.Name, "/"),
+		Image:      i.Config.Image,
+		ImageID:    i.Image,
+		State:      i.State.Status,
+		Restart:    i.HostConfig.RestartPolicy.Name,
+		MemBytes:   mem,
+		Privileged: i.HostConfig.Privileged,
+		Ephemeral:  ephemeralRE.MatchString(i.Name),
+	}
+	if c.Restart == "" {
+		c.Restart = "no"
+	}
+	if i.HostConfig.Memory > 0 {
+		c.MemLimit = uint64(i.HostConfig.Memory)
+	}
+	if i.State.Health != nil {
+		c.Health = i.State.Health.Status
+	}
+	if t, err := time.Parse(time.RFC3339Nano, i.State.StartedAt); err == nil && !t.IsZero() && t.Year() > 1 {
+		c.StartedAt = &t
+	}
+	for _, m := range i.Mounts {
+		if m.Source == DefaultSocket || m.Source == "/run/docker.sock" {
+			c.DockerSocket = true
+		}
+	}
+	for n := range i.NetworkSettings.Networks {
+		c.Networks = append(c.Networks, n)
+	}
+	sort.Strings(c.Networks)
+	for spec, binds := range i.HostConfig.PortBindings {
+		cp, proto, _ := strings.Cut(spec, "/")
+		cport, _ := strconv.Atoi(cp)
+		for _, b := range binds {
+			hp, _ := strconv.Atoi(b.HostPort)
+			c.Ports = append(c.Ports, Port{
+				HostIP: b.HostIP, HostPort: hp, ContainerPort: cport, Proto: proto,
+				Public: b.HostIP == "" || b.HostIP == "0.0.0.0" || b.HostIP == "::",
+			})
+		}
+	}
+	sort.Slice(c.Ports, func(a, b int) bool {
+		if c.Ports[a].HostPort != c.Ports[b].HostPort {
+			return c.Ports[a].HostPort < c.Ports[b].HostPort
+		}
+		return c.Ports[a].HostIP < c.Ports[b].HostIP
+	})
+	return c
+}

@@ -1,0 +1,18 @@
+# Hermes as a systemd user service for the owner's account (no root needed; `loginctl enable-linger` once per host
+# makes it start at boot and survive logout). Installed by deploy/install-on-host.sh.
+[Unit]
+Description=Hermes: per-host agent for the Rootiest servers
+Documentation=https://git.rootiest.dev/rootiest/hermes
+
+[Service]
+Type=simple
+# `current` is a symlink to the active release, swapped atomically by the installer.
+ExecStart=%h/.local/share/hermes/current/hermes run
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+# Hermes retries its own bind (the tailnet address may not exist yet at boot) and reconnects to Docker's event stream, so it needs no
+# ordering against docker.service or tailscaled, which a user unit cannot name anyway.
+
+[Install]
+WantedBy=default.target

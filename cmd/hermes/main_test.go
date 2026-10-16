@@ -126,3 +126,28 @@ func TestManifestCheckPrintsNotesForServicesWithoutALogo(t *testing.T) {
 		t.Errorf("code %d out %q", code, out.String())
 	}
 }
+
+func TestManifestHosts(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"manifest", "hosts", "../../docs/examples/manifest.example.yaml"}, &out, &errb); code != 0 {
+		t.Fatalf("code %d: %s", code, errb.String())
+	}
+	want := "alpha\talpha-vps\t100.64.0.1\tworker\nbeta\tbeta\t100.64.0.2\twitness\ngamma\tgamma\t100.64.0.3\tworker\nhome\thome\t100.64.0.4\tstandalone\n"
+	if out.String() != want {
+		t.Errorf("hosts:\n%q\nwant\n%q", out.String(), want)
+	}
+}
+
+func TestManifestSearchPrefersTheUserConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := defaultManifestPath(); got != "" && got != "/etc/hermes/manifest.yaml" {
+		t.Fatalf("unexpected default %q", got)
+	}
+	cfg := filepath.Join(home, ".config", "hermes")
+	os.MkdirAll(cfg, 0o755)
+	os.WriteFile(filepath.Join(cfg, "manifest.yaml"), []byte("x"), 0o644)
+	if got := defaultManifestPath(); got != filepath.Join(cfg, "manifest.yaml") {
+		t.Errorf("default = %q, want the user config", got)
+	}
+}

@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Tests deploy/install-on-host.sh in a sandbox: stub systemctl, curl and loginctl, a real hermes binary built with different versions.
+set -eu
+cd "$(dirname "$0")/.."
+REPO=$PWD
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+fail=0
+ok() { printf 'ok   %s\n' "$1"; }
+bad() { printf 'FAIL %s\n' "$1" >&2; fail=1; }
+check() { # description, command...
+  local d=$1; shift
+  if "$@"; then ok "$d"; else bad "$d"; fi
+}
+
+# Real binaries of three versions (the installer runs `hermes version` and `hermes manifest check` on them).
+for v in t1 t2 t3 t4 t5 t6; do
+  go build -o "$T/hermes-$v" -ldflags "-X main.version=$v" ./cmd/hermes
+done
+
+cat > "$T/good.yaml" <<'EOF'
+version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: witness}
+EOF
+cat > "$T/bad.yaml" <<'EOF'
+version: 1
+hosts: {}
+EOF
+
+# Stubs. systemctl logs its arguments; curl answers /healthz from the file $T/health (a version, or "down"); loginctl answers $T/linger.
+mkdir -p "$T/bin"
+cat > "$T/bin/systemctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/systemctl.log"
+[ -f "$T/restart-fails" ] && [ "\$2" = restart ] && exit 1
+exit 0
+EOF
+cat > "$T/bin/curl" <<EOF
+#!/bin/sh
+v=\$(cat "$T/health")
+[ "\$v" = down ] && exit 7
+printf '{\n  "ok": true,\n  "version": "%s"\n}\n' "\$v"
+EOF
+cat > "$T/bin/loginctl" <<EOF
+#!/bin/sh
+cat "$T/linger"
+EOF
+chmod +x "$T/bin/"*
+
+# install VERSION [manifest] [sha-override]: stage a release and run the installer; echoes its output, returns its status.
+install_release() {
+  local v=$1 mf=${2:-$T/good.yaml} sha=${3:-}
+  local stage="$T/stage-$v-$RANDOM"
+  mkdir -p "$stage"
+  cp "$T/hermes-$v" "$stage/hermes"
+  cp "$REPO/deploy/hermes.service" "$REPO/deploy/install-on-host.sh" "$stage/"
+  [ -n "$mf" ] && cp "$mf" "$stage/manifest.yaml"
+  HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
+    VERSION=$v SHA256=${sha:-$(sha256sum "$T/hermes-$v" | cut -d' ' -f1)} TAILNET=100.64.0.1 HEALTH_WAIT=2 \
+    bash "$stage/install-on-host.sh" 2>&1
+}
+cur() { readlink "$T/root/current"; }
+
+echo yes > "$T/linger"
+
+# 1. first install
+echo t1 > "$T/health"
+out=$(install_release t1) && r=0 || r=$?
+check "first install succeeds" test "$r" = 0
+check "current points at the new release" test "$(cur)" = releases/t1
+check "the binary is installed and runs" test "$("$T/root/current/hermes" version)" = "hermes t1"
+check "the manifest is installed" cmp -s "$T/good.yaml" "$T/config/manifest.yaml"
+check "the unit is installed" cmp -s "$REPO/deploy/hermes.service" "$T/units/hermes.service"
+check "the service is enabled and restarted" grep -q -e '--user enable hermes' -e '--user restart hermes' "$T/systemctl.log"
+check "no linger warning when lingering is on" test -z "$(printf '%s' "$out" | grep ACTION || true)"
+
+# 2. upgrade keeps the previous release
+echo t2 > "$T/health"
+install_release t2 >/dev/null && r=0 || r=$?
+check "upgrade succeeds" test "$r" = 0
+check "current moved to t2" test "$(cur)" = releases/t2
+check "previous points at t1" test "$(readlink "$T/root/previous")" = releases/t1
+
+# 3. an unhealthy release is rolled back
+echo t2 > "$T/health"   # the service keeps reporting the old version, so t3 never looks healthy
+out=$(install_release t3) && r=0 || r=$?
+check "an unhealthy upgrade fails" test "$r" = 1
+check "and rolls back to the previous release" test "$(cur)" = releases/t2
+check "and says so" grep -q 'rolling back' <<<"$out"
+
+# 4. a manifest change that then fails is rolled back too
+printf 'version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\n  b: {tailnet: 100.64.0.2, role: worker}\n' > "$T/two.yaml"
+out=$(install_release t4 "$T/two.yaml") && r=0 || r=$?
+check "a failing upgrade with a new manifest fails" test "$r" = 1
+check "and puts the old manifest back" cmp -s "$T/good.yaml" "$T/config/manifest.yaml"
+
+# 5. a bad checksum or an invalid manifest changes nothing
+before=$(cur)
+install_release t5 "$T/good.yaml" 0000 >/dev/null 2>&1 && r=0 || r=$?
+check "a wrong checksum is refused" test "$r" = 1
+install_release t5 "$T/bad.yaml" >/dev/null 2>&1 && r=0 || r=$?
+check "an invalid manifest is refused" test "$r" = 1
+check "neither touched the current release" test "$(cur)" = "$before"
+check "nor created a release directory" test ! -d "$T/root/releases/t5"
+
+# 6. a service that will not restart is rolled back
+echo t5 > "$T/health"; touch "$T/restart-fails"
+install_release t5 >/dev/null 2>&1 && r=0 || r=$?
+check "a restart failure fails the install" test "$r" = 1
+check "and keeps the previous release" test "$(cur)" = releases/t2
+rm -f "$T/restart-fails"
+
+# 7. releases are pruned but current and previous stay
+for v in t4 t5 t6; do echo $v > "$T/health"; install_release $v >/dev/null; done
+check "current is the newest" test "$(cur)" = releases/t6
+check "previous is kept" test -d "$T/root/releases/$(readlink "$T/root/previous" | sed 's|releases/||')"
+check "old releases are pruned" test "$(find "$T/root/releases" -mindepth 1 -maxdepth 1 -type d | wc -l)" -le 4
+
+# 8. the linger warning
+echo no > "$T/linger"; echo t6 > "$T/health"
+out=$(install_release t6)
+check "a missing linger is reported with the command to run" grep -q 'sudo loginctl enable-linger' <<<"$out"
+
+[ "$fail" = 0 ] && echo "deploy tests: all passed"
+exit "$fail"

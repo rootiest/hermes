@@ -18,8 +18,6 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
-const defaultManifest = "/etc/hermes/manifest.yaml"
-
 type scanFlags struct {
 	manifest string
 	host     string
@@ -29,7 +27,7 @@ type scanFlags struct {
 }
 
 func (f *scanFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&f.manifest, "manifest", "", "manifest file (default "+defaultManifest+" if it exists)")
+	fs.StringVar(&f.manifest, "manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml, if one exists)")
 	fs.StringVar(&f.host, "host", "", "this host's name in the manifest (default: found from the tailnet address)")
 	fs.StringVar(&f.docker, "docker", catalog.DefaultSocket, "Docker socket")
 	fs.BoolVar(&f.json, "json", false, "print JSON")
@@ -41,9 +39,7 @@ func scan(ctx context.Context, f *scanFlags, stderr io.Writer) (*catalog.Snapsho
 	var m *manifest.Manifest
 	path := f.manifest
 	if path == "" {
-		if _, err := os.Stat(defaultManifest); err == nil {
-			path = defaultManifest
-		}
+		path = defaultManifestPath()
 	}
 	if path != "" {
 		var err error

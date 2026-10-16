@@ -19,7 +19,7 @@ func runIcons(args []string, stdout, stderr io.Writer) int {
 	}
 	fs := flag.NewFlagSet("icons check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	mf := fs.String("manifest", defaultManifest, "manifest file")
+	mf := fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
@@ -27,6 +27,12 @@ func runIcons(args []string, stdout, stderr io.Writer) int {
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, "usage: hermes icons check [--manifest FILE] [--json] <rootiest-icons checkout>")
 		return 2
+	}
+	if *mf == "" {
+		if *mf = defaultManifestPath(); *mf == "" {
+			fmt.Fprintf(stderr, "hermes: no manifest found (looked in %v); use --manifest\n", manifestSearch())
+			return 1
+		}
 	}
 	m, err := manifest.Load(*mf)
 	if err != nil {

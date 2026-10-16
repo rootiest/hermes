@@ -57,6 +57,8 @@ Hermes is the thing that must keep working during an outage, so these are rules 
    missing catalog entry never drives a failover decision (live probes do).
 7. **No secrets in the catalog, the API or logs.** Only names of environment variables, never values.
 8. **Small and boring.** Standard library first, few dependencies, one binary, SQLite for local state.
+9. **One witness.** The witness role has its own epoch. A host that sees a higher witness epoch than its own demotes itself, so a witness that comes
+   back after being replaced can never act on stale placement records.
 
 ## 4. Architecture
 
@@ -146,7 +148,10 @@ Any host can answer `/v1/fleet`, so the answer does not depend on one host being
 The listener binds only the host's tailnet address (never `0.0.0.0`). Each request is identified through the local `tailscaled` socket
 (`whois` on the peer address), giving the node name and its ACL tags. Policy per endpoint is "reads: any tagged Rootiest node or the
 owner's own devices; actions: witness tag or the owner's devices, and per-action scopes". No tokens or certificates to rotate. This
-depends on Tailscale ACL tags for the servers (to be confirmed with the Tailnet Lock setup).
+Decided 2026-10-16: **start with a node-name allowlist** from the manifest (peers by host name, actions by the owner's named devices), only so M0 is not
+blocked, then **move to Tailscale ACL tags** as soon as they exist. The tags are an owner task (define them in the tailnet policy, check how they
+interact with Tailnet Lock signing) and must be in place before any `POST` action (M4) ships; read-only endpoints may stay on the allowlist until
+then.
 
 ### 5.5 What it replaces and what stays
 
@@ -163,8 +168,13 @@ depends on Tailscale ACL tags for the servers (to be confirmed with the Tailnet 
   SQLite database, and **published to every host** (`/v1/placement` and pushed to peers), so each host can act fail-static from its last copy.
 - **Epoch**: increments on every placement change. A host that sees a higher epoch naming another owner stops its local copy (this is the
   minute-by-minute guard that today's `boot-guard.sh` approximates). A host never starts a service on its own initiative.
-- **Witness failure**: no automated decisions are made, services keep running (fail static). The workers watch the witness and alert only.
-  Re-establishing a witness is a deliberate manual step (promote another host to witness in the manifest and run `hermes witness adopt`).
+- **Witness failure** (decided 2026-10-16: manual adoption): no automated decisions are made and services keep running (fail static). The
+  workers watch the witness and, when it has been silent for a configured time (default 10 minutes), ask the owner what to do through the
+  approval channels (ntfy action buttons and the Home Assistant notification). The buttons are **Adopt on Atlas**, **Adopt on Prometheus** (one per
+  eligible worker) and **Keep as is**. Silence never adopts: the question is repeated hourly. Only the first eligible worker in the manifest
+  order sends the request, to avoid duplicates. Adoption runs `hermes witness adopt` on the chosen host: it takes the highest-epoch placement
+  copy it holds, increments the witness epoch, and starts the controller. The old witness, when it returns, sees the higher witness epoch and
+  demotes itself (invariant 9).
 - **Partitions**: if the owner is partitioned but running while the witness promotes a fallback, writes on the old owner can diverge. The
   three-check rule, the approval step and the 30-minute window exist to make that rare; fencing makes it self-correct when the partition
   heals (the old owner stops, and its extra writes are kept aside for review, never silently dropped).
@@ -204,7 +214,7 @@ services:
 |---|---|---|
 | `sqlite` | Pocket ID, Vaultwarden, Gitea, Opengist, Memos, Kutt, Tinyauth, ntfy, hub | Online backup with a busy timeout into a `.tmp` file, renamed on success (what `snapshot.sh` does) |
 | `boltdb` | Portainer | Pause the container for the second the copy takes |
-| `postgres` | Mattermost, Joplin, Wakapi | Periodic `pg_dump` (restic already dumps these) pushed to fallbacks; streaming replication is a later option (open) |
+| `postgres` | Mattermost, Joplin, Wakapi | **Decided: dump-based.** A consistent `pg_dump` on the owner at a per-service interval (default 5 minutes), pushed to the fallbacks and restored on promotion; the loss window is that interval. Streaming replication can be added per service later if one needs it |
 | `couchdb` | LiveSync | CouchDB's own replication, observed rather than managed |
 | `files` | repos, uploads | `rsync` read-only pull over the tailnet with excludes |
 | `none` | stateless services | Nothing to copy |
@@ -291,7 +301,8 @@ socket (a handful of calls). A single static `linux/amd64` binary; versioned and
 that). `just deploy [host...]` builds, copies, verifies the checksum, swaps a symlink, restarts, checks `/healthz` and the version, and rolls
 back to the previous binary on failure. CI deploys on merge to `main`: build and test, publish the artifact, then deploy to a canary host, wait,
 then the rest, using a deploy key restricted to the installer. The **local one-liner must work with Gitea down**; CI deploy is a convenience and
-is never needed for failover. There is no unattended self-update.
+is never needed for failover. There is no unattended self-update. **The manifest is pushed with the binary** (decided 2026-10-16): deploy ships both, validated, to `/etc/hermes`, so a host
+never needs Gitea or the network to know its own configuration.
 
 ## 12. Migration plan (strangler, shadow first)
 
@@ -310,15 +321,23 @@ Each stage ends in a state where the old scripts still work and can be switched 
 The Gitea move (issue #55 in `rootiest-ai-private`, plan on file) is paused and becomes the pilot of M4 so the group C bash scripts are never
 written.
 
-## 13. Open questions
+## 13. Decisions and open questions
 
-1. **Witness resilience.** Is "fail static plus alert, manual adoption" enough, or should a second node be able to take the witness role
-   automatically? (Leaning: manual; the witness only decides, it does not run production.)
-2. **Postgres replication.** Dump-based standbys (minutes of loss, simple, fits Mattermost and Joplin sizes) versus streaming replication.
-3. **API port, tag names and ACLs** for the tailnet identity checks; whether the Tailnet Lock setup needs changes.
-4. **Where the manifest is read from** at runtime: pushed with the binary, or fetched by each host from the private repo. (Leaning: pushed, so a
-   host never depends on Gitea to know its config.)
-5. **Hestia.** Observed only, but should its `~/docks` stacks managed by Portainer and Home Assistant Supervisor containers be listed or hidden?
-6. **Name of the catalog's "service" unit** for hosts where Compose projects share one stack (Hestia's Immich, Home Assistant).
-7. **Runner placement** is independent of Hermes, but Hermes' deploy job wants a runner that is on the tailnet (Prometheus runners, in progress).
-8. **Metrics.** A Prometheus-format `/metrics` endpoint is cheap to add; decide whether anything will scrape it.
+Decided on 2026-10-16:
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Witness resilience | Manual adoption, offered through ntfy and Home Assistant buttons (adopt on a chosen worker, or keep as is); silence never adopts; witness epoch protects against a returning old witness (sections 3 and 6) |
+| 2 | Postgres standbys | Dump-based, per-service interval (section 7.2) |
+| 3 | API identity | Node-name allowlist first, then Tailscale ACL tags, required before any `POST` action (section 5.4) |
+| 4 | Where the manifest comes from at runtime | Pushed with the binary (section 11) |
+| 5 | Hestia | Everything is listed; Home Assistant Supervisor containers are marked unmanaged and hidden from the default fleet view |
+| 6 | Catalog "service" unit | One Compose project; an optional manifest `group` joins projects that form one stack |
+| 7 | Runner placement | Done: two runners on Prometheus (user and org scope), which the CI deploy job can use |
+| 8 | Metrics endpoint | Not in M0; add only when something will scrape it |
+
+Still open:
+
+1. The API port (placeholder `8421`) and the exact allowlist and tag names.
+2. How the witness-silence time and the approval wording are configured per host in the manifest.
+3. Whether the status page reads `/v1/fleet` directly or through a small cache on the witness (decide when M1 starts).

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Formatting, vet and the Go tests (with the race detector). CI runs the same command.
 set -eu
-cd "$(dirname "$0")/.."
+unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
+cd -- "$(dirname -- "$0")/.." || exit 1
 unformatted=$(gofmt -l .)
 if [ -n "$unformatted" ]; then
   echo "gofmt needed:" >&2

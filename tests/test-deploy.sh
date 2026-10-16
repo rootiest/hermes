@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests deploy/install-on-host.sh in a sandbox: stub systemctl, curl and loginctl, a real hermes binary built with different versions.
 set -eu
-cd "$(dirname "$0")/.."
+unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
+cd -- "$(dirname -- "$0")/.." || exit 1
 REPO=$PWD
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -117,7 +118,12 @@ check "current is the newest" test "$(cur)" = releases/t6
 check "previous is kept" test -d "$T/root/releases/$(readlink "$T/root/previous" | sed 's|releases/||')"
 check "old releases are pruned" test "$(find "$T/root/releases" -mindepth 1 -maxdepth 1 -type d | wc -l)" -le 4
 
-# 8. the linger warning
+# 8. a login environment that sets CDPATH (Atlas does) must not confuse the installer's idea of its own directory
+echo yes > "$T/linger"; echo t6 > "$T/health"
+out=$(CDPATH="$T:/tmp:/" install_release t6) && r=0 || r=$?
+check "the installer works with CDPATH set" test "$r" = 0
+
+# 9. the linger warning
 echo no > "$T/linger"; echo t6 > "$T/health"
 out=$(install_release t6)
 check "a missing linger is reported with the command to run" grep -q 'sudo loginctl enable-linger' <<<"$out"

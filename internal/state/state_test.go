@@ -203,6 +203,8 @@ func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
 	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
 	old.db.Exec(`DROP TABLE guard`)
 	old.db.Exec(`DROP TABLE jobs`)
+	old.db.Exec(`DROP TABLE replica_diffs`)
+	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`PRAGMA user_version = 1`)
@@ -268,6 +270,8 @@ func TestMigrationFromSchemaTwoKeepsGuardAndRuns(t *testing.T) {
 	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
 	old.SetGuard(ctx, Guard{Task: "g", Tripped: ts(5), Stopped: []string{"x"}})
 	old.db.Exec(`DROP TABLE jobs`)
+	old.db.Exec(`DROP TABLE replica_diffs`)
+	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`PRAGMA user_version = 2`)
@@ -295,6 +299,8 @@ func TestMigrationFromSchemaThreeAddsTheIconTablesAndKeepsJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.RecordJob(ctx, "caddy-sync", ts(1), ts(2), 0)
+	old.db.Exec(`DROP TABLE replica_diffs`)
+	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`PRAGMA user_version = 3`)
@@ -364,5 +370,104 @@ func TestIconRecords(t *testing.T) {
 	}
 	if all, _ := d.IconRecords(ctx); len(all) != 2 || all[0].Source != "color/rootiest-files-2.svg" || all[1].SHA256 != "bb" {
 		t.Errorf("all: %+v", all)
+	}
+}
+
+func TestMigrationFromSchemaFourAddsTheReplicaTablesAndKeepsIconRecords(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.db")
+	old, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.PutIconRecord(ctx, IconRecord{Service: "s", Source: "color/x.svg", SHA256: "ab", DeployedAt: ts(5)})
+	old.db.Exec(`DROP TABLE replica_diffs`)
+	old.db.Exec(`DROP TABLE replica_runs`)
+	old.db.Exec(`PRAGMA user_version = 4`)
+	old.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer d.Close()
+	if r, _ := d.IconRecord(ctx, "s", "color/x.svg"); r == nil {
+		t.Error("the icon records, which cannot be recreated, survive the upgrade")
+	}
+	if _, err := d.RecordReplicaRun(ctx, ReplicaRun{Service: "s", Subject: "x.db", Kind: "sqlite", Started: ts(1), Finished: ts(2), Verdict: VerdictMatch}); err != nil {
+		t.Errorf("the replica tables exist after the upgrade: %v", err)
+	}
+}
+
+func TestReplicaRunsRoundTripWithTheirDiffs(t *testing.T) {
+	d, _ := open(t)
+	a := ReplicaRun{Service: "gitea", Subject: "gitea.db", Kind: "sqlite", Started: ts(100), Finished: ts(103), Verdict: VerdictMismatch, Summary: "2 tables differ", Files: 0, Bytes: 7,
+		Diffs: []ReplicaDiff{{"action_run", "rows", "5 rows against 6"}, {"user", "rows", "differs"}}}
+	b := ReplicaRun{Service: "gitea", Subject: "gitea.db", Kind: "sqlite", Started: ts(200), Finished: ts(201), Verdict: VerdictMatch}
+	c := ReplicaRun{Service: "gitea", Subject: "data", Kind: "files", Started: ts(150), Finished: ts(160), Verdict: VerdictExplained, Files: 10354, Bytes: 6 << 30}
+	o := ReplicaRun{Service: "memos", Subject: "memos.db", Kind: "sqlite", Started: ts(150), Finished: ts(151), Verdict: VerdictMatch}
+	for _, r := range []ReplicaRun{a, b, c, o} {
+		if _, err := d.RecordReplicaRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.ReplicaRuns(ctx, "gitea", "", ts(0), 10)
+	if err != nil || len(got) != 3 || got[0].Verdict != VerdictMatch || got[1].Subject != "data" || got[2].Verdict != VerdictMismatch {
+		t.Fatalf("newest first, only this service: %+v %v", got, err)
+	}
+	if len(got[2].Diffs) != 2 || got[2].Diffs[0].What != "action_run" || got[2].Diffs[1].What != "user" || got[2].Summary != "2 tables differ" || got[2].Bytes != 7 {
+		t.Errorf("the diffs come back in order: %+v", got[2])
+	}
+	if got[1].Files != 10354 || got[1].Bytes != 6<<30 {
+		t.Errorf("a big tree: %+v", got[1])
+	}
+	if only, _ := d.ReplicaRuns(ctx, "gitea", "gitea.db", ts(0), 10); len(only) != 2 {
+		t.Errorf("one subject: %+v", only)
+	}
+	if recent, _ := d.ReplicaRuns(ctx, "gitea", "", ts(120), 10); len(recent) != 2 {
+		t.Errorf("since: %+v", recent)
+	}
+	if one, _ := d.ReplicaRuns(ctx, "gitea", "", ts(0), 1); len(one) != 1 || one[0].Verdict != VerdictMatch {
+		t.Errorf("limit: %+v", one)
+	}
+	// Deleting a run takes its diffs with it.
+	if n, err := d.PruneReplicaRuns(ctx, ts(120)); err != nil || n != 1 {
+		t.Fatalf("prune: %d %v", n, err)
+	}
+	var left int
+	d.db.QueryRow(`SELECT count(*) FROM replica_diffs`).Scan(&left)
+	if left != 0 {
+		t.Errorf("the pruned run's diffs are gone: %d", left)
+	}
+}
+
+func TestReplicaStatsPerSubject(t *testing.T) {
+	d, _ := open(t)
+	add := func(svc, sub, kind, verdict string, at int64) {
+		if _, err := d.RecordReplicaRun(ctx, ReplicaRun{Service: svc, Subject: sub, Kind: kind, Started: ts(at), Finished: ts(at + 1), Verdict: verdict}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("gitea", "gitea.db", "sqlite", VerdictMatch, 100)
+	add("gitea", "gitea.db", "sqlite", VerdictExplained, 200)
+	add("gitea", "gitea.db", "sqlite", VerdictMismatch, 300)
+	add("gitea", "gitea.db", "sqlite", VerdictError, 400)
+	add("gitea", "gitea.db", "sqlite", VerdictMatch, 500)
+	add("memos", "memos.db", "sqlite", VerdictMatch, 100)
+	add("gitea", "data", "files", VerdictMatch, 50)
+	st, err := d.ReplicaStats(ctx, ts(60))
+	if err != nil || len(st) != 2 {
+		t.Fatalf("stats (the run before the window is not counted): %+v %v", st, err)
+	}
+	g := st[0]
+	if g.Service != "gitea" || g.Subject != "gitea.db" || g.Kind != "sqlite" || g.Runs != 5 || g.Matches != 2 || g.Explained != 1 || g.Mismatches != 1 || g.Errors != 1 {
+		t.Errorf("counts: %+v", g)
+	}
+	if !g.First.Equal(ts(100)) || !g.Last.Equal(ts(500)) || !g.LastMismatch.Equal(ts(300)) || g.LastVerdict != VerdictMatch {
+		t.Errorf("times: %+v", g)
+	}
+	if m := st[1]; m.Service != "memos" || !m.LastMismatch.IsZero() || m.Matches != 1 {
+		t.Errorf("a subject with no mismatch: %+v", m)
+	}
+	if all, _ := d.ReplicaStats(ctx, ts(0)); len(all) != 3 {
+		t.Errorf("all subjects: %+v", all)
 	}
 }

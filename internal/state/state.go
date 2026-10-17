@@ -1,0 +1,271 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package state is Hermes's own memory on one host: a small SQLite file (pure Go driver) holding what its tasks did. It is history, not
+// configuration: the manifest stays the source of intent, and everything here can be rebuilt or dropped without losing a decision.
+package state
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	_ "modernc.org/sqlite" // pure Go driver, no cgo
+)
+
+// Run statuses.
+const (
+	StatusOK      = "ok"
+	StatusFailed  = "failed"  // the task returned an error, or its plan was refused
+	StatusTimeout = "timeout" // it ran past its timeout
+	StatusPanic   = "panic"   // it panicked; only that task was affected
+)
+
+// Item outcomes.
+const (
+	ItemPlanned = "planned" // in a plan that was not applied (dry-run)
+	ItemDone    = "done"    // applied
+	ItemFailed  = "failed"  // applying it failed
+	ItemSkipped = "skipped" // dropped when re-checked just before applying
+)
+
+// Run is one execution of one task.
+type Run struct {
+	ID       int64     `json:"id"`
+	Task     string    `json:"task"`
+	Mode     string    `json:"mode"` // the mode it actually ran in (the kill switch turns "on" into "dry-run")
+	Applied  bool      `json:"applied"`
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	Status   string    `json:"status"`
+	Summary  string    `json:"summary,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Objects  int       `json:"objects"` // objects in the plan
+	Bytes    int64     `json:"bytes"`   // bytes the plan would free (or freed)
+	Manual   bool      `json:"manual,omitempty"`
+	Items    []Item    `json:"items,omitempty"`
+}
+
+// Item is one object a run planned to remove, and what happened to it.
+type Item struct {
+	Kind    string `json:"kind"` // image, volume, container, build-cache, ...
+	ID      string `json:"id"`
+	Reason  string `json:"reason"`
+	Bytes   int64  `json:"bytes,omitempty"`
+	Outcome string `json:"outcome"`
+	Error   string `json:"error,omitempty"`
+}
+
+// DB is an open state database.
+type DB struct{ db *sql.DB }
+
+// migrations are applied in order; PRAGMA user_version records how many have run. Append only: a released migration is never edited.
+var migrations = []string{
+	`CREATE TABLE task_runs (
+		id       INTEGER PRIMARY KEY,
+		task     TEXT    NOT NULL,
+		mode     TEXT    NOT NULL,
+		applied  INTEGER NOT NULL,
+		started  INTEGER NOT NULL,
+		finished INTEGER NOT NULL,
+		status   TEXT    NOT NULL,
+		summary  TEXT    NOT NULL DEFAULT '',
+		error    TEXT    NOT NULL DEFAULT '',
+		objects  INTEGER NOT NULL DEFAULT 0,
+		bytes    INTEGER NOT NULL DEFAULT 0,
+		manual   INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX task_runs_by_task ON task_runs (task, started DESC);
+	CREATE TABLE task_items (
+		run_id  INTEGER NOT NULL REFERENCES task_runs (id) ON DELETE CASCADE,
+		seq     INTEGER NOT NULL,
+		kind    TEXT    NOT NULL,
+		id      TEXT    NOT NULL,
+		reason  TEXT    NOT NULL DEFAULT '',
+		bytes   INTEGER NOT NULL DEFAULT 0,
+		outcome TEXT    NOT NULL,
+		error   TEXT    NOT NULL DEFAULT '',
+		PRIMARY KEY (run_id, seq)
+	);`,
+}
+
+// ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.
+var ErrNewer = errors.New("state database is from a newer Hermes")
+
+// Open opens (creating it, and its directory, if needed) the state database at path and brings its schema up to date. It is safe to open the
+// same file from the daemon and from the CLI at once (WAL, with a busy timeout).
+func Open(path string) (*DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+		return nil, err
+	} else {
+		f.Close()
+	}
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	sdb, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	d := &DB{db: sdb}
+	if err := d.migrate(context.Background()); err != nil {
+		sdb.Close()
+		return nil, fmt.Errorf("state %s: %w", path, err)
+	}
+	return d, nil
+}
+
+// Close closes the database.
+func (d *DB) Close() error { return d.db.Close() }
+
+func (d *DB) migrate(ctx context.Context) error {
+	var v int
+	if err := d.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v > len(migrations) {
+		return fmt.Errorf("%w (schema %d, this build knows %d)", ErrNewer, v, len(migrations))
+	}
+	for ; v < len(migrations); v++ {
+		tx, err := d.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migrations[v]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d: %w", v+1, err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, v+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// RecordRun stores a run and its items in one transaction and returns its id.
+func (d *DB) RecordRun(ctx context.Context, r Run) (int64, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO task_runs (task, mode, applied, started, finished, status, summary, error, objects, bytes, manual)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Task, r.Mode, b2i(r.Applied), r.Started.Unix(), r.Finished.Unix(), r.Status, r.Summary, r.Error, r.Objects, r.Bytes, b2i(r.Manual))
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	for i, it := range r.Items {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_items (run_id, seq, kind, id, reason, bytes, outcome, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, i, it.Kind, it.ID, it.Reason, it.Bytes, it.Outcome, it.Error); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
+}
+
+const runColumns = `id, task, mode, applied, started, finished, status, summary, error, objects, bytes, manual`
+
+func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
+	var r Run
+	var applied, manual int
+	var started, finished int64
+	if err := sc.Scan(&r.ID, &r.Task, &r.Mode, &applied, &started, &finished, &r.Status, &r.Summary, &r.Error, &r.Objects, &r.Bytes, &manual); err != nil {
+		return Run{}, err
+	}
+	r.Applied, r.Manual = applied == 1, manual == 1
+	r.Started, r.Finished = time.Unix(started, 0).UTC(), time.Unix(finished, 0).UTC()
+	return r, nil
+}
+
+// Runs lists a task's runs, newest first, without their items. An empty task lists every task's runs.
+func (d *DB) Runs(ctx context.Context, task string, limit int) ([]Run, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	q, args := `SELECT `+runColumns+` FROM task_runs`, []any{}
+	if task != "" {
+		q += ` WHERE task = ?`
+		args = append(args, task)
+	}
+	rows, err := d.db.QueryContext(ctx, q+` ORDER BY started DESC, id DESC LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Last is a task's most recent run, or nil if it has none.
+func (d *DB) Last(ctx context.Context, task string) (*Run, error) {
+	r, err := scanRun(d.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM task_runs WHERE task = ? ORDER BY started DESC, id DESC LIMIT 1`, task))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// Run is one run with its items, or nil if there is no such run.
+func (d *DB) Run(ctx context.Context, id int64) (*Run, error) {
+	r, err := scanRun(d.db.QueryRowContext(ctx, `SELECT `+runColumns+` FROM task_runs WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT kind, id, reason, bytes, outcome, error FROM task_items WHERE run_id = ? ORDER BY seq`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var it Item
+		if err := rows.Scan(&it.Kind, &it.ID, &it.Reason, &it.Bytes, &it.Outcome, &it.Error); err != nil {
+			return nil, err
+		}
+		r.Items = append(r.Items, it)
+	}
+	return &r, rows.Err()
+}
+
+// Prune deletes runs (and their items) that started before cutoff and returns how many.
+func (d *DB) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
+	res, err := d.db.ExecContext(ctx, `DELETE FROM task_runs WHERE started < ?`, cutoff.Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

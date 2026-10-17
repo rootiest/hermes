@@ -281,6 +281,9 @@ type Data struct {
 	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
 	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
 	Volatile []string `yaml:"volatile,omitempty"`
+	// Standby is where the old pull keeps its copy of this data on a To host (relative to its home), which Hermes's copy is compared with. Default: Path,
+	// which is right where the standby directory mirrors the owner's (docker/pocket-id/data/pocket-id.db on both).
+	Standby string `yaml:"standby,omitempty"`
 }
 
 // Replica is a service's shadow replication (docs/m3.md): Hermes on each To host keeps its own copy of the data and compares it with the bash pull's.
@@ -290,6 +293,12 @@ type Replica struct {
 	// several hosts at once (the hub's support desk, ntfy) has no home, so it must say both.
 	From string   `yaml:"from,omitempty"`
 	To   []string `yaml:"to,omitempty"`
+	// Stamp is a file on the From host (relative to its home) that the old snapshot job writes when it has finished: when it changes, Hermes takes its own
+	// snapshot at once, so that the two are seconds apart and can be compared. Without it Hermes snapshots at the schedule's interval.
+	Stamp string `yaml:"stamp,omitempty"`
+	// InstalledStamp is the same stamp as the old pull left it on a To host (relative to its home), once it had installed that snapshot. Hermes compares its
+	// copy with the old pull's only when the two stamps are equal, so it never compares copies of different moments.
+	InstalledStamp string `yaml:"installed_stamp,omitempty"`
 }
 
 // Edge is how the service is reached from outside.

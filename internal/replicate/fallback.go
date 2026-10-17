@@ -1,0 +1,323 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package replicate
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// FallbackSubject is one database this host keeps a copy of.
+type FallbackSubject struct {
+	Name     string   // the owner's file name for it
+	Standby  string   // the old pull's copy on this host (absolute): what Hermes's copy is compared with
+	Volatile []string // tables whose differences are explained
+}
+
+// FallbackService is what this host does for one service whose live data is elsewhere.
+type FallbackService struct {
+	Name           string
+	OwnerURL       string // http://<tailnet address>:<port> of the owner's API
+	InstalledStamp string // the old pull's copy of the owner's stamp (absolute), or "" to compare without pairing the copies
+	Subjects       []FallbackSubject
+	Mode           string        // manifest.ModeDryRun or manifest.ModeOn
+	Every          time.Duration // how often a comparison is expected (an error is recorded at most this often)
+}
+
+// Fallback fetches the owners' snapshots, compares them with the old pull's copies and records the verdicts. It writes only under Dir, the temporary file it
+// is fetching, and the state database; it never touches the old pull's copies.
+type Fallback struct {
+	Services []FallbackService
+	Dir      string // where kept replicas live: <Dir>/<service>/<name>
+	State    *state.DB
+	Client   *http.Client
+	Wait     time.Duration // reading a SQLite file (default 60 s)
+	Poll     time.Duration // how often the owners are asked (default 30 s)
+	Killed   func() bool   // the kill switch: a service in "on" mode only compares
+	Now      func() time.Time
+	Logf     func(format string, args ...any)
+
+	mu       sync.Mutex
+	done     map[string]string    // the generation last compared, per service
+	errAt    map[string]time.Time // when an error was last recorded, per service
+	waiting  map[string]string    // the last "waiting" reason logged, per service
+	compared map[string]time.Time // when a service was last compared
+}
+
+func (f *Fallback) now() time.Time {
+	if f.Now != nil {
+		return f.Now()
+	}
+	return time.Now()
+}
+
+func (f *Fallback) logf(format string, args ...any) {
+	if f.Logf != nil {
+		f.Logf(format, args...)
+	}
+}
+
+func (f *Fallback) client() *http.Client {
+	if f.Client != nil {
+		return f.Client
+	}
+	return &http.Client{Timeout: 10 * time.Minute}
+}
+
+func (f *Fallback) wait() time.Duration {
+	if f.Wait > 0 {
+		return f.Wait
+	}
+	return 60 * time.Second
+}
+
+// Run asks the owners every Poll until ctx ends.
+func (f *Fallback) Run(ctx context.Context) {
+	poll := f.Poll
+	if poll <= 0 {
+		poll = 30 * time.Second
+	}
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	for {
+		f.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Tick looks at every service once.
+func (f *Fallback) Tick(ctx context.Context) {
+	f.mu.Lock()
+	if f.done == nil {
+		f.done, f.errAt, f.waiting, f.compared = map[string]string{}, map[string]time.Time{}, map[string]string{}, map[string]time.Time{}
+	}
+	f.mu.Unlock()
+	for _, s := range f.Services {
+		if ctx.Err() != nil {
+			return
+		}
+		f.service(ctx, s)
+	}
+}
+
+func (f *Fallback) setWaiting(name, why string) {
+	f.mu.Lock()
+	changed := f.waiting[name] != why
+	f.waiting[name] = why
+	f.mu.Unlock()
+	if changed && why != "" {
+		f.logf("hermes: replica %s: %s", name, why)
+	}
+}
+
+// fetchError records that the comparison could not be made, at most once per interval so that an owner that is down does not fill the table.
+func (f *Fallback) fetchError(s FallbackService, subject string, started time.Time, err error) {
+	f.mu.Lock()
+	last := f.errAt[s.Name+"/"+subject]
+	due := last.IsZero() || f.now().Sub(last) >= s.Every
+	if due {
+		f.errAt[s.Name+"/"+subject] = f.now()
+	}
+	f.mu.Unlock()
+	if !due {
+		return
+	}
+	f.logf("hermes: replica %s: %s: %v", s.Name, subject, err)
+	_, rerr := f.State.RecordReplicaRun(context.Background(), state.ReplicaRun{Service: s.Name, Subject: subject, Kind: manifest.KindSQLite, Started: started, Finished: f.now(),
+		Verdict: state.VerdictError, Summary: err.Error()})
+	if rerr != nil {
+		f.logf("hermes: replica %s: recording: %v", s.Name, rerr)
+	}
+}
+
+func (f *Fallback) getJSON(ctx context.Context, u string, v any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := f.client().Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return resp.StatusCode, fmt.Errorf("the owner answered %s", resp.Status)
+	}
+	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(v)
+}
+
+func (f *Fallback) service(ctx context.Context, s FallbackService) {
+	started := f.now()
+	var idx Index
+	if _, err := f.getJSON(ctx, s.OwnerURL+"/v1/replica/"+url.PathEscape(s.Name), &idx); err != nil {
+		for _, sub := range s.Subjects {
+			f.fetchError(s, sub.Name, started, fmt.Errorf("asking the owner for the index: %w", err))
+		}
+		return
+	}
+	f.mu.Lock()
+	done, last := f.done[s.Name], f.compared[s.Name]
+	f.mu.Unlock()
+	if idx.Gen == done {
+		f.setWaiting(s.Name, "")
+		return
+	}
+	// The schedule is the least time between comparisons: a big database is fetched every half hour, not every cycle of the old pull. A tenth of slack, so
+	// that the jitter of the old pull's own schedule does not make every other generation skipped.
+	if !last.IsZero() && f.now().Sub(last) < s.Every-s.Every/10 {
+		return
+	}
+	// Pair the copies: the old pull must have installed the very snapshot whose stamp Hermes's was taken for.
+	if s.InstalledStamp != "" {
+		have, err := readStamp(s.InstalledStamp)
+		switch {
+		case err != nil:
+			f.setWaiting(s.Name, fmt.Sprintf("waiting: the old pull's stamp %s cannot be read yet (%v)", s.InstalledStamp, err))
+			return
+		case have != idx.Stamp:
+			f.setWaiting(s.Name, fmt.Sprintf("waiting: the old pull has installed %q and Hermes's snapshot is for %q", have, idx.Stamp))
+			return
+		}
+	}
+	f.setWaiting(s.Name, "")
+	byName := map[string]Snapshot{}
+	for _, sn := range idx.Snapshots {
+		byName[sn.Name] = sn
+	}
+	for _, sub := range s.Subjects {
+		sn, ok := byName[sub.Name]
+		if !ok {
+			why := idx.Errors[sub.Name]
+			if why == "" {
+				why = "the owner's snapshot does not include it"
+			}
+			f.fetchError(s, sub.Name, started, fmt.Errorf("%s", why))
+			continue
+		}
+		f.compareOne(ctx, s, idx, sub, sn)
+	}
+	f.mu.Lock()
+	f.done[s.Name], f.compared[s.Name] = idx.Gen, started
+	f.mu.Unlock()
+}
+
+// fetch downloads one snapshot to a temporary file in dir, checks its size and hash against the index and the header, and returns the file's path.
+func (f *Fallback) fetch(ctx context.Context, s FallbackService, gen string, sn Snapshot, dir string) (string, error) {
+	u := fmt.Sprintf("%s/v1/replica/%s/%s/%s", s.OwnerURL, url.PathEscape(s.Name), url.PathEscape(gen), url.PathEscape(sn.Name))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := f.client().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("the owner answered %s", resp.Status)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".fetch-*")
+	if err != nil {
+		return "", err
+	}
+	path := tmp.Name()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, sn.Bytes+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	switch {
+	case err != nil:
+	case n != sn.Bytes:
+		err = fmt.Errorf("received %d bytes, the index says %d", n, sn.Bytes)
+	case sum != sn.SHA256:
+		err = fmt.Errorf("the copy hashes to %s, the index says %s", sum[:12], sn.SHA256[:12])
+	case resp.Header.Get("X-Hermes-SHA256") != "" && resp.Header.Get("X-Hermes-SHA256") != sum:
+		err = fmt.Errorf("the copy does not match the hash the owner sent")
+	}
+	if err != nil {
+		os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// compareOne fetches one database, compares it with the old pull's copy and records the verdict.
+func (f *Fallback) compareOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot) {
+	started := f.now()
+	dir := filepath.Join(f.Dir, s.Name)
+	tmp, err := f.fetch(ctx, s, idx.Gen, sn, dir)
+	if err != nil {
+		f.fetchError(s, sub.Name, started, fmt.Errorf("fetching %s: %w", sub.Name, err))
+		return
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			os.Remove(tmp)
+		}
+	}()
+	mine, err := Digest(ctx, tmp, f.wait())
+	if err != nil {
+		f.fetchError(s, sub.Name, started, fmt.Errorf("reading Hermes's copy of %s: %w", sub.Name, err))
+		return
+	}
+	old, err := Digest(ctx, sub.Standby, f.wait())
+	if err != nil {
+		f.fetchError(s, sub.Name, started, fmt.Errorf("reading the old pull's copy %s: %w", sub.Standby, err))
+		return
+	}
+	res := Compare(old, mine, sub.Volatile)
+	run := state.ReplicaRun{Service: s.Name, Subject: sub.Name, Kind: manifest.KindSQLite, Started: started, Finished: f.now(), Verdict: res.Verdict, Bytes: sn.Bytes}
+	var tables []string
+	for _, d := range res.Diffs {
+		run.Diffs = append(run.Diffs, state.ReplicaDiff{What: d.Table, Kind: d.Kind, Detail: d.Detail})
+		tables = append(tables, d.Table)
+	}
+	switch res.Verdict {
+	case Match:
+		run.Summary = "the same as the old pull's copy"
+	default:
+		sort.Strings(tables)
+		run.Summary = fmt.Sprintf("%s: %s", res.Verdict, strings.Join(tables, ", "))
+	}
+	if _, err := f.State.RecordReplicaRun(context.Background(), run); err != nil {
+		f.logf("hermes: replica %s: recording: %v", s.Name, err)
+	}
+	if res.Verdict == Mismatch {
+		f.logf("hermes: replica %s: %s differs from the old pull's copy: %s", s.Name, sub.Name, strings.Join(tables, ", "))
+	}
+	if s.Mode == manifest.ModeOn && (f.Killed == nil || !f.Killed()) {
+		if err := os.Rename(tmp, filepath.Join(dir, sub.Name)); err != nil {
+			f.logf("hermes: replica %s: keeping %s: %v", s.Name, sub.Name, err)
+			return
+		}
+		keep = true
+	}
+}

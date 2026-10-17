@@ -659,3 +659,32 @@ func TestReplicaBlock(t *testing.T) {
 		t.Error("an unknown replica field is a typo")
 	}
 }
+
+func TestReplicaStampsAndStandbyPath(t *testing.T) {
+	svc := func(replica, data string) string {
+		return base + "    data: [" + data + "]\n    replica: " + replica + "\n"
+	}
+	ok := `{path: docker/svc/x.db, kind: sqlite}`
+	for name, y := range map[string]string{
+		"a stamp":                   svc(`{schedule: "every 5m", stamp: docker/.standby/snap/STAMP}`, ok),
+		"a stamp and its installed": svc(`{schedule: "every 5m", stamp: docker/.standby/snap/STAMP, installed_stamp: docker/standby/LAST_SNAPSHOT}`, ok),
+		"a standby path":            svc(`{schedule: "every 5m"}`, `{path: docker/svc/x.db, kind: sqlite, standby: docker/svc/standby-data/x.db}`),
+	} {
+		if err := parse(t, y).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct{ y, where string }{
+		"a stamp that escapes":            {svc(`{schedule: "every 5m", stamp: ../x}`, ok), "replica.stamp"},
+		"an absolute stamp":               {svc(`{schedule: "every 5m", stamp: /var/x}`, ok), "replica.stamp"},
+		"installed without a stamp":       {svc(`{schedule: "every 5m", installed_stamp: docker/standby/LAST}`, ok), "installed_stamp"},
+		"an installed stamp that escapes": {svc(`{schedule: "every 5m", stamp: a/S, installed_stamp: ../L}`, ok), "installed_stamp"},
+		"a standby path that escapes":     {svc(`{schedule: "every 5m"}`, `{path: x.db, kind: sqlite, standby: ../y.db}`), "standby"},
+		"a standby path on postgres":      {svc(`{schedule: "every 5m"}`, `{path: x, kind: postgres, standby: y}`), "standby"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+}

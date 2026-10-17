@@ -90,6 +90,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 
 	iconsDrift, iconsStatus, closeIcons := startIcons(ctx, m, self, home, o.docker)
 	defer closeIcons()
+	replicaOwner := startReplicaOwner(ctx, m, self, home)
+	closeReplica := startReplicaFallback(ctx, m, self, home)
+	defer closeReplica()
 
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
@@ -113,6 +116,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	srv := &api.Server{
 		Self: self, Manifest: m, Watcher: w, Version: version, Auth: auth,
 		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest}, Tasks: tasksStatus, Icons: iconsStatus,
+	}
+	if replicaOwner != nil { // a nil *Owner in the interface would not be nil
+		srv.Replica = replicaOwner
 	}
 	ln, err := listenRetry(ctx, addr)
 	if err != nil {

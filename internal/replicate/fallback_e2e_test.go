@@ -203,6 +203,7 @@ func TestTheKillSwitchTurnsOnIntoDryRun(t *testing.T) {
 
 func TestTheCopiesAreComparedOnlyWhenTheOldPullHasInstalledTheSameSnapshot(t *testing.T) {
 	w := newWorld(t, manifest.ModeDryRun)
+	w.fb.Services[0].Every = time.Millisecond // no spacing here: this test is about pairing
 	w.owner.Tick(bg)
 	w.fb.Tick(bg) // the old pull has not installed anything yet: no stamp file
 	if len(w.runs()) != 0 {
@@ -394,3 +395,43 @@ func TestEachIntegrityCheckCatchesWhatTheOthersWouldNot(t *testing.T) {
 		t.Errorf("nothing kept: %v", ents)
 	}
 }
+
+func TestTheScheduleIsTheLeastTimeBetweenComparisons(t *testing.T) {
+	w := newWorld(t, manifest.ModeDryRun)
+	now := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	w.fb.Now = func() time.Time { return now }
+	w.fb.Services[0].Every = 30 * time.Minute
+	n := 0
+	cycle := func() { // the old pull makes a new snapshot and installs it; the owner follows its stamp
+		n++
+		stamp := sprintfStamp(n)
+		w.setStamp(stamp)
+		w.owner.Tick(bg)
+		w.install(stamp)
+		w.fb.Tick(bg)
+	}
+	cycle()
+	if len(w.runs()) != 1 {
+		t.Fatal("the first comparison is made at once")
+	}
+	for _, min := range []int{5, 10, 15, 20, 25, 26} {
+		now = time.Date(2026, 10, 17, 12, min, 0, 0, time.UTC)
+		cycle()
+		if len(w.runs()) != 1 {
+			t.Fatalf("%d minutes in: still inside the spacing (a tenth of slack makes it 27): %d runs", min, len(w.runs()))
+		}
+	}
+	now = time.Date(2026, 10, 17, 12, 27, 0, 0, time.UTC)
+	cycle()
+	if len(w.runs()) != 2 {
+		t.Fatalf("27 minutes is 90%% of the interval: due: %d runs", len(w.runs()))
+	}
+	// A skipped generation is not remembered as done; the next compared one is compared against its own pairing.
+	now = now.Add(30 * time.Minute)
+	cycle()
+	if len(w.runs()) != 3 {
+		t.Errorf("%d runs", len(w.runs()))
+	}
+}
+
+func sprintfStamp(n int) string { return "S" + strings.Repeat("x", n) }

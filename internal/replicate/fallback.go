@@ -53,10 +53,11 @@ type Fallback struct {
 	Now      func() time.Time
 	Logf     func(format string, args ...any)
 
-	mu      sync.Mutex
-	done    map[string]string    // the generation last compared, per service
-	errAt   map[string]time.Time // when an error was last recorded, per service
-	waiting map[string]string    // the last "waiting" reason logged, per service
+	mu       sync.Mutex
+	done     map[string]string    // the generation last compared, per service
+	errAt    map[string]time.Time // when an error was last recorded, per service
+	waiting  map[string]string    // the last "waiting" reason logged, per service
+	compared map[string]time.Time // when a service was last compared
 }
 
 func (f *Fallback) now() time.Time {
@@ -108,7 +109,7 @@ func (f *Fallback) Run(ctx context.Context) {
 func (f *Fallback) Tick(ctx context.Context) {
 	f.mu.Lock()
 	if f.done == nil {
-		f.done, f.errAt, f.waiting = map[string]string{}, map[string]time.Time{}, map[string]string{}
+		f.done, f.errAt, f.waiting, f.compared = map[string]string{}, map[string]time.Time{}, map[string]string{}, map[string]time.Time{}
 	}
 	f.mu.Unlock()
 	for _, s := range f.Services {
@@ -176,10 +177,15 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 		return
 	}
 	f.mu.Lock()
-	done := f.done[s.Name]
+	done, last := f.done[s.Name], f.compared[s.Name]
 	f.mu.Unlock()
 	if idx.Gen == done {
 		f.setWaiting(s.Name, "")
+		return
+	}
+	// The schedule is the least time between comparisons: a big database is fetched every half hour, not every cycle of the old pull. A tenth of slack, so
+	// that the jitter of the old pull's own schedule does not make every other generation skipped.
+	if !last.IsZero() && f.now().Sub(last) < s.Every-s.Every/10 {
 		return
 	}
 	// Pair the copies: the old pull must have installed the very snapshot whose stamp Hermes's was taken for.
@@ -212,7 +218,7 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 		f.compareOne(ctx, s, idx, sub, sn)
 	}
 	f.mu.Lock()
-	f.done[s.Name] = idx.Gen
+	f.done[s.Name], f.compared[s.Name] = idx.Gen, started
 	f.mu.Unlock()
 }
 

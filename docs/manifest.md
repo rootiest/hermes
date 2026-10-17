@@ -197,7 +197,7 @@ data:
 
 ### `replica`
 
-Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([m3.md](m3.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`) and:
+Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([m3.md](m3.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull) and:
 
 | Field | |
 |---|---|

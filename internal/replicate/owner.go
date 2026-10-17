@@ -21,6 +21,9 @@ import (
 type Subject struct {
 	Name string // its file name, which is how a fallback asks for it
 	Src  string // the live database (absolute)
+	// Fetch, when set, puts a copy of the database at dst instead of Src being read in place: for a database in a root-only Docker volume, read through a
+	// container's archive endpoint. The copy is then snapshotted like any other file.
+	Fetch func(ctx context.Context, dst string) error
 }
 
 // OwnerService is what an owner does for one service.
@@ -233,7 +236,23 @@ func (o *Owner) take(ctx context.Context, s OwnerService, stamp string) {
 		wait = 60 * time.Second
 	}
 	for _, sub := range s.Subjects {
-		info, err := SnapshotSQLite(ctx, sub.Src, filepath.Join(tmp, sub.Name), wait)
+		src := sub.Src
+		if sub.Fetch != nil {
+			src = filepath.Join(tmp, ".fetch-"+sub.Name)
+			if err := sub.Fetch(ctx, src); err != nil {
+				if idx.Errors == nil {
+					idx.Errors = map[string]string{}
+				}
+				idx.Errors[sub.Name] = err.Error()
+				o.logf("hermes: replica %s: %s: %v", s.Name, sub.Name, err)
+				os.Remove(src)
+				continue
+			}
+		}
+		info, err := SnapshotSQLite(ctx, src, filepath.Join(tmp, sub.Name), wait)
+		if sub.Fetch != nil {
+			os.Remove(src)
+		}
 		if err != nil {
 			if idx.Errors == nil {
 				idx.Errors = map[string]string{}

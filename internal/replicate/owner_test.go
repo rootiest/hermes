@@ -6,6 +6,7 @@ package replicate
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -315,4 +316,55 @@ func TestOnlyASnapshotTakenRightAfterTheStampIsPaired(t *testing.T) {
 	if c := e2.o.Current("svc"); !c.Paired || !c.StampAt.IsZero() {
 		t.Errorf("timer mode: %+v", c)
 	}
+}
+
+func TestASubjectCanBeFetchedInsteadOfReadInPlace(t *testing.T) {
+	e := newOwner(t, "a.db")
+	// A database that only a container can read: Fetch writes a copy where it is told.
+	fetched := 0
+	e.o.Services[0].Subjects = append(e.o.Services[0].Subjects,
+		Subject{Name: "volume.db", Fetch: func(_ context.Context, dst string) error {
+			fetched++
+			return copyFile(filepath.Join(e.live, "a.db"), dst)
+		}},
+		Subject{Name: "gone.db", Fetch: func(_ context.Context, dst string) error {
+			os.WriteFile(dst, []byte("part of a copy"), 0o600) // the container went away half way
+			return errors.New("kutt: container not found")
+		}},
+		Subject{Name: "garbage.db", Fetch: func(_ context.Context, dst string) error {
+			return os.WriteFile(dst, []byte(strings.Repeat("not a database ", 50)), 0o600)
+		}})
+	e.o.Tick(bg)
+	c := e.o.Current("svc")
+	if c == nil || fetched != 1 {
+		t.Fatalf("%+v (fetched %d)", c, fetched)
+	}
+	names := map[string]bool{}
+	for _, s := range c.Snapshots {
+		names[s.Name] = true
+	}
+	if !names["a.db"] || !names["volume.db"] || len(names) != 2 {
+		t.Errorf("the fetched database is snapshotted like any other: %v", names)
+	}
+	if !strings.Contains(c.Errors["gone.db"], "container not found") || c.Errors["garbage.db"] == "" || len(c.Errors) != 2 {
+		t.Errorf("a failed fetch and a fetch that is not a database are errors for that one only: %v", c.Errors)
+	}
+	d, err := Digest(bg, filepath.Join(e.o.Out, "svc", c.Gen, "volume.db"), time.Second)
+	if err != nil || d.Tables["t"].Rows != 1 {
+		t.Errorf("%+v %v", d, err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(e.o.Out, "svc", c.Gen))
+	for _, en := range ents {
+		if strings.HasPrefix(en.Name(), ".fetch-") {
+			t.Errorf("the raw copy is removed: %s", en.Name())
+		}
+	}
+}
+
+func copyFile(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, 0o600)
 }

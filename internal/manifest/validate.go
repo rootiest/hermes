@@ -654,6 +654,13 @@ func validateData(where string, d Data, add func(string, string, ...any)) {
 			add(where+".volatile", "not a table name: %q", t)
 		}
 	}
+	if d.Standby != "" {
+		if d.Kind == KindNone || d.Kind == KindPostgres || d.Kind == KindCouchDB {
+			add(where+".standby", "is for sqlite, boltdb and files, not %s", d.Kind)
+		} else if err := checkRelPath(d.Standby); err != nil {
+			add(where+".standby", "%v", err)
+		}
+	}
 	if d.Interval != "" {
 		if iv, err := time.ParseDuration(d.Interval); err != nil || iv < time.Minute {
 			add(where+".interval", "must be a duration of at least 1m, got %q", d.Interval)
@@ -708,6 +715,19 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 			add(w+".to", "%s does not carry this service", h)
 		}
 		seen[h] = true
+	}
+	if r.Stamp != "" {
+		if err := checkRelPath(r.Stamp); err != nil {
+			add(w+".stamp", "%v", err)
+		}
+	}
+	if r.InstalledStamp != "" {
+		if err := checkRelPath(r.InstalledStamp); err != nil {
+			add(w+".installed_stamp", "%v", err)
+		}
+		if r.Stamp == "" {
+			add(w+".installed_stamp", "needs stamp: there is nothing to compare the installed stamp with")
+		}
 	}
 	real := 0
 	for i, d := range s.Data {

@@ -1,0 +1,167 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package api
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	_ "modernc.org/sqlite"
+)
+
+type callerAuth struct{ id Identity }
+
+func (c callerAuth) Identify(*http.Request) (Identity, bool) { return c.id, true }
+
+func replicaServer(t *testing.T, who Identity, snapshot bool) (*Server, *replicate.Owner) {
+	t.Helper()
+	root := t.TempDir()
+	src := filepath.Join(root, "live.db")
+	db, err := sql.Open("sqlite", "file:"+src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(`CREATE TABLE t (x)`)
+	for i := 0; i < 200; i++ {
+		db.Exec(`INSERT INTO t VALUES (?)`, strings.Repeat("row", 100))
+	}
+	db.Close()
+	o := &replicate.Owner{Services: []replicate.OwnerService{{Name: "svc", Subjects: []replicate.Subject{{Name: "live.db", Src: src}}, Every: time.Minute, To: []string{"heracles"}}},
+		Out: filepath.Join(root, "out"), Wait: time.Second}
+	if err := o.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot {
+		o.Tick(t.Context())
+	}
+	s := newServer(t, callerAuth{who}, true)
+	s.Replica = o
+	return s, o
+}
+
+func fallback() Identity { return Identity{Name: "heracles", Kind: "host"} }
+
+func TestAFallbackHostCanReadTheIndexAndFetchASnapshot(t *testing.T) {
+	s, o := replicaServer(t, fallback(), true)
+	rec := get(t, s, "/v1/replica/svc")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("index: %d %s", rec.Code, rec.Body)
+	}
+	var idx replicate.Index
+	if err := json.Unmarshal(rec.Body.Bytes(), &idx); err != nil || idx.Service != "svc" || len(idx.Snapshots) != 1 || idx.Gen == "" {
+		t.Fatalf("index: %+v %v", idx, err)
+	}
+	rec = get(t, s, "/v1/replica/svc/"+idx.Gen+"/live.db")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("file: %d %s", rec.Code, rec.Header())
+	}
+	sum := sha256.Sum256(rec.Body.Bytes())
+	if got := hex.EncodeToString(sum[:]); got != idx.Snapshots[0].SHA256 || rec.Header().Get("X-Hermes-SHA256") != got {
+		t.Errorf("the body hashes to %s, the index says %s, the header %s", got, idx.Snapshots[0].SHA256, rec.Header().Get("X-Hermes-SHA256"))
+	}
+	if int64(rec.Body.Len()) != idx.Snapshots[0].Bytes {
+		t.Errorf("%d bytes against %d", rec.Body.Len(), idx.Snapshots[0].Bytes)
+	}
+	// A resumed download: the second half only.
+	req := httptest.NewRequest(http.MethodGet, "/v1/replica/svc/"+idx.Gen+"/live.db", nil)
+	req.Header.Set("Range", "bytes=100-")
+	part := httptest.NewRecorder()
+	s.Handler().ServeHTTP(part, req)
+	if part.Code != http.StatusPartialContent || int64(part.Body.Len()) != idx.Snapshots[0].Bytes-100 {
+		t.Errorf("range: %d, %d bytes", part.Code, part.Body.Len())
+	}
+	_ = o
+}
+
+func TestEveryoneElseIsRefusedTheSameWay(t *testing.T) {
+	refusal := ""
+	for name, c := range map[string]struct {
+		who  Identity
+		path string
+	}{
+		"a host that is not a fallback":               {Identity{Name: "atlas", Kind: "host"}, "/v1/replica/svc"},
+		"a device, even the owner's":                  {Identity{Name: "laptop", Kind: "device"}, "/v1/replica/svc"},
+		"a device fetching a file":                    {Identity{Name: "laptop", Kind: "device"}, "/v1/replica/svc/g/live.db"},
+		"a fallback asking for another one":           {fallback(), "/v1/replica/other"},
+		"a fallback fetching another one's":           {fallback(), "/v1/replica/other/g/live.db"},
+		"a host that is not one, fetching":            {Identity{Name: "atlas", Kind: "host"}, "/v1/replica/svc/g/live.db"},
+		"a host named like the fallback, as a device": {Identity{Name: "heracles", Kind: "device"}, "/v1/replica/svc"},
+	} {
+		s, _ := replicaServer(t, c.who, true)
+		rec := get(t, s, c.path)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+		if refusal == "" {
+			refusal = rec.Body.String()
+		} else if rec.Body.String() != refusal {
+			t.Errorf("%s: a different refusal reveals something: %q", name, rec.Body)
+		}
+	}
+	// A server with no replica source refuses the same.
+	s := newServer(t, callerAuth{fallback()}, true)
+	if rec := get(t, s, "/v1/replica/svc"); rec.Code != http.StatusForbidden {
+		t.Errorf("no replica source: %d", rec.Code)
+	}
+	// And an unknown caller never gets past the identity check.
+	deny := newServer(t, denyAll{}, true)
+	deny.Replica = &replicate.Owner{}
+	for _, p := range []string{"/v1/replica", "/v1/replica/svc", "/v1/replica/svc/g/live.db"} {
+		if rec := get(t, deny, p); rec.Code != http.StatusForbidden {
+			t.Errorf("%s unauthenticated: %d", p, rec.Code)
+		}
+	}
+}
+
+func TestNoSnapshotYetAndNoSuchSnapshot(t *testing.T) {
+	s, _ := replicaServer(t, fallback(), false)
+	if rec := get(t, s, "/v1/replica/svc"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("before the first snapshot: %d", rec.Code)
+	}
+	s, o := replicaServer(t, fallback(), true)
+	gen := o.Current("svc").Gen
+	for _, p := range []string{
+		"/v1/replica/svc/" + gen + "/other.db", "/v1/replica/svc/nope/live.db", "/v1/replica/svc/" + gen + "/index.json",
+		"/v1/replica/svc/" + gen + "/..%2Findex.json", "/v1/replica/svc/..%2Fsvc%2F" + gen + "/live.db",
+	} {
+		if rec := get(t, s, p); rec.Code != http.StatusNotFound && rec.Code != http.StatusMovedPermanently {
+			t.Errorf("%s: %d %s", p, rec.Code, rec.Body)
+		}
+	}
+	// Nothing is writable.
+	req := httptest.NewRequest(http.MethodPost, "/v1/replica/svc", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d", rec.Code)
+	}
+}
+
+func TestTheReplicaStatusIsForAnyCallerTheAPIKnows(t *testing.T) {
+	s, o := replicaServer(t, Identity{Name: "laptop", Kind: "device"}, true)
+	rec := get(t, s, "/v1/replica")
+	var st struct {
+		Host     string
+		Services []map[string]any
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &st) != nil || len(st.Services) != 1 || st.Services[0]["service"] != "svc" || st.Services[0]["gen"] == nil {
+		t.Errorf("status: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), o.Out) || strings.Contains(rec.Body.String(), "live.db") {
+		t.Error("the status does not reveal paths")
+	}
+	plain := newServer(t, allowAll{}, true)
+	if rec := get(t, plain, "/v1/replica"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"services": []`) {
+		t.Errorf("a host with nothing to snapshot answers an empty list: %d %s", rec.Code, rec.Body)
+	}
+}

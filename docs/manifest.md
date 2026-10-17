@@ -184,6 +184,7 @@ Exactly one of `home` and `live` is required. A service whose home is a standalo
 | `path` | Path under the host's home (required except for `none`, which must have none). With `volume`, the path **inside the volume** (empty means the whole volume, `files` only) |
 | `volume` | The data lives in this Docker **named volume** (Kutt's database and `custom/`, Portainer's data) and not under the home directory. For `sqlite`, `boltdb` and `files` |
 | `exclude` | Paths to skip (`files` only) |
+| `standby` | Where the old pull keeps its copy of this data on a `to` host (relative to its home), which Hermes's copy is compared with. Default: `path`, right where the standby directory mirrors the owner's |
 | `volatile` | Tables the application writes all the time (sessions, caches, logs; `sqlite` only): when a replica differs from its source only in these, the comparison says *explained*, not *mismatch* |
 | `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |
 
@@ -202,6 +203,8 @@ Hermes keeps its own copy of a service's `data` on each fallback, beside the bas
 |---|---|
 | `from` | The host that holds the live data. Default: the service's `home`. Required for a service that runs on several hosts at once (the hub's support desk, ntfy) |
 | `to` | The hosts that keep a copy. Default: the service's `fallbacks`. Required without them; never the `from` host, and each must carry the service |
+| `stamp` | A file on the `from` host (relative to its home) that the old snapshot job writes when it has finished. When it changes Hermes snapshots at once, so its copy is seconds from the old one. Without it, Hermes snapshots at the schedule's interval |
+| `installed_stamp` | The same stamp as the old pull left it on a `to` host, once it had installed that snapshot. Hermes compares only when the two are equal. Needs `stamp` |
 
 Only `sqlite`, `boltdb` and `files` data can be replicated in M3 (Postgres and CouchDB are not), and at least one such entry is needed.
 

@@ -27,6 +27,8 @@ type Server struct {
 	Tasks func(context.Context) (any, error)
 	// Icons reports the host's icon targets and what is wrong with them (docs/m2.md, M2e); nil if the host does not track icons.
 	Icons func() any
+	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/m3.md); nil on a host that has none.
+	Replica ReplicaSource
 }
 
 // Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.
@@ -42,6 +44,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/events", s.authed(s.events))
 	mux.HandleFunc("GET /v1/tasks", s.authed(s.tasks))
 	mux.HandleFunc("GET /v1/icons", s.authed(s.icons))
+	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
+	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex)
+	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile)
 	return mux
 }
 

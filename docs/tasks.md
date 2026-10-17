@@ -17,3 +17,27 @@ Runs older than 90 days are deleted. The daemon and `hermes tasks` open the same
 rather than touched, so rolling back to an older release never damages it. The schema changes only by appended, numbered migrations.
 
 To keep it across a disk loss, `state.db` is in each host's restic job (the icon deployment records that arrive with M2e are the one part that cannot be rebuilt).
+
+## How a task runs
+
+A task only **plans** (builds the list of objects it would change, changing nothing) and, when allowed, **applies** that plan, re-checking each object just before acting on it. The runner
+(`internal/tasks`) decides whether it may, and enforces the rules of [m2.md](m2.md):
+
+- **Mode**, per task and host (manifest): `off` never runs; `dry-run` (the default) plans and records; `on` plans, then applies.
+- **Kill switch:** while the file `~/.config/hermes/tasks.off` exists, every task that is `on` behaves as `dry-run`, immediately (the file is checked at each run; no restart, no deploy), and `--apply` by hand is refused. Remove the file to go back.
+  `touch ~/.config/hermes/tasks.off` is the emergency stop.
+- **Bounds:** a plan with more than `max_objects` objects (default 200) or more than `max_gb` (default 20 GB) is **refused**, not trimmed: the run fails, the plan is still recorded so it can be read, and nothing is applied.
+  A person can allow it by hand with `--large`; the scheduler never can.
+- **Timeout** (default 10 minutes): a run that exceeds it is recorded as `timeout`. A task that ignores its context cannot be killed and keeps its slot until it returns; it is not started again meanwhile.
+- **Isolation:** a task that panics is recorded as `panic` (the stack goes to the journal) and nothing else is affected: the other tasks, the catalog and the heartbeat pages keep going.
+- **One run at a time:** the scheduler runs tasks one after another, and a lock file in the state directory keeps a hand-started run and the scheduler from overlapping. The loser is told it is busy (a scheduled task tries again a minute later).
+- **Record:** every run (including refused, failed, timed-out and dry runs) and every object of its plan with what happened to it goes into the [state database](#state).
+
+## The scheduler
+
+Tasks are due on their `schedule` (UTC). An `every` task counts from its last recorded run, so a deploy does not reset the clock; one that has never run, or is overdue after a long downtime, first runs a minute after Hermes
+starts. A `daily` or weekday slot that passed while Hermes was down is **skipped**, not caught up (a `task-stale` check for that arrives with M2d). Runs older than 90 days are deleted once a day.
+
+## `selftest`
+
+The only task so far. It plans nothing and applies nothing. It runs on a schedule on every host so that, before any task that changes something is allowed to, there is proof that the scheduler fires, the state database records, and the kill switch works.

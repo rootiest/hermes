@@ -85,6 +85,23 @@ What failed CI jobs leave behind (the runner removes a job's volume only after a
 
 The last two differ per host on purpose (Heracles's `maintain.sh` does both, Atlas's `ci-prune.sh` neither), so they are data, not defaults.
 
+### `disk-guard`
+
+Watches free space and, under a low mark, stops the CI runners, so CI can never crowd out the standby data (replaces the guard half of `maintain.sh`). What it does is in [tasks.md](tasks.md#disk-guard).
+
+| Field | |
+|---|---|
+| `low` | Required. Under this much free space the guard trips. A size with a unit: `6GiB` (1024-based) or `6GB` (1000-based); at least 100 MiB |
+| `resume` | Free space needed before `auto_resume` starts what the guard stopped. Must be more than `low`; default `low` + 2 GiB. The gap is what stops it flapping |
+| `stop` | Services (manifest ids, which must run or stand by on this host) whose containers are stopped. Empty: the guard only reports |
+| `path` | A clean absolute path whose filesystem is measured. Default: the Docker Engine's data directory, asked from Docker (the filesystem that fills when images and volumes pile up, which is not always `/`) |
+| `auto_resume` | Off by default: a runner the guard stopped stays stopped until a person starts it, and the status page says so |
+| `prune_first` | Default `true`: when the `prune` task is `on`, its plan runs before anything is stopped, since freeing space may make stopping unnecessary |
+
+```yaml
+      disk-guard: {mode: on, schedule: "every 1m", low: 6GiB, stop: [runner-heracles]}
+```
+
 ```yaml
 tooling_images: [restic-backup, restic-ha, failback-rsync, standby-sqlite]
 hosts:

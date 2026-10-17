@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -49,6 +50,7 @@ type Container struct {
 	State   string // running, exited, created, ...
 	Created time.Time
 	Volumes []string // named volumes it mounts (the volume's name, for bind mounts nothing)
+	Labels  map[string]string
 }
 
 // Volume is a local volume.
@@ -82,6 +84,11 @@ type API interface {
 	// RemoveImage removes an image reference: a repository:tag untags it (the image goes when it was the last tag), an ID removes the image.
 	RemoveImage(ctx context.Context, ref string) error
 	RemoveContainer(ctx context.Context, id string) error
+	// StopContainer stops a running container (SIGTERM, then SIGKILL after timeout); stopping a stopped one is not an error. StartContainer is its reverse.
+	StopContainer(ctx context.Context, id string, timeout time.Duration) error
+	StartContainer(ctx context.Context, id string) error
+	// RootDir is the Engine's data directory (/var/lib/docker): the filesystem that fills when images and volumes pile up.
+	RootDir(ctx context.Context) (string, error)
 	RemoveVolume(ctx context.Context, name string) error
 	// PruneBuildCache removes unused build cache not used for olderThan.
 	PruneBuildCache(ctx context.Context, olderThan time.Duration) (Pruned, error)
@@ -119,6 +126,8 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	defer resp.Body.Close()
 	switch {
+	case resp.StatusCode == http.StatusNotModified: // already stopped, already started
+		return nil
 	case resp.StatusCode == http.StatusNotFound:
 		return fmt.Errorf("docker: %s %s: %w", method, path, ErrNotFound)
 	case resp.StatusCode == http.StatusConflict:
@@ -174,12 +183,13 @@ func (c *Client) Images(ctx context.Context) ([]Image, error) {
 // Containers lists containers in every state.
 func (c *Client) Containers(ctx context.Context) ([]Container, error) {
 	var raw []struct {
-		ID      string   `json:"Id"`
-		Names   []string `json:"Names"`
-		Image   string   `json:"Image"`
-		ImageID string   `json:"ImageID"`
-		State   string   `json:"State"`
-		Created int64    `json:"Created"`
+		ID      string            `json:"Id"`
+		Names   []string          `json:"Names"`
+		Image   string            `json:"Image"`
+		ImageID string            `json:"ImageID"`
+		State   string            `json:"State"`
+		Created int64             `json:"Created"`
+		Labels  map[string]string `json:"Labels"`
 		Mounts  []struct {
 			Type string `json:"Type"`
 			Name string `json:"Name"`
@@ -190,7 +200,7 @@ func (c *Client) Containers(ctx context.Context) ([]Container, error) {
 	}
 	out := make([]Container, 0, len(raw))
 	for _, r := range raw {
-		ct := Container{ID: r.ID, Image: r.Image, ImageID: r.ImageID, State: r.State, Created: unix(r.Created)}
+		ct := Container{ID: r.ID, Image: r.Image, ImageID: r.ImageID, State: r.State, Created: unix(r.Created), Labels: r.Labels}
 		if len(r.Names) > 0 {
 			ct.Name = strings.TrimPrefix(r.Names[0], "/")
 		}
@@ -276,6 +286,36 @@ func (c *Client) RemoveContainer(ctx context.Context, id string) error {
 		return err
 	}
 	return c.do(ctx, http.MethodDelete, "/containers/"+id, url.Values{"force": {"0"}, "v": {"0"}}, nil)
+}
+
+// StopContainer stops a container, waiting up to timeout for it to exit before Docker kills it.
+func (c *Client) StopContainer(ctx context.Context, id string, timeout time.Duration) error {
+	if err := validRef(id); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, "/containers/"+id+"/stop", url.Values{"t": {strconv.Itoa(int(timeout.Seconds()))}}, nil)
+}
+
+// StartContainer starts a stopped container.
+func (c *Client) StartContainer(ctx context.Context, id string) error {
+	if err := validRef(id); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, "/containers/"+id+"/start", nil, nil)
+}
+
+// RootDir asks the Engine where it keeps its data.
+func (c *Client) RootDir(ctx context.Context) (string, error) {
+	var raw struct {
+		DockerRootDir string `json:"DockerRootDir"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/info", nil, &raw); err != nil {
+		return "", err
+	}
+	if raw.DockerRootDir == "" {
+		return "", errors.New("docker: the Engine did not say where its data directory is")
+	}
+	return raw.DockerRootDir, nil
 }
 
 // RemoveVolume removes a volume, never forced.

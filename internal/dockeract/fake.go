@@ -20,6 +20,7 @@ type Fake struct {
 	ContainerList []Container
 	VolumeList    []Volume
 	Cache         []CacheRecord
+	Root          string           // what RootDir answers
 	Now           func() time.Time // default time.Now
 	Fail          map[string]error // "RemoveImage ref" (and so on) -> the error to return, to test failures
 	Calls         []string
@@ -136,6 +137,40 @@ func (f *Fake) RemoveContainer(_ context.Context, id string) error {
 		}
 	}
 	return fmt.Errorf("%w: %s", ErrNotFound, id)
+}
+
+func (f *Fake) setState(call, id, to string) error {
+	if err := f.Fail[call]; err != nil {
+		return err
+	}
+	for i, c := range f.ContainerList {
+		if c.ID == id || c.Name == id {
+			f.ContainerList[i].State = to
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, id)
+}
+
+func (f *Fake) StopContainer(_ context.Context, id string, _ time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.setState(f.call("StopContainer %s", id), id, "exited")
+}
+
+func (f *Fake) StartContainer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.setState(f.call("StartContainer %s", id), id, "running")
+}
+
+func (f *Fake) RootDir(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.Root == "" {
+		return "/var/lib/docker", nil
+	}
+	return f.Root, nil
 }
 
 func (f *Fake) RemoveVolume(_ context.Context, name string) error {

@@ -396,3 +396,55 @@ func TestPruneAndCIVolumesAndToolingImages(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSize(t *testing.T) {
+	for in, want := range map[string]int64{
+		"6GiB": 6 << 30, "6GB": 6e9, "512MiB": 512 << 20, "1.5GiB": 3 << 29, "100MB": 100e6, " 2 TiB ": 2 << 40, "64KiB": 64 << 10, "10kB": 10e3,
+	} {
+		if got, err := ParseSize(in); err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "6", "GiB", "-1GiB", "0GiB", "6 gigs", "1e400GiB", "6GiBB", "2000000GiB"} {
+		if _, err := ParseSize(bad); err == nil {
+			t.Errorf("ParseSize(%q) should fail", bad)
+		}
+	}
+}
+
+func TestDiskGuard(t *testing.T) {
+	// base has services svc (home a, fallback b) and hosts a, b, h.
+	with := func(block string) string {
+		return strings.Replace(base, "a: {tailnet: 100.64.0.1, role: worker, edge: true}",
+			"a: {tailnet: 100.64.0.1, role: worker, edge: true, maintenance: {disk-guard: "+block+"}}", 1) +
+			"  other:\n    compose: docker/other\n    home: b\n"
+	}
+	for name, block := range map[string]string{
+		"minimal":      `{schedule: "every 1m", low: 6GiB}`,
+		"everything":   `{mode: on, schedule: "every 1m", low: 6GiB, resume: 8GiB, path: /var/lib/docker, stop: [svc], auto_resume: true, prune_first: false}`,
+		"monitor only": `{schedule: "every 5m", low: 500MB}`,
+	} {
+		if err := parse(t, with(block)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct{ block, where string }{
+		"no low":                  {`{schedule: "every 1m"}`, "disk-guard.low"},
+		"low without a unit":      {`{schedule: "every 1m", low: 6}`, "disk-guard.low"},
+		"low too small":           {`{schedule: "every 1m", low: 10MiB}`, "disk-guard.low"},
+		"resume not above low":    {`{schedule: "every 1m", low: 6GiB, resume: 6GiB}`, "disk-guard.resume"},
+		"resume below low":        {`{schedule: "every 1m", low: 6GiB, resume: 2GiB}`, "disk-guard.resume"},
+		"resume not a size":       {`{schedule: "every 1m", low: 6GiB, resume: lots}`, "disk-guard.resume"},
+		"relative path":           {`{schedule: "every 1m", low: 6GiB, path: var/lib/docker}`, "disk-guard.path"},
+		"unknown stop service":    {`{schedule: "every 1m", low: 6GiB, stop: [ghost]}`, "stop[0]"},
+		"service not on the host": {`{schedule: "every 1m", low: 6GiB, stop: [other]}`, "stop[0]"},
+		"listed twice":            {`{schedule: "every 1m", low: 6GiB, stop: [svc, svc]}`, "stop[1]"},
+		"resume with nothing":     {`{schedule: "every 1m", low: 6GiB, auto_resume: true}`, "auto_resume"},
+		"no schedule":             {`{low: 6GiB}`, "disk-guard.schedule"},
+	} {
+		err := parse(t, with(c.block)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+}

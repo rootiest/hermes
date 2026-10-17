@@ -8,6 +8,7 @@ package state
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -91,6 +92,13 @@ var migrations = []string{
 		outcome TEXT    NOT NULL,
 		error   TEXT    NOT NULL DEFAULT '',
 		PRIMARY KEY (run_id, seq)
+	);`,
+	// 2: the disk guard remembers what it stopped, so that a restart does not forget (and does not start what a person stopped).
+	`CREATE TABLE guard (
+		task       TEXT    PRIMARY KEY,
+		tripped    INTEGER NOT NULL,
+		stopped    TEXT    NOT NULL,
+		free_bytes INTEGER NOT NULL
 	);`,
 }
 
@@ -268,4 +276,49 @@ func (d *DB) Prune(ctx context.Context, cutoff time.Time) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// Guard is what the disk guard stopped, and when: it persists across restarts. A row exists only while the guard is tripped.
+type Guard struct {
+	Task      string
+	Tripped   time.Time
+	Stopped   []string // containers the guard stopped
+	FreeBytes int64    // free space when it tripped
+}
+
+// SetGuard records (or replaces) a task's tripped state.
+func (d *DB) SetGuard(ctx context.Context, g Guard) error {
+	stopped, err := json.Marshal(g.Stopped)
+	if err != nil {
+		return err
+	}
+	_, err = d.db.ExecContext(ctx, `INSERT INTO guard (task, tripped, stopped, free_bytes) VALUES (?, ?, ?, ?)
+		ON CONFLICT(task) DO UPDATE SET tripped = excluded.tripped, stopped = excluded.stopped, free_bytes = excluded.free_bytes`,
+		g.Task, g.Tripped.Unix(), string(stopped), g.FreeBytes)
+	return err
+}
+
+// GetGuard returns a task's tripped state, or nil if it is not tripped.
+func (d *DB) GetGuard(ctx context.Context, task string) (*Guard, error) {
+	var g Guard
+	var tripped int64
+	var stopped string
+	err := d.db.QueryRowContext(ctx, `SELECT task, tripped, stopped, free_bytes FROM guard WHERE task = ?`, task).Scan(&g.Task, &tripped, &stopped, &g.FreeBytes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	g.Tripped = time.Unix(tripped, 0).UTC()
+	if err := json.Unmarshal([]byte(stopped), &g.Stopped); err != nil {
+		return nil, fmt.Errorf("guard %s: %w", task, err)
+	}
+	return &g, nil
+}
+
+// ClearGuard forgets a task's tripped state.
+func (d *DB) ClearGuard(ctx context.Context, task string) error {
+	_, err := d.db.ExecContext(ctx, `DELETE FROM guard WHERE task = ?`, task)
+	return err
 }

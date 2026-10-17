@@ -142,6 +142,9 @@ func (m *Manifest) Validate() error {
 			if c := mt.CIVolumes; c != nil {
 				validateCIVolumes(where+".maintenance.ci-volumes", c, add)
 			}
+			if c := mt.DiskGuard; c != nil {
+				m.validateDiskGuard(where+".maintenance.disk-guard", name, c, add)
+			}
 		}
 		if h.PromotedMarker != "" {
 			if err := checkDirPath(h.PromotedMarker); err != nil {
@@ -373,6 +376,62 @@ func validatePrune(where string, c *PruneConfig, add func(string, string, ...any
 		}
 	}
 	validateAge(where+".build_cache_older_than", c.BuildCacheOlderThan, add)
+}
+
+func (m *Manifest) validateDiskGuard(where, host string, c *DiskGuardConfig, add func(string, string, ...any)) {
+	validateTask(where, &c.TaskConfig, add)
+	var low, resume int64
+	var err error
+	if c.Low == "" {
+		add(where+".low", "is required (for example 6GiB)")
+	} else if low, err = ParseSize(c.Low); err != nil {
+		add(where+".low", "%v", err)
+	} else if low < 100<<20 {
+		add(where+".low", "%s is too small to protect anything (at least 100MiB)", c.Low)
+	}
+	if c.Resume != "" {
+		if resume, err = ParseSize(c.Resume); err != nil {
+			add(where+".resume", "%v", err)
+		} else if low > 0 && resume <= low {
+			add(where+".resume", "must be more than low (%s), or the guard would flap", c.Low)
+		}
+	}
+	if c.Path != "" && (!path.IsAbs(c.Path) || path.Clean(c.Path) != c.Path) {
+		add(where+".path", "must be a clean absolute path (the filesystem to measure), got %q", c.Path)
+	}
+	seen := map[string]bool{}
+	for i, id := range c.Stop {
+		w := fmt.Sprintf("%s.stop[%d]", where, i)
+		s, ok := m.Services[id]
+		switch {
+		case !ok:
+			add(w, "%q is not a service in this manifest", id)
+		case seen[id]:
+			add(w, "%q is listed twice", id)
+		case !serviceOnHost(s, host):
+			add(w, "service %q does not run on host %s", id, host)
+		}
+		seen[id] = true
+	}
+	if len(c.Stop) == 0 && c.AutoResume {
+		add(where+".auto_resume", "has nothing to resume: stop is empty")
+	}
+}
+
+// serviceOnHost reports whether a service is declared to run, or to stand by, on a host.
+func serviceOnHost(s Service, host string) bool {
+	if s.Home == host {
+		return true
+	}
+	for _, l := range [][]string{s.Fallbacks, s.Live} {
+		for _, h := range l {
+			if h == host {
+				return true
+			}
+		}
+	}
+	_, ok := s.ComposeOn[host]
+	return ok
 }
 
 func validateCIVolumes(where string, c *CIVolumesConfig, add func(string, string, ...any)) {

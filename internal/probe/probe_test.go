@@ -253,3 +253,38 @@ func TestPages(t *testing.T) {
 		t.Errorf("/problems before the first scan = %q", body)
 	}
 }
+
+func TestExtraProblemLinesAreShownInEveryState(t *testing.T) {
+	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	view := &catalog.View{Snapshot: &catalog.Snapshot{
+		Services: []catalog.Service{svc("gitea", "owner", true, ctr("gitea", "always", "exited"))},
+		Units:    []catalog.Unit{{Name: "act_runner", State: "failed"}},
+	}}
+	src := &fakeSource{view: view, attempt: now.Add(-5 * time.Second), ok: now.Add(-5 * time.Second)}
+	extra := []string{"task disk-guard low: 5.2 GB free on /var/lib/docker (under 6.0 GB), stopped: runner"}
+	s := &Server{Source: src, Manifest: testMan(t), Self: "atlas", Home: t.TempDir(), Proc: t.TempDir(), Sys: t.TempDir(), Root: "/",
+		Online: func() bool { return true }, Now: func() time.Time { return now },
+		Extra: func(context.Context) []string { return extra }}
+
+	want := "container gitea exited (code 0)\ntask disk-guard low: 5.2 GB free on /var/lib/docker (under 6.0 GB), stopped: runner\nunit act_runner failed\n"
+	if _, body := serve(t, s, "/problems"); body != want {
+		t.Errorf("a normal scan, sorted with the task line: %q", body)
+	}
+	src.err = errors.New("docker: connection refused")
+	if _, body := serve(t, s, "/problems"); !strings.Contains(body, "docker daemon not answering\n") || !strings.Contains(body, "task disk-guard low") {
+		t.Errorf("Docker down: %q", body)
+	}
+	src.err, src.ok = nil, now.Add(-6*time.Minute)
+	if _, body := serve(t, s, "/problems"); !strings.HasPrefix(body, "report heartbeat stale") || !strings.Contains(body, "task disk-guard low") {
+		t.Errorf("a stale scan still reports the full disk: %q", body)
+	}
+	extra = nil
+	src.ok = now.Add(-5 * time.Second)
+	if _, body := serve(t, s, "/problems"); body != "container gitea exited (code 0)\nunit act_runner failed\n" {
+		t.Errorf("no extra lines: %q", body)
+	}
+	s.Extra = nil
+	if _, body := serve(t, s, "/problems"); body != "container gitea exited (code 0)\nunit act_runner failed\n" {
+		t.Errorf("no hook at all: %q", body)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,7 +40,10 @@ type Server struct {
 	Online   func() bool     // the cached internet check
 	Backups  *Backups        // backup reports to publish at /backup/<id>.json (nil: none)
 	Checks   func() []string // the cached component checks for /checks (nil: none)
-	Now      func() time.Time
+	// Extra adds lines to /problems that do not come from the scan: what Hermes's own tasks report (a tripped disk guard). It is asked on every request, so it
+	// must be cheap, and its lines are shown even when the scan is stale or Docker does not answer (a full disk matters most then).
+	Extra func(context.Context) []string
+	Now   func() time.Time
 }
 
 // Handler returns the handler for /, /problems, /vitals, /checks and, later, /backup/.
@@ -106,9 +110,19 @@ func (s *Server) fresh() bool {
 	return !ok.IsZero() && s.now().Sub(ok) < staleAfter
 }
 
+// withExtra adds the task lines to /problems lines and sorts the result.
+func (s *Server) withExtra(r *http.Request, lines []string) []string {
+	if s.Extra == nil {
+		return lines
+	}
+	lines = append(lines, s.Extra(r.Context())...)
+	sort.Strings(lines)
+	return lines
+}
+
 func (s *Server) problems(w http.ResponseWriter, r *http.Request) {
 	if !s.fresh() {
-		text(w, []string{"report heartbeat stale (hermes has not completed a scan for 5 minutes)"})
+		text(w, s.withExtra(r, []string{"report heartbeat stale (hermes has not completed a scan for 5 minutes)"}))
 		return
 	}
 	v := s.Source.Latest()
@@ -119,10 +133,10 @@ func (s *Server) problems(w http.ResponseWriter, r *http.Request) {
 		for _, l := range Problems(&catalog.Snapshot{Units: v.Snapshot.Units}, Rules{}) {
 			lines = append(lines, l)
 		}
-		text(w, lines)
+		text(w, s.withExtra(r, lines))
 		return
 	}
-	text(w, Problems(v.Snapshot, Rules{Self: s.Self, Manifest: s.Manifest, Promoted: s.promoted()}))
+	text(w, s.withExtra(r, Problems(v.Snapshot, Rules{Self: s.Self, Manifest: s.Manifest, Promoted: s.promoted()})))
 }
 
 func (s *Server) vitals(w http.ResponseWriter, r *http.Request) {

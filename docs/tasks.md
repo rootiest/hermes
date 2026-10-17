@@ -98,3 +98,21 @@ Replaces the stale CI volume sweep in `ci-prune.sh` and `maintain.sh`, and `main
 
 The last two rules are off unless set: Heracles's script did both, Atlas's neither, so the difference is data in the manifest. Docker does not report the size of a volume or a stopped container cheaply, so these plans show 0 bytes; the bound on a run is the number of objects (200 by default).
 Applying re-checks first: a volume a container references now, or a container that is running again, is `skipped`. As with every removal, there is no force, and Docker's refusal is the last guard.
+
+## `disk-guard`
+
+Replaces the guard half of `maintain.sh` (which stopped the runner under 6 GB and never started it again). Settings are in the [manifest](manifest.md#disk-guard); the sensible schedule is `every 1m`.
+
+**What it measures.** Free space on the filesystem Docker keeps its data on, asked from the Engine (`DockerRootDir`), not `/`: they are different filesystems on some hosts, and the data directory is the one that fills. `path` overrides it.
+
+**What it does.**
+- **Under `low`:** its plan stops the containers of the services in `stop`, found by their Compose working directory (as the catalog maps containers to services). If the `prune` task is `on` (and the kill switch is off) it first runs the prune plan, within prune's own bounds, since freeing space may make stopping unnecessary; if that brings free space back over `low`, nothing is stopped and the run says so. Otherwise the containers are stopped (30 s to exit) and **remembered in the state database**, so a restart neither forgets nor starts what a person stopped.
+- **Back over `low`:** nothing happens. A runner it stopped **stays stopped** (manual resume, the default) until a person starts it. Between `low` and `resume` nothing happens either, with or without `auto_resume`: the gap is the hysteresis that stops it flapping.
+- **`auto_resume: true`:** once free space reaches `resume` it starts what it stopped, except a service that is `paused_when_promoted` while the host's promoted marker exists (it is meant to be stopped then).
+- **If a person starts the stopped containers** (or removes them) the guard notices on its next run and forgets; it never stops or starts them again by itself unless the disk falls again.
+
+**What the status page sees.** One line in `/problems`, computed on every request and shown even when the scan is stale or Docker is not answering (a full disk matters most then): `task disk-guard low: 5.0 GB free on /var/lib/docker (under 6.0 GB); stopped since 03:12 UTC: act-runner-runner-1; start them when you are ready`. The hub turns it into a row and an ntfy push like any other line. The *low* part appears whenever the disk is low, **also in dry-run and under the kill switch**, since it is a fact about the disk; the *stopped* part appears for as long as the guard's record exists. A guard that cannot read free space says so (`task disk-guard cannot read free space: ...`) and its run fails.
+
+**Modes.** `dry-run` plans and reports the low-disk line but stops nothing; `on` acts; the kill switch turns `on` into `dry-run` at once.
+
+**Where the line comes from.** `probe.Server.Extra` takes lines from every task that implements `Problemer`; M2d uses the same hook for failed and stale tasks.

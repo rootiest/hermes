@@ -98,7 +98,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		},
 	}
 	go w.Run(ctx)
-	tasksStatus, closeTasks := startTasks(ctx, m, self, o.docker)
+	tasksStatus, tasksProblems, closeTasks := startTasks(ctx, m, self, o.docker)
 	defer closeTasks()
 
 	var auth api.Authorizer = api.NewAllowlist(m)
@@ -136,7 +136,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 		backups := probe.NewBackups(reports)
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: tasksProblems}
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

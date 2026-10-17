@@ -123,3 +123,9 @@ func Summary(r state.Run) string {
 	}
 	return fmt.Sprintf("%s %s: %s", r.Task, r.Status, r.Summary)
 }
+
+// Problemer is a task that reports its own condition as /problems lines (the status page shows each as a row and ntfy pushes it): the disk guard says
+// the disk is low or that it stopped something. Lines are computed on every request, so they must be cheap.
+type Problemer interface {
+	Problems(ctx context.Context) []string
+}

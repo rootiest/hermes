@@ -5,10 +5,14 @@ package tasks
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // Selftest does nothing. It exists to prove, on every host, that the scheduler fires, the state database records, the status shows and the kill
@@ -23,14 +27,18 @@ func (Selftest) Apply(context.Context, Plan) ([]Outcome, error) { return nil, ni
 
 // Deps is what the tasks that touch the host need.
 type Deps struct {
-	Docker dockeract.API
-	Home   string
-	Now    func() time.Time // default time.Now
+	Docker     dockeract.API
+	Home       string
+	Now        func() time.Time // default time.Now
+	State      *state.DB        // the state database (the disk guard remembers what it stopped there)
+	KillSwitch string           // the kill switch file (the disk guard only prunes first when it is absent)
 }
 
 // ForHost builds the tasks the host's manifest asks for, with their settings.
 func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 	var out []Entry
+	var pruneTask *Prune
+	var pruneCfg Config
 	mt := m.Hosts[self].Maintenance
 	if mt == nil {
 		return out, nil
@@ -59,7 +67,8 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 			compose, unresolved := ComposeImages(d.Home, m, self)
 			return append(e, compose...), unresolved
 		}
-		out = append(out, Entry{Task: &Prune{Docker: d.Docker, Set: set, Static: static, Now: d.Now}, Cfg: cfg})
+		pruneTask, pruneCfg = &Prune{Docker: d.Docker, Set: set, Static: static, Now: d.Now}, cfg
+		out = append(out, Entry{Task: pruneTask, Cfg: cfg})
 	}
 	if c := mt.CIVolumes; c != nil {
 		cfg, err := ConfigFrom(c.TaskConfig)
@@ -72,5 +81,46 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 		}
 		out = append(out, Entry{Task: &CIVolumes{Docker: d.Docker, Set: set, Now: d.Now}, Cfg: cfg})
 	}
+	if c := mt.DiskGuard; c != nil {
+		if d.State == nil {
+			return nil, errors.New("disk-guard needs the state database")
+		}
+		cfg, err := ConfigFrom(c.TaskConfig)
+		if err != nil {
+			return nil, err
+		}
+		set, err := DiskGuardSettingsFrom(*c)
+		if err != nil {
+			return nil, err
+		}
+		dirs, paused := map[string]string{}, map[string]bool{}
+		for _, id := range c.Stop {
+			ms := m.Services[id]
+			dirs[id] = composePath(d.Home, ms.ComposeDir(self))
+			paused[id] = ms.PausedWhenPromoted
+		}
+		marker := m.Hosts[self].PromotedMarker
+		promoted := func() bool {
+			if marker == "" {
+				return false
+			}
+			p := marker
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(d.Home, p)
+			}
+			_, err := os.Stat(p)
+			return err == nil
+		}
+		out = append(out, Entry{Task: &DiskGuard{Docker: d.Docker, State: d.State, Set: set, Dirs: dirs, Paused: paused, Promoted: promoted,
+			Prune: pruneTask, PruneCfg: pruneCfg, KillSwitch: d.KillSwitch, Now: d.Now}, Cfg: cfg})
+	}
 	return out, nil
+}
+
+// composePath resolves a manifest compose directory the way the catalog does: absolute stands, relative is under the home directory.
+func composePath(home, dir string) string {
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(home, dir)
 }

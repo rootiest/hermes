@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/schedule"
 )
 
 var (
@@ -125,6 +127,9 @@ func (m *Manifest) Validate() error {
 			if h.HeartbeatCompare < 1 || h.HeartbeatCompare > 65535 || h.HeartbeatCompare == h.HeartbeatPort {
 				add(where+".heartbeat_compare", "must be the old heartbeat's port (1 to 65535) and differ from heartbeat_port: %d", h.HeartbeatCompare)
 			}
+		}
+		if mt := h.Maintenance; mt != nil {
+			validateTask(where+".maintenance.selftest", mt.Selftest, add)
 		}
 		if h.PromotedMarker != "" {
 			if err := checkDirPath(h.PromotedMarker); err != nil {
@@ -305,6 +310,34 @@ func (m *Manifest) validatePlacement(where string, s Service, add func(string, s
 	}
 	if len(s.Live) > 0 && len(s.Fallbacks) > 0 {
 		add(where+".fallbacks", "a live service runs on all its hosts and has no fallbacks")
+	}
+}
+
+// validateTask checks the settings every maintenance task takes.
+func validateTask(where string, c *TaskConfig, add func(string, string, ...any)) {
+	if c == nil {
+		return
+	}
+	switch c.Mode {
+	case "", ModeOff, ModeDryRun, ModeOn:
+	default:
+		add(where+".mode", "must be %s, %s or %s, got %q", ModeOff, ModeDryRun, ModeOn, c.Mode)
+	}
+	if c.Schedule == "" {
+		add(where+".schedule", "is required (every 1h, daily 04:13 or sun 04:13, UTC)")
+	} else if _, err := schedule.Parse(c.Schedule); err != nil {
+		add(where+".schedule", "%v", err)
+	}
+	if c.Timeout != "" {
+		if d, err := time.ParseDuration(c.Timeout); err != nil || d < time.Second || d > 24*time.Hour {
+			add(where+".timeout", "must be a duration between 1s and 24h, got %q", c.Timeout)
+		}
+	}
+	if c.MaxObjects < 0 {
+		add(where+".max_objects", "must be positive, got %d", c.MaxObjects)
+	}
+	if c.MaxGB < 0 {
+		add(where+".max_gb", "must be positive, got %d", c.MaxGB)
 	}
 }
 

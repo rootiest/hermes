@@ -38,6 +38,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runManifest(args[1:], stdout, stderr)
 	case "tasks":
 		return runTasks(args[1:], stdout, stderr)
+	case "job":
+		return runJob(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -60,6 +62,7 @@ Commands:
   probe show | probe diff    the heartbeat pages Hermes would serve, and a comparison with a running heartbeat (docs/m1.md)
   icons check <checkout>     check that every icon the manifest declares exists in a rootiest-icons checkout
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)
+  job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   help                       print this help

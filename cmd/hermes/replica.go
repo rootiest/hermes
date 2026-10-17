@@ -26,8 +26,8 @@ import (
 const defaultReplicaEvery = 5 * time.Minute
 
 // replicaOwnerFor builds what this host snapshots for its fallbacks: the services whose replica block names it as the holder of the live data and is not off.
-// In M3b only SQLite data outside Docker volumes is snapshotted (the rest is M3c and M3d). A service with nothing snapshottable, or whose databases share a file
-// name (they are fetched by name), is left out and reported in skipped.
+// SQLite data outside Docker volumes is snapshotted and files data outside them is served as a tree (volumes are M3d). A service with neither, or whose
+// databases (or trees) share a name (they are fetched by name), is left out and reported in skipped.
 func replicaOwnerFor(m *manifest.Manifest, self, home, out string) (*replicate.Owner, []string) {
 	var services []replicate.OwnerService
 	var skipped []string
@@ -51,24 +51,29 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string) (*replicate.O
 		if s.Replica.Stamp != "" {
 			svc.Stamp = filepath.Join(home, filepath.FromSlash(s.Replica.Stamp))
 		}
-		seen := map[string]bool{}
+		seenDB, seenTree := map[string]bool{}, map[string]bool{}
 		clash := false
 		for _, d := range s.Data {
-			if d.Kind != manifest.KindSQLite || d.Volume != "" {
+			if d.Volume != "" {
 				continue
 			}
 			name := path.Base(d.Path)
-			if seen[name] {
-				clash = true
+			switch d.Kind {
+			case manifest.KindSQLite:
+				clash = clash || seenDB[name]
+				seenDB[name] = true
+				svc.Subjects = append(svc.Subjects, replicate.Subject{Name: name, Src: filepath.Join(home, filepath.FromSlash(d.Path))})
+			case manifest.KindFiles:
+				clash = clash || seenTree[name]
+				seenTree[name] = true
+				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Root: filepath.Join(home, filepath.FromSlash(d.Path)), Excludes: d.Exclude})
 			}
-			seen[name] = true
-			svc.Subjects = append(svc.Subjects, replicate.Subject{Name: name, Src: filepath.Join(home, filepath.FromSlash(d.Path))})
 		}
 		switch {
 		case clash:
-			skipped = append(skipped, fmt.Sprintf("%s: two databases are called the same (they are fetched by file name)", id))
-		case len(svc.Subjects) == 0:
-			skipped = append(skipped, fmt.Sprintf("%s: no SQLite data outside a Docker volume (files and volumes come in later steps of M3)", id))
+			skipped = append(skipped, fmt.Sprintf("%s: two databases or two trees are called the same (they are fetched by name)", id))
+		case len(svc.Subjects) == 0 && len(svc.Trees) == 0:
+			skipped = append(skipped, fmt.Sprintf("%s: no SQLite or files data outside a Docker volume (volumes come in M3d)", id))
 		default:
 			services = append(services, svc)
 		}
@@ -99,7 +104,7 @@ func startReplicaOwner(ctx context.Context, m *manifest.Manifest, self, home str
 		if s.Stamp != "" {
 			trigger = "when " + s.Stamp + " changes"
 		}
-		log.Printf("hermes: replica %s: snapshotting %d database(s) for %v, %s", s.Name, len(s.Subjects), s.To, trigger)
+		log.Printf("hermes: replica %s: snapshotting %d database(s) (%s) and serving %d tree(s) for %v", s.Name, len(s.Subjects), trigger, len(s.Trees), s.To)
 	}
 	return o
 }

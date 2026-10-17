@@ -47,6 +47,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
 	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex)
 	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile)
+	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}", s.replicaTree)
+	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}/file", s.replicaTreeFile)
 	return mux
 }
 

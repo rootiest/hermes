@@ -4,9 +4,12 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"path"
 
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 )
@@ -16,6 +19,8 @@ type ReplicaSource interface {
 	Allowed(service, host string) bool
 	Current(service string) *replicate.Index
 	Open(service, gen, name string) (*os.File, replicate.Snapshot, error)
+	Tree(ctx context.Context, service, name string) (*replicate.TreeManifest, error)
+	OpenTreeFile(service, name, rel string) (*os.File, replicate.Entry, error)
 	Status() []map[string]any
 }
 
@@ -91,4 +96,46 @@ func (s *Server) replicaFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Hermes-SHA256", sn.SHA256)
 	http.ServeContent(w, r, sn.Name, st.ModTime(), f)
+}
+
+// replicaTree describes a service's directory tree as it is now: every file with its size and hash. It can take a moment for a big tree the first time.
+func (s *Server) replicaTree(w http.ResponseWriter, r *http.Request) {
+	service, name := r.PathValue("service"), r.PathValue("name")
+	if !s.fallbackOnly(w, r, service) {
+		return
+	}
+	m, err := s.Replica.Tree(r.Context(), service, name)
+	if err != nil {
+		if errors.Is(err, replicate.ErrNoSuchTree) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such tree"})
+			return
+		}
+		log.Printf("api: replica tree %s/%s: %v", service, name, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot describe the tree"})
+		return
+	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+// replicaTreeFile streams one file of a tree, named by the path query parameter. Only a file in the manifest the owner last served can be fetched.
+func (s *Server) replicaTreeFile(w http.ResponseWriter, r *http.Request) {
+	service, name := r.PathValue("service"), r.PathValue("name")
+	if !s.fallbackOnly(w, r, service) {
+		return
+	}
+	f, e, err := s.Replica.OpenTreeFile(service, name, r.URL.Query().Get("path"))
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such file"})
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot read the file"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Hermes-SHA256", e.SHA256)
+	http.ServeContent(w, r, path.Base(e.Path), st.ModTime(), f)
 }

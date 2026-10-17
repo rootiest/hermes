@@ -27,6 +27,7 @@ type Subject struct {
 type OwnerService struct {
 	Name     string
 	Subjects []Subject
+	Trees    []TreeSubject // directory trees served as manifests and files (the service's files data)
 	Stamp    string        // absolute path of the file the old snapshot job writes when it has finished; "" to snapshot on a timer
 	Every    time.Duration // the timer's interval when there is no Stamp
 	To       []string      // the hosts allowed to fetch the snapshots (the service's fallbacks)
@@ -71,6 +72,7 @@ type Owner struct {
 	taken  map[string]time.Time
 	locks  map[string]*sync.Mutex
 	logged map[string]bool
+	trees  map[string]*treeState
 }
 
 func (o *Owner) now() time.Time {
@@ -345,7 +347,7 @@ func (o *Owner) Generations(service string) []string {
 func (o *Owner) Status() []map[string]any {
 	var out []map[string]any
 	for _, s := range o.Services {
-		row := map[string]any{"service": s.Name, "subjects": len(s.Subjects), "to": s.To}
+		row := map[string]any{"service": s.Name, "subjects": len(s.Subjects), "trees": len(s.Trees), "to": s.To}
 		if c := o.Current(s.Name); c != nil {
 			row["gen"], row["stamp"], row["taken_at"], row["errors"] = c.Gen, c.Stamp, c.TakenAt, len(c.Errors)
 		}

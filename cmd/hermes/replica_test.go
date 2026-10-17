@@ -69,8 +69,8 @@ func TestReplicaOwnerForBuildsWhatThisHostSnapshots(t *testing.T) {
 	// the manifest above gives a service fallbacks it does not declare data for; only parse matters here
 	home := "/home/u"
 	o, skipped := replicaOwnerFor(m, "atlas", home, "/out")
-	if o == nil || len(o.Services) != 2 {
-		t.Fatalf("services: %+v", o)
+	if o == nil || len(o.Services) != 3 {
+		t.Fatalf("services (a service with only files is served as a tree now): %+v", o)
 	}
 	by := map[string]int{}
 	for i, s := range o.Services {
@@ -79,6 +79,9 @@ func TestReplicaOwnerForBuildsWhatThisHostSnapshots(t *testing.T) {
 	g, ti := o.Services[by["gitea"]], o.Services[by["tinyauth"]]
 	if len(g.Subjects) != 1 || g.Subjects[0].Name != "gitea.db" || g.Subjects[0].Src != filepath.Join(home, "docker/gitea/data/gitea/gitea.db") {
 		t.Errorf("only the SQLite file outside a volume is snapshotted: %+v", g.Subjects)
+	}
+	if len(g.Trees) != 1 || g.Trees[0].Name != "data" || g.Trees[0].Root != filepath.Join(home, "docker/gitea/data") {
+		t.Errorf("the files data is a tree: %+v", g.Trees)
 	}
 	if g.Stamp != "" || g.Every != defaultReplicaEvery || len(g.To) != 1 || g.To[0] != "heracles" {
 		t.Errorf("a daily schedule is not an interval, so the default applies: %+v", g)
@@ -90,7 +93,7 @@ func TestReplicaOwnerForBuildsWhatThisHostSnapshots(t *testing.T) {
 		t.Errorf("out: %s", o.Out)
 	}
 	joined := strings.Join(skipped, " | ")
-	for _, want := range []string{"twins: two databases are called the same", "filesonly: no SQLite data outside a Docker volume"} {
+	for _, want := range []string{"twins: two databases or two trees are called the same"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("skipped lacks %q: %s", want, joined)
 		}

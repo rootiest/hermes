@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,5 +164,97 @@ func TestTheReplicaStatusIsForAnyCallerTheAPIKnows(t *testing.T) {
 	plain := newServer(t, allowAll{}, true)
 	if rec := get(t, plain, "/v1/replica"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"services": []`) {
 		t.Errorf("a host with nothing to snapshot answers an empty list: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func treeServer(t *testing.T, who Identity) (*Server, string) {
+	t.Helper()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "repos/x"), 0o755)
+	os.WriteFile(filepath.Join(root, "repos/x/HEAD"), []byte("ref: main"), 0o644)
+	os.WriteFile(filepath.Join(root, "keep.txt"), []byte(strings.Repeat("k", 500)), 0o644)
+	os.WriteFile(filepath.Join(root, "skip.tar.gz"), []byte("excluded"), 0o644)
+	o := &replicate.Owner{Services: []replicate.OwnerService{{Name: "svc", To: []string{"heracles"},
+		Trees: []replicate.TreeSubject{{Name: "data", Root: root, Excludes: []string{"*.tar.gz"}}}}}, Out: t.TempDir()}
+	if err := o.Start(); err != nil {
+		t.Fatal(err)
+	}
+	s := newServer(t, callerAuth{who}, true)
+	s.Replica = o
+	return s, root
+}
+
+func TestAFallbackFetchesATreeManifestAndItsFiles(t *testing.T) {
+	s, _ := treeServer(t, fallback())
+	rec := get(t, s, "/v1/replica/svc/tree/data")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("manifest: %d %s", rec.Code, rec.Body)
+	}
+	var m replicate.TreeManifest
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil || m.Service != "svc" || m.Name != "data" || m.Manifest == nil {
+		t.Fatalf("%v %+v", err, m)
+	}
+	var names []string
+	var keep replicate.Entry
+	for _, e := range m.Manifest.Entries {
+		names = append(names, e.Path)
+		if e.Path == "keep.txt" {
+			keep = e
+		}
+	}
+	if strings.Join(names, ",") != "keep.txt,repos,repos/x,repos/x/HEAD" || keep.Size != 500 || len(keep.SHA256) != 64 {
+		t.Errorf("the excludes apply and the files are hashed: %v %+v", names, keep)
+	}
+	rec = get(t, s, "/v1/replica/svc/tree/data/file?path=keep.txt")
+	sum := sha256.Sum256(rec.Body.Bytes())
+	if rec.Code != http.StatusOK || hex.EncodeToString(sum[:]) != keep.SHA256 || rec.Header().Get("X-Hermes-SHA256") != keep.SHA256 {
+		t.Errorf("file: %d, hash header %s", rec.Code, rec.Header().Get("X-Hermes-SHA256"))
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/replica/svc/tree/data/file?path=keep.txt", nil)
+	req.Header.Set("Range", "bytes=100-")
+	part := httptest.NewRecorder()
+	s.Handler().ServeHTTP(part, req)
+	if part.Code != http.StatusPartialContent || part.Body.Len() != 400 {
+		t.Errorf("range: %d, %d bytes", part.Code, part.Body.Len())
+	}
+	// A file in a subdirectory, named by its path.
+	if rec := get(t, s, "/v1/replica/svc/tree/data/file?path=repos/x/HEAD"); rec.Code != http.StatusOK || rec.Body.String() != "ref: main" {
+		t.Errorf("nested: %d %q", rec.Code, rec.Body)
+	}
+}
+
+func TestOnlyListedFilesAreServedAndOnlyToAFallback(t *testing.T) {
+	s, _ := treeServer(t, fallback())
+	get(t, s, "/v1/replica/svc/tree/data") // serve a manifest first
+	for _, p := range []string{
+		"/v1/replica/svc/tree/data/file?path=skip.tar.gz", "/v1/replica/svc/tree/data/file?path=../x", "/v1/replica/svc/tree/data/file?path=%2Fetc%2Fpasswd",
+		"/v1/replica/svc/tree/data/file?path=repos", "/v1/replica/svc/tree/data/file", "/v1/replica/svc/tree/data/file?path=nope",
+	} {
+		if rec := get(t, s, p); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", p, rec.Code)
+		}
+	}
+	if rec := get(t, s, "/v1/replica/svc/tree/other"); rec.Code != http.StatusNotFound {
+		t.Errorf("an unknown tree: %d", rec.Code)
+	}
+	refusal := ""
+	for name, who := range map[string]Identity{"a device": {Name: "laptop", Kind: "device"}, "another host": {Name: "atlas", Kind: "host"}} {
+		d, _ := treeServer(t, who)
+		for _, p := range []string{"/v1/replica/svc/tree/data", "/v1/replica/svc/tree/data/file?path=keep.txt", "/v1/replica/nope/tree/data"} {
+			rec := get(t, d, p)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s, %s: %d", name, p, rec.Code)
+			}
+			if refusal == "" {
+				refusal = rec.Body.String()
+			} else if rec.Body.String() != refusal {
+				t.Errorf("%s: a different refusal: %q", name, rec.Body)
+			}
+		}
+	}
+	deny := newServer(t, denyAll{}, true)
+	deny.Replica = &replicate.Owner{}
+	if rec := get(t, deny, "/v1/replica/svc/tree/data"); rec.Code != http.StatusForbidden {
+		t.Errorf("unauthenticated: %d", rec.Code)
 	}
 }

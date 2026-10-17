@@ -240,6 +240,7 @@ func (m *Manifest) Validate() error {
 				add(where+".icons."+role, "must be an icon file name without .svg: %q", icon)
 			}
 		}
+		m.validateIconTargets(where, s, add)
 		if !slices.Contains([]string{"", "low", "medium", "high"}, s.Criticality) {
 			add(where+".criticality", "must be low, medium or high, got %q", s.Criticality)
 		}
@@ -435,6 +436,100 @@ func (m *Manifest) validateDiskGuard(where, host string, c *DiskGuardConfig, add
 	}
 	if len(c.Stop) == 0 && c.AutoResume {
 		add(where+".auto_resume", "has nothing to resume: stop is empty")
+	}
+}
+
+var (
+	iconSourceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*\.(svg|png|webp|ico|jpg|jpeg)$`)
+	containerRE  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+)
+
+// IconHost is the host that carries a target's deployment: the one it names, else the service's home (else its first live host).
+func (s Service) IconHost(t IconTarget) string {
+	switch {
+	case t.Host != "":
+		return t.Host
+	case s.Home != "":
+		return s.Home
+	case len(s.Live) > 0:
+		return s.Live[0]
+	}
+	return ""
+}
+
+func (m *Manifest) validateIconTargets(where string, s Service, add func(string, string, ...any)) {
+	if len(s.IconTargets) > 0 && s.IconsUntracked != "" {
+		add(where+".icons_untracked", "contradicts icon_targets: a service either lists its targets or says why it has none")
+	}
+	seen := map[string]bool{}
+	for i, t := range s.IconTargets {
+		w := fmt.Sprintf("%s.icon_targets[%d]", where, i)
+		if !iconSourceRE.MatchString(t.Source) || checkRelPath(t.Source) != nil {
+			add(w+".source", "must be a clean path under icons/ of rootiest-icons with an image extension (svg, png, webp, ico, jpg), got %q", t.Source)
+		}
+		host := s.IconHost(t)
+		switch {
+		case host == "":
+			add(w+".host", "is required: the service has no home or live host to default to")
+		case m.Hosts[host].Tailnet == "":
+			add(w+".host", "unknown host %q", host)
+		case !serviceOnHost(s, host):
+			add(w+".host", "%s does not carry this service", host)
+		}
+		v := t.Verify
+		switch {
+		case t.Record && v != nil:
+			add(w, "is either verify or record, not both")
+		case !t.Record && v == nil:
+			add(w, "needs verify (file, container or url) or record: true")
+		case v != nil:
+			m.validateIconVerify(w+".verify", *v, add)
+		}
+		key := host + "\x00" + t.Source + "\x00"
+		if v != nil {
+			key += v.File + "\x00" + v.Container + "\x00" + v.Path + "\x00" + v.URL
+		}
+		if seen[key] {
+			add(w, "duplicates an earlier target")
+		}
+		seen[key] = true
+	}
+}
+
+func (m *Manifest) validateIconVerify(w string, v IconVerify, add func(string, string, ...any)) {
+	n := 0
+	for _, set := range []bool{v.File != "", v.Container != "", v.URL != ""} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		add(w, "must say exactly one of file, container (with path) or url")
+		return
+	}
+	switch {
+	case v.File != "":
+		if v.Path != "" {
+			add(w+".path", "belongs with container")
+		}
+		if err := checkDirPath(v.File); err != nil {
+			add(w+".file", "%v", err)
+		}
+	case v.Container != "":
+		if !containerRE.MatchString(v.Container) {
+			add(w+".container", "not a container name: %q", v.Container)
+		}
+		if !path.IsAbs(v.Path) || path.Clean(v.Path) != v.Path || v.Path == "/" {
+			add(w+".path", "must be a clean absolute path inside the container, got %q", v.Path)
+		}
+	default:
+		if v.Path != "" {
+			add(w+".path", "belongs with container")
+		}
+		u, err := url.Parse(v.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+			add(w+".url", "must be an http or https URL without credentials, got %q", v.URL)
+		}
 	}
 }
 

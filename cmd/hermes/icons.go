@@ -56,14 +56,17 @@ func runIcons(args []string, stdout, stderr io.Writer) int {
 		for _, u := range res.Missing {
 			fmt.Fprintf(stdout, "MISSING  %s: %s is %q, which is not in icons/color/\n", u.Service, u.Role, u.Name)
 		}
+		for _, t := range res.MissingSources {
+			fmt.Fprintf(stdout, "MISSING  %s: icon target source %q is not in icons/\n", t.Service, t.Source)
+		}
 		for _, n := range res.Unused {
 			fmt.Fprintf(stdout, "unused   %s (no service declares it)\n", n)
 		}
-		if len(res.Missing) == 0 {
-			fmt.Fprintf(stdout, "ok: every declared icon exists (%d uses)\n", len(icons.Uses(m)))
+		if len(res.Missing) == 0 && len(res.MissingSources) == 0 {
+			fmt.Fprintf(stdout, "ok: every declared icon exists (%d uses, %d targets)\n", len(icons.Uses(m)), len(icons.Targets(m)))
 		}
 	}
-	if len(res.Missing) > 0 {
+	if len(res.Missing) > 0 || len(res.MissingSources) > 0 {
 		return 1
 	}
 	return 0

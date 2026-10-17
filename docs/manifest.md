@@ -146,6 +146,8 @@ A service is one Compose project, or several joined by `group`.
 | `budget` | `ram_mb` and `disk_gb` a fallback must have free |
 | `logo` | The service's icon in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons), by file name without `.svg` (`rootiest-status`), or `none` if it has no logo. `hermes manifest check` notes a service that sets neither |
 | `icons` | Further icons by role, same names (`ok: icon-ok`, `warn: icon-warn`). See design.md section 5.6 |
+| `icon_targets` | Where the service shows an icon and how to look at each (below) |
+| `icons_untracked` | Why a service with a logo lists no `icon_targets` ("set from the UI, nothing serves it"). Not allowed together with `icon_targets` |
 | `criticality` | `low`, `medium` or `high` |
 | `public_ports` | Host ports the service may publish on every interface (for example 80 and 443 for Caddy). Anything else bound publicly is reported as drift |
 | `standby_containers` | Map of host name to containers there that are standby copies although the service runs live (the hub's support desk on Atlas) |
@@ -173,3 +175,27 @@ Exactly one of `home` and `live` is required. A service whose home is a standalo
 `logo` and `icons` name files in `icons/color/` of the rootiest-icons repository. `hermes icons check [--manifest FILE] [--json] <checkout>`
 exits 1 and lists every declared icon that is not there, and lists icons that no service declares (informational: an icon can be used
 by hand elsewhere). How staleness of deployed icons is tracked and how they are deployed: [design.md](design.md), section 5.6.
+
+### Icon targets
+
+A service lists the places it shows an icon. Each target names the upstream file it should be a copy of and how to look at the deployed one (design: [m2.md](m2.md), M2e):
+
+| Field | |
+|---|---|
+| `source` | Required: a clean path under `icons/` of rootiest-icons, any format (`color/raster/rootiest-notes/apple-touch-icon.png`, `color/rootiest-gists.svg`). `hermes icons check` fails if the file is not in the checkout |
+| `host` | The host that carries the deployment. Default: the service's `home` (else its first `live` host). It must be a host that carries the service |
+| `verify` | Exactly one way to read the deployed bytes: `file: PATH` (on the host; relative to the home directory, or absolute), `container: NAME` with `path: /ABS/PATH` (inside a running container), or `url: https://...` (what the service serves; no credentials) |
+| `record: true` | Instead of `verify`, for what cannot be read back: Hermes keeps a deployment record that a person makes with `hermes icons mark` |
+| `note` | Free text |
+
+A target has `verify` or `record: true`, not both and not neither. The same source may appear more than once (it is often deployed in several places); an exact repeat is an error.
+
+```yaml
+services:
+  notes:
+    logo: rootiest-notes
+    icon_targets:
+      - {source: color/raster/rootiest-notes/rootiest-notes-256px.webp, host: atlas, verify: {file: docker/caddy/static/pwa/notes-logo.webp}}
+      - {source: color/raster/rootiest-notes/apple-touch-icon.png,      host: atlas, verify: {url: "https://notes.rootiest.com/apple-touch-icon.png"}}
+      - {source: color/rootiest-files.svg,                              host: atlas, record: true}
+```

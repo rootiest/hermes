@@ -37,6 +37,9 @@ services:
     name: Git forge
     logo: example-git                  # an icon in the icons repository; `none` if the service has no logo
     icons: {favicon-ok: example-ok}    # further icons by role
+    icon_targets:                      # where it shows an icon, and how to look: verify (file, container or url) or record
+      - {source: color/example-git.svg, verify: {file: docker/git/data/custom/logo.svg}}
+      - {source: color/raster/example-git/apple-touch-icon.png, verify: {url: "https://git.example.com/apple-touch-icon.png"}}
     compose: docker/git
     home: gamma
     fallbacks: [alpha, beta]      # first healthy host with a fresh copy and enough free memory

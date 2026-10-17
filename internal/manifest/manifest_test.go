@@ -484,3 +484,60 @@ func TestJobs(t *testing.T) {
 		t.Error("an unknown job field is a typo")
 	}
 }
+
+func TestIconTargets(t *testing.T) {
+	with := func(block string) string {
+		return strings.Replace(base, "    fallbacks: [b]\n", "    fallbacks: [b]\n    logo: rootiest-svc\n"+block, 1)
+	}
+	ok := map[string]string{
+		"a file":                   "    icon_targets:\n      - {source: color/raster/rootiest-svc/apple-touch-icon.png, verify: {file: docker/caddy/static/x.png}}\n",
+		"an absolute file":         "    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {file: /srv/x/logo.svg}}\n",
+		"a container file":         "    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {container: kutt, path: /kutt/custom/images/logo.svg}}\n",
+		"a url":                    "    icon_targets:\n      - {source: color/raster/rootiest-svc/rootiest-svc-256px.webp, verify: {url: \"https://svc.example.com/logo.webp\"}}\n",
+		"a record":                 "    icon_targets:\n      - {source: color/rootiest-svc.svg, record: true, note: set in the UI}\n",
+		"on another host":          "    icon_targets:\n      - {source: color/rootiest-svc.svg, host: b, record: true}\n",
+		"two targets, one source":  "    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {file: a/logo.svg}}\n      - {source: color/rootiest-svc.svg, verify: {file: b/logo.svg}}\n",
+		"untracked, with a reason": "    icons_untracked: set from the UI and nothing serves it\n",
+	}
+	for name, block := range ok {
+		if err := parse(t, with(block)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	bad := map[string]struct{ block, where string }{
+		"no way to look":         {"    icon_targets:\n      - {source: color/rootiest-svc.svg}\n", "icon_targets[0]"},
+		"both ways":              {"    icon_targets:\n      - {source: color/rootiest-svc.svg, record: true, verify: {file: a.svg}}\n", "icon_targets[0]"},
+		"verify says nothing":    {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {}}\n", "verify"},
+		"verify says two":        {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {file: a.svg, url: \"https://x.test/a.svg\"}}\n", "verify"},
+		"container no path":      {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {container: kutt}}\n", "verify.path"},
+		"relative in container":  {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {container: kutt, path: x/logo.svg}}\n", "verify.path"},
+		"unclean in container":   {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {container: kutt, path: /a/../b.svg}}\n", "verify.path"},
+		"bad container":          {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {container: \"a b\", path: /x.svg}}\n", "verify.container"},
+		"path without container": {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {file: a.svg, path: /x}}\n", "verify.path"},
+		"file escapes":           {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {file: ../x.svg}}\n", "verify.file"},
+		"url scheme":             {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {url: \"file:///etc/passwd\"}}\n", "verify.url"},
+		"url credentials":        {"    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {url: \"https://u:p@x.test/a.svg\"}}\n", "verify.url"},
+		"source escapes":         {"    icon_targets:\n      - {source: ../secrets/key.svg, record: true}\n", "source"},
+		"source absolute":        {"    icon_targets:\n      - {source: /etc/passwd.png, record: true}\n", "source"},
+		"source not an image":    {"    icon_targets:\n      - {source: color/rootiest-svc.txt, record: true}\n", "source"},
+		"source unclean":         {"    icon_targets:\n      - {source: color//rootiest-svc.svg, record: true}\n", "source"},
+		"unknown host":           {"    icon_targets:\n      - {source: color/rootiest-svc.svg, host: nowhere, record: true}\n", "host"},
+		"host without it":        {"    icon_targets:\n      - {source: color/rootiest-svc.svg, host: h, record: true}\n", "does not carry"},
+		"duplicate":              {"    icon_targets:\n      - {source: color/rootiest-svc.svg, record: true}\n      - {source: color/rootiest-svc.svg, record: true}\n", "duplicates"},
+		"targets and untracked":  {"    icons_untracked: because\n    icon_targets:\n      - {source: color/rootiest-svc.svg, record: true}\n", "icons_untracked"},
+	}
+	for name, c := range bad {
+		err := parse(t, with(c.block)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+	m := parse(t, with("    icon_targets:\n      - {source: color/rootiest-svc.svg, record: true}\n      - {source: color/rootiest-svc.svg, host: b, record: true}\n"))
+	s := m.Services["svc"]
+	if s.IconHost(s.IconTargets[0]) != "a" || s.IconHost(s.IconTargets[1]) != "b" {
+		t.Errorf("a target defaults to the service's home host: %q %q", s.IconHost(s.IconTargets[0]), s.IconHost(s.IconTargets[1]))
+	}
+	if _, err := Parse(strings.NewReader(with("    icon_targets:\n      - {source: color/x.svg, record: true, hash: abc}\n"))); err == nil {
+		t.Error("an unknown target field is a typo")
+	}
+}

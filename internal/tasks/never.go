@@ -56,6 +56,22 @@ func (n *Never) Used(imageID string) (string, bool) {
 	return c, ok
 }
 
+// ProtectsDigests reports whether an untagged image is protected by one of its digests (a compose file or version_lock that pins it by digest), or
+// because a container uses it.
+func (n *Never) ProtectsDigests(imageID string, digests []string) (string, bool) {
+	if c, ok := n.used[imageID]; ok {
+		return "a container uses it (" + c + ")", true
+	}
+	for _, e := range n.entries {
+		for _, d := range digests {
+			if ok, _ := path.Match(e.pattern, d); ok {
+				return e.why + " (" + e.pattern + ")", true
+			}
+		}
+	}
+	return "", false
+}
+
 // Protects reports whether the tag of an image (ref is repository:tag, or the image ID of an untagged one) must never be removed, and why.
 func (n *Never) Protects(imageID, ref string) (string, bool) {
 	if c, ok := n.used[imageID]; ok {
@@ -130,11 +146,11 @@ func ComposeImages(home string, m *manifest.Manifest, self string) (entries []ne
 }
 
 // exactRef is the reference a compose file or a version_lock names, with the tag made explicit (no tag means :latest). Such an entry protects that tag
-// only, not the repository: a compose file that runs x-ci:1.2 does not make every other tag of x-ci untouchable. A reference by digest names no tag and
-// is not matched here (a digest-only image has no tag to remove anyway).
+// only, not the repository: a compose file that runs x-ci:1.2 does not make every other tag of x-ci untouchable. A reference by digest
+// (repository@sha256:...) is kept as it is and protects the untagged image carrying that digest.
 func exactRef(img string) (string, bool) {
 	if strings.Contains(img, "@") {
-		return "", false
+		return img, true
 	}
 	if _, tag := SplitRef(img); tag == "" {
 		return img + ":latest", true

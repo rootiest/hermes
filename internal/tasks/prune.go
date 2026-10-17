@@ -129,17 +129,27 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		tags += len(cand)
 	}
 
-	// 2. Untagged images nothing uses.
+	// 2. Untagged images nothing uses. "Untagged" is Docker's own meaning (what `docker images -f dangling=true` lists, what `docker image prune` removes):
+	// no tags, whatever digests it still carries. An image that a compose file or version_lock pins by digest is kept, quietly: that is expected, not a bad setting.
+	var keptByName int
 	if p.Set.Dangling {
 		for _, im := range imgs {
-			if len(im.Tags) > 0 || len(im.Digests) > 0 { // pulled by digest: Docker does not call it dangling either
+			if len(im.Tags) > 0 {
 				continue
 			}
 			if _, used := never.Used(im.ID); used {
 				skippedInUse++
 				continue
 			}
-			items = append(items, Item{Kind: "image", ID: im.ID, Reason: "untagged and unused", Bytes: im.Size})
+			if _, named := never.ProtectsDigests(im.ID, im.Digests); named {
+				keptByName++
+				continue
+			}
+			reason := "untagged and unused"
+			if len(im.Digests) > 0 {
+				reason += " (only its digest remains: " + im.Digests[0] + ")"
+			}
+			items = append(items, Item{Kind: "image", ID: im.ID, Reason: reason, Bytes: im.Size})
 			dangling++
 		}
 	}
@@ -172,7 +182,11 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 			continue
 		}
 		id, ref := imageOf(it.ID, imgs)
-		if why, bad := staticOnly.Protects(id, ref); bad {
+		why, bad := staticOnly.Protects(id, ref)
+		if !bad && id == ref { // untagged: its digests can name it too
+			why, bad = staticOnly.ProtectsDigests(id, byID[id].Digests)
+		}
+		if bad {
 			return Plan{}, fmt.Errorf("refusing to plan: %s is on the never-remove list (%s); nothing was removed. Fix ci_image_tags or tooling_images", it.ID, why)
 		}
 	}
@@ -186,6 +200,9 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 	note := fmt.Sprintf("%d CI tags, %d untagged images, %d build cache records", tags, dangling, cache)
 	if skippedInUse > 0 {
 		note += fmt.Sprintf("; %d left alone because a container uses them", skippedInUse)
+	}
+	if keptByName > 0 {
+		note += fmt.Sprintf("; %d untagged images kept because a compose file or version_lock pins them by digest", keptByName)
 	}
 	if len(unresolved) > 0 {
 		note += fmt.Sprintf("; %d compose images use variables and cannot be protected by name (%s)", len(unresolved), unresolved[0])
@@ -230,7 +247,15 @@ func (p *Prune) Apply(ctx context.Context, plan Plan) ([]Outcome, error) {
 				out[i] = Outcome{State: state.ItemSkipped, Err: "already gone"}
 				continue
 			}
-			if why, bad := never.Protects(id, ref); bad && !isUntag(imgs, id, ref) {
+			why, bad := never.Protects(id, ref)
+			if !bad && id == ref {
+				for _, im := range imgs {
+					if im.ID == id {
+						why, bad = never.ProtectsDigests(id, im.Digests)
+					}
+				}
+			}
+			if bad && !isUntag(imgs, id, ref) {
 				out[i] = Outcome{State: state.ItemSkipped, Err: "protected now: " + why}
 				continue
 			}

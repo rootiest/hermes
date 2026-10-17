@@ -72,7 +72,7 @@ The tasks that remove things talk to the Docker Engine through `internal/dockera
 Replaces `ci-prune.sh`, the image and cache part of `maintain.sh` and Iolaus's `docker image prune -af`. Its settings are in the [manifest](manifest.md#prune). A plan can contain **only** these three kinds of object:
 
 1. **Per-commit CI tags**: tags of a repository that matches `ci_image_tags`, other than `:latest`. If every tag of an image is planned and no container uses it the image goes and its size is freed; if the image has another tag it stays and this is an *untag only* (size 0, said in the reason); if a container uses it, one tag is kept, because Docker refuses to remove the last tag of an image in use.
-2. **Untagged images nothing uses** (`dangling_images`): no tags and **no digests** (an image pulled by digest is not dangling, as for `docker image prune`) and no container, running or stopped.
+2. **Untagged images nothing uses** (`dangling_images`): no tags and no container, running or stopped. "Untagged" is Docker's own meaning (what `docker images -f dangling=true` lists and `docker image prune` removes): an image that has lost its tag but still carries a digest (`fish-ci@sha256:...`) is dangling, and the plan's reason says so. One that a compose file or `version_lock` pins by that digest is kept (the note counts them).
 3. **Unused build cache** not used for `build_cache_older_than` (a record that was never used counts as old). It is removed with one `builder prune` call for the whole set; a record that was used again meanwhile is reported as `skipped`.
 
 There is no "everything unused" setting, so `prune -a` cannot be reproduced by accident: the restic, standby and failback helper images have no running container, and they are safe because no rule above can name them.
@@ -80,7 +80,7 @@ There is no "everything unused" setting, so `prune -a` cannot be reproduced by a
 ### The never-remove list
 
 A second guard behind that. It is **derived**, not typed: `tooling_images` (a repository protects every tag, `repository:tag` one), every image named by a compose file of a service that is on this host (home, fallback or live: the pre-pulled standby images), every `version_lock` image,
-and every image a container uses. Compose and `version_lock` entries protect **that tag only** (no tag means `:latest`), so a compose file that runs `x-ci:1.2` does not make every other tag of `x-ci` untouchable. An image that a compose file names with a variable (`${TAG}`) cannot be resolved; the plan's note says how many.
+and every image a container uses. Compose and `version_lock` entries protect **that tag only** (no tag means `:latest`; a reference by digest protects the untagged image with that digest), so a compose file that runs `x-ci:1.2` does not make every other tag of `x-ci` untouchable. An image that a compose file names with a variable (`${TAG}`) cannot be resolved; the plan's note says how many.
 
 If a plan would contain anything the list protects (a `ci_image_tags` pattern that also matches a tooling image, say) the **whole run stops with an error naming the image and nothing is removed**. It does not skip it: a bad setting that put a helper image in a plan is something to know about. `hermes tasks plan prune` shows it.
 

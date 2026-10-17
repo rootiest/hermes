@@ -41,3 +41,19 @@ starts. A `daily` or weekday slot that passed while Hermes was down is **skipped
 ## `selftest`
 
 The only task so far. It plans nothing and applies nothing. It runs on a schedule on every host so that, before any task that changes something is allowed to, there is proof that the scheduler fires, the state database records, and the kill switch works.
+
+## Looking at tasks and running one by hand
+
+```
+hermes tasks list                       # mode, what each runs as now (the kill switch shows), schedule, last run
+hermes tasks plan <task>                # what it would do now; changes nothing, records nothing, works even for a task that is off
+hermes tasks run <task> [--apply] [--large]
+hermes tasks history [task] [-n 20]     # recent runs, newest first; "(by hand)" marks the ones a person started
+hermes tasks show <run>                 # one run with every object of its plan and what happened to each
+```
+
+`run` without `--apply` is a **recorded dry-run**, even for a task that is `on`. `--apply` applies the plan (it is how the first real run of a task is made, by hand, after reading its plan) and is refused while the kill switch file
+exists, or when the task is `off`. Flags can go on either side of the task name. `--large` allows a plan beyond the bounds. All of them take `--manifest`, `--host` and `--state` (defaults: the deployed manifest, the host found from the tailnet
+address, `~/.local/share/hermes/state.db`). The same data is served at `GET /v1/tasks` ([api.md](api.md)); the daemon logs each task's mode and schedule at start and every run's summary to the journal (`journalctl --user -u hermes`).
+
+A host whose manifest has no `maintenance` block has no tasks and no state database. If the state database cannot be opened the daemon logs that tasks are off and carries on: the heartbeat pages and the catalog never depend on it.

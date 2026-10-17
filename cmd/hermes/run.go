@@ -98,6 +98,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		},
 	}
 	go w.Run(ctx)
+	tasksStatus, closeTasks := startTasks(ctx, m, self)
+	defer closeTasks()
 
 	var auth api.Authorizer = api.NewAllowlist(m)
 	authMode := "allowlist of the manifest's host and device addresses"
@@ -107,7 +109,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv := &api.Server{
 		Self: self, Manifest: m, Watcher: w, Version: version, Auth: auth,
-		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest},
+		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest}, Tasks: tasksStatus,
 	}
 	ln, err := listenRetry(ctx, addr)
 	if err != nil {

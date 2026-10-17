@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,5 +74,67 @@ func TestRunDaemonRejectsBadInput(t *testing.T) {
 		if err := runDaemon(context.Background(), o, nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}
+	}
+}
+
+func TestRunDaemonSchedulesTasksAndServesThem(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	mf := filepath.Join(dir, "m.yaml")
+	y := `
+version: 1
+hosts:
+  alpha: {tailnet: 100.64.0.1, role: witness, maintenance: {selftest: {mode: on, schedule: "every 1h"}}}
+devices:
+  me: {tailnet: 127.0.0.1}
+`
+	if err := os.WriteFile(mf, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not start listening")
+	}
+	resp, err := http.Get("http://" + addr + "/v1/tasks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ov struct {
+		KillSwitch bool `json:"kill_switch"`
+		Tasks      []struct {
+			Name, Mode, Effective, Schedule string
+			Next                            *time.Time
+		} `json:"tasks"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&ov)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || len(ov.Tasks) != 1 {
+		t.Fatalf("/v1/tasks: %d %v %+v", resp.StatusCode, err, ov)
+	}
+	if tk := ov.Tasks[0]; tk.Name != "selftest" || tk.Mode != "on" || tk.Effective != "on" || tk.Next == nil {
+		t.Errorf("the scheduler has a next run for it: %+v", tk)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local", "share", "hermes", "state.db")); err != nil {
+		t.Errorf("the state database is created in the data directory: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon must stop, scheduler included")
 	}
 }

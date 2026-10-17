@@ -30,7 +30,8 @@ type Scheduler struct {
 
 	mu   sync.Mutex
 	next map[string]time.Time
-	cur  string // the task running now
+	cur  string           // the task running now
+	due  map[string]Entry // the scheduled (not off) tasks
 }
 
 func (s *Scheduler) after(d time.Duration) <-chan time.Time {
@@ -59,21 +60,31 @@ func nextDue(e Entry, finished time.Time) time.Time {
 	return e.Cfg.Schedule.Next(finished)
 }
 
-// Run schedules until ctx ends. Tasks that are off are not scheduled.
-func (s *Scheduler) Run(ctx context.Context) {
+// Prepare works out when each task is first due, so that Status has a next time from the moment it is called. Run calls it if the caller has not.
+// Tasks that are off are not scheduled.
+func (s *Scheduler) Prepare(ctx context.Context) {
 	now := s.R.now()
-	due := map[string]Entry{}
 	s.mu.Lock()
-	s.next = map[string]time.Time{}
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.next, s.due = map[string]time.Time{}, map[string]Entry{}
 	for _, e := range s.R.Entries {
 		if e.Cfg.Mode == manifest.ModeOff {
 			continue
 		}
-		due[e.Task.Name()] = e
-		s.setNext(e.Task.Name(), s.initialDue(ctx, e, now))
+		s.due[e.Task.Name()] = e
+		s.next[e.Task.Name()] = s.initialDue(ctx, e, now)
 	}
-	nextHousekeep := now // once at start, then daily
+}
+
+// Run schedules until ctx ends.
+func (s *Scheduler) Run(ctx context.Context) {
+	s.mu.Lock()
+	prepared := s.due != nil
+	s.mu.Unlock()
+	if !prepared {
+		s.Prepare(ctx)
+	}
+	nextHousekeep := s.R.now() // once at start, then daily
 
 	for ctx.Err() == nil {
 		name, at := s.earliest()
@@ -106,13 +117,13 @@ func (s *Scheduler) Run(ctx context.Context) {
 			s.setNext(name, s.R.now().Add(BusyRetry))
 		case err != nil && ctx.Err() == nil:
 			s.R.logf("task %s: %v", name, err)
-			s.setNext(name, nextDue(due[name], s.R.now()))
+			s.setNext(name, nextDue(s.due[name], s.R.now()))
 		default:
 			fin := s.R.now()
 			if run != nil {
 				fin = run.Finished
 			}
-			s.setNext(name, nextDue(due[name], fin))
+			s.setNext(name, nextDue(s.due[name], fin))
 		}
 	}
 }

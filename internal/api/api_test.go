@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -99,7 +100,7 @@ func TestAllowlist(t *testing.T) {
 
 func TestUnknownCallersAreRefusedEverywhereButHealthz(t *testing.T) {
 	s := newServer(t, denyAll{}, true)
-	for _, p := range []string{"/v1/host", "/v1/services", "/v1/services/svc", "/v1/drift", "/v1/snapshot", "/v1/fleet", "/v1/events"} {
+	for _, p := range []string{"/v1/host", "/v1/services", "/v1/services/svc", "/v1/drift", "/v1/snapshot", "/v1/fleet", "/v1/events", "/v1/tasks"} {
 		if rec := get(t, s, p); rec.Code != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", p, rec.Code)
 		}
@@ -244,5 +245,24 @@ func TestFleetPeerNeverSeen(t *testing.T) {
 	}
 	if hosts[1].AgeSeconds != -1 {
 		t.Errorf("a peer that never answered has no age, so -1 (0 would read as \"just now\"): %d", hosts[1].AgeSeconds)
+	}
+}
+
+func TestTasksEndpoint(t *testing.T) {
+	s := newServer(t, allowAll{}, true)
+	rec := get(t, s, "/v1/tasks")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"tasks": []`) || !strings.Contains(rec.Body.String(), `"kill_switch": false`) {
+		t.Errorf("a host with no tasks answers an empty list: %d %s", rec.Code, rec.Body.String())
+	}
+	s.Tasks = func(context.Context) (any, error) {
+		return map[string]any{"kill_switch": true, "tasks": []map[string]string{{"name": "selftest"}}}, nil
+	}
+	rec = get(t, s, "/v1/tasks")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"selftest"`) || !strings.Contains(rec.Body.String(), `"kill_switch": true`) {
+		t.Errorf("tasks: %d %s", rec.Code, rec.Body.String())
+	}
+	s.Tasks = func(context.Context) (any, error) { return nil, errors.New("state database locked") }
+	if rec = get(t, s, "/v1/tasks"); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "state database locked") {
+		t.Errorf("an error from the status source: %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -81,6 +81,13 @@ type Host struct {
 	Checks           map[string]Check `yaml:"checks,omitempty"`            // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
 	Maintenance      *Maintenance     `yaml:"maintenance,omitempty"`       // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
 	Jobs             map[string]Job   `yaml:"jobs,omitempty"`              // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
+	Notify           *Notify          `yaml:"notify,omitempty"`            // how this host pushes a message (the witness only, for the icon digest); replaced by the notifiers of docs/notify.md
+}
+
+// Notify is where a host finds its ntfy credentials. The token never enters the manifest: NtfyEnv names a file, in the same format the bash scripts source
+// (NTFY_URL, NTFY_TOPIC, NTFY_TOKEN).
+type Notify struct {
+	NtfyEnv string `yaml:"ntfy_env"` // relative to the home directory, or absolute
 }
 
 // Job is a cron job on a host that Hermes watches without running it. The usual way to see a job is to wrap its crontab line in `hermes job run <name> --`;
@@ -113,6 +120,8 @@ type Maintenance struct {
 	Prune     *PruneConfig     `yaml:"prune,omitempty"`      // per-commit CI image tags, dangling images, old build cache
 	CIVolumes *CIVolumesConfig `yaml:"ci-volumes,omitempty"` // what failed CI jobs leave behind: volumes, and optionally stopped job containers and anonymous volumes
 	DiskGuard *DiskGuardConfig `yaml:"disk-guard,omitempty"` // stops the CI runners when free disk gets low
+	// IconDigest sends the weekly ntfy digest of icons that are stale, unreadable or gone upstream, for the whole fleet. Witness only, and the host needs notify.
+	IconDigest *TaskConfig `yaml:"icon-digest,omitempty"`
 }
 
 // Defaults of the prune and ci-volumes tasks.

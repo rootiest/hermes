@@ -148,6 +148,23 @@ func (m *Manifest) Validate() error {
 			if c := mt.DiskGuard; c != nil {
 				m.validateDiskGuard(where+".maintenance.disk-guard", name, c, add)
 			}
+			if c := mt.IconDigest; c != nil {
+				validateTask(where+".maintenance.icon-digest", c, add)
+				switch {
+				case h.Role != RoleWitness:
+					add(where+".maintenance.icon-digest", "runs on the witness only, and %s is a %s", name, h.Role)
+				case h.Notify == nil:
+					add(where+".maintenance.icon-digest", "needs this host's notify.ntfy_env to send anything")
+				}
+			}
+		}
+		if h.Notify != nil {
+			if err := checkDirPath(h.Notify.NtfyEnv); err != nil {
+				add(where+".notify.ntfy_env", "%v", err)
+			}
+			if h.Role != RoleWitness {
+				add(where+".notify", "is for the witness only (the weekly icon digest), and %s is a %s", name, h.Role)
+			}
 		}
 		if h.PromotedMarker != "" {
 			if err := checkDirPath(h.PromotedMarker); err != nil {

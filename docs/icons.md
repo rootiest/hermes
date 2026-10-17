@@ -27,6 +27,10 @@ Hourly, each host fetches for its sources the file's hash from `https://pages.ro
 
 A target is `pending` (no finding) until its upstream file has been fetched once.
 
+## The weekly digest
+
+The witness (Heracles) sends one ntfy message a week for the whole fleet: every host's `icon-stale`, `icon-unreadable` and `icon-missing-upstream` findings, worst first, grouped by host. It reads them from the fleet view (each host's catalog drift carries its icon findings), so no host needs a new endpoint. Nothing is sent when every icon is current, and a host that could not be asked is named at the end since its findings may be missing. It is the `icon-digest` task ([tasks.md](tasks.md#icon-digest)), so it starts in `dry-run`: the plan it would send is recorded and can be read before the first real message. The ntfy credentials come from the witness's `notify.ntfy_env` ([manifest.md](manifest.md#notify)); `hermes tasks plan icon-digest` shows the message's findings without sending.
+
 ## Commands
 
 ```

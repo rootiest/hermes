@@ -541,3 +541,39 @@ func TestIconTargets(t *testing.T) {
 		t.Error("an unknown target field is a typo")
 	}
 }
+
+func TestNotifyAndIconDigest(t *testing.T) {
+	// base has b as the witness and a, h as other hosts.
+	withB := func(extra string) string {
+		return strings.Replace(base, "b: {tailnet: 100.64.0.2, role: witness}", "b: {tailnet: 100.64.0.2, role: witness, "+extra+"}", 1)
+	}
+	withA := func(extra string) string {
+		return strings.Replace(base, "a: {tailnet: 100.64.0.1, role: worker, edge: true}", "a: {tailnet: 100.64.0.1, role: worker, edge: true, "+extra+"}", 1)
+	}
+	for name, y := range map[string]string{
+		"the witness with notify":       withB(`notify: {ntfy_env: docker/ntfy.env}`),
+		"an absolute env file":          withB(`notify: {ntfy_env: /etc/hermes/ntfy.env}`),
+		"digest with notify on witness": withB(`notify: {ntfy_env: docker/ntfy.env}, maintenance: {icon-digest: {mode: dry-run, schedule: "mon 08:00"}}`),
+		"notify without the digest":     withB(`notify: {ntfy_env: docker/ntfy.env}, maintenance: {selftest: {schedule: "every 1h"}}`),
+	} {
+		if err := parse(t, y).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct{ y, where string }{
+		"digest without notify":   {withB(`maintenance: {icon-digest: {schedule: "mon 08:00"}}`), "icon-digest"},
+		"digest on a worker":      {withA(`notify: {ntfy_env: docker/ntfy.env}, maintenance: {icon-digest: {schedule: "mon 08:00"}}`), "runs on the witness only"},
+		"notify on a worker":      {withA(`notify: {ntfy_env: docker/ntfy.env}`), "hosts.a.notify"},
+		"env file escapes":        {withB(`notify: {ntfy_env: ../ntfy.env}`), "notify.ntfy_env"},
+		"env file empty":          {withB(`notify: {ntfy_env: ""}`), "notify.ntfy_env"},
+		"digest needs a schedule": {withB(`notify: {ntfy_env: docker/ntfy.env}, maintenance: {icon-digest: {mode: on}}`), "icon-digest"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+	if _, err := Parse(strings.NewReader(withB(`notify: {ntfy_env: docker/ntfy.env, token: x}`))); err == nil {
+		t.Error("a token in the manifest is a typo the strict parser must refuse")
+	}
+}

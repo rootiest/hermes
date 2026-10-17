@@ -122,6 +122,21 @@ Watches free space and, under a low mark, stops the CI runners, so CI can never 
       disk-guard: {mode: on, schedule: "every 1m", low: 6GiB, stop: [runner-heracles]}
 ```
 
+### `icon-digest`
+
+A weekly ntfy message that lists the icons that are stale, unreadable or gone upstream, for the whole fleet ([icons.md](icons.md#the-weekly-digest)). **The witness only**, and the host needs a `notify` block. It takes only the settings every task takes (`mode`, `schedule`, ...); it sends nothing in `dry-run` and when there is nothing to report.
+
+```yaml
+    heracles:
+      notify: {ntfy_env: docker/ntfy.env}
+      maintenance:
+        icon-digest: {mode: dry-run, schedule: "mon 08:00"}
+```
+
+### `notify`
+
+Where a host finds its ntfy credentials, for the witness's icon digest. `ntfy_env` is a file (relative to the home directory, or an absolute clean path) in the format the bash scripts already source: `NTFY_URL`, `NTFY_TOPIC` and `NTFY_TOKEN`. **The token never enters the manifest.** The file is read when a message is sent, so a missing or broken file fails that run (and shows in `/problems`) and does not stop the daemon. This block is a stopgap that [notify.md](notify.md) replaces with its `notifiers`; allowed on the witness only.
+
 ```yaml
 tooling_images: [restic-backup, restic-ha, failback-rsync, standby-sqlite]
 hosts:

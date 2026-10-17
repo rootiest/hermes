@@ -32,6 +32,9 @@ type Deps struct {
 	Now        func() time.Time // default time.Now
 	State      *state.DB        // the state database (the disk guard remembers what it stopped there)
 	KillSwitch string           // the kill switch file (the disk guard only prunes first when it is absent)
+	// IconFleet and Notify are what the witness's icon digest needs: every host's icon findings, and a way to send a message.
+	IconFleet func(ctx context.Context) ([]DigestFinding, []string, error)
+	Notify    func(ctx context.Context, title, body string) error
 }
 
 // ForHost builds the tasks the host's manifest asks for, with their settings.
@@ -80,6 +83,16 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 			return nil, err
 		}
 		out = append(out, Entry{Task: &CIVolumes{Docker: d.Docker, Set: set, Now: d.Now}, Cfg: cfg})
+	}
+	if c := mt.IconDigest; c != nil {
+		if d.IconFleet == nil || d.Notify == nil {
+			return nil, errors.New("icon-digest needs a way to ask the fleet and a way to send (the host's notify block)")
+		}
+		cfg, err := ConfigFrom(*c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Entry{Task: &IconDigest{Fleet: d.IconFleet, Send: d.Notify}, Cfg: cfg})
 	}
 	if c := mt.DiskGuard; c != nil {
 		if d.State == nil {

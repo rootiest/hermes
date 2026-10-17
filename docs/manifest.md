@@ -21,6 +21,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `devices` | Optional map of the owner's own machines (`nickname`, `tailnet`) that may read the Hermes API. Not hosts: they run no services |
 | `access` | Optional. `tag` (the ACL tag every host carries) and `owner` (the login whose devices may read the API): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
+| `tooling_images` | Images that must never be removed even though no container or compose file names them: the restic, standby and failback helpers. Each entry is a repository (`restic-backup`, which protects every tag) or `repository:tag`, either with `path.Match` wildcards (`restic-*`). Not nothing but wildcards. Used by the maintenance tasks as a second guard (below) |
 
 ## Host
 
@@ -43,7 +44,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 
 ## Maintenance
 
-Tasks run inside the daemon on a schedule (design: [m2.md](m2.md)). Each is a key under the host's `maintenance`; the only task so far is `selftest`, which does nothing and exists to prove the scheduler, the state database and how a task shows up.
+Tasks run inside the daemon on a schedule (design: [m2.md](m2.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune` and `ci-volumes`.
 Every task takes:
 
 | Field | |
@@ -61,6 +62,37 @@ hosts:
 ```
 
 An unknown task name is rejected, like any unknown field.
+
+### `prune`
+
+Removes only these kinds of object, and nothing else (m2.md, rule 1). There is no "everything unused" setting.
+
+| Field | |
+|---|---|
+| `ci_image_tags` | Repository patterns, such as `git.rootiest.dev/rootiest/*-ci`: every tag of a matching repository **except `:latest`** is removed when no container uses it. Each pattern must name a registry and an owner literally (`*`, `*-ci` and `*/rootiest/x` are rejected), must match a repository (no tag, digest or colon). Empty (the default) removes none |
+| `dangling_images` | `true` (the default) removes untagged images nothing uses |
+| `build_cache_older_than` | Removes unused build cache not used for this long (`1h` to `8760h`, default `168h`) |
+
+### `ci-volumes`
+
+What failed CI jobs leave behind (the runner removes a job's volume only after a successful job).
+
+| Field | |
+|---|---|
+| `volumes_older_than` | Volumes named `GITEA-ACTIONS-TASK-*` that no container references, older than this (default `6h`: a CI job older than that is not running) |
+| `containers_older_than` | Off unless set. Stopped containers named `GITEA-ACTIONS-*` older than this. Only those: a blanket container prune would remove a standby container, which is stopped by design |
+| `anonymous_volumes_older_than` | Off unless set. Volumes with a 64-hex name that no container references, older than this |
+
+The last two differ per host on purpose (Heracles's `maintain.sh` does both, Atlas's `ci-prune.sh` neither), so they are data, not defaults.
+
+```yaml
+tooling_images: [restic-backup, restic-ha, failback-rsync, standby-sqlite]
+hosts:
+  atlas:
+    maintenance:
+      prune:      {mode: dry-run, schedule: "sun 04:13", ci_image_tags: ["git.rootiest.dev/rootiest/*-ci"]}
+      ci-volumes: {mode: dry-run, schedule: "every 1h"}
+```
 
 ## Service
 

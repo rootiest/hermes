@@ -42,6 +42,9 @@ type Manifest struct {
 	Devices  map[string]Device  `yaml:"devices,omitempty"`
 	Access   *Access            `yaml:"access,omitempty"`
 	Services map[string]Service `yaml:"services"`
+	// ToolingImages are images that no container or compose file names but that must never be removed (the restic, standby and failback helpers):
+	// each is a repository (restic-backup, which protects every tag) or repository:tag, either with path.Match wildcards. See docs/tasks.md.
+	ToolingImages []string `yaml:"tooling_images,omitempty"`
 }
 
 // Access says how the API identifies callers through Tailscale (docs/design.md, section 5.4). Without it the API admits only the
@@ -86,7 +89,33 @@ const (
 
 // Maintenance is a host's scheduled upkeep. Each field is one task; a task that is not listed does not run on this host.
 type Maintenance struct {
-	Selftest *TaskConfig `yaml:"selftest,omitempty"` // does nothing: proves the scheduler, the state database and the status of a task on this host
+	Selftest  *TaskConfig      `yaml:"selftest,omitempty"`   // does nothing: proves the scheduler, the state database and the status of a task on this host
+	Prune     *PruneConfig     `yaml:"prune,omitempty"`      // per-commit CI image tags, dangling images, old build cache
+	CIVolumes *CIVolumesConfig `yaml:"ci-volumes,omitempty"` // what failed CI jobs leave behind: volumes, and optionally stopped job containers and anonymous volumes
+}
+
+// Defaults of the prune and ci-volumes tasks.
+const (
+	DefaultBuildCacheOlderThan = "168h"
+	DefaultVolumesOlderThan    = "6h"
+)
+
+// PruneConfig is the prune task: it may remove only the kinds of object listed here, and nothing else (docs/m2.md, rule 1).
+type PruneConfig struct {
+	TaskConfig `yaml:",inline"`
+	// CIImageTags are repository patterns (git.rootiest.dev/rootiest/*-ci) whose tags other than :latest are removed when no container uses them. Empty removes none.
+	CIImageTags         []string `yaml:"ci_image_tags,omitempty"`
+	DanglingImages      *bool    `yaml:"dangling_images,omitempty"`        // untagged images nothing uses (default true)
+	BuildCacheOlderThan string   `yaml:"build_cache_older_than,omitempty"` // unused build cache older than this (default 168h)
+}
+
+// CIVolumesConfig is the ci-volumes task. Volumes named GITEA-ACTIONS-TASK-* that no container references are removed once older than VolumesOlderThan.
+// The two further rules are off unless set, because they differ per host (Heracles's maintain.sh does both, Atlas's script neither).
+type CIVolumesConfig struct {
+	TaskConfig                `yaml:",inline"`
+	VolumesOlderThan          string `yaml:"volumes_older_than,omitempty"`           // default 6h: a CI job older than that is not running
+	ContainersOlderThan       string `yaml:"containers_older_than,omitempty"`        // stopped containers named GITEA-ACTIONS-* older than this (off if empty)
+	AnonymousVolumesOlderThan string `yaml:"anonymous_volumes_older_than,omitempty"` // unreferenced volumes with a 64-hex name older than this (off if empty)
 }
 
 // TaskConfig is what every task takes. Mode defaults to dry-run, Timeout to 10m, MaxObjects to 200 and MaxGB to 20.

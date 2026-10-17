@@ -1,0 +1,125 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package tasks is Hermes's maintenance framework: tasks that look at a host, build a plan of what they would change, and, only when
+// allowed, apply it (docs/m2.md has the rules this package enforces; docs/tasks.md says how to operate it).
+//
+// A task never decides whether it may act. It only plans and, when asked, applies. The Runner decides: a mode per task, a kill switch,
+// bounds on how much one run may remove, a timeout, isolation from panics, and a record of every run and every object in the state database.
+package tasks
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/schedule"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// Defaults for the settings every task takes (docs/manifest.md, Maintenance).
+const (
+	DefaultTimeout    = 10 * time.Minute
+	DefaultMaxObjects = 200
+	DefaultMaxGB      = 20
+)
+
+// Item is one object a plan would remove.
+type Item struct {
+	Kind   string // image, volume, container, build-cache, ...
+	ID     string
+	Reason string
+	Bytes  int64
+}
+
+// Plan is what a task would do right now.
+type Plan struct {
+	Items []Item
+	Note  string // one line for the summary (for example what was skipped on purpose)
+}
+
+// Bytes is the total the plan would free.
+func (p Plan) Bytes() (n int64) {
+	for _, it := range p.Items {
+		n += it.Bytes
+	}
+	return n
+}
+
+// Outcome is what happened to one item when a plan was applied: state.ItemDone, state.ItemFailed or state.ItemSkipped (dropped when re-checked
+// just before applying, for example a volume that gained a container).
+type Outcome struct {
+	State string
+	Err   string
+}
+
+// Task is one piece of upkeep. Plan must not change anything. Apply returns one Outcome per item, in order, and must re-check each object
+// immediately before acting on it. Both must stop when ctx ends: a task that ignores its context cannot be stopped and holds its slot until it returns.
+type Task interface {
+	Name() string
+	Plan(ctx context.Context) (Plan, error)
+	Apply(ctx context.Context, p Plan) ([]Outcome, error)
+}
+
+// Config is a task's settings with the defaults filled in.
+type Config struct {
+	Mode       string // manifest.ModeOff, ModeDryRun or ModeOn
+	Schedule   schedule.Schedule
+	Timeout    time.Duration
+	MaxObjects int
+	MaxBytes   int64
+}
+
+// ConfigFrom resolves a manifest task config. The manifest validates first, so an error here means a manifest that was not validated.
+func ConfigFrom(c manifest.TaskConfig) (Config, error) {
+	s, err := schedule.Parse(c.Schedule)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg := Config{Mode: c.Mode, Schedule: s, Timeout: DefaultTimeout, MaxObjects: DefaultMaxObjects, MaxBytes: DefaultMaxGB * 1e9}
+	if cfg.Mode == "" {
+		cfg.Mode = manifest.ModeDryRun
+	}
+	if c.Timeout != "" {
+		if cfg.Timeout, err = time.ParseDuration(c.Timeout); err != nil {
+			return Config{}, fmt.Errorf("timeout: %w", err)
+		}
+	}
+	if c.MaxObjects > 0 {
+		cfg.MaxObjects = c.MaxObjects
+	}
+	if c.MaxGB > 0 {
+		cfg.MaxBytes = int64(c.MaxGB) * 1e9
+	}
+	return cfg, nil
+}
+
+// Entry is a task together with its settings on this host.
+type Entry struct {
+	Task Task
+	Cfg  Config
+}
+
+// RunOptions say how a run was started.
+type RunOptions struct {
+	Apply  bool // a person asked to apply (the scheduler never sets it: it follows the task's mode)
+	Large  bool // a person allows a plan beyond the bounds (the scheduler never sets it)
+	Manual bool // started from the command line
+}
+
+// Errors a run can be refused with, before it starts.
+var (
+	ErrUnknownTask = fmt.Errorf("no such task on this host")
+	ErrOff         = fmt.Errorf("the task is off on this host")
+	ErrKilled      = fmt.Errorf("the kill switch is on: tasks only plan")
+	ErrBusy        = fmt.Errorf("another task run is in progress")
+)
+
+// Summary of a finished run, for logs and the API.
+func Summary(r state.Run) string {
+	if r.Error != "" {
+		return fmt.Sprintf("%s %s: %s", r.Task, r.Status, r.Error)
+	}
+	return fmt.Sprintf("%s %s: %s", r.Task, r.Status, r.Summary)
+}

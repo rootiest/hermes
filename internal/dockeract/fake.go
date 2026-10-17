@@ -168,10 +168,31 @@ func (f *Fake) PruneBuildCache(_ context.Context, olderThan time.Duration) (Prun
 		return Pruned{}, err
 	}
 	cutoff := f.now().Add(-olderThan)
+	// Like BuildKit: a record goes only if it is old and unused AND no record that builds on it stays.
+	remove := map[string]bool{}
+	for _, r := range f.Cache {
+		if !r.InUse && r.LastUsed.Before(cutoff) {
+			remove[r.ID] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, r := range f.Cache {
+			if remove[r.ID] {
+				continue
+			}
+			for _, par := range r.Parents {
+				if remove[par] {
+					delete(remove, par)
+					changed = true
+				}
+			}
+		}
+	}
 	var p Pruned
 	var keep []CacheRecord
 	for _, r := range f.Cache {
-		if !r.InUse && r.LastUsed.Before(cutoff) {
+		if remove[r.ID] {
 			p.Deleted = append(p.Deleted, r.ID)
 			p.Freed += r.Size
 			continue

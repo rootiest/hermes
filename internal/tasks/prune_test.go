@@ -496,3 +496,37 @@ func TestUntaggedMeansNoTagsAndDigestPinsProtect(t *testing.T) {
 		t.Errorf("%+v", out)
 	}
 }
+
+func TestPruneDoesNotPlanCacheThatNewerCacheBuildsOn(t *testing.T) {
+	// The Heracles case: old records that are parents of records still inside the window cannot be pruned, and used to be planned (and skipped) every time.
+	old, recent := now0.Add(-300*time.Hour), now0.Add(-1*time.Hour)
+	f := &dockeract.Fake{Now: func() time.Time { return now0 }, Cache: []dockeract.CacheRecord{
+		{ID: "root", Size: 100, LastUsed: old},
+		{ID: "mid", Size: 200, LastUsed: old, Parents: []string{"root"}},
+		{ID: "child", Size: 300, LastUsed: recent, Parents: []string{"mid"}},
+		{ID: "a", Size: 1, LastUsed: old},
+		{ID: "b", Size: 2, LastUsed: old, Parents: []string{"a"}},
+		{ID: "busy", Size: 3, LastUsed: old, InUse: true},
+		{ID: "under-busy", Size: 4, LastUsed: old, Parents: []string{"busy"}}, // a parent that is in use is not a candidate anyway; its child is removable
+	}}
+	p := prune(f, PruneSettings{BuildCacheOlderThan: 168 * time.Hour}, nil)
+	plan, err := p.Plan(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(plan); !reflect.DeepEqual(got, []string{"build-cache a", "build-cache b", "build-cache under-busy"}) {
+		t.Errorf("plan: %v", got)
+	}
+	if !strings.Contains(plan.Note, "2 old cache records kept because newer ones build on them") {
+		t.Errorf("the note says why old records are not planned: %q", plan.Note)
+	}
+	out, _ := p.Apply(bg, plan)
+	for i, o := range out {
+		if o.State != state.ItemDone {
+			t.Errorf("%s: %+v (the plan and BuildKit now agree)", plan.Items[i].ID, o)
+		}
+	}
+	if len(f.Cache) != 4 {
+		t.Errorf("left: %+v", f.Cache)
+	}
+}

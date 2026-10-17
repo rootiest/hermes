@@ -64,6 +64,7 @@ type CacheRecord struct {
 	Size     int64
 	InUse    bool
 	LastUsed time.Time
+	Parents  []string // the records this one builds on: BuildKit never removes a record while one that builds on it is kept
 }
 
 // Pruned is what a build cache prune removed.
@@ -227,10 +228,12 @@ func (c *Client) Volumes(ctx context.Context) ([]Volume, error) {
 func (c *Client) BuildCache(ctx context.Context) ([]CacheRecord, error) {
 	var raw struct {
 		BuildCache []struct {
-			ID         string `json:"ID"`
-			Size       int64  `json:"Size"`
-			InUse      bool   `json:"InUse"`
-			LastUsedAt string `json:"LastUsedAt"`
+			ID         string   `json:"ID"`
+			Size       int64    `json:"Size"`
+			InUse      bool     `json:"InUse"`
+			LastUsedAt string   `json:"LastUsedAt"`
+			Parents    []string `json:"Parents"`
+			ParentsOld []string `json:" Parents"` // Docker 29 spells the field with a leading space
 		} `json:"BuildCache"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/system/df", url.Values{"type": {"build-cache"}}, &raw); err != nil {
@@ -239,7 +242,11 @@ func (c *Client) BuildCache(ctx context.Context) ([]CacheRecord, error) {
 	out := make([]CacheRecord, 0, len(raw.BuildCache))
 	for _, r := range raw.BuildCache {
 		last, _ := time.Parse(time.RFC3339Nano, r.LastUsedAt) // never used: the zero time, which is as old as it gets
-		out = append(out, CacheRecord{ID: r.ID, Size: r.Size, InUse: r.InUse, LastUsed: last.UTC()})
+		parents := r.Parents
+		if len(parents) == 0 {
+			parents = r.ParentsOld
+		}
+		out = append(out, CacheRecord{ID: r.ID, Size: r.Size, InUse: r.InUse, LastUsed: last.UTC(), Parents: parents})
 	}
 	return out, nil
 }

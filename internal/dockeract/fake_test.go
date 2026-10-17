@@ -79,6 +79,26 @@ func TestFakePruneBuildCache(t *testing.T) {
 	}
 }
 
+func TestFakePruneKeepsRecordsThatKeptRecordsBuildOn(t *testing.T) {
+	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
+	old, recent := now.Add(-300*time.Hour), now.Add(-1*time.Hour)
+	f := &Fake{Now: func() time.Time { return now }, Cache: []CacheRecord{
+		{ID: "root", Size: 1, LastUsed: old},                           // old, but "kept-child" builds on it
+		{ID: "mid", Size: 2, LastUsed: old, Parents: []string{"root"}}, // old, and a kept record builds on it
+		{ID: "kept-child", Size: 3, LastUsed: recent, Parents: []string{"mid"}},
+		{ID: "a", Size: 4, LastUsed: old}, // a whole old chain: all of it goes
+		{ID: "b", Size: 5, LastUsed: old, Parents: []string{"a"}},
+		{ID: "c", Size: 6, LastUsed: old, Parents: []string{"b"}},
+	}}
+	p, err := f.PruneBuildCache(bg, 168*time.Hour)
+	if err != nil || len(p.Deleted) != 3 || p.Freed != 15 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if len(f.Cache) != 3 {
+		t.Errorf("root, mid and kept-child stay: %+v", f.Cache)
+	}
+}
+
 func TestFakeFailureInjection(t *testing.T) {
 	f := &Fake{Fail: map[string]error{"RemoveVolume v": errors.New("disk on fire")}, VolumeList: []Volume{{Name: "v"}}}
 	if err := f.RemoveVolume(bg, "v"); err == nil || err.Error() != "disk on fire" || len(f.VolumeList) != 1 {

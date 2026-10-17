@@ -459,6 +459,7 @@ func TestJobs(t *testing.T) {
 		"an artifact job":  `restic: {max_age: 7h, artifact: docker/restic/stage/reports/git.json}`,
 		"absolute":         `x: {max_age: 1h, artifact: /var/log/x.log}`,
 		"with notes":       `y: {max_age: 24h, notes: "daily pull"}`,
+		"quiet":            `mullvad-sign: {max_age: 3h, alert: false}`,
 		"longest and many": `a: {max_age: 8760h}, b: {max_age: 1m}`,
 	} {
 		if err := parse(t, with(block)).Validate(); err != nil {

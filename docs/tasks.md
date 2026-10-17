@@ -137,4 +137,6 @@ The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...)
 | `task caddy-sync stale: not seen to run since Hermes began watching it 3 h ago (expected within 15m)` | listed, never seen to run, and Hermes has been watching for longer than `max_age`. For `max_age` after listing it is `waiting` (in `/v1/tasks`, no line), so a job that is listed before its crontab line is changed does not alarm |
 | `task restic stale: /home/rootiest/docker/restic/stage/reports/git.json last written 30 h ago, expected within 7h` | an artifact job whose file is too old, or `... is not there` |
 
+A job declared with `alert: false` (its script already pushes its own failures) has no `failed` line while it has succeeded within `max_age`: the failed run is in the job's state and in `hermes job list`, and the status page hears about it from the script's own push. The lines for a job that stopped running, or has not succeeded for `max_age`, stay.
+
 `GET /v1/tasks` also lists the jobs (`jobs`: name, state `ok`, `failed`, `stale` or `waiting`, last run and exit, last success). Failed **tasks** of Hermes's own (a prune that was refused, a timeout, a failed removal) are reported the same way: `task prune failed (2026-10-17 04:41 UTC): refusing to plan: ...` until a run of that task succeeds. A task that is `off` is not reported.

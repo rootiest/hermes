@@ -28,6 +28,7 @@ type Watch struct {
 	Name     string
 	MaxAge   time.Duration
 	Artifact string // an absolute path, or "" for a job seen through the wrapper
+	Quiet    bool   // the job pushes its own failures: a failed run is not a problem until it has gone MaxAge without succeeding
 }
 
 // WatchesFor reads a host's jobs from the manifest, resolving artifact paths against the home directory.
@@ -44,7 +45,7 @@ func WatchesFor(h manifest.Host, home string) ([]Watch, error) {
 		if err != nil {
 			return nil, fmt.Errorf("job %s: max_age: %w", n, err)
 		}
-		w := Watch{Name: n, MaxAge: age, Artifact: j.Artifact}
+		w := Watch{Name: n, MaxAge: age, Artifact: j.Artifact, Quiet: !j.Alerts()}
 		if w.Artifact != "" && !strings.HasPrefix(w.Artifact, "/") {
 			w.Artifact = home + "/" + w.Artifact
 		}
@@ -167,6 +168,8 @@ func (o *Observer) Statuses(ctx context.Context) ([]Status, error) {
 			exit := j.LastExit
 			st.LastRun, st.LastExit, st.LastOK = j.LastFinished, &exit, j.LastOK
 			switch {
+			case j.LastExit != 0 && w.Quiet && !j.LastOK.IsZero() && now.Sub(j.LastOK) <= w.MaxAge:
+				st.State = StateFailed // shown, not reported: the script says so itself, and the job has succeeded within max_age
 			case j.LastExit != 0:
 				last := "it has not succeeded since Hermes began watching it"
 				if !j.LastOK.IsZero() {

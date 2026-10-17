@@ -51,6 +51,7 @@ A cron job that is not Hermes's own can still be seen: the status page says when
 |---|---|
 | `max_age` | Required: how long the job may go without succeeding (`1m` to `8760h`), several times the interval it runs at. No success within it is *stale* |
 | `artifact` | Optional file (relative to the home directory, or an absolute clean path) the job writes when it succeeds. With it Hermes needs no wrapper: the job counts as having succeeded when the file was modified within `max_age`. Only "it stopped" can be seen this way, not "it failed" |
+| `alert` | Optional, default `true`. `false` is for a job whose script already pushes its own failures: a failed run is then shown in `hermes job list` and `/v1/tasks` but is not a `/problems` line (no second push) while the job has succeeded within `max_age`. A job that stops running is always reported, and so is one that has gone `max_age` without a success |
 | `notes` | Free text |
 
 ```yaml

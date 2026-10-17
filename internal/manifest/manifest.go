@@ -91,8 +91,14 @@ type Job struct {
 	// Artifact, if set, is a file (relative to the home directory, or absolute) the job writes when it succeeds: it counts as having succeeded when the
 	// file was modified within MaxAge. Failure cannot be seen this way, only that it stopped.
 	Artifact string `yaml:"artifact,omitempty"`
-	Notes    string `yaml:"notes,omitempty"`
+	// Alert false is for a job whose script already pushes its own failures: a run that fails is then shown on the page and in the API but is not a
+	// /problems line (so no second push) until the job has gone MaxAge without succeeding. A job that stops running is always reported. Default true.
+	Alert *bool  `yaml:"alert,omitempty"`
+	Notes string `yaml:"notes,omitempty"`
 }
+
+// Alerts says whether a failed run of the job is reported as a problem at once (the default).
+func (j Job) Alerts() bool { return j.Alert == nil || *j.Alert }
 
 // Task modes. A task that is off never runs; a dry-run builds and records its plan but changes nothing (the default); on applies the plan.
 const (

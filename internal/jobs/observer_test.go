@@ -92,6 +92,39 @@ func TestVerdictsForAWrappedJob(t *testing.T) {
 	}
 }
 
+func TestAQuietJobIsReportedOnlyWhenItHasNotSucceededWithinMaxAge(t *testing.T) {
+	o, db := newObs(t, Watch{Name: "mullvad-sign", MaxAge: 3 * time.Hour, Quiet: true})
+	loud := &Observer{State: db, Watches: []Watch{{Name: "mullvad-sign", MaxAge: 3 * time.Hour}}, Now: o.Now}
+
+	// It succeeded 1 h ago and failed 5 minutes ago: the script has pushed its own alert, so no second line, but the state says failed.
+	db.RecordJob(bg, "mullvad-sign", ago2(time.Hour+time.Second), ago2(time.Hour), 0)
+	db.RecordJob(bg, "mullvad-sign", ago2(5*time.Minute+time.Second), ago2(5*time.Minute), 1)
+	if s := status(t, o, "mullvad-sign"); s.State != StateFailed || s.Line != "" || s.LastExit == nil || *s.LastExit != 1 {
+		t.Errorf("quiet, failed within max_age: %+v", s)
+	}
+	if got := status(t, loud, "mullvad-sign"); got.Line == "" {
+		t.Errorf("the same history is a line for a job that alerts: %+v", got)
+	}
+	// It has been failing for longer than max_age: now it is a problem, said as a failure.
+	db.RecordJob(bg, "mullvad-sign", ago2(3*time.Hour+time.Minute+time.Second), ago2(3*time.Hour+time.Minute), 0)
+	db.RecordJob(bg, "mullvad-sign", ago2(2*time.Minute+time.Second), ago2(2*time.Minute), 1)
+	if s := status(t, o, "mullvad-sign"); s.State != StateFailed || !strings.HasPrefix(s.Line, "task mullvad-sign failed (exit 1,") {
+		t.Errorf("quiet, failing for longer than max_age: %+v", s)
+	}
+	// It has only ever failed: reported at once, there is no success to be patient about.
+	db.RecordJob(bg, "new", ago2(time.Minute), ago2(time.Minute), 2)
+	o2 := &Observer{State: db, Watches: []Watch{{Name: "new", MaxAge: time.Hour, Quiet: true}}, Now: o.Now}
+	if s := status(t, o2, "new"); s.Line == "" {
+		t.Errorf("quiet, never succeeded: %+v", s)
+	}
+	// Not running at all is always reported, quiet or not.
+	db.RecordJob(bg, "gone", ago2(9*time.Hour), ago2(9*time.Hour), 0)
+	o3 := &Observer{State: db, Watches: []Watch{{Name: "gone", MaxAge: time.Hour, Quiet: true}}, Now: o.Now}
+	if s := status(t, o3, "gone"); s.State != StateStale || s.Line == "" {
+		t.Errorf("quiet, stopped running: %+v", s)
+	}
+}
+
 func TestTheBoundaryIsMaxAge(t *testing.T) {
 	o, db := newObs(t, Watch{Name: "j", MaxAge: time.Hour})
 	db.RecordJob(bg, "j", ago2(time.Hour), ago2(time.Hour), 0) // exactly max_age: not yet stale
@@ -158,16 +191,18 @@ func TestProblemsAreSortedAndADeadDatabaseIsReported(t *testing.T) {
 }
 
 func TestWatchesFromTheManifest(t *testing.T) {
+	no := false
 	h := manifest.Host{Jobs: map[string]manifest.Job{
 		"b-job": {MaxAge: "15m"},
 		"a-job": {MaxAge: "7h", Artifact: "docker/restic/stage/reports/git.json"},
 		"c-job": {MaxAge: "1h", Artifact: "/var/log/c.log"},
+		"d-job": {MaxAge: "3h", Alert: &no},
 	}}
 	ws, err := WatchesFor(h, "/home/u")
-	if err != nil || len(ws) != 3 || ws[0].Name != "a-job" || ws[1].Name != "b-job" || ws[2].Name != "c-job" {
+	if err != nil || len(ws) != 4 || ws[0].Name != "a-job" || ws[1].Name != "b-job" || ws[2].Name != "c-job" || ws[3].Name != "d-job" {
 		t.Fatalf("%+v %v", ws, err)
 	}
-	if ws[0].MaxAge != 7*time.Hour || ws[0].Artifact != "/home/u/docker/restic/stage/reports/git.json" || ws[1].Artifact != "" || ws[2].Artifact != "/var/log/c.log" {
+	if ws[0].MaxAge != 7*time.Hour || ws[0].Artifact != "/home/u/docker/restic/stage/reports/git.json" || ws[1].Artifact != "" || ws[2].Artifact != "/var/log/c.log" || ws[0].Quiet || ws[1].Quiet || !ws[3].Quiet {
 		t.Errorf("%+v", ws)
 	}
 	if _, err := WatchesFor(manifest.Host{Jobs: map[string]manifest.Job{"x": {MaxAge: "soon"}}}, "/h"); err == nil {

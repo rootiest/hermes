@@ -226,12 +226,13 @@ type Service struct {
 	// IconTargets are the places the service shows an icon, each naming the upstream file it should be a copy of and how to look at it (docs/m2.md, M2e).
 	IconTargets []IconTarget `yaml:"icon_targets,omitempty"`
 	// IconsUntracked says why a service that has a logo lists no icon targets ("set from the UI, no URL serves it"); it silences icon-untracked.
-	IconsUntracked string `yaml:"icons_untracked,omitempty"`
-	Health         Health `yaml:"health,omitempty"`
-	Data           []Data `yaml:"data,omitempty"`
-	PublicPorts    []int  `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
-	Edge           *Edge  `yaml:"edge,omitempty"`
-	VersionLock    *Lock  `yaml:"version_lock,omitempty"`
+	IconsUntracked string   `yaml:"icons_untracked,omitempty"`
+	Health         Health   `yaml:"health,omitempty"`
+	Data           []Data   `yaml:"data,omitempty"`
+	Replica        *Replica `yaml:"replica,omitempty"`      // shadow replication of Data to the fallbacks (docs/m3.md)
+	PublicPorts    []int    `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
+	Edge           *Edge    `yaml:"edge,omitempty"`
+	VersionLock    *Lock    `yaml:"version_lock,omitempty"`
 	// Heartbeat behavior (docs/m1.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
@@ -272,10 +273,23 @@ type Health struct {
 
 // Data is one thing to keep a standby copy of.
 type Data struct {
-	Path     string   `yaml:"path,omitempty"` // under the host's home
+	Path     string   `yaml:"path,omitempty"`   // under the host's home; with Volume, inside that volume ("" = the whole volume, kind files only)
+	Volume   string   `yaml:"volume,omitempty"` // the data lives in this Docker named volume (docs/m3.md), not under the home directory
 	Kind     string   `yaml:"kind"`
 	Exclude  []string `yaml:"exclude,omitempty"`  // files only
 	Interval string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
+	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
+	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
+	Volatile []string `yaml:"volatile,omitempty"`
+}
+
+// Replica is a service's shadow replication (docs/m3.md): Hermes on each To host keeps its own copy of the data and compares it with the bash pull's.
+type Replica struct {
+	TaskConfig `yaml:",inline"`
+	// From is the host that holds the live data (default: the service's home) and To the hosts that keep a copy (default: its fallbacks). A service that runs on
+	// several hosts at once (the hub's support desk, ntfy) has no home, so it must say both.
+	From string   `yaml:"from,omitempty"`
+	To   []string `yaml:"to,omitempty"`
 }
 
 // Edge is how the service is reached from outside.

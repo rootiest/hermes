@@ -262,6 +262,7 @@ func (m *Manifest) Validate() error {
 		for i, d := range s.Data {
 			validateData(fmt.Sprintf("%s.data[%d]", where, i), d, add)
 		}
+		m.validateReplica(where, s, add)
 		if s.Edge != nil {
 			if len(s.Edge.Hostnames) == 0 {
 				add(where+".edge.hostnames", "at least one hostname is required")
@@ -611,26 +612,115 @@ func validateHealth(where string, h Health, add func(string, string, ...any)) {
 	}
 }
 
+var (
+	volumeRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	tableRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
 func validateData(where string, d Data, add func(string, string, ...any)) {
 	switch d.Kind {
 	case KindSQLite, KindBoltDB, KindPostgres, KindCouchDB, KindFiles:
-		if err := checkRelPath(d.Path); err != nil {
-			add(where+".path", "%v", err)
+		switch {
+		case d.Volume != "" && (d.Kind == KindPostgres || d.Kind == KindCouchDB):
+			add(where+".volume", "is for sqlite, boltdb and files, not %s", d.Kind)
+		case d.Volume != "" && d.Kind == KindFiles && d.Path == "":
+			// the whole volume
+		default:
+			if err := checkRelPath(d.Path); err != nil {
+				add(where+".path", "%v", err)
+			}
 		}
 	case KindNone:
 		if d.Path != "" {
 			add(where+".path", "must be empty for kind none")
 		}
+		if d.Volume != "" {
+			add(where+".volume", "must be empty for kind none")
+		}
 	default:
 		add(where+".kind", "must be sqlite, boltdb, postgres, couchdb, files or none, got %q", d.Kind)
 	}
+	if d.Volume != "" && !volumeRE.MatchString(d.Volume) {
+		add(where+".volume", "not a Docker volume name: %q", d.Volume)
+	}
 	if len(d.Exclude) > 0 && d.Kind != KindFiles {
 		add(where+".exclude", "only valid for kind files")
+	}
+	if len(d.Volatile) > 0 && d.Kind != KindSQLite {
+		add(where+".volatile", "only valid for kind sqlite")
+	}
+	for _, t := range d.Volatile {
+		if !tableRE.MatchString(t) {
+			add(where+".volatile", "not a table name: %q", t)
+		}
 	}
 	if d.Interval != "" {
 		if iv, err := time.ParseDuration(d.Interval); err != nil || iv < time.Minute {
 			add(where+".interval", "must be a duration of at least 1m, got %q", d.Interval)
 		}
+	}
+}
+
+// ReplicaHosts is where a service's live data is and where it is copied to: the replica block's From and To, else the service's home and fallbacks.
+func (s Service) ReplicaHosts() (from string, to []string) {
+	if s.Replica == nil {
+		return "", nil
+	}
+	from, to = s.Replica.From, s.Replica.To
+	if from == "" {
+		from = s.Home
+	}
+	if len(to) == 0 {
+		to = s.Fallbacks
+	}
+	return from, to
+}
+
+func (m *Manifest) validateReplica(where string, s Service, add func(string, string, ...any)) {
+	r := s.Replica
+	if r == nil {
+		return
+	}
+	w := where + ".replica"
+	validateTask(w, &r.TaskConfig, add)
+	from, to := s.ReplicaHosts()
+	switch {
+	case from == "":
+		add(w+".from", "is required: the service has no home (it runs on several hosts), so say which host holds the live data")
+	case m.Hosts[from].Tailnet == "":
+		add(w+".from", "unknown host %q", from)
+	case !serviceOnHost(s, from):
+		add(w+".from", "%s does not carry this service", from)
+	}
+	if len(to) == 0 {
+		add(w+".to", "is required: the service has no fallbacks to copy to")
+	}
+	seen := map[string]bool{}
+	for _, h := range to {
+		switch {
+		case m.Hosts[h].Tailnet == "":
+			add(w+".to", "unknown host %q", h)
+		case h == from:
+			add(w+".to", "%s is where the data is", h)
+		case seen[h]:
+			add(w+".to", "lists %s twice", h)
+		case !serviceOnHost(s, h):
+			add(w+".to", "%s does not carry this service", h)
+		}
+		seen[h] = true
+	}
+	real := 0
+	for i, d := range s.Data {
+		switch d.Kind {
+		case KindSQLite, KindBoltDB, KindFiles:
+			real++
+		case KindNone:
+		default:
+			add(fmt.Sprintf("%s.data[%d].kind", where, i), "%s cannot be replicated in M3 (docs/m3.md)", d.Kind)
+		}
+	}
+	if real == 0 {
+		add(w, "has no data to replicate: list sqlite, boltdb or files data on the service")
 	}
 }
 

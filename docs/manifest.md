@@ -170,6 +170,7 @@ A service is one Compose project, or several joined by `group`.
 | `watch` | `ignore`: never reported in `/problems` |
 | `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
 | `data` | List of things to keep a standby copy of (below) |
+| `replica` | Shadow replication of `data` to the fallbacks (below, [m3.md](m3.md)) |
 | `edge` | `hostnames` (unique across services) and optional `flip` names for the per-node Caddy and SSH-shim files |
 | `version_lock` | `image` a standby must run so it matches the owner |
 
@@ -180,9 +181,29 @@ Exactly one of `home` and `live` is required. A service whose home is a standalo
 | Field | Meaning |
 |---|---|
 | `kind` | `sqlite`, `boltdb`, `postgres`, `couchdb`, `files` or `none` (how a standby copy is kept: docs/design.md, section 7.2) |
-| `path` | Path under the host's home (required except for `none`, which must have none) |
+| `path` | Path under the host's home (required except for `none`, which must have none). With `volume`, the path **inside the volume** (empty means the whole volume, `files` only) |
+| `volume` | The data lives in this Docker **named volume** (Kutt's database and `custom/`, Portainer's data) and not under the home directory. For `sqlite`, `boltdb` and `files` |
 | `exclude` | Paths to skip (`files` only) |
+| `volatile` | Tables the application writes all the time (sessions, caches, logs; `sqlite` only): when a replica differs from its source only in these, the comparison says *explained*, not *mismatch* |
 | `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |
+
+```yaml
+data:
+  - {path: docker/vaultwarden/vw-data/db.sqlite3, kind: sqlite}
+  - {path: data.sqlite, kind: sqlite, volume: kutt_db_data_sqlite}    # a file inside a named volume
+  - {kind: files, volume: kutt_custom}                                # a whole named volume
+```
+
+### `replica`
+
+Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([m3.md](m3.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`) and:
+
+| Field | |
+|---|---|
+| `from` | The host that holds the live data. Default: the service's `home`. Required for a service that runs on several hosts at once (the hub's support desk, ntfy) |
+| `to` | The hosts that keep a copy. Default: the service's `fallbacks`. Required without them; never the `from` host, and each must carry the service |
+
+Only `sqlite`, `boltdb` and `files` data can be replicated in M3 (Postgres and CouchDB are not), and at least one such entry is needed.
 
 ## Icons
 

@@ -81,6 +81,7 @@ func TestComposeImages(t *testing.T) {
 	sort.Strings(refs)
 	want := []string{
 		"abs/img:1",
+		"alpine@sha256:abc", "alpine@sha256:abc", // a digest pin stays as it is
 		"ghcr.io/x/web:1.2", "ghcr.io/x/web:1.2", "ghcr.io/x/web:override", "ghcr.io/x/web:override", // web, and "moved" which uses the same directory here
 		"locked/img:latest", "postgres:latest", "postgres:latest",
 		"standby/img:3",

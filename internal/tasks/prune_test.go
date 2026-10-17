@@ -51,7 +51,7 @@ func atlasLike() *dockeract.Fake {
 			{ID: "sha256:ee", Tags: []string{"standby-sqlite:1.0"}, Size: 400},                                        // helper, pinned tag
 			{ID: "sha256:ff", Size: 300},                                                           // dangling
 			{ID: "sha256:99", Size: 50},                                                            // dangling but an exited container uses it
-			{ID: "sha256:88", Digests: []string{"alpine@sha256:1"}, Size: 40},                      // pulled by digest: not dangling
+			{ID: "sha256:88", Digests: []string{"alpine@sha256:1"}, Size: 40},                      // only a digest remains: dangling to Docker too
 			{ID: "sha256:77", Tags: []string{ciRepo + "old-ci:1", ciRepo + "old-ci:2"}, Size: 700}, // a running container uses it
 			{ID: "sha256:66", Tags: []string{ciRepo + "job-ci:x"}, Size: 800},                      // used by a running container
 			{ID: "sha256:55", Tags: []string{"other.example/foo-ci:1"}, Size: 100},                 // another registry
@@ -96,6 +96,7 @@ func TestPruneMatchesTheBashScripts(t *testing.T) {
 		"image " + ciRepo + "hermes-ci:cb29788c",
 		"image " + ciRepo + "old-ci:1",
 		"image " + ciRepo + "rootiest-hub-ci:abc123",
+		"image sha256:88",
 		"image sha256:ff",
 	}
 	if !reflect.DeepEqual(ids(plan), want) {
@@ -114,7 +115,7 @@ func TestPruneMatchesTheBashScripts(t *testing.T) {
 	if byID[ciRepo+"rootiest-hub-ci:abc123"].Bytes != 2000 || byID["sha256:ff"].Bytes != 300 {
 		t.Errorf("the size is freed when the image goes: %+v %+v", byID[ciRepo+"rootiest-hub-ci:abc123"], byID["sha256:ff"])
 	}
-	if plan.Bytes() != 10+4+2000+300 {
+	if plan.Bytes() != 10+4+2000+40+300 {
 		t.Errorf("total: %d", plan.Bytes())
 	}
 	if !strings.Contains(plan.Note, "3 left alone because a container uses them") {
@@ -140,7 +141,6 @@ func TestPruneMatchesTheBashScripts(t *testing.T) {
 		"sha256:55 other.example/foo-ci:1",
 		"sha256:66 " + ciRepo + "job-ci:x",
 		"sha256:77 " + ciRepo + "old-ci:2",
-		"sha256:88 ",
 		"sha256:99 ",
 		"sha256:aa " + ciRepo + "hermes-ci:latest",
 		"sha256:cc " + ciRepo + "rootiest-hub-ci:latest",
@@ -163,7 +163,7 @@ func TestPruneSettingsSelectWhatItMayRemove(t *testing.T) {
 		t.Errorf("an empty setting removes nothing: %v %v", ids(plan), err)
 	}
 	plan, _ = prune(f, PruneSettings{Dangling: true}, nil).Plan(bg)
-	if got := ids(plan); !reflect.DeepEqual(got, []string{"image sha256:ff"}) {
+	if got := ids(plan); !reflect.DeepEqual(got, []string{"image sha256:88", "image sha256:ff"}) {
 		t.Errorf("dangling only: %v", got)
 	}
 	plan, _ = prune(f, PruneSettings{CIImageTags: []string{ciRepo + "rootiest-*"}}, nil).Plan(bg)
@@ -327,6 +327,7 @@ func TestPropertyNeverRemovesWhatIsProtected(t *testing.T) {
 		return repo == "restic-backup" || repo == "standby-sqlite" || repo == "failback-rsync"
 	}
 	composeNamed := ciRepo + "b-ci:1" // a compose file runs exactly this tag
+	pinned := "x@sha256:sha256:00"    // and another pins this digest
 	aborted, accepted := 0, 0
 	for iter := 0; iter < 400; iter++ {
 		f := &dockeract.Fake{Now: func() time.Time { return now0 }}
@@ -356,7 +357,7 @@ func TestPropertyNeverRemovesWhatIsProtected(t *testing.T) {
 		before := append([]dockeract.Image(nil), f.ImageList...)
 		static := func() ([]neverEntry, []string) {
 			e, _ := tooling("restic-backup", "standby-sqlite", "failback-rsync")()
-			return append(e, neverEntry{composeNamed, "named by a compose file"}), nil
+			return append(e, neverEntry{composeNamed, "named by a compose file"}, neverEntry{pinned, "pinned by a compose file"}), nil
 		}
 		p := prune(f, pruneSet(), static)
 		plan, err := p.Plan(bg)
@@ -395,8 +396,8 @@ func TestPropertyNeverRemovesWhatIsProtected(t *testing.T) {
 			if usedID[im.ID] && !exists {
 				t.Fatalf("iteration %d: removed image %s that a container uses", iter, im.ID)
 			}
-			if len(im.Digests) > 0 && len(im.Tags) == 0 && !exists {
-				t.Fatalf("iteration %d: removed %s, which was pulled by digest", iter, im.ID)
+			if len(im.Digests) > 0 && len(im.Tags) == 0 && !exists && im.Digests[0] == pinned {
+				t.Fatalf("iteration %d: removed %s, which a compose file pins by digest", iter, im.ID)
 			}
 			for _, tag := range im.Tags {
 				stays := exists && contains(now.Tags, tag)
@@ -425,7 +426,7 @@ func TestPruneThroughTheRunnerRecordsTheAudit(t *testing.T) {
 	g := newRig(t, Entry{prune(f, pruneSet(), tooling("restic-backup")), cfg(manifest.ModeOn)})
 	g.r.Entries[0].Cfg.MaxObjects, g.r.Entries[0].Cfg.MaxBytes = 50, 1e9
 	run, err := g.r.Run(bg, "prune", RunOptions{})
-	if err != nil || run.Status != state.StatusOK || run.Objects != 6 || !run.Applied {
+	if err != nil || run.Status != state.StatusOK || run.Objects != 7 || !run.Applied {
 		t.Fatalf("%+v %v", run, err)
 	}
 	got, _ := g.db.Run(bg, run.ID)
@@ -435,7 +436,7 @@ func TestPruneThroughTheRunnerRecordsTheAudit(t *testing.T) {
 			done++
 		}
 	}
-	if done != 6 || got.Items[0].Reason == "" {
+	if done != 7 || got.Items[0].Reason == "" {
 		t.Errorf("every removal is in the audit trail with its reason: %+v", got.Items)
 	}
 }
@@ -459,5 +460,39 @@ func TestForHostBuildsPruneFromTheManifest(t *testing.T) {
 	f.ImageList = append(f.ImageList, dockeract.Image{ID: "sha256:pp", Tags: []string{ciRepo + "hermes-ci:pinned"}, Size: 9})
 	if _, err := entries[0].Task.Plan(bg); err == nil || !strings.Contains(err.Error(), "hermes-ci:pinned") || !strings.Contains(err.Error(), "docker-compose.yaml") {
 		t.Errorf("the compose file's image is on the never-list: %v", err)
+	}
+}
+
+func TestUntaggedMeansNoTagsAndDigestPinsProtect(t *testing.T) {
+	f := &dockeract.Fake{Now: func() time.Time { return now0 }, ImageList: []dockeract.Image{
+		{ID: "sha256:d1", Digests: []string{"git.rootiest.dev/rootiest/fish-ci@sha256:aaa"}, Size: 575}, // digest-only, nothing uses it: Docker prunes it
+		{ID: "sha256:d2", Digests: []string{"alpine@sha256:bbb"}, Size: 10},                             // digest-only, pinned by a compose file
+		{ID: "sha256:d3", Digests: []string{"valkey/valkey@sha256:ccc"}, Size: 114},                     // digest-only, a container uses it
+		{ID: "sha256:d4", Size: 5}, // no digest at all
+	}, ContainerList: []dockeract.Container{{ID: "c1", Name: "immich_redis", ImageID: "sha256:d3", State: "running"}}}
+	static := func() ([]neverEntry, []string) {
+		return []neverEntry{{"alpine@sha256:bbb", "named by a compose file"}}, nil
+	}
+	p := prune(f, PruneSettings{Dangling: true}, static)
+	plan, err := p.Plan(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(plan); !reflect.DeepEqual(got, []string{"image sha256:d1", "image sha256:d4"}) {
+		t.Errorf("plan: %v", got)
+	}
+	if !strings.Contains(plan.Items[0].Reason, "only its digest remains") || !strings.Contains(plan.Items[0].Reason, "fish-ci@sha256:aaa") {
+		t.Errorf("the reason says why a tagless image still has a digest: %q", plan.Items[0].Reason)
+	}
+	if !strings.Contains(plan.Note, "1 untagged images kept because a compose file or version_lock pins them by digest") || !strings.Contains(plan.Note, "1 left alone because a container uses them") {
+		t.Errorf("note: %q", plan.Note)
+	}
+	// Apply re-checks the pin too: a compose file edited between plan and apply to pin d1 protects it.
+	p.Static = func() ([]neverEntry, []string) {
+		return []neverEntry{{"git.rootiest.dev/rootiest/fish-ci@sha256:aaa", "named by a compose file"}}, nil
+	}
+	out, _ := p.Apply(bg, plan)
+	if out[0].State != state.ItemSkipped || !strings.Contains(out[0].Err, "protected now") || out[1].State != state.ItemDone {
+		t.Errorf("%+v", out)
 	}
 }

@@ -190,7 +190,7 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 				svc.Subjects = append(svc.Subjects, replicate.FallbackSubject{Name: name, Standby: standby, Volatile: d.Volatile})
 			case d.Kind == manifest.KindFiles && !seenTree[name]:
 				seenTree[name] = true
-				svc.Trees = append(svc.Trees, replicate.FallbackTree{Name: name, Standby: standby, Excludes: d.Exclude})
+				svc.Trees = append(svc.Trees, replicate.FallbackTree{Name: name, Standby: standby, Excludes: d.Exclude, IgnoreMode: d.IgnoreMode})
 			}
 		}
 		if len(svc.Subjects) > 0 || len(svc.Trees) > 0 {

@@ -218,7 +218,7 @@ services:
     fallbacks: [heracles]
     data:
       - {path: data.sqlite, kind: sqlite, volume: kutt_db, container: kutt, standby: docker/kutt/standby-data/db/data.sqlite}
-      - {kind: files, volume: kutt_custom, container: kutt, standby: docker/kutt/standby-data/custom, exclude: ["*.bak"]}
+      - {kind: files, volume: kutt_custom, container: kutt, standby: docker/kutt/standby-data/custom, exclude: ["*.bak"], ignore_mode: true}
       - {path: portainer.db, kind: boltdb, volume: portainer_data, container: portainer, standby: docker/portainer/standby-data/portainer.db}
     replica: {mode: dry-run, schedule: "every 5m", stamp: docker/.standby/snap/STAMP, installed_stamp: docker/standby/LAST_SNAPSHOT}
 `
@@ -313,7 +313,7 @@ func TestTheOwnerReadsRootOnlyVolumesThroughTheirContainer(t *testing.T) {
 	if len(fs.Subjects) != 1 || fs.Subjects[0].Name != "data.sqlite" || fs.Subjects[0].Standby != "/home/u/docker/kutt/standby-data/db/data.sqlite" {
 		t.Errorf("%+v", fs.Subjects)
 	}
-	if len(fs.Trees) != 1 || fs.Trees[0].Name != "kutt_custom" || fs.Trees[0].Standby != "/home/u/docker/kutt/standby-data/custom" || fs.Trees[0].Excludes[0] != "*.bak" {
+	if len(fs.Trees) != 1 || fs.Trees[0].Name != "kutt_custom" || fs.Trees[0].Standby != "/home/u/docker/kutt/standby-data/custom" || fs.Trees[0].Excludes[0] != "*.bak" || !fs.Trees[0].IgnoreMode {
 		t.Errorf("%+v", fs.Trees)
 	}
 }

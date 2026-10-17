@@ -27,6 +27,8 @@ type FallbackTree struct {
 	Name     string   // the owner's name for it
 	Standby  string   // the old pull's copy on this host (absolute): what Hermes's copy is compared with
 	Excludes []string // the manifest's exclude patterns, applied to the old copy as the owner applies them to the source
+	// IgnoreMode leaves permission bits out of the comparison with the old copy (see CompareOptions); Hermes's own copy always keeps them.
+	IgnoreMode bool
 }
 
 // Defaults of the tree copy.
@@ -301,7 +303,7 @@ func (f *Fallback) compareTree(ctx context.Context, s FallbackService, t Fallbac
 		}
 	}
 	newer := stampAt.Add(-s.moving()).UnixNano()
-	res := CompareTrees(mine, old, newer)
+	res := CompareTreesWith(mine, old, newer, CompareOptions{IgnoreMode: t.IgnoreMode})
 	run := state.ReplicaRun{Verdict: res.Verdict, Files: len(mine.Entries), Bytes: applied.Bytes}
 	var paths []string
 	for i, d := range res.Diffs {

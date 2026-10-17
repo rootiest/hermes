@@ -204,8 +204,11 @@ func (p CopyPlan) Bytes() (n int64) {
 }
 
 // same says whether two entries are the same thing. Modification times are not compared: a replica's files get their own, and what matters is what is in them.
-func same(a, b Entry) bool {
-	if a.Type != b.Type || a.Mode != b.Mode {
+func same(a, b Entry) bool { return sameWith(a, b, false) }
+
+// sameWith is same, optionally leaving the permission bits out of it (for an old copy that is known not to keep them).
+func sameWith(a, b Entry, ignoreMode bool) bool {
+	if a.Type != b.Type || (!ignoreMode && a.Mode != b.Mode) {
 		return false
 	}
 	switch a.Type {
@@ -266,6 +269,18 @@ type TreeResult struct {
 // A path that only the replica has is **gone** (explained) when the nearest directory above it that the source still has changed after newerThan: it was
 // deleted since the copy.
 func CompareTrees(a, b *Manifest, newerThan int64) TreeResult {
+	return CompareTreesWith(a, b, newerThan, CompareOptions{})
+}
+
+// CompareOptions adjust what CompareTreesWith calls a difference.
+type CompareOptions struct {
+	// IgnoreMode leaves permission bits out: for an old copy made with a tool that does not preserve them (cp -r under a umask), so that a difference that is
+	// understood is not a mismatch for ever. Content, type and link targets are still compared.
+	IgnoreMode bool
+}
+
+// CompareTreesWith is CompareTrees with options.
+func CompareTreesWith(a, b *Manifest, newerThan int64, opt CompareOptions) TreeResult {
 	am := make(map[string]Entry, len(a.Entries))
 	for _, e := range a.Entries {
 		am[e.Path] = e
@@ -287,7 +302,7 @@ func CompareTrees(a, b *Manifest, newerThan int64) TreeResult {
 		switch {
 		case !ok:
 			add(TreeDiff{e.Path, "missing", "not in the replica"}, newerThan > 0 && e.MTime > newerThan)
-		case !same(e, o):
+		case !sameWith(e, o, opt.IgnoreMode):
 			moving := newerThan > 0 && e.Type == "file" && o.Type == "file" && (e.MTime > newerThan || o.MTime > newerThan)
 			kind := "differs"
 			if moving {

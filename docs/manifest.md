@@ -186,6 +186,7 @@ Exactly one of `home` and `live` is required. A service whose home is a standalo
 | `volume` | The data lives in this Docker **named volume** (Kutt's database and `custom/`, Portainer's data) and not under the home directory. For `sqlite`, `boltdb` and `files` |
 | `exclude` | Paths to skip (`files` only). A pattern without `*`, `?` or `[` is a path anchored at `path` that leaves out what is under it (`gitea/queues`); one with a glob character matches a file name, or the whole relative path when it has a slash (`*.tar.gz`, `memos_prod.db*`). Replication uses them on both sides, so they must mirror what the old pull leaves out |
 | `standby` | Where the old pull keeps its copy of this data on a `to` host (relative to its home), which Hermes's copy is compared with. Default: `path`, right where the standby directory mirrors the owner's; **required for a replicated volume**, which has no such path |
+| `ignore_mode` | `true` (files only): leave permission bits out of the comparison with the old pull's copy, for one made without preserving them (Kutt's `custom/` is copied with `cp -r` under a umask, which turns a `775` directory into `755`). Content, type and link targets are still compared, and Hermes's own copy keeps the modes either way |
 | `volatile` | Tables the application writes all the time (sessions, caches, logs; `sqlite` only): when a replica differs from its source only in these, the comparison says *explained*, not *mismatch* |
 | `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |
 

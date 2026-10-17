@@ -284,6 +284,9 @@ type Data struct {
 	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
 	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
 	Volatile []string `yaml:"volatile,omitempty"`
+	// IgnoreMode (files only) leaves permission bits out of the comparison with the old pull's copy, for one that does not preserve them (the bash snapshot copies
+	// with cp -r under a umask). Hermes's own copy keeps them either way.
+	IgnoreMode bool `yaml:"ignore_mode,omitempty"`
 	// Standby is where the old pull keeps its copy of this data on a To host (relative to its home), which Hermes's copy is compared with. Default: Path,
 	// which is right where the standby directory mirrors the owner's (docker/pocket-id/data/pocket-id.db on both).
 	Standby string `yaml:"standby,omitempty"`

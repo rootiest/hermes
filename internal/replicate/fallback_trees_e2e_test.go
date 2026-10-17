@@ -566,3 +566,23 @@ func TestANormalWaitIsSilentAndASlowOneIsSaidOnce(t *testing.T) {
 		t.Errorf("a new wait starts from zero: %v", logs)
 	}
 }
+
+func TestAnOldCopyThatDoesNotKeepModesIsComparedWithoutThemWhenTheManifestSaysSo(t *testing.T) {
+	for _, ignore := range []bool{false, true} {
+		w := newTreeWorld(t, manifest.ModeDryRun)
+		w.fb.Services[0].Trees[0].IgnoreMode = ignore
+		w.put(w.src, "images/logo.png", "PNG", time.Hour)
+		w.put(w.old, "images/logo.png", "PNG", time.Hour)
+		os.Chmod(filepath.Join(w.src, "images"), 0o775)
+		os.Chmod(filepath.Join(w.old, "images"), 0o755)
+		w.cycle("S1")
+		r := w.runs()
+		want := state.VerdictMismatch
+		if ignore {
+			want = state.VerdictMatch
+		}
+		if len(r) != 1 || r[0].Verdict != want {
+			t.Errorf("ignore_mode=%v: %+v", ignore, r)
+		}
+	}
+}

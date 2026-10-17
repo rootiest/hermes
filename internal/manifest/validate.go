@@ -654,6 +654,9 @@ func validateData(where string, d Data, add func(string, string, ...any)) {
 	if len(d.Exclude) > 0 && d.Kind != KindFiles {
 		add(where+".exclude", "only valid for kind files")
 	}
+	if d.IgnoreMode && d.Kind != KindFiles {
+		add(where+".ignore_mode", "only valid for kind files")
+	}
 	if len(d.Volatile) > 0 && d.Kind != KindSQLite {
 		add(where+".volatile", "only valid for kind sqlite")
 	}

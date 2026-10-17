@@ -488,3 +488,43 @@ func TestAPathOnlyInTheOldCopyIsGoneWhenItsDirectoryChangedSinceAndStaleOtherwis
 		t.Errorf("no copy time: %+v", r)
 	}
 }
+
+func TestIgnoringModesLeavesContentTypeAndLinksComparedForAnOldCopyThatDoesNotKeepThem(t *testing.T) {
+	src, rep := t.TempDir(), t.TempDir()
+	for _, root := range []string{src, rep} {
+		write(t, root, "images/logo.png", "PNG")
+		write(t, root, "script.sh", "#!/bin/sh")
+		os.Symlink("script.sh", filepath.Join(root, "link"))
+	}
+	os.Chmod(filepath.Join(src, "images"), 0o775) // the live volume: group-writable
+	os.Chmod(filepath.Join(rep, "images"), 0o755) // the old copy, made under a umask
+	os.Chmod(filepath.Join(src, "script.sh"), 0o755)
+	os.Chmod(filepath.Join(rep, "script.sh"), 0o644)
+	a, b := walk(t, src), walk(t, rep)
+	if r := CompareTrees(a, b, 0); r.Verdict != Mismatch || len(r.Diffs) != 2 {
+		t.Fatalf("modes count by default: %+v", r)
+	}
+	if r := CompareTreesWith(a, b, 0, CompareOptions{IgnoreMode: true}); r.Verdict != Match {
+		t.Errorf("with modes ignored these two are the same: %+v", r)
+	}
+	// What still counts: content, type and a link's target.
+	write(t, rep, "images/logo.png", "PNG but different")
+	os.Remove(filepath.Join(rep, "link"))
+	os.Symlink("elsewhere", filepath.Join(rep, "link"))
+	write(t, src, "was-a-file", "x")
+	os.MkdirAll(filepath.Join(rep, "was-a-file"), 0o755)
+	r := CompareTreesWith(walk(t, src), walk(t, rep), 0, CompareOptions{IgnoreMode: true})
+	got := map[string]bool{}
+	for _, d := range r.Diffs {
+		got[d.Path] = true
+	}
+	if r.Verdict != Mismatch || !got["images/logo.png"] || !got["link"] || !got["was-a-file"] {
+		t.Errorf("content, a link target and a type change are still differences: %+v", r)
+	}
+	// Hermes's own copy always keeps the modes: the copy plan is not affected.
+	if p := PlanCopy(rep2(t, rep), walk(t, src)); p.Empty() {
+		t.Error("a plan still treats a different mode as a change")
+	}
+}
+
+func rep2(t *testing.T, root string) *Manifest { t.Helper(); return walk(t, root) }

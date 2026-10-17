@@ -713,3 +713,13 @@ func TestContainerForAVolume(t *testing.T) {
 		}
 	}
 }
+
+func TestIgnoreModeIsForFilesOnly(t *testing.T) {
+	data := func(d string) string { return base + "    data: [" + d + "]\n" }
+	if err := parse(t, data(`{path: x, kind: files, ignore_mode: true}`)).Validate(); err != nil {
+		t.Errorf("files: %v", err)
+	}
+	if err := parse(t, data(`{path: x.db, kind: sqlite, ignore_mode: true}`)).Validate(); err == nil || !strings.Contains(err.Error(), "ignore_mode") {
+		t.Errorf("sqlite: %v", err)
+	}
+}

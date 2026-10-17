@@ -65,6 +65,7 @@ func TestListings(t *testing.T) {
 				t.Error("containers must be listed in every state")
 			}
 			w.Write([]byte(`[{"Id":"c1","Names":["/hub-status"],"Image":"rootiest-hub:latest","ImageID":"sha256:dd","State":"running","Created":1760000100,
+				"Labels":{"com.docker.compose.project":"hub","com.docker.compose.project.working_dir":"/home/rootiest/docker/hub"},
 				"Mounts":[{"Type":"bind","Source":"/x","Destination":"/data"},{"Type":"volume","Name":"act-toolcache","Destination":"/opt"}]},
 				{"Id":"c2","Names":[],"Image":"x","ImageID":"sha256:ee","State":"exited","Created":3,"Mounts":null}]`))
 		case "/volumes":
@@ -97,6 +98,9 @@ func TestListings(t *testing.T) {
 	}
 	if cts[0].Name != "hub-status" || cts[0].ImageID != "sha256:dd" || cts[0].State != "running" || len(cts[0].Volumes) != 1 || cts[0].Volumes[0] != "act-toolcache" {
 		t.Errorf("only named volumes count, not bind mounts: %+v", cts[0])
+	}
+	if cts[0].Labels["com.docker.compose.project.working_dir"] != "/home/rootiest/docker/hub" {
+		t.Errorf("labels: %+v", cts[0].Labels)
 	}
 	if cts[1].Name != "" || len(cts[1].Volumes) != 0 {
 		t.Errorf("%+v", cts[1])
@@ -251,5 +255,49 @@ func TestRealEngineListings(t *testing.T) {
 		if v.Name == "" || v.Created.IsZero() {
 			t.Errorf("volume (no creation time?): %+v", v)
 		}
+	}
+}
+
+func TestStopStartAndRootDir(t *testing.T) {
+	status := http.StatusNoContent
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/info" {
+			w.Write([]byte(`{"DockerRootDir":"/var/lib/docker","Driver":"overlay2"}`))
+			return
+		}
+		w.WriteHeader(status)
+	})
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(e.c.StopContainer(bg, "act-runner-runner-1", 30*time.Second))
+	must(e.c.StartContainer(bg, "act-runner-runner-1"))
+	status = http.StatusNotModified // Docker's answer for a container that is already stopped or started
+	must(e.c.StopContainer(bg, "act-runner-runner-1", 10*time.Second))
+	must(e.c.StartContainer(bg, "act-runner-runner-1"))
+	root, err := e.c.RootDir(bg)
+	if err != nil || root != "/var/lib/docker" {
+		t.Errorf("root dir: %q %v", root, err)
+	}
+	want := []string{"POST /containers/act-runner-runner-1/stop?t=30", "POST /containers/act-runner-runner-1/start", "POST /containers/act-runner-runner-1/stop?t=10", "POST /containers/act-runner-runner-1/start", "GET /info"}
+	if got := e.requests(); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("requests:\n got  %v\n want %v", got, want)
+	}
+	status = http.StatusNotFound
+	if err := e.c.StopContainer(bg, "gone", time.Second); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a container that is not there: %v", err)
+	}
+	if err := e.c.StartContainer(bg, "bad name"); err == nil {
+		t.Error("an unusable name is refused before anything is sent")
+	}
+}
+
+func TestRootDirNeedsAnAnswer(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) })
+	if _, err := e.c.RootDir(bg); err == nil {
+		t.Error("an Engine that does not say must be an error, not an empty path")
 	}
 }

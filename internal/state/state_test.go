@@ -161,3 +161,58 @@ func TestTwoHandlesWriteAtOnce(t *testing.T) {
 		t.Errorf("want 100 runs, got %d", len(r))
 	}
 }
+
+func TestGuardRoundTrip(t *testing.T) {
+	d, _ := open(t)
+	if g, err := d.GetGuard(ctx, "disk-guard"); g != nil || err != nil {
+		t.Fatalf("not tripped: %v %v", g, err)
+	}
+	in := Guard{Task: "disk-guard", Tripped: ts(5000), Stopped: []string{"act-runner-runner-1", "act-runner-org-runner-1"}, FreeBytes: 5 << 30}
+	if err := d.SetGuard(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.GetGuard(ctx, "disk-guard")
+	if err != nil || got == nil || !reflect.DeepEqual(*got, in) {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+	in.Stopped, in.FreeBytes = []string{"one"}, 1
+	if err := d.SetGuard(ctx, in); err != nil { // replaces
+		t.Fatal(err)
+	}
+	if got, _ = d.GetGuard(ctx, "disk-guard"); len(got.Stopped) != 1 || got.FreeBytes != 1 {
+		t.Errorf("replaced: %+v", got)
+	}
+	if err := d.ClearGuard(ctx, "disk-guard"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = d.GetGuard(ctx, "disk-guard"); got != nil {
+		t.Errorf("cleared: %+v", got)
+	}
+	if err := d.ClearGuard(ctx, "never-tripped"); err != nil {
+		t.Errorf("clearing what is not there is fine: %v", err)
+	}
+}
+
+func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
+	// A database written by M2a (schema 1) must upgrade in place and keep its history.
+	p := filepath.Join(t.TempDir(), "state.db")
+	old, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
+	old.db.Exec(`DROP TABLE guard`)
+	old.db.Exec(`PRAGMA user_version = 1`)
+	old.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer d.Close()
+	if r, _ := d.Runs(ctx, "t", 5); len(r) != 1 {
+		t.Errorf("history kept: %+v", r)
+	}
+	if err := d.SetGuard(ctx, Guard{Task: "g", Tripped: ts(1)}); err != nil {
+		t.Errorf("the guard table exists after the upgrade: %v", err)
+	}
+}

@@ -105,3 +105,23 @@ func TestFakeFailureInjection(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestFakeStopStartAndRoot(t *testing.T) {
+	f := &Fake{ContainerList: []Container{{ID: "c1", Name: "runner", State: "running"}}}
+	if err := f.StopContainer(bg, "runner", time.Second); err != nil || f.ContainerList[0].State != "exited" {
+		t.Errorf("stop: %v %+v", err, f.ContainerList[0])
+	}
+	if err := f.StartContainer(bg, "c1"); err != nil || f.ContainerList[0].State != "running" {
+		t.Errorf("start: %v %+v", err, f.ContainerList[0])
+	}
+	if err := f.StopContainer(bg, "nope", time.Second); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown: %v", err)
+	}
+	if r, _ := f.RootDir(bg); r != "/var/lib/docker" {
+		t.Errorf("default root: %q", r)
+	}
+	f.Root = "/data/docker"
+	if r, _ := f.RootDir(bg); r != "/data/docker" {
+		t.Errorf("root: %q", r)
+	}
+}

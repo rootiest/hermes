@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -92,6 +94,7 @@ type Maintenance struct {
 	Selftest  *TaskConfig      `yaml:"selftest,omitempty"`   // does nothing: proves the scheduler, the state database and the status of a task on this host
 	Prune     *PruneConfig     `yaml:"prune,omitempty"`      // per-commit CI image tags, dangling images, old build cache
 	CIVolumes *CIVolumesConfig `yaml:"ci-volumes,omitempty"` // what failed CI jobs leave behind: volumes, and optionally stopped job containers and anonymous volumes
+	DiskGuard *DiskGuardConfig `yaml:"disk-guard,omitempty"` // stops the CI runners when free disk gets low
 }
 
 // Defaults of the prune and ci-volumes tasks.
@@ -116,6 +119,38 @@ type CIVolumesConfig struct {
 	VolumesOlderThan          string `yaml:"volumes_older_than,omitempty"`           // default 6h: a CI job older than that is not running
 	ContainersOlderThan       string `yaml:"containers_older_than,omitempty"`        // stopped containers named GITEA-ACTIONS-* older than this (off if empty)
 	AnonymousVolumesOlderThan string `yaml:"anonymous_volumes_older_than,omitempty"` // unreferenced volumes with a 64-hex name older than this (off if empty)
+}
+
+// DiskGuardConfig is the disk-guard task: it watches free space on the filesystem Docker keeps its data on and, under Low, stops the containers of the
+// services in Stop (the CI runners, so CI can never crowd out the standby data). Sizes are like "6GiB" (1024-based) or "6GB" (1000-based).
+type DiskGuardConfig struct {
+	TaskConfig `yaml:",inline"`
+	Path       string   `yaml:"path,omitempty"`   // default: the Engine's data directory (the filesystem that actually fills), asked from Docker
+	Low        string   `yaml:"low"`              // required: under this much free space the guard trips
+	Resume     string   `yaml:"resume,omitempty"` // free space needed before auto_resume starts what it stopped; default Low + 2GiB (hysteresis, so it cannot flap)
+	Stop       []string `yaml:"stop,omitempty"`   // services (manifest ids) whose containers are stopped; none means it only reports
+	// AutoResume is off by default: a stopped runner stays stopped until a person starts it, and the status page says so.
+	AutoResume bool `yaml:"auto_resume,omitempty"`
+	// PruneFirst runs the prune task's plan before stopping anything, when that task is on (default true): freeing space may make stopping unnecessary.
+	PruneFirst *bool `yaml:"prune_first,omitempty"`
+}
+
+// ParseSize reads a size such as "6GiB", "6GB", "512MiB" or "1.5GiB" into bytes. KiB, MiB, GiB and TiB are 1024-based, kB, MB, GB and TB 1000-based.
+func ParseSize(s string) (int64, error) {
+	units := []struct {
+		suffix string
+		mult   float64
+	}{{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10}, {"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"kB", 1e3}}
+	for _, u := range units {
+		if num, ok := strings.CutSuffix(strings.TrimSpace(s), u.suffix); ok {
+			v, err := strconv.ParseFloat(strings.TrimSpace(num), 64)
+			if err != nil || v <= 0 || v > 1e6 {
+				return 0, fmt.Errorf("%q is not a size (for example 6GiB or 500MB)", s)
+			}
+			return int64(v * u.mult), nil
+		}
+	}
+	return 0, fmt.Errorf("%q is not a size: say the unit (for example 6GiB or 500MB)", s)
 }
 
 // TaskConfig is what every task takes. Mode defaults to dry-run, Timeout to 10m, MaxObjects to 200 and MaxGB to 20.

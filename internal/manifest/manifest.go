@@ -73,15 +73,14 @@ type Host struct {
 	Edge     bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
 	RAMMB    int      `yaml:"ram_mb,omitempty"`
 	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
-	HeartbeatPort    int              `yaml:"heartbeat_port,omitempty"`    // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
-	HeartbeatCompare int              `yaml:"heartbeat_compare,omitempty"` // the old heartbeat's port (8099): compare this host's pages with it every minute and log persistent differences (the shadow run)
-	PromotedMarker   string           `yaml:"promoted_marker,omitempty"`   // a file whose existence means this host is serving its standby copies (until the controller exists)
-	Units            []string         `yaml:"units,omitempty"`             // systemd units that must be active
-	Backups          []Backup         `yaml:"backups,omitempty"`           // backup reports this host publishes at /backup/<id>.json for the status page
-	Checks           map[string]Check `yaml:"checks,omitempty"`            // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
-	Maintenance      *Maintenance     `yaml:"maintenance,omitempty"`       // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
-	Jobs             map[string]Job   `yaml:"jobs,omitempty"`              // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
-	Notify           *Notify          `yaml:"notify,omitempty"`            // how this host pushes a message (the witness only, for the icon digest); replaced by the notifiers of docs/notify.md
+	HeartbeatPort  int              `yaml:"heartbeat_port,omitempty"`  // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
+	PromotedMarker string           `yaml:"promoted_marker,omitempty"` // a file whose existence means this host is serving its standby copies (until the controller exists)
+	Units          []string         `yaml:"units,omitempty"`           // systemd units that must be active
+	Backups        []Backup         `yaml:"backups,omitempty"`         // backup reports this host publishes at /backup/<id>.json for the status page
+	Checks         map[string]Check `yaml:"checks,omitempty"`          // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
+	Maintenance    *Maintenance     `yaml:"maintenance,omitempty"`     // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
+	Jobs           map[string]Job   `yaml:"jobs,omitempty"`            // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
+	Notify         *Notify          `yaml:"notify,omitempty"`          // how this host pushes a message (the witness only, for the icon digest); replaced by the notifiers of docs/notify.md
 }
 
 // Notify is where a host finds its ntfy credentials. The token never enters the manifest: NtfyEnv names a file, in the same format the bash scripts source

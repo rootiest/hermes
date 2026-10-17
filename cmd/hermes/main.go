@@ -59,7 +59,7 @@ Commands:
   manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
   manifest hosts <file>      list the hosts (name, SSH alias, tailnet address, role) for scripts
   run [flags]                serve this host's catalog and the fleet view on the tailnet (the daemon)
-  probe show | probe diff    the heartbeat pages Hermes would serve, and a comparison with a running heartbeat (docs/m1.md)
+  probe show                 the heartbeat pages Hermes would serve (docs/heartbeat.md)
   icons check <checkout>     check that every icon the manifest declares exists in a rootiest-icons checkout
   icons status|refresh       what is deployed on this host against upstream; fetch upstream now
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)

@@ -40,21 +40,9 @@ host) are skipped unless the host's `promoted_marker` file exists, and container
 
 ```sh
 hermes probe show                          # what this host's pages would say right now (needs Docker access, like `hermes catalog`)
-hermes probe diff [-v] [-backups git,vault] OLD_ADDR NEW_ADDR   # fetch / /problems /vitals /checks (and the named backup reports) from two heartbeats and list the differences
 ```
 
-`probe diff` ignores the clock line and lets vitals differ by a small tolerance (they are measured at different moments); problems are compared as sets, so
-any problem one side reports and the other does not is listed; `/checks` lines are compared without their response times. Backup reports must have the same service, source and destination, and the new side may be newer than the old one (the old heartbeat copies a report at most every 15 minutes) but never older. It exits 1 when anything differs, so a shadow run can be scripted.
-
-## The shadow run
-
-With `heartbeat_port: 8098` and `heartbeat_compare: 8099` on a host, the daemon compares its pages with the old heartbeat's every minute and logs to the journal only
-what matters (`journalctl --user -u hermes | grep shadow`):
-
-- `shadow: differs from the old heartbeat for N samples: ...` when the same kind of difference has lasted three samples in a row (the old heartbeat refreshes its report
-  once a minute and copies it every 30 seconds, so a single differing sample is normally that lag), again whenever the difference changes;
-- `shadow: matches the old heartbeat again` when it clears;
-- every hour, `shadow: last hour: N samples, M with a difference`: the evidence a cutover is judged on. Clean hours for a week is the gate.
+The comparer that checked these pages against the old bash heartbeat during the M1 cutover (`hermes probe diff`, the manifest's `heartbeat_compare` and the daemon's per-minute "shadow run") was removed once the cutover was done (2026-10-16, issue #25); the old heartbeat survives only on Talos, which cannot run Hermes.
 
 ## Checked
 

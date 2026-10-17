@@ -36,15 +36,6 @@ func NewBackups(reports []BackupReport) *Backups {
 	return b
 }
 
-// IDs lists the published report ids.
-func (b *Backups) IDs() []string {
-	var ids []string
-	for id := range b.paths {
-		ids = append(ids, id)
-	}
-	return ids
-}
-
 // validReport is true for a JSON object with a numeric last_backup_epoch, which is all the status page needs.
 func validReport(raw []byte) bool {
 	var v struct {

@@ -58,7 +58,7 @@ func TestListings(t *testing.T) {
 	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/images/json":
-			w.Write([]byte(`[{"Id":"sha256:aa","RepoTags":["git.rootiest.dev/rootiest/hermes-ci:cb29788c","git.rootiest.dev/rootiest/hermes-ci:latest"],"Created":1760000000,"Size":1500},
+			w.Write([]byte(`[{"Id":"sha256:aa","RepoTags":["git.rootiest.dev/rootiest/hermes-ci:cb29788c","git.rootiest.dev/rootiest/hermes-ci:latest"],"RepoDigests":["git.rootiest.dev/rootiest/hermes-ci@sha256:ff"],"Created":1760000000,"Size":1500},
 				{"Id":"sha256:bb","RepoTags":["<none>:<none>"],"Created":1,"Size":20},{"Id":"sha256:cc","RepoTags":null,"Created":2,"Size":30}]`))
 		case "/containers/json":
 			if r.URL.Query().Get("all") != "1" {
@@ -84,6 +84,9 @@ func TestListings(t *testing.T) {
 	}
 	if len(imgs[0].Tags) != 2 || imgs[0].Created.Unix() != 1760000000 || imgs[0].Size != 1500 {
 		t.Errorf("tagged image: %+v", imgs[0])
+	}
+	if len(imgs[0].Digests) != 1 || len(imgs[1].Digests) != 0 {
+		t.Errorf("digests: %+v %+v", imgs[0], imgs[1])
 	}
 	if len(imgs[1].Tags) != 0 || len(imgs[2].Tags) != 0 {
 		t.Errorf("an untagged image has no tags, not a <none>:<none> one: %+v %+v", imgs[1], imgs[2])

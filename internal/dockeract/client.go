@@ -35,6 +35,7 @@ var (
 type Image struct {
 	ID      string // sha256:...
 	Tags    []string
+	Digests []string // repository@sha256:... references: an image pulled by digest has no tag but is not dangling
 	Created time.Time
 	Size    int64
 }
@@ -147,10 +148,11 @@ func unix(sec int64) time.Time { return time.Unix(sec, 0).UTC() }
 // Images lists images (not intermediate layers).
 func (c *Client) Images(ctx context.Context) ([]Image, error) {
 	var raw []struct {
-		ID       string   `json:"Id"`
-		RepoTags []string `json:"RepoTags"`
-		Created  int64    `json:"Created"`
-		Size     int64    `json:"Size"`
+		ID          string   `json:"Id"`
+		RepoTags    []string `json:"RepoTags"`
+		RepoDigests []string `json:"RepoDigests"`
+		Created     int64    `json:"Created"`
+		Size        int64    `json:"Size"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/images/json", nil, &raw); err != nil {
 		return nil, err
@@ -163,7 +165,7 @@ func (c *Client) Images(ctx context.Context) ([]Image, error) {
 				tags = append(tags, t)
 			}
 		}
-		out = append(out, Image{ID: r.ID, Tags: tags, Created: unix(r.Created), Size: r.Size})
+		out = append(out, Image{ID: r.ID, Tags: tags, Digests: r.RepoDigests, Created: unix(r.Created), Size: r.Size})
 	}
 	return out, nil
 }

@@ -18,6 +18,7 @@ the source and regenerate.
 - [m1.md](m1.md): the heartbeat milestone (done): what the hub reads and how the cutover went.
 - [tasks.md](tasks.md): the maintenance tasks on each host: state, schedules, modes and how to stop them.
 - [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
+- [notify.md](notify.md): the plan for one notification function (notifiers, routes, failover) between M3 and M4.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 More documents (operations, API reference) are added as each milestone lands.

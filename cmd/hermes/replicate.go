@@ -8,10 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
@@ -29,6 +32,7 @@ const replicateUsage = `usage:
   hermes replicate manifest [--exclude P]... [--no-hash] [--json] DIR   what a tree holds: files, sizes and hashes (symlinks recorded, never followed)
   hermes replicate trees    [--exclude P]... [--moving D] A B   byte-level comparison of two trees; files changed in the last D (default 0: none) are "moving"
   hermes replicate report   [--days N] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean week per subject)
+  hermes replicate sync     [--apply] [--large] [--owner URL] SERVICE TREE   compare (and with --apply copy) one tree now, by hand: the first big copy needs --large
 Local only: nothing is transferred and nothing but DST is written (docs/m3.md).
 `
 
@@ -47,7 +51,8 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 	var noHash *bool
 	var moving *time.Duration
 	var days *int
-	var statePath *string
+	var statePath, owner, mf, host *string
+	var apply, large *bool
 	switch sub {
 	case "snapshot", "digest":
 		if sub == "digest" {
@@ -62,6 +67,13 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 	case "trees":
 		fs.Var(&excludes, "exclude", "a path or pattern to leave out; may be repeated")
 		moving = fs.Duration("moving", 0, "a file that differs and was modified within this long is moving, not a mismatch")
+	case "sync":
+		apply = fs.Bool("apply", false, "copy the tree even though the manifest says dry-run (the kill switch still stops it)")
+		large = fs.Bool("large", false, "allow more than the byte bound (the first copy of a big tree)")
+		owner = fs.String("owner", "", "the owner's API URL (default: from the manifest)")
+		mf = fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
+		host = fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
+		statePath = fs.String("state", defaultStatePath(), "state database")
 	case "report":
 		days = fs.Int("days", 7, "the window the clean stretch must cover")
 		statePath = fs.String("state", defaultStatePath(), "state database")
@@ -77,7 +89,7 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	need := map[string]int{"snapshot": 2, "digest": 1, "compare": 2, "manifest": 1, "trees": 2, "report": 0}[sub]
+	need := map[string]int{"snapshot": 2, "digest": 1, "compare": 2, "manifest": 1, "trees": 2, "report": 0, "sync": 2}[sub]
 	if len(rest) != need {
 		fmt.Fprintf(stderr, "hermes replicate %s: wrong number of arguments\n\n%s", sub, replicateUsage)
 		return 2
@@ -159,6 +171,8 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		if res.Verdict == replicate.Mismatch {
 			return 1
 		}
+	case "sync":
+		return runReplicateSync(ctx, *mf, *host, *statePath, *owner, rest[0], rest[1], replicate.TreeOptions{Apply: *apply, Large: *large}, stdout, stderr)
 	case "report":
 		db, err := state.Open(*statePath)
 		if err != nil {
@@ -216,6 +230,68 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		if res.Verdict == replicate.Mismatch {
 			return 1
 		}
+	}
+	return 0
+}
+
+// runReplicateSync compares one tree with the old pull's copy now and, with --apply, copies it. It is how the first big copy (Gitea's 4 GB) is made.
+func runReplicateSync(ctx context.Context, manifestPath, host, statePath, owner, service, tree string, opt replicate.TreeOptions, stdout, stderr io.Writer) int {
+	if manifestPath == "" {
+		if manifestPath = defaultManifestPath(); manifestPath == "" {
+			fmt.Fprintf(stderr, "hermes: no manifest found (looked in %v); use --manifest\n", manifestSearch())
+			return 1
+		}
+	}
+	m, err := manifest.Load(manifestPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	if err := m.Validate(); err != nil {
+		fmt.Fprintf(stderr, "hermes: %s is not valid: %v\n", manifestPath, err)
+		return 1
+	}
+	self := host
+	if self == "" {
+		if self = catalog.Self(m); self == "" {
+			fmt.Fprintln(stderr, "hermes: this host's tailnet address is not in the manifest; use --host")
+			return 1
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	f := replicaFallbackFor(m, self, home)
+	if f == nil {
+		fmt.Fprintf(stderr, "hermes: %s keeps no replica of anything in the manifest\n", self)
+		return 1
+	}
+	if owner != "" {
+		for i := range f.Services {
+			f.Services[i].OwnerURL = strings.TrimRight(owner, "/")
+		}
+	}
+	db, err := state.Open(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	f.State = db
+	f.Logf = func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
+	run, err := f.SyncTree(ctx, service, tree, opt)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s/%s: %s (%d files, %d bytes copied)\n  %s\n", service, tree, run.Verdict, run.Files, run.Bytes, run.Summary)
+	for _, d := range run.Diffs {
+		fmt.Fprintf(stdout, "    %-8s %s  %s\n", d.Kind, d.What, d.Detail)
+	}
+	if run.Verdict == state.VerdictMismatch || run.Verdict == state.VerdictError {
+		return 1
 	}
 	return 0
 }

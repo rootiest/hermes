@@ -42,6 +42,8 @@ not help, and an untagged or differently owned machine cannot read anything. The
 | `GET /v1/replica` | What this host snapshots for the fallbacks of its services ([m3.md](m3.md)): per service the newest generation, the stamp it was taken for and when. A host with none answers an empty list |
 | `GET /v1/replica/<service>` | The newest generation's index: the databases in it with their sizes and SHA-256, and any that could not be snapshotted. **Only a host the manifest lists in the service's `replica.to`**; everyone else (devices included) gets the same `403`. `503` before the first snapshot |
 | `GET /v1/replica/<service>/<gen>/<name>` | One snapshot, as a file (`Range` supported), with its hash in `X-Hermes-SHA256`. Same access rule; `404` for a generation that has been dropped |
+| `GET /v1/replica/<service>/tree/<name>` | A directory tree of the service as it is now: every entry with type, size, mode, mtime and sha256, the manifest's excludes applied. Same access rule |
+| `GET /v1/replica/<service>/tree/<name>/file?path=<rel>` | One file of that tree (`Range` supported, hash in `X-Hermes-SHA256`). Only a file in the manifest last served; `404` otherwise |
 | `GET /v1/fleet` | Every host in the manifest. This host's view is live; each peer is queried (3 s) and shown with its age. A peer that does not answer shows its **last-known view** with `stale: true` and the error, or no view if it has never answered since this daemon started. `age_seconds` is the age of the view's scan, or **-1** when there is no view |
 | `GET /v1/events` | Server-sent events: `event: scan` with `{taken_at, services, drift}` after every scan, a keep-alive every 25 s |
 

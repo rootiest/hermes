@@ -48,6 +48,11 @@ Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `priv
 | `unmanaged-container` | info | A running container that is not part of a Compose project |
 | `docker-socket` | info | The host's Docker socket is mounted into the container (root-equivalent on that host) |
 | `privileged` | info | The container runs privileged |
+| `icon-stale` | warn | An icon a service shows differs from the current file in rootiest-icons ([icons.md](icons.md)); not a `/problems` line |
+| `icon-unreadable` | warn | An icon target that Hermes should read cannot be read (the file or URL is gone, the container is not running) |
+| `icon-missing-upstream` | error | A target's source file is no longer in rootiest-icons |
+| `icon-unrecorded` | info | A `record: true` target with no deployment record |
+| `icon-untracked` | info | A service with a logo that lists no `icon_targets` and gives no `icons_untracked` reason |
 
 Codes are stable; match on them, not on the message text.
 

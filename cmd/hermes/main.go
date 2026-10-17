@@ -61,6 +61,7 @@ Commands:
   run [flags]                serve this host's catalog and the fleet view on the tailnet (the daemon)
   probe show | probe diff    the heartbeat pages Hermes would serve, and a comparison with a running heartbeat (docs/m1.md)
   icons check <checkout>     check that every icon the manifest declares exists in a rootiest-icons checkout
+  icons status|refresh       what is deployed on this host against upstream; fetch upstream now
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)
   job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)

@@ -1,0 +1,42 @@
+# Icon tracking
+
+Hermes checks that the icons a service shows are the current ones in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons) (design: [m2.md](m2.md), M2e). It only **checks and reports**; nothing is deployed. A stale icon is not an outage, so it is **drift** (see [catalog.md](catalog.md)), never a `/problems` line or a status-page row.
+
+## What it compares
+
+A service lists its `icon_targets` in the [manifest](manifest.md#icon-targets): each names the upstream file (`source`) it should be a copy of, and either how to read the deployed one (`verify`: a file on the host, a file in a container, or a URL the service serves) or `record: true` for what cannot be read back.
+
+- **Verified targets** are compared byte for byte: the SHA-256 of the deployed file against the SHA-256 of the upstream file. They need no record and cannot be forgotten.
+- **Record targets** are compared with the deployment record a person made (`hermes icons mark`, next step): the hash of the upstream file as it was when it was deployed.
+
+Each host judges only the targets of its own services (a target's `host`, default the service's home). Hermes reads the deployed file itself; there is no SSH.
+
+## Upstream
+
+Hourly, each host fetches for its sources the file's hash from `https://pages.rootiest.fyi/icons/<source>` and the newest commit that changed `icons/<source>` from Gitea's public API, and keeps them in `state.db` (`icon_upstream`). **A failed fetch keeps the cache and never marks anything stale or missing**; only a clear 404 from the icons URL marks a file missing, and a fetch that works again clears it. Targets are judged every ten minutes from the cache, so a redeployed icon clears its finding soon.
+
+## Findings
+
+| Code | Severity | When |
+|---|---|---|
+| `icon-stale` | warn | the deployed bytes (or the recorded deployment) differ from upstream. The message says which commit changed it and when |
+| `icon-unreadable` | warn | a `verify` target cannot be read (file or URL gone, container not running, not a regular file, over 8 MB) |
+| `icon-missing-upstream` | error | the source file is not in rootiest-icons any more |
+| `icon-unrecorded` | info | a `record: true` target has no record |
+| `icon-untracked` | info | a service with a logo lists no `icon_targets` and gives no `icons_untracked` reason |
+
+A target is `pending` (no finding) until its upstream file has been fetched once.
+
+## Commands
+
+```
+hermes icons check [--manifest FILE] [--json] <rootiest-icons checkout>   every declared icon and every target source exists in a checkout
+hermes icons refresh [--host H] [--manifest FILE]                         fetch upstream for this host's files now
+hermes icons status  [--json] [--host H] [--manifest FILE]                judge this host's targets now from the cache; exit 1 on a warning or error
+```
+
+`GET /v1/icons` serves the same report ([api.md](api.md)); the findings are also in the catalog's drift.
+
+## What is stored
+
+`state.db` holds `icon_upstream` (a rebuildable cache) and `icon_records` (not rebuildable: they are why the database is in the restic backups, see rootiest-hub `docs/backup.md`).

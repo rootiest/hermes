@@ -27,6 +27,8 @@ type Watcher struct {
 	Interval time.Duration // between scans (default 15s)
 	Debounce time.Duration // quiet time after an event before rescanning (default 2s)
 	Events   func(ctx context.Context, onEvent func()) error
+	// ExtraDrift adds findings that do not come from a scan (the icon checks); it is called after every scan and must not block.
+	ExtraDrift func() []Drift
 
 	mu          sync.RWMutex
 	latest      *View
@@ -77,6 +79,9 @@ func (w *Watcher) Refresh(ctx context.Context) error {
 		return err
 	}
 	v := &View{Snapshot: snap, Drift: Drifts(snap, w.Manifest, w.Self)}
+	if w.ExtraDrift != nil {
+		v.Drift = append(v.Drift, w.ExtraDrift()...)
+	}
 	if v.Drift == nil {
 		v.Drift = []Drift{}
 	}

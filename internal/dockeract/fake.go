@@ -20,9 +20,10 @@ type Fake struct {
 	ContainerList []Container
 	VolumeList    []Volume
 	Cache         []CacheRecord
-	Root          string           // what RootDir answers
-	Now           func() time.Time // default time.Now
-	Fail          map[string]error // "RemoveImage ref" (and so on) -> the error to return, to test failures
+	Root          string            // what RootDir answers
+	Now           func() time.Time  // default time.Now
+	Files         map[string][]byte // "container:/path" -> the bytes ReadFile answers; a path with a trailing "/" key is a directory
+	Fail          map[string]error  // "RemoveImage ref" (and so on) -> the error to return, to test failures
 	Calls         []string
 }
 
@@ -236,4 +237,31 @@ func (f *Fake) PruneBuildCache(_ context.Context, olderThan time.Duration) (Prun
 	}
 	f.Cache = keep
 	return p, nil
+}
+
+// ReadFile answers from Files, keyed "container:/path"; a container that is not in ContainerList is not found.
+func (f *Fake) ReadFile(_ context.Context, container, path string, max int64) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("ReadFile %s:%s", container, path)
+	if err := f.Fail["ReadFile "+container+":"+path]; err != nil {
+		return nil, err
+	}
+	known := false
+	for _, c := range f.ContainerList {
+		if c.ID == container || c.Name == container {
+			known = true
+		}
+	}
+	if !known {
+		return nil, fmt.Errorf("%w: container %s", ErrNotFound, container)
+	}
+	b, ok := f.Files[container+":"+path]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s in %s", ErrNotFound, path, container)
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s in %s is larger than %d bytes", path, container, max)
+	}
+	return b, nil
 }

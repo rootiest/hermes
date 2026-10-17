@@ -266,3 +266,22 @@ func TestTasksEndpoint(t *testing.T) {
 		t.Errorf("an error from the status source: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestIconsEndpoint(t *testing.T) {
+	s := newServer(t, allowAll{}, true)
+	rec := get(t, s, "/v1/icons")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"targets": []`) || !strings.Contains(rec.Body.String(), `"findings": []`) {
+		t.Errorf("a host that tracks no icons answers an empty report: %d %s", rec.Code, rec.Body.String())
+	}
+	s.Icons = func() any {
+		return map[string]any{"host": "a", "targets": []map[string]string{{"service": "vault", "state": "stale"}}, "findings": []any{}}
+	}
+	rec = get(t, s, "/v1/icons")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"vault"`) || !strings.Contains(rec.Body.String(), `"stale"`) {
+		t.Errorf("icons: %d %s", rec.Code, rec.Body.String())
+	}
+	s2 := newServer(t, denyAll{}, true)
+	if rec = get(t, s2, "/v1/icons"); rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
+		t.Errorf("icons need the same identity as the rest of the API: %d", rec.Code)
+	}
+}

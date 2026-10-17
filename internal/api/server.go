@@ -25,6 +25,8 @@ type Server struct {
 	Version  string
 	// Tasks reports the maintenance tasks (docs/tasks.md); nil on a host that has none.
 	Tasks func(context.Context) (any, error)
+	// Icons reports the host's icon targets and what is wrong with them (docs/m2.md, M2e); nil if the host does not track icons.
+	Icons func() any
 }
 
 // Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.
@@ -39,6 +41,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/fleet", s.authed(s.fleet))
 	mux.HandleFunc("GET /v1/events", s.authed(s.events))
 	mux.HandleFunc("GET /v1/tasks", s.authed(s.tasks))
+	mux.HandleFunc("GET /v1/icons", s.authed(s.icons))
 	return mux
 }
 
@@ -69,6 +72,15 @@ func (s *Server) view(w http.ResponseWriter) *catalog.View {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no scan yet"})
 	}
 	return v
+}
+
+// icons answers with the host's icon report; a host that does not track icons answers an empty one.
+func (s *Server) icons(w http.ResponseWriter, r *http.Request) {
+	if s.Icons == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"host": s.Self, "targets": []any{}, "untracked": []any{}, "findings": []any{}, "fetch_errors": map[string]string{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Icons())
 }
 
 // tasks answers with the host's maintenance tasks and their last runs; a host with none answers an empty list.

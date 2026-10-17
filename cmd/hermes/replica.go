@@ -16,11 +16,15 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/schedule"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
+
+// maxVolumeDB is the most a SQLite file read out of a Docker volume may be.
+const maxVolumeDB = 256 << 20
 
 // defaultReplicaEvery is how often a service with no stamp is snapshotted when its schedule is not an "every" one.
 const defaultReplicaEvery = 5 * time.Minute
@@ -28,7 +32,7 @@ const defaultReplicaEvery = 5 * time.Minute
 // replicaOwnerFor builds what this host snapshots for its fallbacks: the services whose replica block names it as the holder of the live data and is not off.
 // SQLite data outside Docker volumes is snapshotted and files data outside them is served as a tree (volumes are M3d). A service with neither, or whose
 // databases (or trees) share a name (they are fetched by name), is left out and reported in skipped.
-func replicaOwnerFor(m *manifest.Manifest, self, home, out string) (*replicate.Owner, []string) {
+func replicaOwnerFor(m *manifest.Manifest, self, home, out string, docker dockeract.API) (*replicate.Owner, []string) {
 	var services []replicate.OwnerService
 	var skipped []string
 	ids := make([]string, 0, len(m.Services))
@@ -54,16 +58,32 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string) (*replicate.O
 		seenDB, seenTree := map[string]bool{}, map[string]bool{}
 		clash := false
 		for _, d := range s.Data {
-			if d.Volume != "" {
-				continue
-			}
 			name := path.Base(d.Path)
-			switch d.Kind {
-			case manifest.KindSQLite:
+			if d.Volume != "" {
+				if d.Kind == manifest.KindFiles && d.Path == "" {
+					name = d.Volume
+				}
+				if docker == nil || d.Container == "" || (d.Kind != manifest.KindSQLite && d.Kind != manifest.KindFiles) {
+					if d.Kind == manifest.KindSQLite || d.Kind == manifest.KindFiles {
+						skipped = append(skipped, fmt.Sprintf("%s: the volume %s cannot be read here (no Docker, or no container named)", id, d.Volume))
+					}
+					continue
+				}
+			}
+			switch {
+			case d.Kind == manifest.KindSQLite && d.Volume != "":
+				clash = clash || seenDB[name]
+				seenDB[name] = true
+				svc.Subjects = append(svc.Subjects, replicate.Subject{Name: name, Fetch: volumeFileFetch(docker, d)})
+			case d.Kind == manifest.KindSQLite:
 				clash = clash || seenDB[name]
 				seenDB[name] = true
 				svc.Subjects = append(svc.Subjects, replicate.Subject{Name: name, Src: filepath.Join(home, filepath.FromSlash(d.Path))})
-			case manifest.KindFiles:
+			case d.Kind == manifest.KindFiles && d.Volume != "":
+				clash = clash || seenTree[name]
+				seenTree[name] = true
+				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: volumeTreeSource(docker, d, filepath.Join(out, id, "volumes", name))})
+			case d.Kind == manifest.KindFiles:
 				clash = clash || seenTree[name]
 				seenTree[name] = true
 				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Root: filepath.Join(home, filepath.FromSlash(d.Path)), Excludes: d.Exclude})
@@ -86,8 +106,8 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string) (*replicate.O
 
 // startReplicaOwner runs this host's snapshots in the background until ctx ends and returns what the API serves them with (nil when there is nothing to
 // snapshot). A failure to start is logged: the heartbeat pages and the catalog never depend on it.
-func startReplicaOwner(ctx context.Context, m *manifest.Manifest, self, home string) *replicate.Owner {
-	o, skipped := replicaOwnerFor(m, self, home, filepath.Join(dataDir(), "replica-out"))
+func startReplicaOwner(ctx context.Context, m *manifest.Manifest, self, home, dockerSocket string) *replicate.Owner {
+	o, skipped := replicaOwnerFor(m, self, home, filepath.Join(dataDir(), "replica-out"), dockeract.New(dockerSocket))
 	for _, s := range skipped {
 		log.Printf("hermes: replica %s", s)
 	}
@@ -152,7 +172,12 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 		for _, d := range s.Data {
 			name := path.Base(d.Path)
 			if d.Volume != "" {
-				continue
+				if d.Kind == manifest.KindFiles && d.Path == "" {
+					name = d.Volume // the owner names a whole volume after it
+				}
+				if d.Standby == "" || d.Container == "" {
+					continue // the manifest validates both for a replicated volume; this is only a guard
+				}
 			}
 			standby := d.Path
 			if d.Standby != "" {
@@ -199,4 +224,47 @@ func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home 
 		log.Printf("hermes: replica %s: %s, comparing %d database(s) and %d tree(s) with the old pull's copy, asking %s", s.Name, s.Mode, len(s.Subjects), len(s.Trees), s.OwnerURL)
 	}
 	return func() { cancel(); <-done; db.Close() }
+}
+
+// volumeFileFetch reads a SQLite file inside a Docker named volume through the archive endpoint of the container that has it mounted (the volume itself is
+// root-only). The file is read again until two reads a moment apart agree, so a write in progress is not copied half done; the owner then snapshots the copy.
+func volumeFileFetch(docker dockeract.API, d manifest.Data) func(ctx context.Context, dst string) error {
+	return func(ctx context.Context, dst string) error {
+		dest, err := docker.MountDest(ctx, d.Container, d.Volume)
+		if err != nil {
+			return err
+		}
+		file := path.Join(dest, d.Path)
+		return replicate.StableCopy(ctx, func(ctx context.Context) ([]byte, error) {
+			return docker.ReadFile(ctx, d.Container, file, maxVolumeDB)
+		}, dst, 5, 300*time.Millisecond)
+	}
+}
+
+// volumeTreeSource refreshes a scratch copy of a directory inside a Docker named volume, read through the container's archive endpoint, and returns it: the
+// owner describes and serves that copy, never the volume. The copy is replaced as a whole, so a manifest is never made from a half-extracted one.
+func volumeTreeSource(docker dockeract.API, d manifest.Data, scratch string) func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		dest, err := docker.MountDest(ctx, d.Container, d.Volume)
+		if err != nil {
+			return "", err
+		}
+		dir := dest
+		if d.Path != "" {
+			dir = path.Join(dest, d.Path)
+		}
+		rc, err := docker.Archive(ctx, d.Container, dir)
+		if err != nil {
+			return "", err
+		}
+		defer rc.Close()
+		if err := os.MkdirAll(filepath.Dir(scratch), 0o700); err != nil {
+			return "", err
+		}
+		err = replicate.ReplaceDir(scratch, func(tmp string) error {
+			_, err := replicate.ExtractTar(rc, tmp, replicate.ExtractLimits{})
+			return err
+		})
+		return scratch, err
+	}
 }

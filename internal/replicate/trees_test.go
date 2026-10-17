@@ -4,9 +4,12 @@
 package replicate
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -185,5 +188,58 @@ func TestAListedFileReplacedByAFifoOrADirectoryIsNotOpened(t *testing.T) {
 	if f, _, err := e.o.OpenTreeFile("svc", "data", "keep/a.txt"); err == nil {
 		f.Close()
 		t.Error("a directory where a file was listed")
+	}
+}
+
+func TestATreeCanHaveASourceThatIsCalledWhenItsManifestIsRebuilt(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	write(t, dirA, "css/a.css", "from the first extraction")
+	write(t, dirB, "css/a.css", "from the second extraction")
+	write(t, dirB, "new.txt", "added")
+	calls := 0
+	current := dirA
+	var srcErr error
+	now := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	o := &Owner{Services: []OwnerService{{Name: "svc", To: []string{"h"}, Trees: []TreeSubject{{Name: "custom", Root: "/ignored",
+		Source: func(context.Context) (string, error) { calls++; return current, srcErr }}}}}, Out: t.TempDir(), Now: func() time.Time { return now }}
+	o.Start()
+	m, err := o.Tree(bg, "svc", "custom")
+	if err != nil || paths(m.Manifest) != "css,css/a.css" || calls != 1 {
+		t.Fatalf("%v %v (%d calls)", paths(m.Manifest), err, calls)
+	}
+	o.Tree(bg, "svc", "custom")
+	if calls != 1 {
+		t.Error("within the TTL the source is not asked again")
+	}
+	f, _, err := o.OpenTreeFile("svc", "custom", "css/a.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(f)
+	f.Close()
+	if string(b) != "from the first extraction" {
+		t.Errorf("%q", b)
+	}
+	// The source now points somewhere else: after the TTL the manifest and the files follow it, and what only the old root had is gone.
+	current = dirB
+	now = now.Add(treeTTL + time.Second)
+	m, err = o.Tree(bg, "svc", "custom")
+	if err != nil || paths(m.Manifest) != "css,css/a.css,new.txt" || calls != 2 {
+		t.Fatalf("%v %v (%d calls)", paths(m.Manifest), err, calls)
+	}
+	f, _, err = o.OpenTreeFile("svc", "custom", "css/a.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(f)
+	f.Close()
+	if string(b) != "from the second extraction" {
+		t.Errorf("files come from the root the manifest was made from: %q", b)
+	}
+	// A source that fails is an error, and the previous manifest is not served as if it were new.
+	srcErr = errors.New("kutt is not running")
+	now = now.Add(treeTTL + time.Second)
+	if _, err := o.Tree(bg, "svc", "custom"); err == nil || !strings.Contains(err.Error(), "kutt is not running") {
+		t.Errorf("%v", err)
 	}
 }

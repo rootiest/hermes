@@ -90,7 +90,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 
 	iconsDrift, iconsStatus, closeIcons := startIcons(ctx, m, self, home, o.docker)
 	defer closeIcons()
-	replicaOwner := startReplicaOwner(ctx, m, self, home)
+	replicaOwner := startReplicaOwner(ctx, m, self, home, o.docker)
 	closeReplica := startReplicaFallback(ctx, m, self, home)
 	defer closeReplica()
 

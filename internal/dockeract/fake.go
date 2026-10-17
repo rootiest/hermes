@@ -4,8 +4,10 @@
 package dockeract
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +22,12 @@ type Fake struct {
 	ContainerList []Container
 	VolumeList    []Volume
 	Cache         []CacheRecord
-	Root          string            // what RootDir answers
-	Now           func() time.Time  // default time.Now
-	Files         map[string][]byte // "container:/path" -> the bytes ReadFile answers; a path with a trailing "/" key is a directory
-	Fail          map[string]error  // "RemoveImage ref" (and so on) -> the error to return, to test failures
+	Root          string                       // what RootDir answers
+	Now           func() time.Time             // default time.Now
+	Archives      map[string][]byte            // "container:/path" -> the tar Archive answers
+	Mounts        map[string]map[string]string // container -> volume -> destination
+	Files         map[string][]byte            // "container:/path" -> the bytes ReadFile answers; a path with a trailing "/" key is a directory
+	Fail          map[string]error             // "RemoveImage ref" (and so on) -> the error to return, to test failures
 	Calls         []string
 }
 
@@ -264,4 +268,30 @@ func (f *Fake) ReadFile(_ context.Context, container, path string, max int64) ([
 		return nil, fmt.Errorf("%s in %s is larger than %d bytes", path, container, max)
 	}
 	return b, nil
+}
+
+// Archive answers from Archives, keyed "container:/path"; an unknown container or path is not found.
+func (f *Fake) Archive(_ context.Context, container, path string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("Archive %s:%s", container, path)
+	if err := f.Fail["Archive "+container+":"+path]; err != nil {
+		return nil, err
+	}
+	b, ok := f.Archives[container+":"+path]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s in %s", ErrNotFound, path, container)
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+// MountDest answers from Mounts.
+func (f *Fake) MountDest(_ context.Context, container, volume string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("MountDest %s:%s", container, volume)
+	if d, ok := f.Mounts[container][volume]; ok {
+		return d, nil
+	}
+	return "", fmt.Errorf("%w: %s has no volume %s", ErrNotFound, container, volume)
 }

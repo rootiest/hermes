@@ -273,11 +273,14 @@ type Health struct {
 
 // Data is one thing to keep a standby copy of.
 type Data struct {
-	Path     string   `yaml:"path,omitempty"`   // under the host's home; with Volume, inside that volume ("" = the whole volume, kind files only)
-	Volume   string   `yaml:"volume,omitempty"` // the data lives in this Docker named volume (docs/m3.md), not under the home directory
-	Kind     string   `yaml:"kind"`
-	Exclude  []string `yaml:"exclude,omitempty"`  // files only
-	Interval string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
+	Path   string `yaml:"path,omitempty"`   // under the host's home; with Volume, inside that volume ("" = the whole volume, kind files only)
+	Volume string `yaml:"volume,omitempty"` // the data lives in this Docker named volume (docs/m3.md), not under the home directory
+	// Container is a running container that has Volume mounted. Hermes reads the volume through Docker's read-only archive endpoint of that container (the volume itself is
+	// root-only), so it is required for a replicated volume.
+	Container string   `yaml:"container,omitempty"`
+	Kind      string   `yaml:"kind"`
+	Exclude   []string `yaml:"exclude,omitempty"`  // files only
+	Interval  string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
 	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
 	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
 	Volatile []string `yaml:"volatile,omitempty"`

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -386,4 +387,119 @@ func TestFakeReadFile(t *testing.T) {
 	if _, err := f.ReadFile(bg, "kutt", "/a.png", 3); err == nil {
 		t.Error("larger than the limit")
 	}
+}
+
+func TestArchiveStreamsATarAndMountDestFindsTheVolume(t *testing.T) {
+	body := tarOf(t, tar.Header{Name: "custom/", Typeflag: tar.TypeDir, Mode: 0o755}, "")
+	status := http.StatusOK
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			http.Error(w, `{"message":"no such container"}`, status)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/json") {
+			w.Write([]byte(`{"Mounts":[{"Type":"bind","Name":"","Destination":"/etc/x"},{"Type":"volume","Name":"kutt_custom","Destination":"/kutt/custom"},{"Type":"volume","Name":"kutt_db","Destination":"/var/lib/kutt"}]}`))
+			return
+		}
+		w.Write(body)
+	})
+	rc, err := e.c.Archive(bg, "kutt", "/kutt/custom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	rc.Close()
+	if !bytes.Equal(got, body) {
+		t.Errorf("the tar comes through as it is: %d bytes against %d", len(got), len(body))
+	}
+	if want := "GET /containers/kutt/archive?path=%2Fkutt%2Fcustom"; e.requests()[0] != want {
+		t.Errorf("request %q, want %q", e.requests()[0], want)
+	}
+	if d, err := e.c.MountDest(bg, "kutt", "kutt_db"); err != nil || d != "/var/lib/kutt" {
+		t.Errorf("mount: %q %v", d, err)
+	}
+	if _, err := e.c.MountDest(bg, "kutt", "no_such_volume"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a volume the container does not have: %v", err)
+	}
+	if _, err := e.c.MountDest(bg, "kutt", "bad name"); err == nil {
+		t.Error("an unusable volume name is refused")
+	}
+	if _, err := e.c.Archive(bg, "bad name", "/x"); err == nil {
+		t.Error("an unusable container name is refused")
+	}
+	status = http.StatusNotFound
+	if _, err := e.c.Archive(bg, "kutt", "/missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("not there: %v", err)
+	}
+	if _, err := e.c.MountDest(bg, "ghost", "v"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such container: %v", err)
+	}
+	status = http.StatusInternalServerError
+	if _, err := e.c.Archive(bg, "kutt", "/x"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("a server error is not 'not found': %v", err)
+	}
+}
+
+func TestFakeArchiveAndMountDest(t *testing.T) {
+	f := &Fake{Archives: map[string][]byte{"kutt:/kutt/custom": []byte("tarbytes")}, Mounts: map[string]map[string]string{"kutt": {"kutt_custom": "/kutt/custom"}}}
+	rc, err := f.Archive(bg, "kutt", "/kutt/custom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(rc); string(b) != "tarbytes" {
+		t.Errorf("%q", b)
+	}
+	if _, err := f.Archive(bg, "kutt", "/other"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+	if d, err := f.MountDest(bg, "kutt", "kutt_custom"); err != nil || d != "/kutt/custom" {
+		t.Errorf("%q %v", d, err)
+	}
+	if _, err := f.MountDest(bg, "kutt", "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestRealEngineArchive reads a volume through a real container's archive endpoint. Opt in with HERMES_DOCKER_SMOKE=1 and say what to read:
+// HERMES_SMOKE_CONTAINER, HERMES_SMOKE_VOLUME (mounted in it) and optionally HERMES_SMOKE_PATH (inside the volume).
+func TestRealEngineArchive(t *testing.T) {
+	if os.Getenv("HERMES_DOCKER_SMOKE") == "" || os.Getenv("HERMES_SMOKE_CONTAINER") == "" {
+		t.Skip("set HERMES_DOCKER_SMOKE=1, HERMES_SMOKE_CONTAINER and HERMES_SMOKE_VOLUME to read a real container's volume")
+	}
+	sock := os.Getenv("DOCKER_SOCK")
+	if sock == "" {
+		sock = DefaultSocket
+	}
+	c := New(sock)
+	container, volume := os.Getenv("HERMES_SMOKE_CONTAINER"), os.Getenv("HERMES_SMOKE_VOLUME")
+	dest, err := c.MountDest(bg, container, volume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s has %s at %s", container, volume, dest)
+	p := dest
+	if sub := os.Getenv("HERMES_SMOKE_PATH"); sub != "" {
+		p = dest + "/" + sub
+	}
+	rc, err := c.Archive(bg, container, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	tr := tar.NewReader(rc)
+	n := 0
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		n++
+		if n <= 5 {
+			t.Logf("  %c %s (%d bytes)", h.Typeflag, h.Name, h.Size)
+		}
+	}
+	if n == 0 {
+		t.Error("the archive has no entries")
+	}
+	t.Logf("%d entries", n)
 }

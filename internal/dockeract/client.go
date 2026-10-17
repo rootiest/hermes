@@ -96,6 +96,11 @@ type API interface {
 	// ReadFile reads one regular file from inside a container (running or stopped), at most max bytes: ErrNotFound if the container or the file is not
 	// there, an error for a directory, a symlink or a larger file. It is read-only.
 	ReadFile(ctx context.Context, container, path string, max int64) ([]byte, error)
+	// Archive streams a path inside a container (a file or a directory tree) as a tar, through the Engine's read-only archive endpoint. The caller must close it
+	// and must not trust the entries: a tar can name anything.
+	Archive(ctx context.Context, container, path string) (io.ReadCloser, error)
+	// MountDest says where a running or stopped container has a named volume mounted.
+	MountDest(ctx context.Context, container, volume string) (string, error)
 }
 
 // Client talks to the Engine.
@@ -362,6 +367,57 @@ func (c *Client) ReadFile(ctx context.Context, container, path string, max int64
 		return nil, fmt.Errorf("docker: %s in %s is larger than %d bytes", path, container, max)
 	}
 	return b, nil
+}
+
+// Archive streams a path of a container as a tar. It is read-only, like ReadFile, and returns ErrNotFound for a container or a path that is not there.
+func (c *Client) Archive(ctx context.Context, container, path string) (io.ReadCloser, error) {
+	if err := validRef(container); err != nil {
+		return nil, err
+	}
+	u := "http://docker/containers/" + container + "/archive?" + url.Values{"path": {path}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		resp.Body.Close()
+		return nil, fmt.Errorf("docker: %s in %s: %w", path, container, ErrNotFound)
+	case resp.StatusCode != http.StatusOK:
+		defer resp.Body.Close()
+		return nil, fmt.Errorf("docker: archive %s in %s: %s: %s", path, container, resp.Status, message(resp.Body))
+	}
+	return resp.Body, nil
+}
+
+// MountDest finds the destination of a named volume in a container's mounts.
+func (c *Client) MountDest(ctx context.Context, container, volume string) (string, error) {
+	if err := validRef(container); err != nil {
+		return "", err
+	}
+	if err := validRef(volume); err != nil {
+		return "", err
+	}
+	var raw struct {
+		Mounts []struct {
+			Type        string `json:"Type"`
+			Name        string `json:"Name"`
+			Destination string `json:"Destination"`
+		} `json:"Mounts"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/containers/"+container+"/json", nil, &raw); err != nil {
+		return "", err
+	}
+	for _, m := range raw.Mounts {
+		if m.Type == "volume" && m.Name == volume {
+			return m.Destination, nil
+		}
+	}
+	return "", fmt.Errorf("docker: %s does not have the volume %s mounted: %w", container, volume, ErrNotFound)
 }
 
 // RemoveVolume removes a volume, never forced.

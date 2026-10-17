@@ -643,6 +643,14 @@ func validateData(where string, d Data, add func(string, string, ...any)) {
 	if d.Volume != "" && !volumeRE.MatchString(d.Volume) {
 		add(where+".volume", "not a Docker volume name: %q", d.Volume)
 	}
+	if d.Container != "" {
+		switch {
+		case d.Volume == "":
+			add(where+".container", "belongs with volume: it names the container that has the volume mounted")
+		case !containerRE.MatchString(d.Container):
+			add(where+".container", "not a container name: %q", d.Container)
+		}
+	}
 	if len(d.Exclude) > 0 && d.Kind != KindFiles {
 		add(where+".exclude", "only valid for kind files")
 	}
@@ -731,6 +739,12 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 	}
 	real := 0
 	for i, d := range s.Data {
+		if d.Volume != "" && d.Container == "" {
+			add(fmt.Sprintf("%s.data[%d].container", where, i), "is required to replicate a volume: the running container that has %s mounted, which Hermes reads it through", d.Volume)
+		}
+		if d.Volume != "" && d.Standby == "" && d.Kind != KindNone {
+			add(fmt.Sprintf("%s.data[%d].standby", where, i), "is required to replicate a volume: where the old pull keeps its copy on the fallback (a volume has no path under the home directory to default to)")
+		}
 		switch d.Kind {
 		case KindSQLite, KindBoltDB, KindFiles:
 			real++

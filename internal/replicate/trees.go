@@ -15,8 +15,11 @@ import (
 
 // TreeSubject is a directory tree an owner serves to its fallbacks: a service's files data.
 type TreeSubject struct {
-	Name     string   // how a fallback asks for it
-	Root     string   // the live tree (absolute)
+	Name string // how a fallback asks for it
+	Root string // the live tree (absolute)
+	// Source, when set, makes the tree's root: it is called whenever the manifest is rebuilt and returns the directory to describe (a scratch copy of a
+	// root-only Docker volume, refreshed from a container's archive). Root is then ignored.
+	Source   func(ctx context.Context) (string, error)
 	Excludes []string // the manifest's exclude patterns
 }
 
@@ -34,6 +37,7 @@ type treeState struct {
 	cache  HashCache
 	latest *TreeManifest
 	byPath map[string]Entry
+	root   string // the directory the latest manifest describes: what files are fetched from
 }
 
 // treeTTL is how long a manifest is reused: several fallbacks, or one asking twice, share a walk.
@@ -75,7 +79,14 @@ func (o *Owner) Tree(ctx context.Context, service, name string) (*TreeManifest, 
 	if st.latest != nil && o.now().Sub(st.latest.TakenAt) < treeTTL {
 		return st.latest, nil
 	}
-	root, err := filepath.EvalSymlinks(sub.Root) // the configured root may itself be a link (a home directory); what is below it never is followed
+	rootPath := sub.Root
+	if sub.Source != nil {
+		var err error
+		if rootPath, err = sub.Source(ctx); err != nil {
+			return nil, fmt.Errorf("preparing %s/%s: %w", service, name, err)
+		}
+	}
+	root, err := filepath.EvalSymlinks(rootPath) // the configured root may itself be a link (a home directory); what is below it never is followed
 	if err != nil {
 		return nil, fmt.Errorf("walking %s/%s: %w", service, name, err)
 	}
@@ -96,25 +107,27 @@ func (o *Owner) Tree(ctx context.Context, service, name string) (*TreeManifest, 
 		}
 	}
 	st.latest = &TreeManifest{Service: service, Name: name, TakenAt: o.now().UTC(), Manifest: m}
-	st.byPath = by
+	st.byPath, st.root = by, root
 	return st.latest, nil
 }
 
 // OpenTreeFile opens a regular file of a tree for a fallback. rel must be a file in the manifest the owner last served (nothing else is reachable), and the
 // path it resolves to must still be inside the tree: a directory swapped for a symlink since the walk leads nowhere.
 func (o *Owner) OpenTreeFile(service, name, rel string) (*os.File, Entry, error) {
-	sub, st, ok := o.tree(service, name)
+	_, st, ok := o.tree(service, name)
 	if !ok {
 		return nil, Entry{}, ErrNoSuchTree
 	}
 	st.mu.Lock()
 	e, listed := st.byPath[rel]
+	rootNow := st.root
 	st.mu.Unlock()
 	if !listed || e.Type != "file" {
 		return nil, Entry{}, ErrNoSuchTree
 	}
-	// If any part of the path is a symlink, what it resolves to is not the plain join of the tree's real root and the relative path: refuse.
-	root, err := filepath.EvalSymlinks(sub.Root)
+	// If any part of the path is a symlink, what it resolves to is not the plain join of the tree's real root (the one the manifest was made from) and the
+	// relative path: refuse.
+	root, err := filepath.EvalSymlinks(rootNow)
 	if err != nil {
 		return nil, Entry{}, ErrNoSuchTree
 	}

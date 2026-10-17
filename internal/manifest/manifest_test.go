@@ -688,3 +688,28 @@ func TestReplicaStampsAndStandbyPath(t *testing.T) {
 		}
 	}
 }
+
+func TestContainerForAVolume(t *testing.T) {
+	data := func(d string) string { return base + "    data: [" + d + "]\n" }
+	rep := func(d string) string { return data(d) + "    replica: {schedule: \"every 5m\"}\n" }
+	for name, y := range map[string]string{
+		"a volume with its container, replicated":    rep(`{path: data.sqlite, kind: sqlite, volume: kutt_db, container: kutt, standby: docker/kutt/standby-data/db/data.sqlite}`),
+		"a whole volume with its container":          rep(`{kind: files, volume: kutt_custom, container: kutt, standby: docker/kutt/standby-data/custom}`),
+		"a volume not replicated needs no container": data(`{kind: boltdb, volume: portainer_data, path: portainer.db}`),
+	} {
+		if err := parse(t, y).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct{ y, where string }{
+		"a replicated volume without a container":    {rep(`{path: data.sqlite, kind: sqlite, volume: kutt_db, standby: x/y.db}`), "data[0].container"},
+		"a replicated volume without a standby path": {rep(`{path: data.sqlite, kind: sqlite, volume: kutt_db, container: kutt}`), "data[0].standby"},
+		"a container without a volume":               {data(`{path: x.db, kind: sqlite, container: kutt}`), "container"},
+		"a container with a bad name":                {rep(`{path: d.sqlite, kind: sqlite, volume: v, container: "a b", standby: x/y}`), "container"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+}

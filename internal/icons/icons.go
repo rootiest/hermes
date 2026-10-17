@@ -44,6 +44,31 @@ func Uses(m *manifest.Manifest) []Use {
 type Result struct {
 	Missing []Use    `json:"missing"` // declared but not in the repository
 	Unused  []string `json:"unused"`  // in the repository but no service declares them (informational: icons can be used by hand elsewhere)
+	// MissingSources are icon targets whose source file is not in the repository: the file was renamed or removed upstream, or the manifest has a typo.
+	MissingSources []TargetRef `json:"missing_sources"`
+}
+
+// TargetRef names one icon target of a service.
+type TargetRef struct {
+	Service string `json:"service"`
+	Source  string `json:"source"`
+}
+
+// Targets lists every icon target the manifest declares, sorted by service, then source, then host.
+func Targets(m *manifest.Manifest) []TargetRef {
+	var out []TargetRef
+	for id, s := range m.Services {
+		for _, t := range s.IconTargets {
+			out = append(out, TargetRef{id, t.Source})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Service != out[j].Service {
+			return out[i].Service < out[j].Service
+		}
+		return out[i].Source < out[j].Source
+	})
+	return out
 }
 
 // Check compares the manifest with a checkout of rootiest-icons at dir. An icon exists when icons/color/<name>.svg does.
@@ -59,7 +84,19 @@ func Check(m *manifest.Manifest, dir string) (*Result, error) {
 			have[n] = true
 		}
 	}
-	res := &Result{Missing: []Use{}, Unused: []string{}}
+	res := &Result{Missing: []Use{}, Unused: []string{}, MissingSources: []TargetRef{}}
+	iconsDir := filepath.Join(dir, "icons")
+	seen := map[TargetRef]bool{}
+	for _, t := range Targets(m) {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		// the manifest validated the path as clean and relative, so it cannot leave icons/
+		if st, err := os.Stat(filepath.Join(iconsDir, filepath.FromSlash(t.Source))); err != nil || !st.Mode().IsRegular() {
+			res.MissingSources = append(res.MissingSources, t)
+		}
+	}
 	used := map[string]bool{}
 	for _, u := range Uses(m) {
 		used[u.Name] = true

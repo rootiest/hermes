@@ -22,6 +22,15 @@ services:
   gone:   {compose: docker/gone, home: a, logo: rootiest-removed}
   plain:  {compose: docker/plain, home: a, logo: none}
   unset:  {compose: docker/unset, home: a}
+  notes:
+    compose: docker/notes
+    home: a
+    logo: rootiest-notes
+    icon_targets:
+      - {source: color/raster/rootiest-notes/apple-touch-icon.png, verify: {file: docker/caddy/static/a.png}}
+      - {source: color/raster/rootiest-notes/apple-touch-icon.png, host: a, record: true}
+      - {source: color/raster/rootiest-notes/gone-256px.webp, record: true}
+      - {source: color/raster/rootiest-notes/gone-256px.webp, verify: {file: docker/caddy/static/gone.webp}}
 `
 
 func man(t *testing.T) *manifest.Manifest {
@@ -40,6 +49,7 @@ func TestUsesSkipsNoneAndIsSorted(t *testing.T) {
 	got := Uses(man(t))
 	want := []Use{
 		{"gone", "logo", "rootiest-removed"},
+		{"notes", "logo", "rootiest-notes"},
 		{"status", "bad", "icon-bad"},
 		{"status", "logo", "rootiest-status"},
 		{"status", "ok", "icon-ok"},
@@ -60,12 +70,25 @@ func TestCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	raster := filepath.Join(dir, "icons", "color", "raster", "rootiest-notes")
+	if err := os.MkdirAll(raster, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(raster, "apple-touch-icon.png"), []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(raster, "gone-256px.webp"), 0o755); err != nil { // a directory is not a file
+		t.Fatal(err)
+	}
 	res, err := Check(man(t), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Missing) != 1 || res.Missing[0].Name != "rootiest-removed" || res.Missing[0].Service != "gone" {
+	if len(res.Missing) != 2 || res.Missing[0].Name != "rootiest-removed" || res.Missing[0].Service != "gone" || res.Missing[1].Name != "rootiest-notes" {
 		t.Errorf("missing: %+v", res.Missing)
+	}
+	if want := []TargetRef{{"notes", "color/raster/rootiest-notes/gone-256px.webp"}}; !reflect.DeepEqual(res.MissingSources, want) {
+		t.Errorf("missing sources: got %v want %v", res.MissingSources, want)
 	}
 	if !reflect.DeepEqual(res.Unused, []string{"rootiest-lock"}) {
 		t.Errorf("unused: %v", res.Unused)

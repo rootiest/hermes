@@ -215,17 +215,39 @@ type Service struct {
 	Criticality string            `yaml:"criticality,omitempty"` // low, medium or high
 	Logo        string            `yaml:"logo,omitempty"`        // an icon from rootiest-icons, by file name without .svg (rootiest-status); "none" if it has no logo
 	Icons       map[string]string `yaml:"icons,omitempty"`       // further icons by role (favicon-ok: icon-ok), same names
-	Health      Health            `yaml:"health,omitempty"`
-	Data        []Data            `yaml:"data,omitempty"`
-	PublicPorts []int             `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
-	Edge        *Edge             `yaml:"edge,omitempty"`
-	VersionLock *Lock             `yaml:"version_lock,omitempty"`
+	// IconTargets are the places the service shows an icon, each naming the upstream file it should be a copy of and how to look at it (docs/m2.md, M2e).
+	IconTargets []IconTarget `yaml:"icon_targets,omitempty"`
+	// IconsUntracked says why a service that has a logo lists no icon targets ("set from the UI, no URL serves it"); it silences icon-untracked.
+	IconsUntracked string `yaml:"icons_untracked,omitempty"`
+	Health         Health `yaml:"health,omitempty"`
+	Data           []Data `yaml:"data,omitempty"`
+	PublicPorts    []int  `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
+	Edge           *Edge  `yaml:"edge,omitempty"`
+	VersionLock    *Lock  `yaml:"version_lock,omitempty"`
 	// Heartbeat behavior (docs/m1.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
 	Watch              string              `yaml:"watch,omitempty"`                // "ignore": never reported as a problem
 	RunnerDB           string              `yaml:"runner_db,omitempty"`            // Gitea's SQLite database (relative to the home directory), opened read-only to find CI runners it has not heard from
 	Notes              string              `yaml:"notes,omitempty"`
+}
+
+// IconTarget is one place a service shows an icon. Source is the file of rootiest-icons it should equal. How it is looked at is exactly one of
+// Verify (read the deployed bytes and compare them) or Record (nothing can be read back: a person records the deployment with hermes icons mark).
+type IconTarget struct {
+	Source string      `yaml:"source"`           // a path under icons/ of rootiest-icons, any format (color/raster/rootiest-notes/apple-touch-icon.png)
+	Host   string      `yaml:"host,omitempty"`   // the host that carries the deployment (default: the service's home host)
+	Verify *IconVerify `yaml:"verify,omitempty"` // how to read the deployed file
+	Record bool        `yaml:"record,omitempty"` // it cannot be read back: Hermes keeps a deployment record instead
+	Note   string      `yaml:"note,omitempty"`
+}
+
+// IconVerify says where the deployed bytes are: exactly one of File, Container with Path, or URL.
+type IconVerify struct {
+	File      string `yaml:"file,omitempty"`      // a file on the host, relative to the home directory or absolute
+	Container string `yaml:"container,omitempty"` // a container on the host; with Path, a file inside it
+	Path      string `yaml:"path,omitempty"`
+	URL       string `yaml:"url,omitempty"` // what the service serves (http or https)
 }
 
 // Budget is what a fallback host must have free before it may take the service.

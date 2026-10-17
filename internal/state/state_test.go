@@ -203,6 +203,8 @@ func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
 	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
 	old.db.Exec(`DROP TABLE guard`)
 	old.db.Exec(`DROP TABLE jobs`)
+	old.db.Exec(`DROP TABLE icon_upstream`)
+	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`PRAGMA user_version = 1`)
 	old.Close()
 	d, err := Open(p)
@@ -266,6 +268,8 @@ func TestMigrationFromSchemaTwoKeepsGuardAndRuns(t *testing.T) {
 	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
 	old.SetGuard(ctx, Guard{Task: "g", Tripped: ts(5), Stopped: []string{"x"}})
 	old.db.Exec(`DROP TABLE jobs`)
+	old.db.Exec(`DROP TABLE icon_upstream`)
+	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`PRAGMA user_version = 2`)
 	old.Close()
 	d, err := Open(p)
@@ -281,5 +285,84 @@ func TestMigrationFromSchemaTwoKeepsGuardAndRuns(t *testing.T) {
 	}
 	if err := d.SeenJob(ctx, "j", ts(1)); err != nil {
 		t.Errorf("the jobs table exists after the upgrade: %v", err)
+	}
+}
+
+func TestMigrationFromSchemaThreeAddsTheIconTablesAndKeepsJobs(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.db")
+	old, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.RecordJob(ctx, "caddy-sync", ts(1), ts(2), 0)
+	old.db.Exec(`DROP TABLE icon_upstream`)
+	old.db.Exec(`DROP TABLE icon_records`)
+	old.db.Exec(`PRAGMA user_version = 3`)
+	old.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer d.Close()
+	if j, _ := d.Job(ctx, "caddy-sync"); j == nil || j.Runs != 1 {
+		t.Errorf("jobs kept: %+v", j)
+	}
+	if err := d.PutIconRecord(ctx, IconRecord{Service: "s", Source: "color/x.svg", SHA256: "ab", DeployedAt: ts(5)}); err != nil {
+		t.Errorf("the icon tables exist after the upgrade: %v", err)
+	}
+}
+
+func TestUpstreamCache(t *testing.T) {
+	d, _ := open(t)
+	if u, err := d.Upstream(ctx, "color/a.svg"); u != nil || err != nil {
+		t.Fatalf("never fetched: %+v %v", u, err)
+	}
+	a := Upstream{Source: "color/a.svg", SHA256: "aa", Commit: "c1", CommitDate: ts(100), CommitMsg: "feat: a", FetchedAt: ts(200)}
+	if err := d.SetUpstream(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.Upstream(ctx, "color/a.svg"); got == nil || *got != a {
+		t.Errorf("round trip: %+v want %+v", got, a)
+	}
+	// Found gone: what was known stays, the first time sticks, and a new fetch clears it.
+	d.MarkUpstreamMissing(ctx, "color/a.svg", ts(300))
+	d.MarkUpstreamMissing(ctx, "color/a.svg", ts(400))
+	got, _ := d.Upstream(ctx, "color/a.svg")
+	if got.MissingSince != ts(300) || got.SHA256 != "aa" || got.FetchedAt != ts(400) {
+		t.Errorf("missing: %+v", got)
+	}
+	a.FetchedAt, a.SHA256 = ts(500), "bb"
+	d.SetUpstream(ctx, a)
+	if got, _ := d.Upstream(ctx, "color/a.svg"); !got.MissingSince.IsZero() || got.SHA256 != "bb" {
+		t.Errorf("fetched again: %+v", got)
+	}
+	// Never fetched and already gone.
+	d.MarkUpstreamMissing(ctx, "color/z.svg", ts(600))
+	if got, _ := d.Upstream(ctx, "color/z.svg"); got == nil || got.MissingSince != ts(600) || got.SHA256 != "" {
+		t.Errorf("gone from the start: %+v", got)
+	}
+	if all, _ := d.Upstreams(ctx); len(all) != 2 || all[0].Source != "color/a.svg" || all[1].Source != "color/z.svg" {
+		t.Errorf("all: %+v", all)
+	}
+}
+
+func TestIconRecords(t *testing.T) {
+	d, _ := open(t)
+	if r, err := d.IconRecord(ctx, "files", "color/rootiest-files.svg"); r != nil || err != nil {
+		t.Fatalf("no record: %+v %v", r, err)
+	}
+	r := IconRecord{Service: "files", Source: "color/rootiest-files.svg", SHA256: "aa", SourceCommit: "c1", DeployedAt: ts(10), Note: "set in the UI"}
+	d.PutIconRecord(ctx, r)
+	d.PutIconRecord(ctx, IconRecord{Service: "files", Source: "color/rootiest-files-2.svg", SHA256: "cc", DeployedAt: ts(11)})
+	if got, _ := d.IconRecord(ctx, "files", r.Source); got == nil || *got != r {
+		t.Errorf("round trip: %+v", got)
+	}
+	r.SHA256, r.SourceCommit, r.DeployedAt = "bb", "c2", ts(20)
+	d.PutIconRecord(ctx, r)
+	if got, _ := d.IconRecord(ctx, "files", r.Source); got.SHA256 != "bb" || got.SourceCommit != "c2" || got.DeployedAt != ts(20) {
+		t.Errorf("replaced: %+v", got)
+	}
+	if all, _ := d.IconRecords(ctx); len(all) != 2 || all[0].Source != "color/rootiest-files-2.svg" || all[1].SHA256 != "bb" {
+		t.Errorf("all: %+v", all)
 	}
 }

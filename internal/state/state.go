@@ -110,6 +110,26 @@ var migrations = []string{
 		last_ok       INTEGER NOT NULL DEFAULT 0,
 		runs          INTEGER NOT NULL DEFAULT 0
 	);`,
+	// 4: icon tracking (docs/m2.md, M2e). icon_upstream caches what rootiest-icons says about a file (it is rebuilt by the next fetch);
+	// icon_records are deployments that cannot be read back, which only a person can state again: this table is why state.db is backed up.
+	`CREATE TABLE icon_upstream (
+		source        TEXT    PRIMARY KEY,
+		sha256        TEXT    NOT NULL,
+		commit_sha    TEXT    NOT NULL DEFAULT '',
+		commit_date   INTEGER NOT NULL DEFAULT 0,
+		commit_msg    TEXT    NOT NULL DEFAULT '',
+		fetched_at    INTEGER NOT NULL,
+		missing_since INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE icon_records (
+		service       TEXT    NOT NULL,
+		source        TEXT    NOT NULL,
+		sha256        TEXT    NOT NULL,
+		source_commit TEXT    NOT NULL DEFAULT '',
+		deployed_at   INTEGER NOT NULL,
+		note          TEXT    NOT NULL DEFAULT '',
+		PRIMARY KEY (service, source)
+	);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.
@@ -407,6 +427,150 @@ func (d *DB) Jobs(ctx context.Context) ([]Job, error) {
 			return nil, err
 		}
 		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// Upstream is what rootiest-icons last said about one file: its hash (as served on the public icons URL) and the commit that last changed it.
+type Upstream struct {
+	Source       string
+	SHA256       string
+	Commit       string // the last commit that changed the file
+	CommitDate   time.Time
+	CommitMsg    string // its first line
+	FetchedAt    time.Time
+	MissingSince time.Time // zero while the file is there; when it was first found gone otherwise
+}
+
+func unixOrZero(u int64) time.Time {
+	if u == 0 {
+		return time.Time{}
+	}
+	return time.Unix(u, 0).UTC()
+}
+
+func unixOf(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
+
+// SetUpstream stores a successful fetch of a file, which also clears "missing".
+func (d *DB) SetUpstream(ctx context.Context, u Upstream) error {
+	_, err := d.db.ExecContext(ctx, `INSERT INTO icon_upstream (source, sha256, commit_sha, commit_date, commit_msg, fetched_at, missing_since) VALUES (?, ?, ?, ?, ?, ?, 0)
+		ON CONFLICT(source) DO UPDATE SET sha256 = excluded.sha256, commit_sha = excluded.commit_sha, commit_date = excluded.commit_date,
+			commit_msg = excluded.commit_msg, fetched_at = excluded.fetched_at, missing_since = 0`,
+		u.Source, u.SHA256, u.Commit, unixOf(u.CommitDate), u.CommitMsg, u.FetchedAt.Unix())
+	return err
+}
+
+// MarkUpstreamMissing notes that the file is not there any more, keeping what was known about it. The first time sticks.
+func (d *DB) MarkUpstreamMissing(ctx context.Context, source string, now time.Time) error {
+	_, err := d.db.ExecContext(ctx, `INSERT INTO icon_upstream (source, sha256, fetched_at, missing_since) VALUES (?, '', ?, ?)
+		ON CONFLICT(source) DO UPDATE SET fetched_at = excluded.fetched_at, missing_since = CASE WHEN icon_upstream.missing_since = 0 THEN excluded.missing_since ELSE icon_upstream.missing_since END`,
+		source, now.Unix(), now.Unix())
+	return err
+}
+
+const upstreamColumns = `source, sha256, commit_sha, commit_date, commit_msg, fetched_at, missing_since`
+
+func scanUpstream(sc interface{ Scan(...any) error }) (Upstream, error) {
+	var u Upstream
+	var date, fetched, missing int64
+	if err := sc.Scan(&u.Source, &u.SHA256, &u.Commit, &date, &u.CommitMsg, &fetched, &missing); err != nil {
+		return Upstream{}, err
+	}
+	u.CommitDate, u.FetchedAt, u.MissingSince = unixOrZero(date), unixOrZero(fetched), unixOrZero(missing)
+	return u, nil
+}
+
+// Upstream returns what is known about one file, or nil if it was never fetched.
+func (d *DB) Upstream(ctx context.Context, source string) (*Upstream, error) {
+	u, err := scanUpstream(d.db.QueryRowContext(ctx, `SELECT `+upstreamColumns+` FROM icon_upstream WHERE source = ?`, source))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// Upstreams lists everything known, by source.
+func (d *DB) Upstreams(ctx context.Context) ([]Upstream, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+upstreamColumns+` FROM icon_upstream ORDER BY source`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Upstream
+	for rows.Next() {
+		u, err := scanUpstream(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// IconRecord says that a service's deployment of a source file was made with the bytes of that file as of a commit.
+type IconRecord struct {
+	Service      string
+	Source       string
+	SHA256       string // of the upstream file as it was at SourceCommit
+	SourceCommit string
+	DeployedAt   time.Time
+	Note         string
+}
+
+// PutIconRecord stores a record, replacing an earlier one for the same service and source.
+func (d *DB) PutIconRecord(ctx context.Context, r IconRecord) error {
+	_, err := d.db.ExecContext(ctx, `INSERT INTO icon_records (service, source, sha256, source_commit, deployed_at, note) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(service, source) DO UPDATE SET sha256 = excluded.sha256, source_commit = excluded.source_commit, deployed_at = excluded.deployed_at, note = excluded.note`,
+		r.Service, r.Source, r.SHA256, r.SourceCommit, r.DeployedAt.Unix(), r.Note)
+	return err
+}
+
+func scanIconRecord(sc interface{ Scan(...any) error }) (IconRecord, error) {
+	var r IconRecord
+	var at int64
+	if err := sc.Scan(&r.Service, &r.Source, &r.SHA256, &r.SourceCommit, &at, &r.Note); err != nil {
+		return IconRecord{}, err
+	}
+	r.DeployedAt = unixOrZero(at)
+	return r, nil
+}
+
+const recordColumns = `service, source, sha256, source_commit, deployed_at, note`
+
+// IconRecord returns one record, or nil if there is none.
+func (d *DB) IconRecord(ctx context.Context, service, source string) (*IconRecord, error) {
+	r, err := scanIconRecord(d.db.QueryRowContext(ctx, `SELECT `+recordColumns+` FROM icon_records WHERE service = ? AND source = ?`, service, source))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// IconRecords lists every record, by service and source.
+func (d *DB) IconRecords(ctx context.Context) ([]IconRecord, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+recordColumns+` FROM icon_records ORDER BY service, source`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []IconRecord
+	for rows.Next() {
+		r, err := scanIconRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

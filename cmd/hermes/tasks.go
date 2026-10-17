@@ -30,16 +30,17 @@ func newTaskRunner(m *manifest.Manifest, self, statePath, dockerSocket string, l
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, err := tasks.ForHost(m, self, tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home})
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(entries) == 0 {
-		return nil, func() {}, nil
+	if m.Hosts[self].Maintenance == nil {
+		return nil, func() {}, nil // no tasks, so no state database
 	}
 	db, err := state.Open(statePath)
 	if err != nil {
 		return nil, nil, err
+	}
+	entries, err := tasks.ForHost(m, self, tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch()})
+	if err != nil || len(entries) == 0 {
+		db.Close()
+		return nil, func() {}, err
 	}
 	return &tasks.Runner{State: db, Entries: entries, KillSwitch: defaultKillSwitch(), LockFile: defaultLockPath(), Logf: logf}, func() { db.Close() }, nil
 }
@@ -290,14 +291,14 @@ func taskErr(stderr io.Writer, err error) int {
 
 // startTasks runs this host's scheduler in the background until ctx ends and returns the function the API uses to report on it. Failure to open
 // the state database is logged and the daemon carries on without tasks: the heartbeat pages and the catalog must never depend on it.
-func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string) (status func(context.Context) (any, error), closeFn func()) {
+func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string) (status func(context.Context) (any, error), problems func(context.Context) []string, closeFn func()) {
 	r, closeDB, err := newTaskRunner(m, self, defaultStatePath(), dockerSocket, log.Printf)
 	if err != nil {
 		log.Printf("hermes: maintenance tasks are off: %v", err)
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
 	if r == nil {
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
 	s := &tasks.Scheduler{R: r}
 	sctx, cancel := context.WithCancel(ctx)
@@ -310,5 +311,5 @@ func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket st
 	if r.Killed() {
 		log.Printf("hermes: the kill switch %s is on: tasks only plan", defaultKillSwitch())
 	}
-	return func(ctx context.Context) (any, error) { return r.Status(ctx, s) }, func() { cancel(); <-done; closeDB() }
+	return func(ctx context.Context) (any, error) { return r.Status(ctx, s) }, r.Problems, func() { cancel(); <-done; closeDB() }
 }

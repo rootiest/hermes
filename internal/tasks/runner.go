@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"runtime/debug"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -43,6 +44,27 @@ func (r *Runner) logf(format string, a ...any) {
 	}
 }
 
+// Problems collects the /problems lines of every task that reports its condition. A task that is off still reports: low disk is a fact about the disk.
+func (r *Runner) Problems(ctx context.Context) []string {
+	var out []string
+	for _, e := range r.Entries {
+		if p, ok := e.Task.(Problemer); ok {
+			out = append(out, p.Problems(ctx)...)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// killSwitchOn reports whether the kill switch file exists.
+func killSwitchOn(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 // Entry finds a task by name.
 func (r *Runner) Entry(name string) (Entry, bool) {
 	for _, e := range r.Entries {
@@ -55,11 +77,7 @@ func (r *Runner) Entry(name string) (Entry, bool) {
 
 // Killed reports whether the kill switch is on.
 func (r *Runner) Killed() bool {
-	if r.KillSwitch == "" {
-		return false
-	}
-	_, err := os.Stat(r.KillSwitch)
-	return err == nil
+	return killSwitchOn(r.KillSwitch)
 }
 
 // EffectiveMode is the mode a task would run in right now: its configured mode, except that the kill switch turns "on" into "dry-run".

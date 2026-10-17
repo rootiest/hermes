@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime/debug"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -51,9 +52,28 @@ func (r *Runner) Problems(ctx context.Context) []string {
 		if p, ok := e.Task.(Problemer); ok {
 			out = append(out, p.Problems(ctx)...)
 		}
+		// A task whose last run did not succeed is shown until a run does (a refused plan, a timeout, a failed removal): otherwise a prune that fails every
+		// week would only ever be found by reading the history.
+		if e.Cfg.Mode != manifest.ModeOff {
+			if last, err := r.State.Last(ctx, e.Task.Name()); err == nil && last != nil && last.Status != state.StatusOK {
+				out = append(out, taskFailedLine(*last))
+			}
+		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+func taskFailedLine(r state.Run) string {
+	why := r.Error
+	if why == "" {
+		why = r.Status
+	}
+	why = strings.Join(strings.Fields(why), " ")
+	if len(why) > 160 {
+		why = why[:157] + "..."
+	}
+	return fmt.Sprintf("task %s %s (%s UTC): %s", r.Task, r.Status, r.Finished.Format("2006-01-02 15:04"), why)
 }
 
 // killSwitchOn reports whether the kill switch file exists.

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -18,31 +19,72 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/jobs"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/tasks"
 )
 
-// newTaskRunner builds this host's task runner over the state database at statePath. It returns nil (and no error) when the host has no tasks,
-// so the daemon opens no database for it.
-func newTaskRunner(m *manifest.Manifest, self, statePath, dockerSocket string, logf func(string, ...any)) (*tasks.Runner, func(), error) {
+// hostTasks is what Hermes runs and watches on this host: its maintenance tasks, and the cron jobs it observes. Either part may be nil.
+type hostTasks struct {
+	Runner   *tasks.Runner
+	Observer *jobs.Observer
+	close    func()
+}
+
+// newHostTasks opens the state database and builds the tasks and the job observer the manifest asks for. It returns nil (and no error) for a host that has
+// neither, so no state database is made for it.
+func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, logf func(string, ...any)) (*hostTasks, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if m.Hosts[self].Maintenance == nil {
-		return nil, func() {}, nil // no tasks, so no state database
+	h := m.Hosts[self]
+	if h.Maintenance == nil && len(h.Jobs) == 0 {
+		return nil, nil // nothing to run or watch, so no state database
 	}
 	db, err := state.Open(statePath)
 	if err != nil {
+		return nil, err
+	}
+	ht := &hostTasks{close: func() { db.Close() }}
+	entries, err := tasks.ForHost(m, self, tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch()})
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	if len(entries) > 0 {
+		ht.Runner = &tasks.Runner{State: db, Entries: entries, KillSwitch: defaultKillSwitch(), LockFile: defaultLockPath(), Logf: logf}
+	}
+	if len(h.Jobs) > 0 {
+		watches, err := jobs.WatchesFor(h, home)
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		ht.Observer = &jobs.Observer{State: db, Watches: watches}
+	}
+	if ht.Runner == nil && ht.Observer == nil {
+		db.Close()
+		return nil, nil
+	}
+	return ht, nil
+}
+
+// newTaskRunner is the tasks only, for the command line. It returns nil when the host has no maintenance tasks.
+func newTaskRunner(m *manifest.Manifest, self, statePath, dockerSocket string, logf func(string, ...any)) (*tasks.Runner, func(), error) {
+	ht, err := newHostTasks(m, self, statePath, dockerSocket, logf)
+	if err != nil {
 		return nil, nil, err
 	}
-	entries, err := tasks.ForHost(m, self, tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch()})
-	if err != nil || len(entries) == 0 {
-		db.Close()
-		return nil, func() {}, err
+	if ht == nil {
+		return nil, func() {}, nil
 	}
-	return &tasks.Runner{State: db, Entries: entries, KillSwitch: defaultKillSwitch(), LockFile: defaultLockPath(), Logf: logf}, func() { db.Close() }, nil
+	if ht.Runner == nil {
+		ht.close()
+		return nil, func() {}, nil
+	}
+	return ht.Runner, ht.close, nil
 }
 
 func runTasks(args []string, stdout, stderr io.Writer) int {
@@ -289,27 +331,76 @@ func taskErr(stderr io.Writer, err error) int {
 	return 1
 }
 
-// startTasks runs this host's scheduler in the background until ctx ends and returns the function the API uses to report on it. Failure to open
-// the state database is logged and the daemon carries on without tasks: the heartbeat pages and the catalog must never depend on it.
+// startTasks runs this host's scheduler in the background until ctx ends, starts watching its cron jobs, and returns what the API and the heartbeat pages
+// use. Failure to open the state database is logged and the daemon carries on without them: the heartbeat pages and the catalog must never depend on it.
 func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string) (status func(context.Context) (any, error), problems func(context.Context) []string, closeFn func()) {
-	r, closeDB, err := newTaskRunner(m, self, defaultStatePath(), dockerSocket, log.Printf)
+	ht, err := newHostTasks(m, self, defaultStatePath(), dockerSocket, log.Printf)
 	if err != nil {
-		log.Printf("hermes: maintenance tasks are off: %v", err)
+		log.Printf("hermes: maintenance tasks and job watching are off: %v", err)
 		return nil, nil, func() {}
 	}
-	if r == nil {
+	if ht == nil {
 		return nil, nil, func() {}
 	}
-	s := &tasks.Scheduler{R: r}
 	sctx, cancel := context.WithCancel(ctx)
-	s.Prepare(sctx) // before the API can be asked, so every task already has a next time
+	var sched *tasks.Scheduler
 	done := make(chan struct{})
-	go func() { s.Run(sctx); close(done) }()
-	for _, e := range r.Entries {
-		log.Printf("hermes: task %s: mode %s, schedule %s (state %s)", e.Task.Name(), e.Cfg.Mode, e.Cfg.Schedule, defaultStatePath())
+	close(done)
+	if r := ht.Runner; r != nil {
+		sched = &tasks.Scheduler{R: r}
+		sched.Prepare(sctx) // before the API can be asked, so every task already has a next time
+		done = make(chan struct{})
+		go func() { sched.Run(sctx); close(done) }()
+		for _, e := range r.Entries {
+			log.Printf("hermes: task %s: mode %s, schedule %s (state %s)", e.Task.Name(), e.Cfg.Mode, e.Cfg.Schedule, defaultStatePath())
+		}
+		if r.Killed() {
+			log.Printf("hermes: the kill switch %s is on: tasks only plan", defaultKillSwitch())
+		}
 	}
-	if r.Killed() {
-		log.Printf("hermes: the kill switch %s is on: tasks only plan", defaultKillSwitch())
+	if o := ht.Observer; o != nil {
+		if err := o.Start(sctx); err != nil {
+			log.Printf("hermes: noting the watched jobs: %v", err)
+		}
+		for _, w := range o.Watches {
+			how := "through hermes-job"
+			if w.Artifact != "" {
+				how = "by its file " + w.Artifact
+			}
+			log.Printf("hermes: job %s: watched %s, must succeed within %s", w.Name, how, w.MaxAge)
+		}
 	}
-	return func(ctx context.Context) (any, error) { return r.Status(ctx, s) }, r.Problems, func() { cancel(); <-done; closeDB() }
+	status = func(ctx context.Context) (any, error) {
+		resp := struct {
+			tasks.Overview
+			Jobs []jobs.Status `json:"jobs"`
+		}{Overview: tasks.Overview{Tasks: []tasks.TaskStatus{}}, Jobs: []jobs.Status{}}
+		if ht.Runner != nil {
+			ov, err := ht.Runner.Status(ctx, sched)
+			if err != nil {
+				return nil, err
+			}
+			resp.Overview = ov
+		}
+		if ht.Observer != nil {
+			js, err := ht.Observer.Statuses(ctx)
+			if err != nil {
+				return nil, err
+			}
+			resp.Jobs = js
+		}
+		return resp, nil
+	}
+	problems = func(ctx context.Context) []string {
+		var out []string
+		if ht.Runner != nil {
+			out = append(out, ht.Runner.Problems(ctx)...)
+		}
+		if ht.Observer != nil {
+			out = append(out, ht.Observer.Problems(ctx)...)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return status, problems, func() { cancel(); <-done; ht.close() }
 }

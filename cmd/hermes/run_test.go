@@ -138,3 +138,75 @@ devices:
 		t.Fatal("the daemon must stop, scheduler included")
 	}
 }
+
+func TestRunDaemonWatchesJobsAndServesThem(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	art := filepath.Join(home, "report.json")
+	if err := os.WriteFile(art, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mf := filepath.Join(dir, "m.yaml")
+	y := `
+version: 1
+hosts:
+  alpha:
+    tailnet: 100.64.0.1
+    role: witness
+    jobs:
+      caddy-sync: {max_age: 15m}
+      restic: {max_age: 7h, artifact: report.json}
+      lost: {max_age: 1h, artifact: not-there.json}
+devices:
+  me: {tailnet: 127.0.0.1}
+`
+	if err := os.WriteFile(mf, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+	}()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not start listening")
+	}
+	resp, err := http.Get("http://" + addr + "/v1/tasks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Tasks []any `json:"tasks"`
+		Jobs  []struct {
+			Name, State, Problem string
+		} `json:"jobs"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || len(out.Jobs) != 3 || len(out.Tasks) != 0 {
+		t.Fatalf("/v1/tasks: %d %v %+v", resp.StatusCode, err, out)
+	}
+	got := map[string]string{}
+	for _, j := range out.Jobs {
+		got[j.Name] = j.State
+	}
+	if got["caddy-sync"] != "waiting" || got["restic"] != "ok" || got["lost"] != "stale" {
+		t.Errorf("a wrapped job not yet run is waiting, a fresh artifact is ok, a missing one is stale: %v", got)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon must stop")
+	}
+}

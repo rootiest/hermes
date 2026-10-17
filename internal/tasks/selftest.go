@@ -61,5 +61,16 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 		}
 		out = append(out, Entry{Task: &Prune{Docker: d.Docker, Set: set, Static: static, Now: d.Now}, Cfg: cfg})
 	}
+	if c := mt.CIVolumes; c != nil {
+		cfg, err := ConfigFrom(c.TaskConfig)
+		if err != nil {
+			return nil, err
+		}
+		set, err := CIVolumesSettingsFrom(*c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Entry{Task: &CIVolumes{Docker: d.Docker, Set: set, Now: d.Now}, Cfg: cfg})
+	}
 	return out, nil
 }

@@ -561,3 +561,101 @@ func TestNotifyAndIconDigest(t *testing.T) {
 		t.Error("a token in the manifest is a typo the strict parser must refuse")
 	}
 }
+
+func TestVolumeAndVolatileData(t *testing.T) {
+	with := func(data string) string { return base + "    data: [" + data + "]\n" }
+	for name, d := range map[string]string{
+		"a sqlite file inside a volume": `{path: data.sqlite, kind: sqlite, volume: kutt_db_data_sqlite}`,
+		"a whole volume of files":       `{kind: files, volume: kutt_custom}`,
+		"a tree inside a volume":        `{kind: files, volume: kutt_custom, path: images}`,
+		"a boltdb in a volume":          `{kind: boltdb, volume: portainer_data, path: portainer.db}`,
+		"volatile tables":               `{path: x.db, kind: sqlite, volatile: [sessions, audit_log]}`,
+	} {
+		if err := parse(t, with(d)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct{ d, where string }{
+		"a volume with a bad name":       {`{kind: files, volume: "a b"}`, "volume"},
+		"a volume name that is a path":   {`{kind: files, volume: "../x"}`, "volume"},
+		"a sqlite file needs its path":   {`{kind: sqlite, volume: v}`, "path"},
+		"a path that escapes the volume": {`{kind: sqlite, volume: v, path: ../x.db}`, "path"},
+		"an absolute path in a volume":   {`{kind: sqlite, volume: v, path: /x.db}`, "path"},
+		"a volume on postgres":           {`{kind: postgres, volume: v, path: x}`, "volume"},
+		"a volume on none":               {`{kind: none, volume: v}`, "volume"},
+		"files with no path, no volume":  {`{kind: files}`, "path"},
+		"volatile on files":              {`{kind: files, path: x, volatile: [t]}`, "volatile"},
+		"a volatile that is not a name":  {`{path: x.db, kind: sqlite, volatile: ["a; drop"]}`, "volatile"},
+	} {
+		err := parse(t, with(c.d)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+}
+
+func TestReplicaBlock(t *testing.T) {
+	// base: svc runs on a (home) with b as a fallback; h is standalone.
+	withSvc := func(extra string) string {
+		return base + "    data: [{path: docker/svc/x.db, kind: sqlite}]\n" + extra
+	}
+	ok := map[string]string{
+		"defaults from home and fallbacks": "    replica: {mode: dry-run, schedule: \"every 5m\"}\n",
+		"explicit from and to":             "    replica: {schedule: \"every 5m\", from: a, to: [b]}\n",
+		"every task setting":               "    replica: {mode: on, schedule: \"every 5m\", timeout: 20m, max_gb: 4}\n",
+	}
+	for name, r := range ok {
+		if err := parse(t, withSvc(r)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	bad := map[string]struct{ extra, where string }{
+		"no schedule":            {"    replica: {mode: on}\n", "replica.schedule"},
+		"unknown mode":           {"    replica: {mode: maybe, schedule: \"every 5m\"}\n", "replica.mode"},
+		"from is not a host":     {"    replica: {schedule: \"every 5m\", from: nowhere, to: [b]}\n", "replica.from"},
+		"from does not carry it": {"    replica: {schedule: \"every 5m\", from: h, to: [b]}\n", "replica.from"},
+		"to is not a host":       {"    replica: {schedule: \"every 5m\", to: [nowhere]}\n", "replica.to"},
+		"to is the owner":        {"    replica: {schedule: \"every 5m\", to: [a]}\n", "where the data is"},
+		"to twice":               {"    replica: {schedule: \"every 5m\", to: [b, b]}\n", "twice"},
+		"to does not carry it":   {"    replica: {schedule: \"every 5m\", to: [h]}\n", "does not carry"},
+	}
+	for name, c := range bad {
+		err := parse(t, withSvc(c.extra)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+	// A service that runs on several hosts at once has no home: it must say where the data is and where it goes.
+	live := strings.Replace(base, "    home: a\n    fallbacks: [b]\n", "    live: [a, b]\n", 1) + "    data: [{path: docker/svc/x.db, kind: sqlite}]\n"
+	if err := parse(t, live+"    replica: {schedule: \"every 5m\", from: b, to: [a]}\n").Validate(); err != nil {
+		t.Errorf("a live service with from and to: %v", err)
+	}
+	if err := parse(t, live+"    replica: {schedule: \"every 5m\"}\n").Validate(); err == nil || !strings.Contains(err.Error(), "replica.from") {
+		t.Errorf("a live service with no from: %v", err)
+	}
+	if err := parse(t, live+"    replica: {schedule: \"every 5m\", from: a}\n").Validate(); err == nil || !strings.Contains(err.Error(), "replica.to") {
+		t.Errorf("a live service with a from and nowhere to copy to: %v", err)
+	}
+	// What M3 cannot copy, and a replica with nothing to copy.
+	for name, d := range map[string]string{
+		"postgres": "    data: [{path: docker/svc/pg, kind: postgres}]\n",
+		"couchdb":  "    data: [{path: docker/svc/couch, kind: couchdb}]\n",
+		"nothing":  "    data: [{kind: none}]\n",
+	} {
+		err := parse(t, base+d+"    replica: {schedule: \"every 5m\"}\n").Validate()
+		if err == nil {
+			t.Errorf("a replica of %s must be rejected", name)
+		}
+	}
+	// ReplicaHosts
+	s := parse(t, withSvc("    replica: {schedule: \"every 5m\"}\n")).Services["svc"]
+	if from, to := s.ReplicaHosts(); from != "a" || len(to) != 1 || to[0] != "b" {
+		t.Errorf("defaults: %q %v", from, to)
+	}
+	if from, to := (Service{}).ReplicaHosts(); from != "" || to != nil {
+		t.Errorf("no replica block: %q %v", from, to)
+	}
+	if _, err := Parse(strings.NewReader(withSvc("    replica: {schedule: \"every 5m\", copy: x}\n"))); err == nil {
+		t.Error("an unknown replica field is a typo")
+	}
+}

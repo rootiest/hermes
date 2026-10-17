@@ -165,3 +165,116 @@ func TestIconsRefreshCommand(t *testing.T) {
 		t.Errorf("the cache survives an outage: %+v", u)
 	}
 }
+
+func markServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/commits":
+			// two commits of the file: 18th (after the baseline) and 10th
+			list := `[{"sha":"1818181818","commit":{"message":"later","committer":{"date":"2026-10-18T00:00:00Z"}}},{"sha":"1010101010","commit":{"message":"first","committer":{"date":"2026-10-10T00:00:00Z"}}}]`
+			if u := r.URL.Query().Get("until"); u != "" {
+				list = `[{"sha":"1010101010","commit":{"message":"first","committer":{"date":"2026-10-10T00:00:00Z"}}}]`
+				if u < "2026-10-10" {
+					list = `[]` // the file did not exist yet
+				}
+			}
+			w.Write([]byte(list))
+		case strings.HasPrefix(r.URL.Path, "/api/raw/"):
+			w.Write([]byte("bytes@" + r.URL.Query().Get("ref")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := newIconFetcher
+	newIconFetcher = func() *icons.Fetcher { return &icons.Fetcher{PagesURL: srv.URL + "/icons/", APIURL: srv.URL + "/api"} }
+	t.Cleanup(func() { newIconFetcher = old })
+	return srv
+}
+
+func TestIconsMarkCommand(t *testing.T) {
+	mf, sp, home := iconsEnv(t)
+	markServer(t)
+	base := []string{"--manifest", mf, "--host", "a", "--state", sp, "--docker", filepath.Join(home, "no.sock")}
+	var out, errb bytes.Buffer
+
+	// The newest commit when none is given.
+	if code := run(append([]string{"icons", "mark", "files", "--note", "set in the UI"}, base...), &out, &errb); code != 0 || !strings.Contains(out.String(), "recorded files  color/rootiest-files.svg  at 18181818") {
+		t.Fatalf("mark: code %d out %q err %q", code, out.String(), errb.String())
+	}
+	db, _ := state.Open(sp)
+	r, _ := db.IconRecord(t.Context(), "files", "color/rootiest-files.svg")
+	db.Close()
+	if r == nil || r.SHA256 != icons.Sum([]byte("bytes@1818181818")) || r.Note != "set in the UI" {
+		t.Errorf("stored: %+v", r)
+	}
+	// A given commit.
+	out.Reset()
+	if code := run(append([]string{"icons", "mark", "--commit", "1010101010", "files"}, base...), &out, &errb); code != 0 || !strings.Contains(out.String(), "at 10101010") {
+		t.Errorf("commit: code %d out %q", code, out.String())
+	}
+	// Refused: a service that has only verified targets, a bad commit, an unknown service.
+	for name, a := range map[string][]string{
+		"verified only": {"vault"},
+		"bad commit":    {"files", "--commit", "main"},
+		"no service":    {"nope"},
+	} {
+		errb.Reset()
+		if code := run(append(append([]string{"icons", "mark"}, a...), base...), &out, &errb); code != 1 || errb.Len() == 0 {
+			t.Errorf("%s: code %d err %q", name, code, errb.String())
+		}
+	}
+	// Usage errors.
+	for name, a := range map[string][]string{
+		"no service":              {},
+		"two services":            {"files", "vault"},
+		"as-of without baseline":  {"files", "--as-of", "2026-10-16T00:00:00Z"},
+		"force without baseline":  {"files", "--force"},
+		"baseline without as-of":  {"--baseline"},
+		"baseline with a service": {"--baseline", "--as-of", "2026-10-16T00:00:00Z", "files"},
+	} {
+		errb.Reset()
+		if code := run(append(append([]string{"icons", "mark"}, a...), base...), &out, &errb); code != 2 {
+			t.Errorf("%s: want a usage error, got %d", name, code)
+		}
+	}
+	if code := run(append([]string{"icons", "mark", "--baseline", "--as-of", "yesterday"}, base...), &out, &errb); code != 2 || !strings.Contains(errb.String(), "RFC 3339") {
+		t.Errorf("a bad time: %d %q", code, errb.String())
+	}
+}
+
+func TestIconsMarkBaselineCommand(t *testing.T) {
+	mf, sp, home := iconsEnv(t)
+	markServer(t)
+	base := []string{"--manifest", mf, "--host", "a", "--state", sp, "--docker", filepath.Join(home, "no.sock")}
+	var out, errb bytes.Buffer
+	args := append([]string{"icons", "mark", "--baseline", "--as-of", "2026-10-16T23:59:59Z", "--note", "baseline"}, base...)
+	if code := run(args, &out, &errb); code != 0 || !strings.Contains(out.String(), "recorded files  color/rootiest-files.svg  at 10101010") {
+		t.Fatalf("baseline: code %d out %q err %q", code, out.String(), errb.String())
+	}
+	db, _ := state.Open(sp)
+	r, _ := db.IconRecord(t.Context(), "files", "color/rootiest-files.svg")
+	db.Close()
+	if r == nil || r.DeployedAt.Format(time.RFC3339) != "2026-10-16T23:59:59Z" || r.SourceCommit != "1010101010" || r.Note != "baseline" {
+		t.Errorf("the record is as of the baseline, not now: %+v", r)
+	}
+	out.Reset()
+	if code := run(args, &out, &errb); code != 0 || !strings.Contains(out.String(), "kept     files") {
+		t.Errorf("again: code %d out %q", code, out.String())
+	}
+	out.Reset()
+	if code := run(append(args, "--force"), &out, &errb); code != 0 || !strings.Contains(out.String(), "recorded files") {
+		t.Errorf("forced: code %d out %q", code, out.String())
+	}
+}
+
+func TestIconsMarkBaselineBeforeTheFileExistedFails(t *testing.T) {
+	mf, sp, home := iconsEnv(t)
+	markServer(t)
+	var out, errb bytes.Buffer
+	args := []string{"icons", "mark", "--baseline", "--as-of", "2026-10-01T00:00:00Z", "--manifest", mf, "--host", "a", "--state", sp, "--docker", filepath.Join(home, "no.sock")}
+	if code := run(args, &out, &errb); code != 1 || !strings.Contains(out.String(), "ERROR    files") || !strings.Contains(out.String(), "did not exist") {
+		t.Errorf("code %d out %q", code, out.String())
+	}
+}

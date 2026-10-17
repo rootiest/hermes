@@ -1,0 +1,190 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package jobs
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+var t0 = time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+
+func ago2(d time.Duration) time.Time { return t0.Add(-d) }
+
+func newObs(t *testing.T, watches ...Watch) (*Observer, *state.DB) {
+	t.Helper()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return &Observer{State: db, Watches: watches, Now: func() time.Time { return t0 }}, db
+}
+
+func status(t *testing.T, o *Observer, name string) Status {
+	t.Helper()
+	sts, err := o.Statuses(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sts {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("no status for %s", name)
+	return Status{}
+}
+
+func TestVerdictsForAWrappedJob(t *testing.T) {
+	w := Watch{Name: "caddy-sync", MaxAge: 15 * time.Minute}
+	o, db := newObs(t, w)
+
+	// Just listed, never run: waiting, silent, for as long as max_age.
+	o.Start(bg)
+	if s := status(t, o, "caddy-sync"); s.State != StateWaiting || s.Line != "" {
+		t.Errorf("never run, just seen: %+v", s)
+	}
+	if len(o.Problems(bg)) != 0 {
+		t.Errorf("no line while waiting: %v", o.Problems(bg))
+	}
+	// Seen long ago and never run: stale, and the line says since when.
+	db.SeenJob(bg, "old", ago2(3*time.Hour))
+	o2 := &Observer{State: db, Watches: []Watch{{Name: "old", MaxAge: 15 * time.Minute}}, Now: o.Now}
+	if s := status(t, o2, "old"); s.State != StateStale || !strings.Contains(s.Line, "task old stale: not seen to run since Hermes began watching it 3 h ago (expected within 15m)") {
+		t.Errorf("never ran for longer than max_age: %+v", s)
+	}
+
+	// Ran successfully 5 minutes ago: ok.
+	db.RecordJob(bg, "caddy-sync", ago2(5*time.Minute+2*time.Second), ago2(5*time.Minute), 0)
+	if s := status(t, o, "caddy-sync"); s.State != StateOK || s.Line != "" || s.LastExit == nil || *s.LastExit != 0 || !s.LastOK.Equal(ago2(5*time.Minute)) {
+		t.Errorf("ok: %+v", s)
+	}
+	// Last success too old: stale, with how long.
+	db.RecordJob(bg, "caddy-sync", ago2(3*24*time.Hour+time.Second), ago2(3*24*time.Hour), 0)
+	if s := status(t, o, "caddy-sync"); s.State != StateStale || s.Line != "task caddy-sync stale: last ok 3 d ago, expected within 15m" {
+		t.Errorf("stale: %+v", s)
+	}
+	// A failing run: failed, with the exit code, the time, and when it last worked.
+	db.RecordJob(bg, "caddy-sync", ago2(10*time.Minute+time.Second), ago2(10*time.Minute), 3)
+	s := status(t, o, "caddy-sync")
+	if s.State != StateFailed || s.Line != "task caddy-sync failed (exit 3, 2026-10-17 11:50 UTC): last ok 3 d ago" || s.LastExit == nil || *s.LastExit != 3 {
+		t.Errorf("failed: %+v", s)
+	}
+	// A job that has only ever failed.
+	db.RecordJob(bg, "never-ok", ago2(time.Hour), ago2(time.Hour), 1)
+	o3 := &Observer{State: db, Watches: []Watch{{Name: "never-ok", MaxAge: time.Hour}}, Now: o.Now}
+	if s := status(t, o3, "never-ok"); s.State != StateFailed || !strings.Contains(s.Line, "it has not succeeded since Hermes began watching it") {
+		t.Errorf("only ever failed: %+v", s)
+	}
+	// It works again: the line goes.
+	db.RecordJob(bg, "caddy-sync", ago2(time.Minute), ago2(time.Minute), 0)
+	if s := status(t, o, "caddy-sync"); s.State != StateOK || s.Line != "" {
+		t.Errorf("recovered: %+v", s)
+	}
+}
+
+func TestTheBoundaryIsMaxAge(t *testing.T) {
+	o, db := newObs(t, Watch{Name: "j", MaxAge: time.Hour})
+	db.RecordJob(bg, "j", ago2(time.Hour), ago2(time.Hour), 0) // exactly max_age: not yet stale
+	if s := status(t, o, "j"); s.State != StateOK {
+		t.Errorf("at max_age: %+v", s)
+	}
+	db.RecordJob(bg, "j", ago2(time.Hour+time.Second), ago2(time.Hour+time.Second), 0)
+	if s := status(t, o, "j"); s.State != StateStale {
+		t.Errorf("a second over: %+v", s)
+	}
+}
+
+func TestArtifactJobs(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "reports", "git.json")
+	os.MkdirAll(filepath.Dir(file), 0o755)
+	w := Watch{Name: "restic", MaxAge: 7 * time.Hour, Artifact: file}
+	o, _ := newObs(t, w)
+	// The file is not there: stale at once, naming it.
+	if s := status(t, o, "restic"); s.State != StateStale || !strings.Contains(s.Line, "task restic stale: "+file+" is not there (expected written within 7h)") {
+		t.Errorf("missing: %+v", s)
+	}
+	mtime := ago2(2 * time.Hour)
+	o.Stat = func(string) (time.Time, error) { return mtime, nil }
+	if s := status(t, o, "restic"); s.State != StateOK || s.Line != "" || !s.LastOK.Equal(mtime) || s.LastExit != nil {
+		t.Errorf("fresh file: %+v", s)
+	}
+	mtime = ago2(30 * time.Hour)
+	if s := status(t, o, "restic"); s.State != StateStale || !strings.Contains(s.Line, file+" last written 30 h ago, expected within 7h") {
+		t.Errorf("old file: %+v", s)
+	}
+	// With the real stat, a file written just now (relative to the real clock) is fine.
+	o.Stat, o.Now = nil, nil
+	os.WriteFile(file, []byte("{}"), 0o644)
+	if s := status(t, o, "restic"); s.State != StateOK {
+		t.Errorf("a real fresh file: %+v", s)
+	}
+}
+
+func TestStartNotesWrappedJobsOnlyAndKeepsAnExistingFirstSeen(t *testing.T) {
+	o, db := newObs(t, Watch{Name: "a", MaxAge: time.Hour}, Watch{Name: "b", MaxAge: time.Hour, Artifact: "/x/y"})
+	db.SeenJob(bg, "a", ago2(5*time.Hour))
+	o.Start(bg)
+	if j, _ := db.Job(bg, "a"); j == nil || !j.FirstSeen.Equal(ago2(5*time.Hour)) {
+		t.Errorf("an existing first sighting stays: %+v", j)
+	}
+	if j, _ := db.Job(bg, "b"); j != nil {
+		t.Errorf("an artifact job needs no record: %+v", j)
+	}
+}
+
+func TestProblemsAreSortedAndADeadDatabaseIsReported(t *testing.T) {
+	o, db := newObs(t, Watch{Name: "zeta", MaxAge: time.Hour}, Watch{Name: "alpha", MaxAge: time.Hour})
+	db.RecordJob(bg, "zeta", ago2(5*time.Hour), ago2(5*time.Hour), 0)
+	db.RecordJob(bg, "alpha", ago2(5*time.Hour), ago2(5*time.Hour), 2)
+	lines := o.Problems(bg)
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "task alpha failed") || !strings.HasPrefix(lines[1], "task zeta stale") {
+		t.Errorf("%v", lines)
+	}
+	db.Close()
+	if lines = o.Problems(bg); len(lines) != 1 || !strings.Contains(lines[0], "task jobs cannot read the state database") {
+		t.Errorf("a database that cannot be read says so: %v", lines)
+	}
+}
+
+func TestWatchesFromTheManifest(t *testing.T) {
+	h := manifest.Host{Jobs: map[string]manifest.Job{
+		"b-job": {MaxAge: "15m"},
+		"a-job": {MaxAge: "7h", Artifact: "docker/restic/stage/reports/git.json"},
+		"c-job": {MaxAge: "1h", Artifact: "/var/log/c.log"},
+	}}
+	ws, err := WatchesFor(h, "/home/u")
+	if err != nil || len(ws) != 3 || ws[0].Name != "a-job" || ws[1].Name != "b-job" || ws[2].Name != "c-job" {
+		t.Fatalf("%+v %v", ws, err)
+	}
+	if ws[0].MaxAge != 7*time.Hour || ws[0].Artifact != "/home/u/docker/restic/stage/reports/git.json" || ws[1].Artifact != "" || ws[2].Artifact != "/var/log/c.log" {
+		t.Errorf("%+v", ws)
+	}
+	if _, err := WatchesFor(manifest.Host{Jobs: map[string]manifest.Job{"x": {MaxAge: "soon"}}}, "/h"); err == nil {
+		t.Error("a bad max_age is an error")
+	}
+}
+
+func TestHumanDurations(t *testing.T) {
+	for d, want := range map[time.Duration]string{-time.Minute: "0 min", 40 * time.Second: "1 min", 5 * time.Minute: "5 min", 89 * time.Minute: "89 min", 2 * time.Hour: "2 h", 47 * time.Hour: "47 h", 49 * time.Hour: "2 d", 80 * 24 * time.Hour: "80 d"} {
+		if got := ago(d); got != want {
+			t.Errorf("ago(%v) = %q, want %q", d, got, want)
+		}
+	}
+	for d, want := range map[time.Duration]string{15 * time.Minute: "15m", 7 * time.Hour: "7h", 90 * time.Minute: "90m", 36 * time.Hour: "36h", 90 * time.Second: "1m30s"} {
+		if got := within(d); got != want {
+			t.Errorf("within(%v) = %q, want %q", d, got, want)
+		}
+	}
+	_ = errors.New
+}

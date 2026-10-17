@@ -354,3 +354,41 @@ func TestSelftestRunsEndToEndFromTheManifest(t *testing.T) {
 		t.Errorf("a host with no maintenance block has no tasks: %v", none)
 	}
 }
+
+func TestFailedTasksAreReportedUntilARunSucceeds(t *testing.T) {
+	ok := &fake{name: "fine"}
+	bad := &fake{name: "prune", plan: func(context.Context) (Plan, error) {
+		return Plan{}, errors.New("refusing to plan: x-ci:1 is on the\n  never-remove list")
+	}}
+	off := &fake{name: "idle", plan: func(context.Context) (Plan, error) { return Plan{}, errors.New("would fail") }}
+	g := newRig(t, Entry{ok, cfg(manifest.ModeOn)}, Entry{bad, cfg(manifest.ModeOn)}, Entry{off, cfg(manifest.ModeDryRun)})
+	g.r.Now = func() time.Time { return time.Date(2026, 10, 17, 4, 41, 0, 0, time.UTC) }
+	if lines := g.r.Problems(bg); len(lines) != 0 {
+		t.Fatalf("nothing has run: %v", lines)
+	}
+	g.r.Run(bg, "fine", RunOptions{})
+	g.r.Run(bg, "prune", RunOptions{})
+	g.r.Run(bg, "idle", RunOptions{})
+	lines := g.r.Problems(bg)
+	if len(lines) != 2 || lines[0] != "task idle failed (2026-10-17 04:41 UTC): would fail" ||
+		lines[1] != "task prune failed (2026-10-17 04:41 UTC): refusing to plan: x-ci:1 is on the never-remove list" {
+		t.Errorf("failed runs show, on one line each: %q", lines)
+	}
+	// It works again: the line goes.
+	bad.plan = nil
+	g.r.Run(bg, "prune", RunOptions{})
+	if lines = g.r.Problems(bg); len(lines) != 1 || !strings.HasPrefix(lines[0], "task idle failed") {
+		t.Errorf("after a good run: %q", lines)
+	}
+	// A task that is off is not reported, and a long error is cut.
+	g.r.Entries[2].Cfg.Mode = manifest.ModeOff
+	if lines = g.r.Problems(bg); len(lines) != 0 {
+		t.Errorf("a task that is off: %q", lines)
+	}
+	long := &fake{name: "long", plan: func(context.Context) (Plan, error) { return Plan{}, errors.New(strings.Repeat("word ", 100)) }}
+	g2 := newRig(t, Entry{long, cfg(manifest.ModeOn)})
+	g2.r.Run(bg, "long", RunOptions{})
+	if lines = g2.r.Problems(bg); len(lines) != 1 || len(lines[0]) > 220 || !strings.HasSuffix(lines[0], "...") {
+		t.Errorf("a long error is cut: %q", lines)
+	}
+}

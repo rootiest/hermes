@@ -126,4 +126,15 @@ The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...)
   `hermes-job` is a small shell script that deploy installs **next to the releases** (so it survives every release). It runs `hermes job run`, which runs the command **unchanged** (input, output and exit code pass through; a signal sent to the wrapper goes to the command; a command that is not found exits 127 as in a shell) and records when it started and finished and how it exited in `state.db`. **If Hermes is missing or too old to know `job`, the script runs the command plainly**, and if the recording itself fails (no database, a read-only disk) the command has already run and exits with its own code, with a warning on stderr: the wrapper can never make a job fail that would have succeeded.
 - **By artifact.** A job that leaves a trustworthy trace (the restic report files) names it and needs no wrapper: it has succeeded if the file was modified within `max_age`.
 
-`hermes job list` shows what has been seen (last run, exit code, last success, count). What Hermes reports from it comes next (stale and failed lines in `/problems`).
+`hermes job list` shows what has been seen (last run, exit code, last success, count).
+
+**What the status page sees.** For each watched job, at most one line in `/problems`, computed on every request and shown in every state (also with a stale scan or Docker down), which the hub turns into a row and an ntfy push like any other:
+
+| Line | When |
+|---|---|
+| `task caddy-sync failed (exit 3, 2026-10-17 04:35 UTC): last ok 3 d ago` | its last run exited non-zero (until a run exits 0) |
+| `task caddy-sync stale: last ok 3 d ago, expected within 15m` | no success within `max_age` |
+| `task caddy-sync stale: not seen to run since Hermes began watching it 3 h ago (expected within 15m)` | listed, never seen to run, and Hermes has been watching for longer than `max_age`. For `max_age` after listing it is `waiting` (in `/v1/tasks`, no line), so a job that is listed before its crontab line is changed does not alarm |
+| `task restic stale: /home/rootiest/docker/restic/stage/reports/git.json last written 30 h ago, expected within 7h` | an artifact job whose file is too old, or `... is not there` |
+
+`GET /v1/tasks` also lists the jobs (`jobs`: name, state `ok`, `failed`, `stale` or `waiting`, last run and exit, last success). Failed **tasks** of Hermes's own (a prune that was refused, a timeout, a failed removal) are reported the same way: `task prune failed (2026-10-17 04:41 UTC): refusing to plan: ...` until a run of that task succeeds. A task that is `off` is not reported.

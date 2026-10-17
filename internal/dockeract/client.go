@@ -1,0 +1,293 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package dockeract is the Docker Engine client the maintenance tasks use: the few calls that list what exists and remove what a task has planned to
+// remove, over the Engine's Unix socket. It is separate from the catalog's client, which can only read, so no read path can mutate.
+//
+// Removals never carry a force flag. Docker refuses to remove what is in use, and that refusal (ErrInUse) is the last line of defense behind a task's
+// own checks (docs/m2.md, rule 5).
+package dockeract
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// DefaultSocket is the Docker Engine's Unix socket.
+const DefaultSocket = "/var/run/docker.sock"
+
+// Errors a removal can fail with, so a task can tell "gone or in use meanwhile" (expected, skipped) from a real failure.
+var (
+	ErrInUse    = errors.New("in use")
+	ErrNotFound = errors.New("not found")
+)
+
+// Image is an image as listed (intermediate layers are not).
+type Image struct {
+	ID      string // sha256:...
+	Tags    []string
+	Digests []string // repository@sha256:... references: an image pulled by digest has no tag but is not dangling
+	Created time.Time
+	Size    int64
+}
+
+// Container is a container in any state.
+type Container struct {
+	ID      string
+	Name    string // without the leading slash
+	Image   string // as it was started (a tag, or an ID)
+	ImageID string
+	State   string // running, exited, created, ...
+	Created time.Time
+	Volumes []string // named volumes it mounts (the volume's name, for bind mounts nothing)
+}
+
+// Volume is a local volume.
+type Volume struct {
+	Name    string
+	Created time.Time
+	Driver  string
+}
+
+// CacheRecord is one build cache record.
+type CacheRecord struct {
+	ID       string
+	Size     int64
+	InUse    bool
+	LastUsed time.Time
+}
+
+// Pruned is what a build cache prune removed.
+type Pruned struct {
+	Deleted []string
+	Freed   int64
+}
+
+// API is what the tasks need. *Client implements it over the Engine's socket; *Fake implements it in memory for tests.
+type API interface {
+	Images(ctx context.Context) ([]Image, error)
+	Containers(ctx context.Context) ([]Container, error)
+	Volumes(ctx context.Context) ([]Volume, error)
+	BuildCache(ctx context.Context) ([]CacheRecord, error)
+	// RemoveImage removes an image reference: a repository:tag untags it (the image goes when it was the last tag), an ID removes the image.
+	RemoveImage(ctx context.Context, ref string) error
+	RemoveContainer(ctx context.Context, id string) error
+	RemoveVolume(ctx context.Context, name string) error
+	// PruneBuildCache removes unused build cache not used for olderThan.
+	PruneBuildCache(ctx context.Context, olderThan time.Duration) (Pruned, error)
+}
+
+// Client talks to the Engine.
+type Client struct{ hc *http.Client }
+
+var _ API = (*Client)(nil)
+
+// New returns a client for the Engine listening on socket.
+func New(socket string) *Client {
+	return &Client{hc: &http.Client{
+		Timeout: 5 * time.Minute, // a build cache prune can take a while; each task has its own, shorter, context
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+		},
+	}}
+}
+
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, out any) error {
+	u := "http://docker" + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("docker: %s %s: %w", method, path, ErrNotFound)
+	case resp.StatusCode == http.StatusConflict:
+		return fmt.Errorf("docker: %s %s: %w: %s", method, path, ErrInUse, message(resp.Body))
+	case resp.StatusCode/100 != 2:
+		return fmt.Errorf("docker: %s %s: %s: %s", method, path, resp.Status, message(resp.Body))
+	}
+	if out == nil {
+		io.Copy(io.Discard, resp.Body)
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func message(r io.Reader) string {
+	b, _ := io.ReadAll(io.LimitReader(r, 512))
+	var m struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(b, &m) == nil && m.Message != "" {
+		return m.Message
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func unix(sec int64) time.Time { return time.Unix(sec, 0).UTC() }
+
+// Images lists images (not intermediate layers).
+func (c *Client) Images(ctx context.Context) ([]Image, error) {
+	var raw []struct {
+		ID          string   `json:"Id"`
+		RepoTags    []string `json:"RepoTags"`
+		RepoDigests []string `json:"RepoDigests"`
+		Created     int64    `json:"Created"`
+		Size        int64    `json:"Size"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/images/json", nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]Image, 0, len(raw))
+	for _, r := range raw {
+		var tags []string
+		for _, t := range r.RepoTags {
+			if t != "<none>:<none>" {
+				tags = append(tags, t)
+			}
+		}
+		out = append(out, Image{ID: r.ID, Tags: tags, Digests: r.RepoDigests, Created: unix(r.Created), Size: r.Size})
+	}
+	return out, nil
+}
+
+// Containers lists containers in every state.
+func (c *Client) Containers(ctx context.Context) ([]Container, error) {
+	var raw []struct {
+		ID      string   `json:"Id"`
+		Names   []string `json:"Names"`
+		Image   string   `json:"Image"`
+		ImageID string   `json:"ImageID"`
+		State   string   `json:"State"`
+		Created int64    `json:"Created"`
+		Mounts  []struct {
+			Type string `json:"Type"`
+			Name string `json:"Name"`
+		} `json:"Mounts"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/containers/json", url.Values{"all": {"1"}}, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]Container, 0, len(raw))
+	for _, r := range raw {
+		ct := Container{ID: r.ID, Image: r.Image, ImageID: r.ImageID, State: r.State, Created: unix(r.Created)}
+		if len(r.Names) > 0 {
+			ct.Name = strings.TrimPrefix(r.Names[0], "/")
+		}
+		for _, m := range r.Mounts {
+			if m.Type == "volume" && m.Name != "" {
+				ct.Volumes = append(ct.Volumes, m.Name)
+			}
+		}
+		out = append(out, ct)
+	}
+	return out, nil
+}
+
+// Volumes lists local volumes.
+func (c *Client) Volumes(ctx context.Context) ([]Volume, error) {
+	var raw struct {
+		Volumes []struct {
+			Name      string `json:"Name"`
+			CreatedAt string `json:"CreatedAt"`
+			Driver    string `json:"Driver"`
+		} `json:"Volumes"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/volumes", nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]Volume, 0, len(raw.Volumes))
+	for _, v := range raw.Volumes {
+		created, _ := time.Parse(time.RFC3339Nano, v.CreatedAt) // a volume with no creation time is "now" to the age rules: never old enough
+		out = append(out, Volume{Name: v.Name, Created: created.UTC(), Driver: v.Driver})
+	}
+	return out, nil
+}
+
+// BuildCache lists the build cache records.
+func (c *Client) BuildCache(ctx context.Context) ([]CacheRecord, error) {
+	var raw struct {
+		BuildCache []struct {
+			ID         string `json:"ID"`
+			Size       int64  `json:"Size"`
+			InUse      bool   `json:"InUse"`
+			LastUsedAt string `json:"LastUsedAt"`
+		} `json:"BuildCache"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/system/df", url.Values{"type": {"build-cache"}}, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]CacheRecord, 0, len(raw.BuildCache))
+	for _, r := range raw.BuildCache {
+		last, _ := time.Parse(time.RFC3339Nano, r.LastUsedAt) // never used: the zero time, which is as old as it gets
+		out = append(out, CacheRecord{ID: r.ID, Size: r.Size, InUse: r.InUse, LastUsed: last.UTC()})
+	}
+	return out, nil
+}
+
+// nameRE is the characters of image references, container and volume names and IDs. Anything else could change the path of the request, so it is refused
+// before anything is sent.
+var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@+-]*$`)
+
+func validRef(ref string) error {
+	if !nameRE.MatchString(ref) || strings.Contains(ref, "..") {
+		return fmt.Errorf("dockeract: %q is not a usable name", ref)
+	}
+	return nil
+}
+
+// RemoveImage removes an image reference, never forced.
+func (c *Client) RemoveImage(ctx context.Context, ref string) error {
+	if err := validRef(ref); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodDelete, "/images/"+ref, url.Values{"force": {"0"}}, nil)
+}
+
+// RemoveContainer removes a stopped container, never forced and without its volumes.
+func (c *Client) RemoveContainer(ctx context.Context, id string) error {
+	if err := validRef(id); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodDelete, "/containers/"+id, url.Values{"force": {"0"}, "v": {"0"}}, nil)
+}
+
+// RemoveVolume removes a volume, never forced.
+func (c *Client) RemoveVolume(ctx context.Context, name string) error {
+	if err := validRef(name); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodDelete, "/volumes/"+name, url.Values{"force": {"0"}}, nil)
+}
+
+// PruneBuildCache removes all unused build cache not used for olderThan (the equivalent of `docker builder prune -a --filter until=...`).
+func (c *Client) PruneBuildCache(ctx context.Context, olderThan time.Duration) (Pruned, error) {
+	filters, _ := json.Marshal(map[string][]string{"until": {olderThan.String()}})
+	var raw struct {
+		CachesDeleted  []string `json:"CachesDeleted"`
+		SpaceReclaimed int64    `json:"SpaceReclaimed"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/build/prune", url.Values{"all": {"1"}, "filters": {string(filters)}}, &raw); err != nil {
+		return Pruned{}, err
+	}
+	return Pruned{Deleted: raw.CachesDeleted, Freed: raw.SpaceReclaimed}, nil
+}

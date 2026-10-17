@@ -1,0 +1,183 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dockeract
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Fake is an in-memory Engine for tests. It refuses what Docker refuses: an image a container uses, a volume a container mounts, a running container,
+// an image ID that still has several tags. Every call is logged in Calls.
+type Fake struct {
+	mu sync.Mutex
+
+	ImageList     []Image
+	ContainerList []Container
+	VolumeList    []Volume
+	Cache         []CacheRecord
+	Now           func() time.Time // default time.Now
+	Fail          map[string]error // "RemoveImage ref" (and so on) -> the error to return, to test failures
+	Calls         []string
+}
+
+var _ API = (*Fake)(nil)
+
+func (f *Fake) now() time.Time {
+	if f.Now != nil {
+		return f.Now()
+	}
+	return time.Now()
+}
+
+func (f *Fake) call(format string, a ...any) string {
+	c := fmt.Sprintf(format, a...)
+	f.Calls = append(f.Calls, c)
+	return c
+}
+
+// Called reports the logged calls that start with prefix.
+func (f *Fake) Called(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.Calls {
+		if strings.HasPrefix(c, prefix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *Fake) Images(context.Context) ([]Image, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Image(nil), f.ImageList...), nil
+}
+
+func (f *Fake) Containers(context.Context) ([]Container, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Container(nil), f.ContainerList...), nil
+}
+
+func (f *Fake) Volumes(context.Context) ([]Volume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Volume(nil), f.VolumeList...), nil
+}
+
+func (f *Fake) BuildCache(context.Context) ([]CacheRecord, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]CacheRecord(nil), f.Cache...), nil
+}
+
+func (f *Fake) imageUsed(id string) bool {
+	for _, c := range f.ContainerList {
+		if c.ImageID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Fake) RemoveImage(_ context.Context, ref string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[f.call("RemoveImage %s", ref)]; err != nil {
+		return err
+	}
+	for i, im := range f.ImageList {
+		if im.ID == ref { // by ID
+			if len(im.Tags) > 1 {
+				return fmt.Errorf("%w: %s is referenced in multiple repositories", ErrInUse, ref)
+			}
+			if f.imageUsed(im.ID) {
+				return fmt.Errorf("%w: a container uses %s", ErrInUse, ref)
+			}
+			f.ImageList = append(f.ImageList[:i], f.ImageList[i+1:]...)
+			return nil
+		}
+		for j, t := range im.Tags { // by reference: untag, and remove the image with its last tag
+			if t != ref {
+				continue
+			}
+			if len(im.Tags) == 1 && f.imageUsed(im.ID) {
+				return fmt.Errorf("%w: a container uses %s", ErrInUse, ref)
+			}
+			f.ImageList[i].Tags = append(append([]string(nil), im.Tags[:j]...), im.Tags[j+1:]...)
+			if len(f.ImageList[i].Tags) == 0 {
+				f.ImageList = append(f.ImageList[:i], f.ImageList[i+1:]...)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, ref)
+}
+
+func (f *Fake) RemoveContainer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[f.call("RemoveContainer %s", id)]; err != nil {
+		return err
+	}
+	for i, c := range f.ContainerList {
+		if c.ID == id || c.Name == id {
+			if c.State == "running" || c.State == "restarting" || c.State == "paused" {
+				return fmt.Errorf("%w: %s is %s", ErrInUse, id, c.State)
+			}
+			f.ContainerList = append(f.ContainerList[:i], f.ContainerList[i+1:]...)
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, id)
+}
+
+func (f *Fake) RemoveVolume(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[f.call("RemoveVolume %s", name)]; err != nil {
+		return err
+	}
+	for i, v := range f.VolumeList {
+		if v.Name != name {
+			continue
+		}
+		for _, c := range f.ContainerList {
+			for _, m := range c.Volumes {
+				if m == name {
+					return fmt.Errorf("%w: %s is mounted by %s", ErrInUse, name, c.Name)
+				}
+			}
+		}
+		f.VolumeList = append(f.VolumeList[:i], f.VolumeList[i+1:]...)
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, name)
+}
+
+func (f *Fake) PruneBuildCache(_ context.Context, olderThan time.Duration) (Pruned, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[f.call("PruneBuildCache %s", olderThan)]; err != nil {
+		return Pruned{}, err
+	}
+	cutoff := f.now().Add(-olderThan)
+	var p Pruned
+	var keep []CacheRecord
+	for _, r := range f.Cache {
+		if !r.InUse && r.LastUsed.Before(cutoff) {
+			p.Deleted = append(p.Deleted, r.ID)
+			p.Freed += r.Size
+			continue
+		}
+		keep = append(keep, r)
+	}
+	f.Cache = keep
+	return p, nil
+}

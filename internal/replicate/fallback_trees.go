@@ -51,10 +51,17 @@ func (f *Fallback) caches(service, tree string) *treeCaches {
 	return f.treeCaches[k]
 }
 
+func (f *Fallback) maxManifest() int64 {
+	if f.MaxManifest > 0 {
+		return f.MaxManifest
+	}
+	return maxManifestBytes
+}
+
 // fetchManifest asks the owner for a tree's manifest and checks every entry before anything is done with it.
 func (f *Fallback) fetchManifest(ctx context.Context, s FallbackService, tree string) (*Manifest, error) {
 	var tm TreeManifest
-	if _, err := f.getJSON(ctx, fmt.Sprintf("%s/v1/replica/%s/tree/%s", s.OwnerURL, url.PathEscape(s.Name), url.PathEscape(tree)), &tm); err != nil {
+	if _, err := f.getJSON(ctx, fmt.Sprintf("%s/v1/replica/%s/tree/%s", s.OwnerURL, url.PathEscape(s.Name), url.PathEscape(tree)), &tm, f.maxManifest()); err != nil {
 		return nil, err
 	}
 	if tm.Manifest == nil {

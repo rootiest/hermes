@@ -46,20 +46,21 @@ type FallbackService struct {
 // Fallback fetches the owners' snapshots, compares them with the old pull's copies and records the verdicts. It writes only under Dir, the temporary file it
 // is fetching, and the state database; it never touches the old pull's copies.
 type Fallback struct {
-	Services []FallbackService
-	Dir      string // where kept replicas live: <Dir>/<service>/<name>
-	State    *state.DB
-	Client   *http.Client
-	Wait     time.Duration // reading a SQLite file (default 60 s)
-	Poll     time.Duration // how often the owners are asked (default 30 s)
-	Killed   func() bool   // the kill switch: a service in "on" mode only compares
-	Now      func() time.Time
-	Logf     func(format string, args ...any)
+	Services    []FallbackService
+	Dir         string // where kept replicas live: <Dir>/<service>/<name>
+	State       *state.DB
+	Client      *http.Client
+	Wait        time.Duration // reading a SQLite file (default 60 s)
+	Poll        time.Duration // how often the owners are asked (default 30 s)
+	MaxManifest int64         // the most a tree manifest from an owner may be (default 64 MiB)
+	Killed      func() bool   // the kill switch: a service in "on" mode only compares
+	Now         func() time.Time
+	Logf        func(format string, args ...any)
 
 	mu         sync.Mutex
 	done       map[string]string    // the generation last compared, per service
 	errAt      map[string]time.Time // when an error was last recorded, per service
-	waiting    map[string]string    // the last "waiting" reason logged, per service
+	waiting    map[string]waitState // what a service is waiting for, since when, and whether that was logged
 	compared   map[string]time.Time // when a service was last compared
 	treeCaches map[string]*treeCaches
 }
@@ -113,7 +114,7 @@ func (f *Fallback) Run(ctx context.Context) {
 func (f *Fallback) Tick(ctx context.Context) {
 	f.mu.Lock()
 	if f.done == nil {
-		f.done, f.errAt, f.waiting, f.compared = map[string]string{}, map[string]time.Time{}, map[string]string{}, map[string]time.Time{}
+		f.done, f.errAt, f.waiting, f.compared = map[string]string{}, map[string]time.Time{}, map[string]waitState{}, map[string]time.Time{}
 	}
 	f.mu.Unlock()
 	for _, s := range f.Services {
@@ -124,14 +125,34 @@ func (f *Fallback) Tick(ctx context.Context) {
 	}
 }
 
-func (f *Fallback) setWaiting(name, why string) {
+// waitState tracks one service's wait for the old pull: a normal wait (the old pull installs about two minutes after the owner's snapshot) is silent, one that
+// lasts a long time is said once.
+type waitState struct {
+	kind   string
+	since  time.Time
+	logged bool
+}
+
+// slowWait is how long a wait may last before it is worth a line in the journal.
+const slowWait = 10 * time.Minute
+
+// setWaiting says what a service is waiting for (kind is stable across cycles; why is the detail), or that it is not waiting (kind "").
+func (f *Fallback) setWaiting(name, kind, why string) {
 	f.mu.Lock()
-	changed := f.waiting[name] != why
-	f.waiting[name] = why
-	f.mu.Unlock()
-	if changed && why != "" {
-		f.logf("hermes: replica %s: %s", name, why)
+	defer f.mu.Unlock()
+	if kind == "" {
+		delete(f.waiting, name)
+		return
 	}
+	w := f.waiting[name]
+	if w.kind != kind {
+		w = waitState{kind: kind, since: f.now()}
+	}
+	if !w.logged && f.now().Sub(w.since) >= slowWait {
+		w.logged = true
+		f.logf("hermes: replica %s: %s (for %s)", name, why, f.now().Sub(w.since).Round(time.Minute))
+	}
+	f.waiting[name] = w
 }
 
 // fetchError records that the comparison could not be made, at most once per interval so that an owner that is down does not fill the table.
@@ -154,7 +175,14 @@ func (f *Fallback) fetchError(s FallbackService, subject string, started time.Ti
 	}
 }
 
-func (f *Fallback) getJSON(ctx context.Context, u string, v any) (int, error) {
+// Limits on what an owner's answer may be: an index is small, a manifest of a big tree is megabytes (Gitea's 10,354 files are about 2 MB) and is bounded so a
+// misbehaving owner cannot make the fallback read for ever.
+const (
+	maxIndexBytes    = 1 << 20
+	maxManifestBytes = 64 << 20
+)
+
+func (f *Fallback) getJSON(ctx context.Context, u string, v any, limit int64) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, err
@@ -168,13 +196,20 @@ func (f *Fallback) getJSON(ctx context.Context, u string, v any) (int, error) {
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return resp.StatusCode, fmt.Errorf("the owner answered %s", resp.Status)
 	}
-	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(v)
+	lr := &io.LimitedReader{R: resp.Body, N: limit + 1}
+	if err := json.NewDecoder(lr).Decode(v); err != nil {
+		if lr.N <= 0 {
+			return resp.StatusCode, fmt.Errorf("the owner's answer is larger than %d bytes", limit)
+		}
+		return resp.StatusCode, err
+	}
+	return resp.StatusCode, nil
 }
 
 func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	started := f.now()
 	var idx Index
-	if _, err := f.getJSON(ctx, s.OwnerURL+"/v1/replica/"+url.PathEscape(s.Name), &idx); err != nil {
+	if _, err := f.getJSON(ctx, s.OwnerURL+"/v1/replica/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
 		for _, sub := range s.Subjects {
 			f.fetchError(s, sub.Name, started, fmt.Errorf("asking the owner for the index: %w", err))
 		}
@@ -184,7 +219,7 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	done, last := f.done[s.Name], f.compared[s.Name]
 	f.mu.Unlock()
 	if idx.Gen == done {
-		f.setWaiting(s.Name, "")
+		f.setWaiting(s.Name, "", "")
 		return
 	}
 	// The schedule is the least time between comparisons: a big database is fetched every half hour, not every cycle of the old pull. A tenth of slack, so
@@ -196,7 +231,7 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	// trees do not depend on that.
 	snapshotsOK := idx.Paired || len(s.Subjects) == 0
 	if !snapshotsOK && len(s.Trees) == 0 {
-		f.setWaiting(s.Name, fmt.Sprintf("waiting: the owner's snapshot %s was not taken right after the old job's stamp (%s), so it is not compared", idx.Gen, idx.Stamp))
+		f.setWaiting(s.Name, "unpaired", fmt.Sprintf("waiting: the owner's snapshot %s was not taken right after the old job's stamp (%s), so it is not compared", idx.Gen, idx.Stamp))
 		f.mu.Lock()
 		f.done[s.Name] = idx.Gen
 		f.mu.Unlock()
@@ -208,23 +243,20 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 		have, err := readStamp(s.InstalledStamp)
 		switch {
 		case err != nil:
-			f.setWaiting(s.Name, fmt.Sprintf("waiting: the old pull's stamp %s cannot be read yet (%v)", s.InstalledStamp, err))
+			f.setWaiting(s.Name, "stamp-unreadable", fmt.Sprintf("waiting: the old pull's stamp %s cannot be read yet (%v)", s.InstalledStamp, err))
 			return
 		case have != idx.Stamp:
-			f.setWaiting(s.Name, fmt.Sprintf("waiting: the old pull has installed %q and Hermes's snapshot is for %q", have, idx.Stamp))
+			f.setWaiting(s.Name, "stamp-behind", fmt.Sprintf("waiting: the old pull has installed %q and Hermes's snapshot is for %q", have, idx.Stamp))
 			return
 		}
 		if st, err := os.Stat(s.InstalledStamp); err == nil {
 			stampAt = st.ModTime()
 		}
 	}
-	f.setWaiting(s.Name, "")
+	f.setWaiting(s.Name, "", "")
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
 		byName[sn.Name] = sn
-	}
-	if !snapshotsOK {
-		f.setWaiting(s.Name, fmt.Sprintf("the owner's snapshot %s was not taken right after the old job's stamp (%s): its databases are not compared, its trees are", idx.Gen, idx.Stamp))
 	}
 	for _, sub := range s.Subjects {
 		if !snapshotsOK {

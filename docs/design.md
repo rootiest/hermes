@@ -228,7 +228,7 @@ tracking, and an adapter option saying which of the two a target uses. The singu
 - **Partitions**: if the owner is partitioned but running while the witness promotes a fallback, writes on the old owner can diverge. The
   three-check rule, the approval step and the 30-minute window exist to make that rare; fencing makes it self-correct when the partition
   heals (the old owner stops, and its extra writes are kept aside for review, never silently dropped).
-- **Approvals**: the existing ntfy Allow/Reject channel and MQTT/Home Assistant channel are reused unchanged through an adapter.
+- **Approvals**: the existing ntfy Allow/Reject channel and MQTT/Home Assistant channel are reused unchanged through an adapter. Mattermost buttons (through an incoming webhook) and signed links are added by the notification function: each button carries a signed, expiring, single-use token naming the operation and the host that runs it, so any Hermes can receive a press and forward it. See [notify.md](notify.md).
 
 ## 7. Placement, replication and failover
 

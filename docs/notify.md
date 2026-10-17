@@ -1,6 +1,6 @@
 # M3.5: one notification function
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end; the open questions are not yet settled). Part of [design.md](design.md), section 12, between M3 and M4. Nothing in this document is built yet. The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end; the open questions are not yet settled). Part of [design.md](design.md), section 12, between M3 and M4. Nothing in this document is built yet; the Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
 **Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
@@ -29,7 +29,7 @@ Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at th
 | `title`, `body` | The text |
 | `key` | Optional dedupe key: the same key inside its window is suppressed, and counted |
 | `route` | Optional: name a route instead of using the severity's |
-| `actions` | Optional buttons (label and a URL to `POST`). The send path only carries them; acting on a press is M4 (design.md section 6) |
+| `actions` | Optional buttons, each `{label, op, target, args}`: an operation, the host that runs it and its arguments. The send path signs each one into a token and renders it per notifier kind (see "Actions and approvals"); what an operation does when pressed is M4 (design.md section 6) |
 | `tags` | Optional: an icon or emoji hint, mapped by each notifier kind |
 
 The **source host is never taken from the message**: for the API it is the caller's node name from the Tailscale identity check, for the CLI and the library it is this host. A caller cannot claim to be another host.
@@ -54,8 +54,11 @@ notifiers:                       # how to reach each channel; addresses only, ne
     kind: mattermost
     endpoints: [https://chat.example.org]
     secret: mattermost-hook      # the incoming-webhook id is the secret
+    receiver: prometheus         # the host whose Hermes Mattermost calls when a button is pressed
+    users: [<mattermost user id>]   # optional: only these users' presses are accepted
 
 notify:
+  actions: {secret: action-key, ttl: 1h}   # signing key (a secret NAME) and how long a button stays valid
   routes:                        # severity -> notifiers, in order
     info:     {notifiers: [ntfy],                      deliver: first}
     warn:     {notifiers: [ntfy, mattermost],          deliver: first}
@@ -88,17 +91,73 @@ Dedupe and rate limits live in the same function, so a flapping condition cannot
 
 `POST /v1/notify` takes the message above and answers with the per-notifier results. It is the **only** write endpoint before M4. It can be called by a tagged host or the owner's devices (the existing identity check, fails closed), is rate-limited per caller, and cannot change any state on the host beyond the notification log, which is why it is allowed ahead of the M4 actions. Binding the API to the tailnet address and the whois check are unchanged. [api.md](api.md) and [m2.md](m2.md) rule 9 are amended when this is built to say "read-only except `/v1/notify`".
 
+## Actions and approvals
+
+Some messages are questions: "the witness has been silent, adopt it on Atlas or Prometheus, or keep as is?" (design.md section 6). A message carries them as `actions`, and this milestone owns **how an action is carried and who may press it**. What an operation does when pressed (`witness adopt`, flip, failback) is M4.
+
+### Rendering
+
+Each action is `{label, op, target, args}`: an operation name, the host that runs it and its arguments. Each notifier kind renders it in the way its channel supports:
+
+| Kind | Rendered as | Who calls Hermes |
+|---|---|---|
+| `ntfy` | An `http` action button | The phone, which is an owner device on the tailnet, so the identity check applies |
+| `mattermost` | An interactive message button (an attachment `action` with an `integration` URL and a secret `context`) | The **Mattermost server**, not the user's browser |
+| `mqtt` | The actionable payload of the existing Home Assistant approval channel | Home Assistant |
+| any kind without buttons | A signed link to a confirmation page | The user's own device, which passes the identity check |
+
+A link never acts on `GET`: chat apps and browsers prefetch links, so it opens a page with a confirm button that does the `POST`.
+
+### The action token
+
+Every rendering carries the same signed token: `{op, target, args, issued_by, expires, nonce}`, signed (HMAC) with the fleet's action key. The key is a secret like the notifier credentials (the name in `notify.actions.secret`), held on every host.
+
+- It **expires** (`notify.actions.ttl`, default an hour, so a forgotten question cannot be answered next week) and is **single use**: the host that runs the operation records the nonce in its state DB and refuses a second press.
+- The Hermes that receives a press verifies the signature, the expiry and the user, then **forwards the action to its `target`**, which re-verifies and runs it. "Adopt on Atlas" runs on Atlas whichever Hermes received the press, so there is no routing problem to solve: the token names the executor.
+- A tampered, expired, replayed or wrongly addressed token is refused and logged with the reason.
+
+### Mattermost: who may press, and which Hermes receives it
+
+- **The private channel is the gate.** Notifications that carry actions go to a private Mattermost channel (a `responders` channel). Only its members can see the post and therefore press its buttons; membership is managed in Mattermost. Mattermost system administrators can add themselves to a private channel, which is accepted.
+- **An optional user allowlist** (`users` on the notifier) adds a second check. The callback carries the pressing user's `user_id`, so the check is a comparison against a list in the manifest, with no Mattermost API call and no token. A press from anyone else is refused with an ephemeral "not allowed". Mattermost groups are not used: the callback carries no group, so Hermes would need an API token and a lookup on every press, and the channel already is the group.
+- **The receiver** is the Hermes on the Mattermost host (Prometheus). Mattermost has no failover, so the Hermes beside it is the logical, always-reachable choice; if Mattermost is down, nobody can press anyway. The notifier's `receiver` names the host, and the integration URL is derived from the manifest (its tailnet address and API port).
+- **A separate route with its own authentication.** The press arrives from Mattermost's Docker network, not from a tailnet peer, so the Tailscale identity check cannot identify it and would refuse it (fails closed, correctly). The button route (`POST /v1/act/mattermost`, built in M4 with the other actions) therefore authenticates by the **token plus the user allowlist** and by nothing else, and no other route accepts that. Every other write route keeps the identity check.
+- **The reply** updates the post (Mattermost's `update` response): the buttons are replaced by "Adopted on Atlas by <user>, <time>", so a second press cannot happen and the channel shows who answered. (Not yet tried; see Open questions.)
+
+### Mattermost buttons: what was tried
+
+Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 11.7.12, in Docker, `~/docker/mattermost`), with an incoming webhook in a private test channel:
+
+- **An incoming webhook can carry buttons.** One `curl` posting an attachment with an `actions` entry showed a working "Adopt on Atlas" button. No bot token is needed.
+- **The press is made by the Mattermost server**, a `POST` with the `context` and the pressing user's `user_id` (confirmed in its log, which names the target URL and the user).
+- **Two things block it by default**, both on the Mattermost host, both now documented as setup:
+  1. `AllowedUntrustedInternalConnections` is empty, and a tailnet address (`100.64.0.0/10`) is "in a reserved range": Mattermost refuses the call with `address forbidden` before sending anything, and the user sees nothing happen.
+  2. The host firewall allowed SSH from the container network but dropped Hermes's port. A container on `mattermost_default` timed out on `:8421` until a rule allowed that network to reach it.
+- **After both were fixed** the press reached Hermes (it answered `405`, having no route for a `POST` there yet) and Mattermost reported "Action integration error, status=405". So the path Mattermost, firewall, Hermes works end to end.
+- **`/healthz` is not identity-gated**, so a container on the bridge can read it; the identity check applies to the other routes, which is why the button route needs its own authentication.
+
+### Setup for a Mattermost notifier (once, on the Mattermost host)
+
+1. A private channel for notifications with actions, and an incoming webhook for it (System Console or Integrations). The webhook id is the notifier's secret.
+2. Set `AllowedUntrustedInternalConnections` to the receiver host's tailnet address (System Console, applies at once; editing `config.json` needs a restart).
+3. Open the firewall for Mattermost's Docker network to reach the Hermes API port on that address (for ufw: allow `from <the network's subnet> to any port <API port> proto tcp`).
+4. Set `SiteURL` (it is empty on Prometheus today; integration features rely on it).
+5. Optionally list the allowed Mattermost user ids under `users`.
+6. `hermes notify check` on the receiver should report the notifier reachable; a test message with a button should show the button, and pressing it should be answered by Hermes.
+
 ## Migration
 
 1. Build the package, the three adapters, `hermes notify`, `hermes notify check` and the endpoint, with the old paths untouched.
 2. Move callers one at a time, the old line kept as a comment as in M2: the bash scripts' `curl` calls become `hermes notify` (the scripts that never alert today, such as `caddy/sync.sh`, get an alert for the first time, through the same call); then the M2 icon digest.
 3. **The M2 `notify: {ntfy_env}` block** stays as M2a ships it. When this lands it is read as "the first ntfy notifier, with this env file as its secret", then dropped in favour of `notifiers`. Decided with the owner: no change to M2a now.
-4. M4 builds on it: the witness-silence question, flip notices and approval buttons are messages with `actions`.
+4. M4 builds on it: the witness-silence question, flip notices and approval buttons are messages with `actions`; M4 adds the action routes (`/v1/act`, `/v1/act/mattermost`) and what each operation does.
 
 ## Tests
 
 - Unit tests on a fake clock and `httptest` servers: route resolution, `first` and `all`, endpoint failover (first refuses, second accepts), channel failover, all channels down, relay and the relay-never-relays guard, the outbox and its backoff, dedupe windows, rate limits, secrets missing on a host.
 - Golden tests: the ntfy request (headers, topic, priority, actions) equals what the bash `curl` calls send today, so the swap changes nothing the phone shows.
+- Action tokens: a valid token verifies; a tampered one, an expired one (fake clock), a replayed nonce, a wrong target and a wrong signing key are each refused with the right reason; rendering one action for each notifier kind (ntfy header, Mattermost attachment, MQTT payload, signed link) is golden-tested, and the Mattermost one is checked against the shape tried by hand (`integration.url` and `context`).
+- The Mattermost user check: a press from a listed user is accepted, from anyone else refused, and with no list the channel is the only gate.
 - An in-memory **sink notifier** for other packages' tests (the M4 simulator uses it): records messages, never touches the network.
 - The identity rules of the endpoint: a tagged host and an owner device are accepted; an unknown node, a missing tailscaled and a spoofed `source` in the body are refused or ignored.
 - Live: `hermes notify check` on every host, then one `info` message per notifier and endpoint from each host, read on the phone; one drill with the first ntfy endpoint blocked.
@@ -109,6 +168,8 @@ Dedupe and rate limits live in the same function, so a flapping condition cannot
 - **Secrets on five hosts instead of one.** Mitigated by publish-only credentials and by keeping them out of git and out of the deploy push. The decision is the owner's: more resilience for more places to rotate.
 - **An alert storm** from a bug in a caller. Dedupe, per-key and global rate limits, and a `critical` route that must be deliberately wide.
 - **A write endpoint before M4.** Bounded to sending, authenticated, rate-limited and logged; it has no effect on placement or on any service.
+- **A route that does not use the identity check** (`/v1/act/mattermost`, M4). It is the one place a request is trusted without `whois`, so it rests on the token alone: a leaked action key on any host would let someone mint a valid button. Mitigated by short expiry, single use, the user allowlist, the key being one fleet secret that is rotated by redeploying the secrets file, and the route doing only what a token names.
+- **Mattermost is a human-facing service on a managed host.** Its admins can read and join private channels, and a Mattermost outage takes the buttons with it. ntfy and the signed links stay as the other ways to answer.
 
 ## Decisions (owner, 2026-10-16)
 
@@ -118,16 +179,21 @@ Dedupe and rate limits live in the same function, so a flapping condition cannot
 | 2 | Credentials | Every host holds the credentials for every notifier (resilience in an emergency over fewer secrets); relay is the fallback, not the main path |
 | 3 | Routing | Severity routes with channel fallback, each route an ordered list of notifiers |
 | 4 | The M2 `notify` block | M2a is left alone; migrated into `notifiers` later |
+| 5 | Mattermost buttons | Yes, through an incoming webhook (tried, no bot token needed); the link-and-reply idea becomes buttons plus signed links for kinds without them |
+| 6 | Who may press (Mattermost) | The private channel is the gate; an optional user-id allowlist is a nice-to-have in the manifest; Mattermost groups are not used |
+| 7 | Which Hermes receives a press | The Hermes on the Mattermost host (Prometheus); it verifies and forwards to the token's target |
+| 8 | Authentication of a button press | A signed, expiring, single-use token plus the allowlist on a separate route, not the Tailscale identity check |
 
 ## Open questions
 
 - Severity names and whether `info` should ever page (a quiet, log-only route).
 - Default `deliver` mode per severity, and the dedupe and rate numbers above (placeholders).
 - Outbox retention and how long a message may sit undelivered before the `/problems` line.
-- Mattermost: incoming webhook (planned) or a bot token, which would allow buttons later.
+- Whether Hermes's reply can update the post and remove the buttons as planned (not tried; it needs the M4 route), and whether Mattermost checks channel access at press time (believed, to be confirmed in the build).
+- The action key: how it is generated and rotated, and the default `ttl`.
 - The MQTT payload: match the existing Home Assistant approval channel exactly, or define a new one.
 - Quiet hours or a mute switch, and whether they belong here or stay out of scope.
 
 ## Not in this milestone
 
-Deciding **what** deserves a notification (each caller keeps its own rule), the approval handling behind the buttons (M4), two-way chat commands, and email.
+Deciding **what** deserves a notification (each caller keeps its own rule), what each approval operation does and the action routes (M4), free-text replies or two-way chat commands (only buttons and links answer a question), and email.

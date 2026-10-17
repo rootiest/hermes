@@ -5,7 +5,7 @@ What Hermes does on a schedule on one host, how to look at it and how to stop it
 
 ## State
 
-Each host keeps its own history in one SQLite file, `~/.local/share/hermes/state.db` (mode 0600, its directory 0700). It is history, not configuration: the manifest stays the
+Each host keeps its own history in one SQLite file, `~/.local/share/hermes/state.db` (mode 0600, in Hermes's data directory, which also holds the releases and is created by the deploy). It is history, not configuration: the manifest stays the
 source of intent, and the file can be deleted without losing a decision (the next run recreates it). It holds:
 
 - `task_runs`: one row per run of a task: task, the mode it actually ran in, whether it applied anything, start and finish, status (`ok`, `failed`, `timeout`, `panic`), a summary, the
@@ -16,7 +16,7 @@ source of intent, and the file can be deleted without losing a decision (the nex
 Runs older than 90 days are deleted. The daemon and `hermes tasks` open the same file at the same time (WAL mode, a five second busy timeout). A database written by a newer Hermes is refused
 rather than touched, so rolling back to an older release never damages it. The schema changes only by appended, numbered migrations.
 
-To keep it across a disk loss, `state.db` is in each host's restic job (the icon deployment records that arrive with M2e are the one part that cannot be rebuilt).
+Today the file holds only task history, which is rebuilt by running the tasks, so it is **not** in the restic jobs. It joins them before M2e stores the icon deployment records, the one part that cannot be rebuilt (the restic job copies any live `*.db` under its paths with `VACUUM INTO`, so a WAL database is safe to include; issue #35).
 
 ## How a task runs
 

@@ -466,3 +466,103 @@ func TestAFileRewrittenInPlaceWithTheSameSizeIsCaughtByItsHash(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestABigManifestIsReadInFull(t *testing.T) {
+	var entries []replicate.Entry
+	for i := 0; i < 20000; i++ { // about two megabytes of JSON: more than an index is allowed to be
+		entries = append(entries, replicate.Entry{Path: "d/" + strings.Repeat("x", 40) + sprint(i), Type: "dir", Mode: 0o755, MTime: 1})
+	}
+	w := newTreeWorld(t, manifest.ModeDryRun)
+	w.fb.Services[0].OwnerURL = hostile(t, entries, nil).URL
+	w.put(w.old, "x", "x", time.Hour)
+	w.fb.Tick(bg)
+	r := w.runs()
+	if len(r) != 1 || r[0].Verdict == state.VerdictError || r[0].Files != 20000 {
+		t.Fatalf("a manifest of 20,000 entries is read in full (this was 'unexpected EOF' at a 1 MB limit): %+v", r)
+	}
+	if len(r[0].Diffs) != 50 {
+		t.Errorf("the stored differences are capped at 50: %d", len(r[0].Diffs))
+	}
+}
+
+func sprint(i int) string { return strings.TrimSpace(strings.Repeat(" ", 0) + itoa(i)) }
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b []byte
+	for ; i > 0; i /= 10 {
+		b = append([]byte{byte('0' + i%10)}, b...)
+	}
+	return string(b)
+}
+
+func TestAnEndlessManifestIsRefused(t *testing.T) {
+	w := newTreeWorld(t, manifest.ModeDryRun)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/tree/") {
+			rw.Write([]byte(`{"manifest":{"entries":[`))
+			chunk := []byte(strings.Repeat(`{"path":"a","type":"dir"},`, 4000))
+			for i := 0; i < 60; i++ { // 6 MB, past the 3 MB bound set below
+				if _, err := rw.Write(chunk); err != nil {
+					return
+				}
+			}
+			return
+		}
+		json.NewEncoder(rw).Encode(replicate.Index{Service: "svc", Gen: "g", Stamp: "S1", Paired: true})
+	}))
+	defer srv.Close()
+	w.fb.Services[0].OwnerURL = srv.URL
+	w.fb.MaxManifest = 3 << 20
+	w.put(w.old, "x", "x", time.Hour)
+	w.fb.Tick(bg)
+	if r := w.runs(); len(r) != 1 || r[0].Verdict != state.VerdictError || !strings.Contains(r[0].Summary, "larger than 3145728") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestANormalWaitIsSilentAndASlowOneIsSaidOnce(t *testing.T) {
+	w := newWorld(t, manifest.ModeDryRun)
+	now := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
+	w.fb.Now = func() time.Time { return now }
+	var logs []string
+	w.fb.Logf = func(f string, a ...any) { logs = append(logs, f) }
+	w.owner.Tick(bg)
+	w.install("OLDER") // the old pull has installed something else than Hermes's snapshot
+	for i := 0; i < 5; i++ {
+		w.fb.Tick(bg)
+		now = now.Add(time.Minute)
+	}
+	if len(logs) != 0 {
+		t.Errorf("a wait of a few minutes is the old pull's normal pace: %v", logs)
+	}
+	for i := 0; i < 8; i++ {
+		w.fb.Tick(bg)
+		now = now.Add(time.Minute)
+	}
+	n := 0
+	for _, l := range logs {
+		if strings.Contains(l, "waiting") || strings.Contains(l, "%s (for %s)") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("a wait past ten minutes is said once, not every cycle: %d in %v", n, logs)
+	}
+	// Once the old pull catches up the wait ends, and a later one starts its clock again.
+	w.install("S1")
+	w.fb.Tick(bg)
+	logs = nil
+	w.install("OLDER")
+	w.setStamp("S2")
+	w.owner.Tick(bg)
+	for i := 0; i < 3; i++ {
+		now = now.Add(time.Minute)
+		w.fb.Tick(bg)
+	}
+	if len(logs) != 0 {
+		t.Errorf("a new wait starts from zero: %v", logs)
+	}
+}

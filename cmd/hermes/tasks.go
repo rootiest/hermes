@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/tasks"
@@ -23,8 +25,12 @@ import (
 
 // newTaskRunner builds this host's task runner over the state database at statePath. It returns nil (and no error) when the host has no tasks,
 // so the daemon opens no database for it.
-func newTaskRunner(m *manifest.Manifest, self, statePath string, logf func(string, ...any)) (*tasks.Runner, func(), error) {
-	entries, err := tasks.ForHost(m.Hosts[self])
+func newTaskRunner(m *manifest.Manifest, self, statePath, dockerSocket string, logf func(string, ...any)) (*tasks.Runner, func(), error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := tasks.ForHost(m, self, tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -49,6 +55,7 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 	manifestPath := fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
 	host := fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
 	statePath := fs.String("state", defaultStatePath(), "state database")
+	dockerSocket := fs.String("docker", dockeract.DefaultSocket, "Docker socket")
 	var apply, large *bool
 	var limit *int
 	switch sub {
@@ -101,7 +108,7 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: host %q is not in the manifest\n", self)
 		return 1
 	}
-	r, closeDB, err := newTaskRunner(m, self, *statePath, func(f string, a ...any) {
+	r, closeDB, err := newTaskRunner(m, self, *statePath, *dockerSocket, func(f string, a ...any) {
 		if f != "task %s" { // the run's own summary is printed below; keep the rest (a panic's stack)
 			fmt.Fprintf(stderr, f+"\n", a...)
 		}
@@ -213,7 +220,7 @@ const tasksUsage = `usage: hermes tasks <subcommand> [flags]
   history [task] [-n N]  recent runs
   show <run>             one run with every object of its plan and what happened to it
 
-Flags for all: --manifest FILE, --host NAME, --state FILE. Docs: docs/tasks.md.
+Flags for all: --manifest FILE, --host NAME, --state FILE, --docker SOCKET. Docs: docs/tasks.md.
 `
 
 // parseInterspersed parses flags wherever they appear, so `hermes tasks run selftest --apply` works as well as `run --apply selftest`
@@ -283,8 +290,8 @@ func taskErr(stderr io.Writer, err error) int {
 
 // startTasks runs this host's scheduler in the background until ctx ends and returns the function the API uses to report on it. Failure to open
 // the state database is logged and the daemon carries on without tasks: the heartbeat pages and the catalog must never depend on it.
-func startTasks(ctx context.Context, m *manifest.Manifest, self string) (status func(context.Context) (any, error), closeFn func()) {
-	r, closeDB, err := newTaskRunner(m, self, defaultStatePath(), log.Printf)
+func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string) (status func(context.Context) (any, error), closeFn func()) {
+	r, closeDB, err := newTaskRunner(m, self, defaultStatePath(), dockerSocket, log.Printf)
 	if err != nil {
 		log.Printf("hermes: maintenance tasks are off: %v", err)
 		return nil, func() {}

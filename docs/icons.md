@@ -35,6 +35,19 @@ hermes icons refresh [--host H] [--manifest FILE]                         fetch 
 hermes icons status  [--json] [--host H] [--manifest FILE]                judge this host's targets now from the cache; exit 1 on a warning or error
 ```
 
+## Records
+
+A `record: true` target is one Hermes cannot read back (a logo uploaded in a service's UI with no URL that serves it). A person states the deployment once, and Hermes then tells when upstream has moved on:
+
+```
+hermes icons mark files --target color/rootiest-files.svg --commit 4f1c2d8 [--checkout ~/projects/rootiest-icons] [--note "set in the UI"]
+hermes icons mark --baseline --as-of 2026-10-16T23:59:59Z [--force]
+```
+
+`mark` stores `{service, source, sha256, source_commit, deployed_at, note}` on the host that carries the deployment, where the hash is of the **upstream file as it was at that commit** (read from the checkout when one is given, else from Gitea): so "did the source change since" is the same question as for a verified target. Without `--commit` it uses the file's newest commit upstream (right after deploying the latest). `--target` can be left out when the service has one record target; a service with only verified targets is refused (it needs no record). Marking again replaces the record.
+
+`--baseline` records **every** record target of this host as current as of a moment: the file as of the last commit that touched it at or before then, **not today's head**, so an icon edited after that moment reads stale. Targets that have a record are kept unless `--force`; a file that did not exist yet is reported as an error and left alone.
+
 `GET /v1/icons` serves the same report ([api.md](api.md)); the findings are also in the catalog's drift.
 
 ## What is stored

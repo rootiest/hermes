@@ -63,9 +63,12 @@ func (f *fakeUpstream) handler() http.Handler {
 			return
 		}
 		f.lastUntil, f.lastPath = r.URL.Query().Get("until"), r.URL.Query().Get("path")
-		list := f.commits[strings.TrimPrefix(f.lastPath, "icons/")]
-		if list == nil {
-			list = []apiCommit{}
+		list := []apiCommit{}
+		for _, c := range f.commits[strings.TrimPrefix(f.lastPath, "icons/")] {
+			if u, err := time.Parse(time.RFC3339, f.lastUntil); f.lastUntil != "" && err == nil && c.Commit.Committer.Date.After(u) {
+				continue // newer than the moment asked about
+			}
+			list = append(list, c)
 		}
 		json.NewEncoder(w).Encode(list)
 	})

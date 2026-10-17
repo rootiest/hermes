@@ -23,10 +23,13 @@ const iconsUsage = `usage:
   hermes icons check [--manifest FILE] [--json] <rootiest-icons checkout>   every declared icon and target source exists in a checkout
   hermes icons status [--json] [--host H] [--manifest FILE]                 what is deployed on this host against upstream (reads the files now)
   hermes icons refresh [--host H] [--manifest FILE]                         fetch what rootiest-icons says about this host's icons now
+  hermes icons mark SERVICE [--target SOURCE] [--commit SHA] [--checkout DIR] [--note TEXT]
+                                                                            record that a record: true target was deployed from the file as of a commit
+  hermes icons mark --baseline --as-of TIME [--force] [--note TEXT]         record every record target as current as of a moment (RFC 3339, UTC)
 `
 
 func runIcons(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && (args[0] == "status" || args[0] == "refresh") {
+	if len(args) > 0 && (args[0] == "status" || args[0] == "refresh" || args[0] == "mark") {
 		return runIconsHost(args[0], args[1:], stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "check" {
@@ -97,13 +100,36 @@ func runIconsHost(sub string, args []string, stdout, stderr io.Writer) int {
 	statePath := fs.String("state", defaultStatePath(), "state database")
 	dockerSocket := fs.String("docker", dockeract.DefaultSocket, "Docker socket")
 	asJSON := fs.Bool("json", false, "print JSON (status)")
+	var target, commit, checkout, note, asOf *string
+	var baseline, force *bool
+	if sub == "mark" {
+		target = fs.String("target", "", "the target's source file (needed when the service has several record targets)")
+		commit = fs.String("commit", "", "the rootiest-icons commit the deployed file came from (default: the file's newest commit upstream)")
+		checkout = fs.String("checkout", "", "a local rootiest-icons checkout to read the file at that commit from (default: Gitea)")
+		note = fs.String("note", "", "free text kept with the record")
+		baseline = fs.Bool("baseline", false, "record every record target of this host as current as of --as-of")
+		asOf = fs.String("as-of", "", "with --baseline: the moment the icons were current, RFC 3339 (2026-10-16T23:59:59Z)")
+		force = fs.Bool("force", false, "with --baseline: replace records that exist")
+	}
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
 	}
-	if len(rest) != 0 {
+	switch {
+	case sub != "mark" && len(rest) != 0,
+		sub == "mark" && *baseline && len(rest) != 0,
+		sub == "mark" && !*baseline && len(rest) != 1,
+		sub == "mark" && *baseline && *asOf == "",
+		sub == "mark" && !*baseline && (*asOf != "" || *force):
 		fmt.Fprint(stderr, iconsUsage)
 		return 2
+	}
+	var asOfTime time.Time
+	if sub == "mark" && *baseline {
+		if asOfTime, err = time.Parse(time.RFC3339, *asOf); err != nil {
+			fmt.Fprintf(stderr, "hermes: --as-of must be RFC 3339 like 2026-10-16T23:59:59Z: %v\n", err)
+			return 2
+		}
 	}
 	path := *mf
 	if path == "" {
@@ -146,6 +172,31 @@ func runIconsHost(sub string, args []string, stdout, stderr io.Writer) int {
 	mon := newIconMonitor(m, self, home, *dockerSocket, db, func(f string, a ...any) { fmt.Fprintf(stderr, f+"\n", a...) })
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	if sub == "mark" {
+		mk := &icons.Marker{M: m, Self: self, State: db, Fetch: newIconFetcher()}
+		if *baseline {
+			code := 0
+			for _, r := range mk.Baseline(ctx, asOfTime, *force, *note) {
+				switch {
+				case r.Err != nil:
+					fmt.Fprintf(stdout, "ERROR    %s  %s: %v\n", r.Service, r.Source, r.Err)
+					code = 1
+				case r.Skipped != "":
+					fmt.Fprintf(stdout, "kept     %s  %s: %s (--force replaces it)\n", r.Service, r.Source, r.Skipped)
+				default:
+					fmt.Fprintf(stdout, "recorded %s  %s  at %.8s\n", r.Service, r.Source, r.Record.SourceCommit)
+				}
+			}
+			return code
+		}
+		r, err := mk.Mark(ctx, rest[0], *target, *commit, *checkout, *note)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "recorded %s  %s  at %.8s (sha256 %.12s)\n", r.Service, r.Source, r.SourceCommit, r.SHA256)
+		return 0
+	}
 	if sub == "refresh" {
 		mon.Tracker.Refresh(ctx)
 		errs, _ := mon.Tracker.Errors()

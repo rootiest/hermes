@@ -68,6 +68,12 @@ func (m *Manifest) Validate() error {
 		}
 	}
 
+	for i, p := range m.ToolingImages {
+		if err := validateToolingImage(p); err != nil {
+			add(fmt.Sprintf("tooling_images[%d]", i), "%q: %v", p, err)
+		}
+	}
+
 	witnesses := 0
 	for _, name := range sortedKeys(m.Hosts) {
 		h := m.Hosts[name]
@@ -130,6 +136,12 @@ func (m *Manifest) Validate() error {
 		}
 		if mt := h.Maintenance; mt != nil {
 			validateTask(where+".maintenance.selftest", mt.Selftest, add)
+			if c := mt.Prune; c != nil {
+				validatePrune(where+".maintenance.prune", c, add)
+			}
+			if c := mt.CIVolumes; c != nil {
+				validateCIVolumes(where+".maintenance.ci-volumes", c, add)
+			}
 		}
 		if h.PromotedMarker != "" {
 			if err := checkDirPath(h.PromotedMarker); err != nil {
@@ -311,6 +323,63 @@ func (m *Manifest) validatePlacement(where string, s Service, add func(string, s
 	if len(s.Live) > 0 && len(s.Fallbacks) > 0 {
 		add(where+".fallbacks", "a live service runs on all its hosts and has no fallbacks")
 	}
+}
+
+// validateToolingImage checks a never-remove entry: a repository or repository:tag, with path.Match wildcards, that is not nothing but wildcards.
+func validateToolingImage(p string) error {
+	if p == "" || strings.ContainsAny(p, " @") {
+		return fmt.Errorf("must be a repository or repository:tag, without spaces or @")
+	}
+	if _, err := path.Match(p, "x"); err != nil {
+		return err
+	}
+	if strings.Trim(p, "*?/:") == "" {
+		return fmt.Errorf("matches everything; name the images to protect")
+	}
+	return nil
+}
+
+// validateAge checks an optional duration setting (empty is allowed: the default or "off" applies).
+func validateAge(where string, s string, add func(string, string, ...any)) {
+	if s == "" {
+		return
+	}
+	if d, err := time.ParseDuration(s); err != nil || d < time.Hour || d > 365*24*time.Hour {
+		add(where, "must be a duration between 1h and 8760h (a week is 168h), got %q", s)
+	}
+}
+
+// validateCIImagePattern is stricter than a glob needs to be: the pattern selects images to remove, so it must name a registry and owner literally
+// (git.rootiest.dev/rootiest/*-ci). A bare * or *-ci cannot be written by mistake.
+func validateCIImagePattern(p string) error {
+	if _, err := path.Match(p, "x"); err != nil {
+		return err
+	}
+	if strings.ContainsAny(p, " :@") {
+		return fmt.Errorf("it matches a repository, not a tag or digest (no spaces, colons or @)")
+	}
+	parts := strings.SplitN(p, "/", 3)
+	if len(parts) < 3 || strings.ContainsAny(parts[0]+parts[1], "*?[\\") || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return fmt.Errorf("it must start with a literal registry and owner, such as git.rootiest.dev/rootiest/*-ci")
+	}
+	return nil
+}
+
+func validatePrune(where string, c *PruneConfig, add func(string, string, ...any)) {
+	validateTask(where, &c.TaskConfig, add)
+	for i, p := range c.CIImageTags {
+		if err := validateCIImagePattern(p); err != nil {
+			add(fmt.Sprintf("%s.ci_image_tags[%d]", where, i), "%q: %v", p, err)
+		}
+	}
+	validateAge(where+".build_cache_older_than", c.BuildCacheOlderThan, add)
+}
+
+func validateCIVolumes(where string, c *CIVolumesConfig, add func(string, string, ...any)) {
+	validateTask(where, &c.TaskConfig, add)
+	validateAge(where+".volumes_older_than", c.VolumesOlderThan, add)
+	validateAge(where+".containers_older_than", c.ContainersOlderThan, add)
+	validateAge(where+".anonymous_volumes_older_than", c.AnonymousVolumesOlderThan, add)
 }
 
 // validateTask checks the settings every maintenance task takes.

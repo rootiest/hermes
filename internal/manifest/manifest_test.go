@@ -342,7 +342,57 @@ func TestMaintenance(t *testing.T) {
 		}
 	}
 	// An unknown task is a typo, not a silent no-op.
-	if _, err := Parse(strings.NewReader(strings.Replace(base, "role: witness}", "role: witness, maintenance: {prune: {schedule: \"every 1h\"}}}", 1))); err == nil {
+	if _, err := Parse(strings.NewReader(strings.Replace(base, "role: witness}", "role: witness, maintenance: {defrag: {schedule: \"every 1h\"}}}", 1))); err == nil {
 		t.Error("a task Hermes does not have must be rejected by the strict parser")
+	}
+}
+
+func TestPruneAndCIVolumesAndToolingImages(t *testing.T) {
+	host := func(block string) string {
+		return strings.Replace(base, "b: {tailnet: 100.64.0.2, role: witness}",
+			"b: {tailnet: 100.64.0.2, role: witness, maintenance: {"+block+"}}", 1)
+	}
+	valid := map[string]string{
+		"prune defaults":   `prune: {schedule: "sun 04:13"}`,
+		"prune everything": `prune: {mode: on, schedule: "sun 04:13", ci_image_tags: ["git.rootiest.dev/rootiest/*-ci", "git.rootiest.dev/other/ci-*"], dangling_images: false, build_cache_older_than: 72h}`,
+		"ci-volumes":       `ci-volumes: {schedule: "every 1h"}`,
+		"ci-volumes all":   `ci-volumes: {schedule: "every 1h", volumes_older_than: 6h, containers_older_than: 24h, anonymous_volumes_older_than: 48h}`,
+		"both":             `prune: {schedule: "daily 03:00"}, ci-volumes: {schedule: "every 30m"}`,
+	}
+	for name, block := range valid {
+		if err := parse(t, host(block)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	invalid := map[string]struct{ block, where string }{
+		"prune without a schedule":  {`prune: {mode: on}`, "hosts.b.maintenance.prune.schedule"},
+		"bare wildcard tag":         {`prune: {schedule: "every 1h", ci_image_tags: ["*"]}`, "ci_image_tags[0]"},
+		"wildcard owner":            {`prune: {schedule: "every 1h", ci_image_tags: ["git.rootiest.dev/*/x-ci"]}`, "ci_image_tags[0]"},
+		"wildcard registry":         {`prune: {schedule: "every 1h", ci_image_tags: ["*/rootiest/x-ci"]}`, "ci_image_tags[0]"},
+		"no registry":               {`prune: {schedule: "every 1h", ci_image_tags: ["*-ci"]}`, "ci_image_tags[0]"},
+		"tag in the pattern":        {`prune: {schedule: "every 1h", ci_image_tags: ["git.rootiest.dev/rootiest/x-ci:latest"]}`, "ci_image_tags[0]"},
+		"broken glob":               {`prune: {schedule: "every 1h", ci_image_tags: ["git.rootiest.dev/rootiest/[x"]}`, "ci_image_tags[0]"},
+		"cache age too small":       {`prune: {schedule: "every 1h", build_cache_older_than: 10m}`, "build_cache_older_than"},
+		"cache age not a duration":  {`prune: {schedule: "every 1h", build_cache_older_than: week}`, "build_cache_older_than"},
+		"volumes age too small":     {`ci-volumes: {schedule: "every 1h", volumes_older_than: 30m}`, "volumes_older_than"},
+		"containers age bad":        {`ci-volumes: {schedule: "every 1h", containers_older_than: soon}`, "containers_older_than"},
+		"anonymous volumes age bad": {`ci-volumes: {schedule: "every 1h", anonymous_volumes_older_than: 5m}`, "anonymous_volumes_older_than"},
+		"ci-volumes bad mode":       {`ci-volumes: {schedule: "every 1h", mode: yes-please}`, "hosts.b.maintenance.ci-volumes.mode"},
+	}
+	for name, c := range invalid {
+		err := parse(t, host(c.block)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+
+	tool := func(list string) *Manifest { return parse(t, base+"tooling_images: "+list+"\n") }
+	if err := tool(`[restic-backup, "restic-backup:latest", "restic-*", failback-rsync, standby-sqlite]`).Validate(); err != nil {
+		t.Errorf("tooling_images: %v", err)
+	}
+	for name, list := range map[string]string{"empty entry": `[""]`, "everything": `["*"]`, "only wildcards": `["*:*"]`, "spaces": `["restic backup"]`, "digest": `["x@sha256:ab"]`, "broken glob": `["a[b"]`} {
+		if err := tool(list).Validate(); err == nil || !strings.Contains(err.Error(), "tooling_images[0]") {
+			t.Errorf("%s must be rejected: %v", name, err)
+		}
 	}
 }

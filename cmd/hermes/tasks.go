@@ -34,7 +34,7 @@ type hostTasks struct {
 
 // newHostTasks opens the state database and builds the tasks and the job observer the manifest asks for. It returns nil (and no error) for a host that has
 // neither, so no state database is made for it.
-func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, logf func(string, ...any)) (*hostTasks, error) {
+func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, local func() *catalog.View, logf func(string, ...any)) (*hostTasks, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -48,7 +48,11 @@ func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, lo
 		return nil, err
 	}
 	ht := &hostTasks{close: func() { db.Close() }}
-	entries, err := tasks.ForHost(m, self, tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch()})
+	deps := tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch()}
+	if h.Notify != nil {
+		deps.IconFleet, deps.Notify = fleetIconFindings(m, self, local), ntfyNotifier(home, h.Notify.NtfyEnv)
+	}
+	entries, err := tasks.ForHost(m, self, deps)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -73,7 +77,7 @@ func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, lo
 
 // newTaskRunner is the tasks only, for the command line. It returns nil when the host has no maintenance tasks.
 func newTaskRunner(m *manifest.Manifest, self, statePath, dockerSocket string, logf func(string, ...any)) (*tasks.Runner, func(), error) {
-	ht, err := newHostTasks(m, self, statePath, dockerSocket, logf)
+	ht, err := newHostTasks(m, self, statePath, dockerSocket, nil, logf)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -333,8 +337,8 @@ func taskErr(stderr io.Writer, err error) int {
 
 // startTasks runs this host's scheduler in the background until ctx ends, starts watching its cron jobs, and returns what the API and the heartbeat pages
 // use. Failure to open the state database is logged and the daemon carries on without them: the heartbeat pages and the catalog must never depend on it.
-func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string) (status func(context.Context) (any, error), problems func(context.Context) []string, closeFn func()) {
-	ht, err := newHostTasks(m, self, defaultStatePath(), dockerSocket, log.Printf)
+func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string, local func() *catalog.View) (status func(context.Context) (any, error), problems func(context.Context) []string, closeFn func()) {
+	ht, err := newHostTasks(m, self, defaultStatePath(), dockerSocket, local, log.Printf)
 	if err != nil {
 		log.Printf("hermes: maintenance tasks and job watching are off: %v", err)
 		return nil, nil, func() {}

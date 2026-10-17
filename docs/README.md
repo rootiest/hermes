@@ -16,6 +16,7 @@ the source and regenerate.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
 - [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
 - [m1.md](m1.md): the heartbeat milestone (done): what the hub reads and how the cutover went.
+- [tasks.md](tasks.md): the maintenance tasks on each host: state, schedules, modes and how to stop them.
 - [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 

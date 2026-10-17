@@ -148,7 +148,8 @@ check "with no heartbeat port the pages are not checked" test "$r" = 0
 # 11. hermes-job: installed beside the releases, and the crontab wrapper never stops a job from running
 check "hermes-job is installed next to the releases" test -x "$T/root/hermes-job"
 check "and is the one from the repository" cmp -s "$REPO/deploy/hermes-job" "$T/root/hermes-job"
-check "and is not left in the stage of a successful install" test ! -e "$(ls -dt "$T"/stage-* | head -1)/hermes-job"
+last_stage=$(find "$T" -maxdepth 1 -name 'stage-*' -printf '%T@ %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+check "and is not left in the stage of a successful install" test ! -e "$last_stage/hermes-job"
 J="$T/root/hermes-job"
 mkdir -p "$T/jhome/.local/share/hermes"
 out=$(HERMES_BIN="$T/nothing/here" "$J" some-job -- sh -c 'echo said; exit 3' 2>&1) && r=0 || r=$?

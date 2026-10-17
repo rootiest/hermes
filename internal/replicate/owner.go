@@ -41,9 +41,13 @@ type Snapshot struct {
 
 // Index describes one generation: the snapshots taken together after the old job's stamp changed (or on the timer).
 type Index struct {
-	Service   string            `json:"service"`
-	Gen       string            `json:"gen"`   // names this generation in a fetch
-	Stamp     string            `json:"stamp"` // the old job's stamp when this was taken
+	Service string    `json:"service"`
+	Gen     string    `json:"gen"`                // names this generation in a fetch
+	Stamp   string    `json:"stamp"`              // the old job's stamp when this was taken
+	StampAt time.Time `json:"stamp_at,omitempty"` // when the old job wrote that stamp (the stamp file's modification time)
+	// Paired says the snapshots were taken right after the old job's (within Owner.Pairing of its stamp), which is what makes them comparable with the old
+	// job's copy. The snapshot made when the owner starts is not: the stamp it finds may be minutes old.
+	Paired    bool              `json:"paired"`
 	TakenAt   time.Time         `json:"taken_at"`
 	Snapshots []Snapshot        `json:"snapshots"`
 	Errors    map[string]string `json:"errors,omitempty"` // subject -> why it could not be snapshotted
@@ -57,6 +61,7 @@ type Owner struct {
 	Wait     time.Duration // how long a snapshot waits for a writer (default 60 s)
 	Poll     time.Duration // how often the stamps are looked at (default 5 s)
 	Keep     int           // generations kept per service (default 3)
+	Pairing  time.Duration // how soon after the old job's stamp a snapshot counts as paired with it (default 30 s)
 	Now      func() time.Time
 	Logf     func(format string, args ...any)
 
@@ -79,6 +84,13 @@ func (o *Owner) logf(f string, a ...any) {
 	if o.Logf != nil {
 		o.Logf(f, a...)
 	}
+}
+
+func (o *Owner) pairing() time.Duration {
+	if o.Pairing > 0 {
+		return o.Pairing
+	}
+	return 30 * time.Second
 }
 
 func (o *Owner) keep() int {
@@ -207,7 +219,13 @@ func (o *Owner) take(ctx context.Context, s OwnerService, stamp string) {
 		o.logf("hermes: replica %s: %v", s.Name, err)
 		return
 	}
-	idx := &Index{Service: s.Name, Gen: gen, Stamp: stamp, TakenAt: start.UTC()}
+	idx := &Index{Service: s.Name, Gen: gen, Stamp: stamp, TakenAt: start.UTC(), Paired: s.Stamp == ""}
+	if s.Stamp != "" {
+		if st, err := os.Stat(s.Stamp); err == nil {
+			idx.StampAt = st.ModTime().UTC()
+			idx.Paired = start.Sub(st.ModTime()) <= o.pairing()
+		}
+	}
 	wait := o.Wait
 	if wait <= 0 {
 		wait = 60 * time.Second

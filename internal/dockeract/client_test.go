@@ -1,0 +1,249 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dockeract
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var bg = context.Background()
+
+// engine is a fake Docker Engine on a Unix socket, replying with canned JSON shaped like the real API (sampled from Docker 29 on 2026-10-16).
+type engine struct {
+	mu   sync.Mutex
+	reqs []string
+	h    http.HandlerFunc
+	c    *Client
+}
+
+func newEngine(t *testing.T, h http.HandlerFunc) *engine {
+	t.Helper()
+	e := &engine{h: h}
+	sock := filepath.Join(t.TempDir(), "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		e.reqs = append(e.reqs, r.Method+" "+r.URL.RequestURI())
+		e.mu.Unlock()
+		e.h(w, r)
+	}))
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	e.c = New(sock)
+	return e
+}
+
+func (e *engine) requests() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.reqs...)
+}
+
+func TestListings(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/images/json":
+			w.Write([]byte(`[{"Id":"sha256:aa","RepoTags":["git.rootiest.dev/rootiest/hermes-ci:cb29788c","git.rootiest.dev/rootiest/hermes-ci:latest"],"Created":1760000000,"Size":1500},
+				{"Id":"sha256:bb","RepoTags":["<none>:<none>"],"Created":1,"Size":20},{"Id":"sha256:cc","RepoTags":null,"Created":2,"Size":30}]`))
+		case "/containers/json":
+			if r.URL.Query().Get("all") != "1" {
+				t.Error("containers must be listed in every state")
+			}
+			w.Write([]byte(`[{"Id":"c1","Names":["/hub-status"],"Image":"rootiest-hub:latest","ImageID":"sha256:dd","State":"running","Created":1760000100,
+				"Mounts":[{"Type":"bind","Source":"/x","Destination":"/data"},{"Type":"volume","Name":"act-toolcache","Destination":"/opt"}]},
+				{"Id":"c2","Names":[],"Image":"x","ImageID":"sha256:ee","State":"exited","Created":3,"Mounts":null}]`))
+		case "/volumes":
+			w.Write([]byte(`{"Volumes":[{"Name":"act-toolcache","Driver":"local","CreatedAt":"2026-10-04T05:40:27Z"},{"Name":"nodate","Driver":"local"}],"Warnings":null}`))
+		case "/system/df":
+			if r.URL.Query().Get("type") != "build-cache" {
+				t.Error("only the build cache is asked for")
+			}
+			w.Write([]byte(`{"BuildCache":[{"ID":"k1","InUse":false,"Size":467005984,"LastUsedAt":"2026-10-16T20:17:55.430939876Z","Type":"regular"},{"ID":"k2","InUse":true,"Size":5,"LastUsedAt":null}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	imgs, err := e.c.Images(bg)
+	if err != nil || len(imgs) != 3 {
+		t.Fatalf("images: %v %v", imgs, err)
+	}
+	if len(imgs[0].Tags) != 2 || imgs[0].Created.Unix() != 1760000000 || imgs[0].Size != 1500 {
+		t.Errorf("tagged image: %+v", imgs[0])
+	}
+	if len(imgs[1].Tags) != 0 || len(imgs[2].Tags) != 0 {
+		t.Errorf("an untagged image has no tags, not a <none>:<none> one: %+v %+v", imgs[1], imgs[2])
+	}
+	cts, err := e.c.Containers(bg)
+	if err != nil || len(cts) != 2 {
+		t.Fatalf("containers: %v %v", cts, err)
+	}
+	if cts[0].Name != "hub-status" || cts[0].ImageID != "sha256:dd" || cts[0].State != "running" || len(cts[0].Volumes) != 1 || cts[0].Volumes[0] != "act-toolcache" {
+		t.Errorf("only named volumes count, not bind mounts: %+v", cts[0])
+	}
+	if cts[1].Name != "" || len(cts[1].Volumes) != 0 {
+		t.Errorf("%+v", cts[1])
+	}
+	vols, err := e.c.Volumes(bg)
+	if err != nil || len(vols) != 2 || vols[0].Created.Format(time.RFC3339) != "2026-10-04T05:40:27Z" || !vols[1].Created.IsZero() {
+		t.Errorf("volumes: %+v %v", vols, err)
+	}
+	cache, err := e.c.BuildCache(bg)
+	if err != nil || len(cache) != 2 || cache[0].Size != 467005984 || cache[0].InUse || cache[0].LastUsed.Year() != 2026 || !cache[1].InUse || !cache[1].LastUsed.IsZero() {
+		t.Errorf("cache: %+v %v", cache, err)
+	}
+}
+
+func TestRemovalsAreNeverForced(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK); w.Write([]byte(`[]`)) })
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(e.c.RemoveImage(bg, "git.rootiest.dev/rootiest/hermes-ci:cb29788c"))
+	must(e.c.RemoveImage(bg, "sha256:abc123"))
+	must(e.c.RemoveContainer(bg, "GITEA-ACTIONS-TASK-1_x"))
+	must(e.c.RemoveVolume(bg, "GITEA-ACTIONS-TASK-1"))
+	reqs := e.requests()
+	want := []string{
+		"DELETE /images/git.rootiest.dev/rootiest/hermes-ci:cb29788c?force=0",
+		"DELETE /images/sha256:abc123?force=0",
+		"DELETE /containers/GITEA-ACTIONS-TASK-1_x?force=0&v=0",
+		"DELETE /volumes/GITEA-ACTIONS-TASK-1?force=0",
+	}
+	for i, w := range want {
+		if i >= len(reqs) || reqs[i] != w {
+			t.Errorf("request %d: got %q, want %q", i, reqs, w)
+		}
+	}
+	for _, r := range reqs {
+		if strings.Contains(r, "force=1") || strings.Contains(r, "force=true") || strings.Contains(r, "v=1") {
+			t.Errorf("a removal must never be forced or take volumes with it: %s", r)
+		}
+	}
+}
+
+func TestErrorsAreTyped(t *testing.T) {
+	status := http.StatusConflict
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		w.Write([]byte(`{"message":"conflict: unable to remove repository reference (must force) - container abc is using its referenced image"}`))
+	})
+	err := e.c.RemoveImage(bg, "x:y")
+	if !errors.Is(err, ErrInUse) || !strings.Contains(err.Error(), "container abc is using") {
+		t.Errorf("409 is ErrInUse and keeps Docker's message: %v", err)
+	}
+	status = http.StatusNotFound
+	if err := e.c.RemoveVolume(bg, "v"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("404 is ErrNotFound: %v", err)
+	}
+	status = http.StatusInternalServerError
+	err = e.c.RemoveContainer(bg, "c")
+	if err == nil || errors.Is(err, ErrInUse) || errors.Is(err, ErrNotFound) {
+		t.Errorf("anything else is a plain error: %v", err)
+	}
+}
+
+func TestPruneBuildCache(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"CachesDeleted":["k1","k3"],"SpaceReclaimed":1234}`))
+	})
+	p, err := e.c.PruneBuildCache(bg, 168*time.Hour)
+	if err != nil || len(p.Deleted) != 2 || p.Freed != 1234 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	reqs := e.requests()
+	if len(reqs) != 1 || !strings.HasPrefix(reqs[0], "POST /build/prune?") || !strings.Contains(reqs[0], "all=1") || !strings.Contains(reqs[0], "until") || !strings.Contains(reqs[0], "168h0m0s") {
+		t.Errorf("request: %v", reqs)
+	}
+}
+
+func TestUnusableNamesAreRefusedBeforeAnythingIsSent(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {})
+	for _, bad := range []string{"", " x", "a b", "x?force=1", "x#y", "../etc", "a/../b", "-x", "x\ny", "x%2fy"} {
+		if err := e.c.RemoveImage(bg, bad); err == nil {
+			t.Errorf("RemoveImage(%q) must be refused", bad)
+		}
+		if err := e.c.RemoveVolume(bg, bad); err == nil {
+			t.Errorf("RemoveVolume(%q) must be refused", bad)
+		}
+	}
+	if n := len(e.requests()); n != 0 {
+		t.Errorf("%d requests were sent for unusable names", n)
+	}
+}
+
+func TestUnreachableEngineAndCanceledContext(t *testing.T) {
+	c := New(filepath.Join(t.TempDir(), "none.sock"))
+	if _, err := c.Images(bg); err == nil || !strings.Contains(err.Error(), "docker:") {
+		t.Errorf("no engine: %v", err)
+	}
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) { time.Sleep(300 * time.Millisecond) })
+	ctx, cancel := context.WithTimeout(bg, 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := e.c.Volumes(ctx); err == nil || time.Since(start) > time.Second {
+		t.Errorf("a canceled context must stop the call: %v after %v", err, time.Since(start))
+	}
+}
+
+// TestRealEngineListings reads a real Docker Engine (read-only: it lists, it never removes). Run it with HERMES_DOCKER_SMOKE=1 (and DOCKER_SOCK if the
+// socket is elsewhere) after changing the client, to check the JSON shapes against the Engine and not only against the canned ones above.
+func TestRealEngineListings(t *testing.T) {
+	if os.Getenv("HERMES_DOCKER_SMOKE") == "" {
+		t.Skip("set HERMES_DOCKER_SMOKE=1 to read a real Docker Engine")
+	}
+	sock := os.Getenv("DOCKER_SOCK")
+	if sock == "" {
+		sock = DefaultSocket
+	}
+	c := New(sock)
+	imgs, err := c.Images(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cts, err := c.Containers(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vols, err := c.Volumes(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := c.BuildCache(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d images, %d containers, %d volumes, %d build cache records", len(imgs), len(cts), len(vols), len(cache))
+	for _, im := range imgs {
+		if !strings.HasPrefix(im.ID, "sha256:") || im.Created.Year() < 2013 {
+			t.Errorf("image: %+v", im)
+		}
+	}
+	for _, ct := range cts {
+		if ct.ID == "" || ct.State == "" || strings.HasPrefix(ct.Name, "/") {
+			t.Errorf("container: %+v", ct)
+		}
+	}
+	for _, v := range vols {
+		if v.Name == "" || v.Created.IsZero() {
+			t.Errorf("volume (no creation time?): %+v", v)
+		}
+	}
+}

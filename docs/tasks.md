@@ -57,3 +57,12 @@ exists, or when the task is `off`. Flags can go on either side of the task name.
 address, `~/.local/share/hermes/state.db`). The same data is served at `GET /v1/tasks` ([api.md](api.md)); the daemon logs each task's mode and schedule at start and every run's summary to the journal (`journalctl --user -u hermes`).
 
 A host whose manifest has no `maintenance` block has no tasks and no state database. If the state database cannot be opened the daemon logs that tasks are off and carries on: the heartbeat pages and the catalog never depend on it.
+
+## Docker access
+
+The tasks that remove things talk to the Docker Engine through `internal/dockeract`, a small client kept apart from the read-only one the catalog uses, so a read path cannot mutate. It lists images, containers
+(with the named volumes each mounts), volumes and the build cache, and removes an image reference, a container, a volume, or unused build cache. Rules it enforces by construction:
+
+- **No `force`.** Every removal is sent with `force=0` (containers also `v=0`, so their volumes are never taken along). If something is in use Docker answers 409, which the client returns as `ErrInUse`; a task records that object as `skipped`, not as a failure. That refusal is the last line of defense behind the task's own checks.
+- **Names are validated** (letters, digits and `._/:@+-`) before a request is built, so a crafted name cannot change the request path.
+- The real Engine is checked, not only canned replies: `HERMES_DOCKER_SMOKE=1 go test -run RealEngine ./internal/dockeract` lists a live Engine (read only) and checks the shapes.

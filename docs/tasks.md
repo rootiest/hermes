@@ -87,3 +87,14 @@ If a plan would contain anything the list protects (a `ci_image_tags` pattern th
 ### Applying
 
 Each removal re-checks first: an image that gained a container, a tag that is already gone and a cache record used again are `skipped`; Docker's own refusal (409) is `skipped`; anything else is `failed` and fails the run. Every object and its outcome are in the state database (`hermes tasks show`).
+
+## `ci-volumes`
+
+Replaces the stale CI volume sweep in `ci-prune.sh` and `maintain.sh`, and `maintain.sh`'s container and anonymous volume prune (the settings are in the [manifest](manifest.md#ci-volumes)). A failed CI job leaves its `GITEA-ACTIONS-TASK-*` volume behind, because the runner removes it only after a successful one. A plan can contain only:
+
+- **Volumes named `GITEA-ACTIONS-TASK-*`** that no container (running or stopped) references and that are older than `volumes_older_than` (default 6 hours: a CI job older than that is not running). A volume whose creation time is unknown is left alone.
+- **Stopped containers named `GITEA-ACTIONS-*`**, older than `containers_older_than`, if that is set. Only exited, created or dead ones, never a running one, and never one with another name: `maintain.sh`'s `docker container prune` removed every stopped container, including a standby copy, which is stopped by design. This narrows it on purpose.
+- **Anonymous volumes** (a 64-character hex name) that no container references and that are older than `anonymous_volumes_older_than`, if that is set. Named volumes (`act-toolcache`, application data) are never touched.
+
+The last two rules are off unless set: Heracles's script did both, Atlas's neither, so the difference is data in the manifest. Docker does not report the size of a volume or a stopped container cheaply, so these plans show 0 bytes; the bound on a run is the number of objects (200 by default).
+Applying re-checks first: a volume a container references now, or a container that is running again, is `skipped`. As with every removal, there is no force, and Docker's refusal is the last guard.

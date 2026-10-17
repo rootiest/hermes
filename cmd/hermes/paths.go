@@ -18,6 +18,25 @@ func manifestSearch() []string {
 	return append(paths, "/etc/hermes/manifest.yaml")
 }
 
+// Where Hermes keeps its own files on a host (docs/tasks.md): history under the data directory, the kill switch with the configuration.
+func dataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "hermes")
+}
+
+func defaultStatePath() string { return filepath.Join(dataDir(), "state.db") }
+func defaultLockPath() string  { return filepath.Join(dataDir(), "tasks.lock") }
+func defaultKillSwitch() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "hermes", "tasks.off")
+}
+
 // defaultManifestPath returns the first manifest that exists, or "" if there is none.
 func defaultManifestPath() string {
 	for _, p := range manifestSearch() {

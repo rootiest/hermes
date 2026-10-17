@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -22,6 +23,8 @@ type Server struct {
 	Fleet    *Fleet
 	Auth     Authorizer
 	Version  string
+	// Tasks reports the maintenance tasks (docs/tasks.md); nil on a host that has none.
+	Tasks func(context.Context) (any, error)
 }
 
 // Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.
@@ -35,6 +38,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/snapshot", s.authed(s.snapshot))
 	mux.HandleFunc("GET /v1/fleet", s.authed(s.fleet))
 	mux.HandleFunc("GET /v1/events", s.authed(s.events))
+	mux.HandleFunc("GET /v1/tasks", s.authed(s.tasks))
 	return mux
 }
 
@@ -65,6 +69,20 @@ func (s *Server) view(w http.ResponseWriter) *catalog.View {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no scan yet"})
 	}
 	return v
+}
+
+// tasks answers with the host's maintenance tasks and their last runs; a host with none answers an empty list.
+func (s *Server) tasks(w http.ResponseWriter, r *http.Request) {
+	if s.Tasks == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"kill_switch": false, "tasks": []any{}})
+		return
+	}
+	v, err := s.Tasks(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {

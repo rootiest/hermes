@@ -154,7 +154,9 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		}
 	}
 
-	// 3. Unused build cache not used for the limit.
+	// 3. Unused build cache not used for the limit. A record that a kept record builds on cannot be removed (BuildKit refuses), so it is not planned;
+	// it becomes removable once the records that build on it age out. Planning it would only overstate what the run frees.
+	var cacheHeld int
 	if p.Set.BuildCacheOlderThan > 0 {
 		records, err := p.Docker.BuildCache(ctx)
 		if err != nil {
@@ -162,10 +164,9 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		}
 		cutoff := p.now().Add(-p.Set.BuildCacheOlderThan)
 		sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
-		for _, r := range records {
-			if r.InUse || !r.LastUsed.Before(cutoff) {
-				continue
-			}
+		var deletable []dockeract.CacheRecord
+		deletable, cacheHeld = removableCache(records, cutoff)
+		for _, r := range deletable {
 			items = append(items, Item{Kind: "build-cache", ID: r.ID, Reason: fmt.Sprintf("unused for more than %s", p.Set.BuildCacheOlderThan), Bytes: r.Size})
 			cache++
 		}
@@ -201,6 +202,9 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 	if skippedInUse > 0 {
 		note += fmt.Sprintf("; %d left alone because a container uses them", skippedInUse)
 	}
+	if cacheHeld > 0 {
+		note += fmt.Sprintf("; %d old cache records kept because newer ones build on them", cacheHeld)
+	}
 	if keptByName > 0 {
 		note += fmt.Sprintf("; %d untagged images kept because a compose file or version_lock pins them by digest", keptByName)
 	}
@@ -208,6 +212,38 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		note += fmt.Sprintf("; %d compose images use variables and cannot be protected by name (%s)", len(unresolved), unresolved[0])
 	}
 	return Plan{Items: items, Note: note}, nil
+}
+
+// removableCache picks the build cache records a prune can actually remove: old enough and unused, and not a parent of a record that stays (that
+// parent must stay too, and so on up the chain). held counts the old, unused records kept only for that reason.
+func removableCache(records []dockeract.CacheRecord, cutoff time.Time) (remove []dockeract.CacheRecord, held int) {
+	cand := map[string]bool{}
+	for _, r := range records {
+		if !r.InUse && r.LastUsed.Before(cutoff) {
+			cand[r.ID] = true
+		}
+	}
+	eligible := len(cand)
+	for changed := true; changed; {
+		changed = false
+		for _, r := range records {
+			if cand[r.ID] {
+				continue
+			}
+			for _, par := range r.Parents {
+				if cand[par] {
+					delete(cand, par)
+					changed = true
+				}
+			}
+		}
+	}
+	for _, r := range records {
+		if cand[r.ID] {
+			remove = append(remove, r)
+		}
+	}
+	return remove, eligible - len(remove)
 }
 
 // imageOf finds the image ID and reference of a planned item (a tag, or an ID of an untagged image).

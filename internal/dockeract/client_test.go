@@ -73,7 +73,7 @@ func TestListings(t *testing.T) {
 			if r.URL.Query().Get("type") != "build-cache" {
 				t.Error("only the build cache is asked for")
 			}
-			w.Write([]byte(`{"BuildCache":[{"ID":"k1","InUse":false,"Size":467005984,"LastUsedAt":"2026-10-16T20:17:55.430939876Z","Type":"regular"},{"ID":"k2","InUse":true,"Size":5,"LastUsedAt":null}]}`))
+			w.Write([]byte(`{"BuildCache":[{"ID":"k1","InUse":false,"Size":467005984,"LastUsedAt":"2026-10-16T20:17:55.430939876Z","Type":"regular"," Parents":["k0","kx"]},{"ID":"k2","InUse":true,"Size":5,"LastUsedAt":null,"Parents":["k1"]}]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -106,6 +106,9 @@ func TestListings(t *testing.T) {
 		t.Errorf("volumes: %+v %v", vols, err)
 	}
 	cache, err := e.c.BuildCache(bg)
+	if len(cache) == 2 && (len(cache[0].Parents) != 2 || cache[0].Parents[0] != "k0" || len(cache[1].Parents) != 1 || cache[1].Parents[0] != "k1") {
+		t.Errorf("parents come from Docker's ' Parents' (leading space) or Parents: %+v %+v", cache[0].Parents, cache[1].Parents)
+	}
 	if err != nil || len(cache) != 2 || cache[0].Size != 467005984 || cache[0].InUse || cache[0].LastUsed.Year() != 2026 || !cache[1].InUse || !cache[1].LastUsed.IsZero() {
 		t.Errorf("cache: %+v %v", cache, err)
 	}

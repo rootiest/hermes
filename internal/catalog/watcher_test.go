@@ -75,3 +75,23 @@ func TestWatcherRunScansOnEventsAfterDebounce(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestWatcherAddsExtraDriftAfterEveryScan(t *testing.T) {
+	extra := []Drift{{Severity: Warn, Code: "icon-stale", Service: "vault", Message: "m"}}
+	w := &Watcher{Scan: func(context.Context) (*Snapshot, error) { return &Snapshot{Host: HostFacts{Hostname: "h"}}, nil }}
+	w.Refresh(context.Background())
+	if n := len(w.Latest().Drift); n != 0 {
+		t.Fatalf("no extra drift without a source: %d", n)
+	}
+	w.ExtraDrift = func() []Drift { return extra }
+	w.Refresh(context.Background())
+	got := w.Latest().Drift
+	if len(got) != 1 || got[0].Code != "icon-stale" || got[0].Service != "vault" {
+		t.Errorf("extra drift: %+v", got)
+	}
+	extra = nil // the finding clears with the next scan
+	w.Refresh(context.Background())
+	if n := len(w.Latest().Drift); n != 0 {
+		t.Errorf("cleared: %d", n)
+	}
+}

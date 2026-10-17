@@ -4,6 +4,8 @@
 package dockeract
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -299,5 +301,89 @@ func TestRootDirNeedsAnAnswer(t *testing.T) {
 	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) })
 	if _, err := e.c.RootDir(bg); err == nil {
 		t.Error("an Engine that does not say must be an error, not an empty path")
+	}
+}
+
+func tarOf(t *testing.T, hdr tar.Header, body string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	if hdr.Typeflag == tar.TypeReg {
+		hdr.Size = int64(len(body))
+	}
+	if err := w.WriteHeader(&hdr); err != nil {
+		t.Fatal(err)
+	}
+	if hdr.Typeflag == tar.TypeReg {
+		w.Write([]byte(body))
+	}
+	w.Close()
+	return b.Bytes()
+}
+
+func TestReadFileFromAContainer(t *testing.T) {
+	var answer []byte
+	status := http.StatusOK
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			http.Error(w, `{"message":"no such file"}`, status)
+			return
+		}
+		w.Write(answer)
+	})
+	answer = tarOf(t, tar.Header{Name: "logo.png", Typeflag: tar.TypeReg, Mode: 0o644}, "PNGBYTES")
+	got, err := e.c.ReadFile(bg, "kutt", "/kutt/custom/images/logo.png", 1024)
+	if err != nil || string(got) != "PNGBYTES" {
+		t.Fatalf("read: %q %v", got, err)
+	}
+	if want := "GET /containers/kutt/archive?path=%2Fkutt%2Fcustom%2Fimages%2Flogo.png"; e.requests()[0] != want {
+		t.Errorf("request %q, want %q", e.requests()[0], want)
+	}
+	// Exactly the limit is fine; one more is not.
+	if _, err := e.c.ReadFile(bg, "kutt", "/x", 8); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	if _, err := e.c.ReadFile(bg, "kutt", "/x", 7); err == nil {
+		t.Error("larger than the limit must be refused")
+	}
+	// What is not a regular file is not read.
+	answer = tarOf(t, tar.Header{Name: "images", Typeflag: tar.TypeDir, Mode: 0o755}, "")
+	if _, err := e.c.ReadFile(bg, "kutt", "/kutt/custom/images", 1024); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a directory: %v", err)
+	}
+	answer = tarOf(t, tar.Header{Name: "logo.png", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd", Mode: 0o777}, "")
+	if _, err := e.c.ReadFile(bg, "kutt", "/kutt/custom/images/logo.png", 1024); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("a symlink is not followed: %v", err)
+	}
+	answer = nil // an empty answer is not a tar
+	if _, err := e.c.ReadFile(bg, "kutt", "/x", 1024); err == nil {
+		t.Error("an empty answer is an error")
+	}
+	status = http.StatusNotFound
+	if _, err := e.c.ReadFile(bg, "kutt", "/missing", 1024); !errors.Is(err, ErrNotFound) {
+		t.Errorf("not there: %v", err)
+	}
+	status = http.StatusInternalServerError
+	if _, err := e.c.ReadFile(bg, "kutt", "/x", 1024); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("a server error is not 'not found': %v", err)
+	}
+	if _, err := e.c.ReadFile(bg, "bad name", "/x", 1024); err == nil {
+		t.Error("an unusable container name is refused before anything is sent")
+	}
+}
+
+func TestFakeReadFile(t *testing.T) {
+	f := &Fake{ContainerList: []Container{{ID: "abc", Name: "kutt"}}, Files: map[string][]byte{"kutt:/a.png": []byte("bytes")}}
+	if b, err := f.ReadFile(bg, "kutt", "/a.png", 10); err != nil || string(b) != "bytes" {
+		t.Errorf("read: %q %v", b, err)
+	}
+	if _, err := f.ReadFile(bg, "kutt", "/b.png", 10); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such file: %v", err)
+	}
+	if _, err := f.ReadFile(bg, "nope", "/a.png", 10); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such container: %v", err)
+	}
+	if _, err := f.ReadFile(bg, "kutt", "/a.png", 3); err == nil {
+		t.Error("larger than the limit")
 	}
 }

@@ -9,6 +9,7 @@
 package dockeract
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,6 +93,9 @@ type API interface {
 	RemoveVolume(ctx context.Context, name string) error
 	// PruneBuildCache removes unused build cache not used for olderThan.
 	PruneBuildCache(ctx context.Context, olderThan time.Duration) (Pruned, error)
+	// ReadFile reads one regular file from inside a container (running or stopped), at most max bytes: ErrNotFound if the container or the file is not
+	// there, an error for a directory, a symlink or a larger file. It is read-only.
+	ReadFile(ctx context.Context, container, path string, max int64) ([]byte, error)
 }
 
 // Client talks to the Engine.
@@ -316,6 +320,48 @@ func (c *Client) RootDir(ctx context.Context) (string, error) {
 		return "", errors.New("docker: the Engine did not say where its data directory is")
 	}
 	return raw.DockerRootDir, nil
+}
+
+// ReadFile reads a file out of a container through the Engine's archive endpoint, which answers with a tar of just that path.
+func (c *Client) ReadFile(ctx context.Context, container, path string, max int64) ([]byte, error) {
+	if err := validRef(container); err != nil {
+		return nil, err
+	}
+	u := "http://docker/containers/" + container + "/archive?" + url.Values{"path": {path}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, fmt.Errorf("docker: %s in %s: %w", path, container, ErrNotFound)
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("docker: read %s in %s: %s: %s", path, container, resp.Status, message(resp.Body))
+	}
+	tr := tar.NewReader(resp.Body)
+	hdr, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("docker: read %s in %s: %w", path, container, err)
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return nil, fmt.Errorf("docker: %s in %s is not a regular file", path, container)
+	}
+	if hdr.Size > max {
+		return nil, fmt.Errorf("docker: %s in %s is larger than %d bytes", path, container, max)
+	}
+	b, err := io.ReadAll(io.LimitReader(tr, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("docker: read %s in %s: %w", path, container, err)
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("docker: %s in %s is larger than %d bytes", path, container, max)
+	}
+	return b, nil
 }
 
 // RemoveVolume removes a volume, never forced.

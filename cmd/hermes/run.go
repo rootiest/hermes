@@ -88,9 +88,12 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		addr = net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(api.DefaultPort))
 	}
 
+	iconsDrift, iconsStatus, closeIcons := startIcons(ctx, m, self, home, o.docker)
+	defer closeIcons()
+
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
-		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events,
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: iconsDrift,
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
@@ -109,7 +112,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv := &api.Server{
 		Self: self, Manifest: m, Watcher: w, Version: version, Auth: auth,
-		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest}, Tasks: tasksStatus,
+		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest}, Tasks: tasksStatus, Icons: iconsStatus,
 	}
 	ln, err := listenRetry(ctx, addr)
 	if err != nil {

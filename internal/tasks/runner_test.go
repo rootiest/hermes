@@ -340,8 +340,8 @@ func TestConfigFromAppliesDefaults(t *testing.T) {
 }
 
 func TestSelftestRunsEndToEndFromTheManifest(t *testing.T) {
-	h := manifest.Host{Maintenance: &manifest.Maintenance{Selftest: &manifest.TaskConfig{Mode: "on", Schedule: "every 1h"}}}
-	entries, err := ForHost(h)
+	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"a": {Maintenance: &manifest.Maintenance{Selftest: &manifest.TaskConfig{Mode: "on", Schedule: "every 1h"}}}, "b": {}}}
+	entries, err := ForHost(m, "a", Deps{})
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("%v %v", entries, err)
 	}
@@ -350,7 +350,7 @@ func TestSelftestRunsEndToEndFromTheManifest(t *testing.T) {
 	if err != nil || run.Status != state.StatusOK || run.Objects != 0 || !strings.Contains(run.Summary, "nothing to do") {
 		t.Errorf("%+v %v", run, err)
 	}
-	if none, _ := ForHost(manifest.Host{}); len(none) != 0 {
+	if none, _ := ForHost(m, "b", Deps{}); len(none) != 0 {
 		t.Errorf("a host with no maintenance block has no tasks: %v", none)
 	}
 }

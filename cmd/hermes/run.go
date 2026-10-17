@@ -98,7 +98,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		},
 	}
 	go w.Run(ctx)
-	tasksStatus, closeTasks := startTasks(ctx, m, self)
+	tasksStatus, closeTasks := startTasks(ctx, m, self, o.docker)
 	defer closeTasks()
 
 	var auth api.Authorizer = api.NewAllowlist(m)

@@ -66,3 +66,24 @@ The tasks that remove things talk to the Docker Engine through `internal/dockera
 - **No `force`.** Every removal is sent with `force=0` (containers also `v=0`, so their volumes are never taken along). If something is in use Docker answers 409, which the client returns as `ErrInUse`; a task records that object as `skipped`, not as a failure. That refusal is the last line of defense behind the task's own checks.
 - **Names are validated** (letters, digits and `._/:@+-`) before a request is built, so a crafted name cannot change the request path.
 - The real Engine is checked, not only canned replies: `HERMES_DOCKER_SMOKE=1 go test -run RealEngine ./internal/dockeract` lists a live Engine (read only) and checks the shapes.
+
+## `prune`
+
+Replaces `ci-prune.sh`, the image and cache part of `maintain.sh` and Iolaus's `docker image prune -af`. Its settings are in the [manifest](manifest.md#prune). A plan can contain **only** these three kinds of object:
+
+1. **Per-commit CI tags**: tags of a repository that matches `ci_image_tags`, other than `:latest`. If every tag of an image is planned and no container uses it the image goes and its size is freed; if the image has another tag it stays and this is an *untag only* (size 0, said in the reason); if a container uses it, one tag is kept, because Docker refuses to remove the last tag of an image in use.
+2. **Untagged images nothing uses** (`dangling_images`): no tags and **no digests** (an image pulled by digest is not dangling, as for `docker image prune`) and no container, running or stopped.
+3. **Unused build cache** not used for `build_cache_older_than` (a record that was never used counts as old). It is removed with one `builder prune` call for the whole set; a record that was used again meanwhile is reported as `skipped`.
+
+There is no "everything unused" setting, so `prune -a` cannot be reproduced by accident: the restic, standby and failback helper images have no running container, and they are safe because no rule above can name them.
+
+### The never-remove list
+
+A second guard behind that. It is **derived**, not typed: `tooling_images` (a repository protects every tag, `repository:tag` one), every image named by a compose file of a service that is on this host (home, fallback or live: the pre-pulled standby images), every `version_lock` image,
+and every image a container uses. Compose and `version_lock` entries protect **that tag only** (no tag means `:latest`), so a compose file that runs `x-ci:1.2` does not make every other tag of `x-ci` untouchable. An image that a compose file names with a variable (`${TAG}`) cannot be resolved; the plan's note says how many.
+
+If a plan would contain anything the list protects (a `ci_image_tags` pattern that also matches a tooling image, say) the **whole run stops with an error naming the image and nothing is removed**. It does not skip it: a bad setting that put a helper image in a plan is something to know about. `hermes tasks plan prune` shows it.
+
+### Applying
+
+Each removal re-checks first: an image that gained a container, a tag that is already gone and a cache record used again are `skipped`; Docker's own refusal (409) is `skipped`; anything else is `failed` and fails the run. Every object and its outcome are in the state database (`hermes tasks show`).

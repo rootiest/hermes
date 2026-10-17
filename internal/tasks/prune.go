@@ -1,0 +1,285 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package tasks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// PruneSettings are the prune task's settings with defaults filled in.
+type PruneSettings struct {
+	CIImageTags         []string
+	Dangling            bool
+	BuildCacheOlderThan time.Duration
+}
+
+// PruneSettingsFrom resolves the manifest's settings.
+func PruneSettingsFrom(c manifest.PruneConfig) (PruneSettings, error) {
+	s := PruneSettings{CIImageTags: c.CIImageTags, Dangling: c.DanglingImages == nil || *c.DanglingImages}
+	age := c.BuildCacheOlderThan
+	if age == "" {
+		age = manifest.DefaultBuildCacheOlderThan
+	}
+	var err error
+	if s.BuildCacheOlderThan, err = time.ParseDuration(age); err != nil {
+		return s, fmt.Errorf("build_cache_older_than: %w", err)
+	}
+	return s, nil
+}
+
+// Prune removes, and only removes: tags of CI image repositories other than :latest that no container uses, untagged images that nothing uses, and
+// unused build cache older than a limit. Every kind is a closed set: there is no "all unused images" mode (docs/m2.md, rule 1). It replaces ci-prune.sh,
+// the prune part of maintain.sh and Iolaus's `docker image prune -af`.
+type Prune struct {
+	Docker dockeract.API
+	Set    PruneSettings
+	// Static returns the never-remove entries that do not depend on running containers: tooling_images, compose images, version_lock images. It is called
+	// at every plan, so an edited compose file is seen. unresolved lists compose images with variables, which cannot be protected and are reported.
+	Static func() (entries []neverEntry, unresolved []string)
+	Now    func() time.Time
+}
+
+func (p *Prune) Name() string { return "prune" }
+
+func (p *Prune) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+func (p *Prune) never(cts []dockeract.Container) (*Never, []string) {
+	n := &Never{}
+	var unresolved []string
+	if p.Static != nil {
+		var e []neverEntry
+		e, unresolved = p.Static()
+		n.entries = e
+	}
+	n.UseContainers(cts)
+	return n, unresolved
+}
+
+func matchesAny(patterns []string, repo string) (string, bool) {
+	for _, pat := range patterns {
+		if ok, _ := path.Match(pat, repo); ok {
+			return pat, true
+		}
+	}
+	return "", false
+}
+
+// Plan lists what would be removed now. It aborts, with an error and no plan, if anything in it is on the never-remove list.
+func (p *Prune) Plan(ctx context.Context) (Plan, error) {
+	imgs, err := p.Docker.Images(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	cts, err := p.Docker.Containers(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	never, unresolved := p.never(cts)
+
+	var items []Item
+	var skippedInUse int
+	var tags, dangling, cache int
+
+	// 1. Tags of CI image repositories other than :latest.
+	for _, im := range imgs {
+		var cand []string
+		var pat string
+		for _, t := range im.Tags {
+			repo, tag := SplitRef(t)
+			if m, ok := matchesAny(p.Set.CIImageTags, repo); ok && tag != "latest" {
+				cand, pat = append(cand, t), m
+			}
+		}
+		_, used := never.Used(im.ID)
+		if used && len(cand) == len(im.Tags) && len(cand) > 0 {
+			// Docker refuses to remove the last tag of an image a container uses, so one tag stays.
+			cand = cand[:len(cand)-1]
+			skippedInUse++
+		}
+		if len(cand) == 0 {
+			continue
+		}
+		// The image goes (and its size is freed) only when every one of its tags is planned and nothing uses it; otherwise it is an untag.
+		whole := len(cand) == len(im.Tags) && !used
+		for i, t := range cand {
+			it := Item{Kind: "image", ID: t, Reason: "per-commit CI tag (matches " + pat + ")"}
+			switch {
+			case !whole:
+				it.Reason += "; untag only, the image stays"
+			case i == len(cand)-1:
+				it.Bytes = im.Size
+			}
+			items = append(items, it)
+		}
+		tags += len(cand)
+	}
+
+	// 2. Untagged images nothing uses.
+	if p.Set.Dangling {
+		for _, im := range imgs {
+			if len(im.Tags) > 0 || len(im.Digests) > 0 { // pulled by digest: Docker does not call it dangling either
+				continue
+			}
+			if _, used := never.Used(im.ID); used {
+				skippedInUse++
+				continue
+			}
+			items = append(items, Item{Kind: "image", ID: im.ID, Reason: "untagged and unused", Bytes: im.Size})
+			dangling++
+		}
+	}
+
+	// 3. Unused build cache not used for the limit.
+	if p.Set.BuildCacheOlderThan > 0 {
+		records, err := p.Docker.BuildCache(ctx)
+		if err != nil {
+			return Plan{}, err
+		}
+		cutoff := p.now().Add(-p.Set.BuildCacheOlderThan)
+		sort.Slice(records, func(i, j int) bool { return records[i].ID < records[j].ID })
+		for _, r := range records {
+			if r.InUse || !r.LastUsed.Before(cutoff) {
+				continue
+			}
+			items = append(items, Item{Kind: "build-cache", ID: r.ID, Reason: fmt.Sprintf("unused for more than %s", p.Set.BuildCacheOlderThan), Bytes: r.Size})
+			cache++
+		}
+	}
+
+	// The second guard: a plan that names anything on the never-remove list is a bug or a bad setting, and the whole run stops.
+	byID := map[string]dockeract.Image{}
+	for _, im := range imgs {
+		byID[im.ID] = im
+	}
+	staticOnly := &Never{entries: never.entries}
+	for _, it := range items {
+		if it.Kind != "image" {
+			continue
+		}
+		id, ref := imageOf(it.ID, imgs)
+		if why, bad := staticOnly.Protects(id, ref); bad {
+			return Plan{}, fmt.Errorf("refusing to plan: %s is on the never-remove list (%s); nothing was removed. Fix ci_image_tags or tooling_images", it.ID, why)
+		}
+	}
+
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].Kind != items[j].Kind {
+			return items[i].Kind < items[j].Kind
+		}
+		return items[i].ID < items[j].ID
+	})
+	note := fmt.Sprintf("%d CI tags, %d untagged images, %d build cache records", tags, dangling, cache)
+	if skippedInUse > 0 {
+		note += fmt.Sprintf("; %d left alone because a container uses them", skippedInUse)
+	}
+	if len(unresolved) > 0 {
+		note += fmt.Sprintf("; %d compose images use variables and cannot be protected by name (%s)", len(unresolved), unresolved[0])
+	}
+	return Plan{Items: items, Note: note}, nil
+}
+
+// imageOf finds the image ID and reference of a planned item (a tag, or an ID of an untagged image).
+func imageOf(id string, imgs []dockeract.Image) (imageID, ref string) {
+	for _, im := range imgs {
+		if im.ID == id {
+			return im.ID, id
+		}
+		for _, t := range im.Tags {
+			if t == id {
+				return im.ID, t
+			}
+		}
+	}
+	return "", id
+}
+
+// Apply removes what the plan lists, re-checking just before each removal what Docker would also refuse. A tag that is already gone or an image that
+// gained a container meanwhile is skipped, not failed.
+func (p *Prune) Apply(ctx context.Context, plan Plan) ([]Outcome, error) {
+	cts, err := p.Docker.Containers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	imgs, err := p.Docker.Images(ctx)
+	if err != nil {
+		return nil, err
+	}
+	never, _ := p.never(cts)
+	out := make([]Outcome, len(plan.Items))
+	var cacheIdx []int
+	for i, it := range plan.Items {
+		switch it.Kind {
+		case "image":
+			id, ref := imageOf(it.ID, imgs)
+			if id == "" {
+				out[i] = Outcome{State: state.ItemSkipped, Err: "already gone"}
+				continue
+			}
+			if why, bad := never.Protects(id, ref); bad && !isUntag(imgs, id, ref) {
+				out[i] = Outcome{State: state.ItemSkipped, Err: "protected now: " + why}
+				continue
+			}
+			switch err := p.Docker.RemoveImage(ctx, it.ID); {
+			case err == nil:
+				out[i] = Outcome{State: state.ItemDone}
+			case errors.Is(err, dockeract.ErrInUse):
+				out[i] = Outcome{State: state.ItemSkipped, Err: "in use: " + err.Error()}
+			case errors.Is(err, dockeract.ErrNotFound):
+				out[i] = Outcome{State: state.ItemSkipped, Err: "already gone"}
+			default:
+				out[i] = Outcome{State: state.ItemFailed, Err: err.Error()}
+			}
+		case "build-cache":
+			cacheIdx = append(cacheIdx, i)
+		default:
+			out[i] = Outcome{State: state.ItemFailed, Err: "unknown kind " + it.Kind}
+		}
+	}
+	if len(cacheIdx) > 0 {
+		res, err := p.Docker.PruneBuildCache(ctx, p.Set.BuildCacheOlderThan)
+		deleted := map[string]bool{}
+		for _, d := range res.Deleted {
+			deleted[d] = true
+		}
+		for _, i := range cacheIdx {
+			switch {
+			case err != nil:
+				out[i] = Outcome{State: state.ItemFailed, Err: err.Error()}
+			case deleted[plan.Items[i].ID]:
+				out[i] = Outcome{State: state.ItemDone}
+			default:
+				out[i] = Outcome{State: state.ItemSkipped, Err: "no longer eligible (used again, or already gone)"}
+			}
+		}
+	}
+	return out, nil
+}
+
+// isUntag reports whether removing ref only drops a tag: the image has other tags, so it stays and a container using it is not affected.
+func isUntag(imgs []dockeract.Image, id, ref string) bool {
+	for _, im := range imgs {
+		if im.ID == id && len(im.Tags) > 1 {
+			for _, t := range im.Tags {
+				if t == ref {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

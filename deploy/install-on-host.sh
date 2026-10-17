@@ -2,7 +2,7 @@
 # install-on-host.sh: installs a staged Hermes release on THIS host. deploy.sh copies it next to the files it installs and runs it over
 # SSH; it can also be run by hand (the break-glass path: it needs nothing from Gitea or CI).
 #
-# The directory it sits in is the stage and must hold:  hermes (the binary)  hermes.service  [manifest.yaml]
+# The directory it sits in is the stage and must hold:  hermes (the binary)  hermes.service  [manifest.yaml]  [hermes-job]
 # Environment:  VERSION  SHA256 (of the binary)  TAILNET (this host's tailnet address, for the health check)  [PORT=8421]
 #   [HEARTBEAT_PORT]  the host's heartbeat_port: when set, `/` and `/problems` on it must answer too, or the install rolls back
 #
@@ -70,6 +70,11 @@ if [ -f "$STAGE/manifest.yaml" ]; then
     cp -f "$STAGE/manifest.yaml" "$CONFIG/manifest.yaml.new"
     mv -f "$CONFIG/manifest.yaml.new" "$CONFIG/manifest.yaml"
   fi
+fi
+
+# hermes-job (the crontab wrapper that runs a job plainly when Hermes is missing) lives beside the releases, not in one, so it survives them all.
+if [ -f "$STAGE/hermes-job" ]; then
+  cp -f "$STAGE/hermes-job" "$ROOT/hermes-job.new" && chmod 755 "$ROOT/hermes-job.new" && mv -f "$ROOT/hermes-job.new" "$ROOT/hermes-job"
 fi
 
 unit_changed=0
@@ -156,7 +161,7 @@ while read -r _ r; do
   [ "$n" -le "$KEEP" ] && continue
   [ "$r" = "$cur" ] || [ "$r" = "$pre" ] || rm -rf "${ROOT:?}/releases/$r"
 done < <(find "$ROOT/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
-rm -f "$STAGE/hermes" "$STAGE/hermes.service" "$STAGE/manifest.yaml"
+rm -f "$STAGE/hermes" "$STAGE/hermes.service" "$STAGE/manifest.yaml" "$STAGE/hermes-job"
 
 say "install: $VERSION is running${prev:+ (was ${prev#releases/})}"
 if [ "$("$LOGINCTL" show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != yes ]; then

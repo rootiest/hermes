@@ -448,3 +448,38 @@ func TestDiskGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestJobs(t *testing.T) {
+	with := func(block string) string {
+		return strings.Replace(base, "a: {tailnet: 100.64.0.1, role: worker, edge: true}",
+			"a: {tailnet: 100.64.0.1, role: worker, edge: true, jobs: {"+block+"}}", 1)
+	}
+	for name, block := range map[string]string{
+		"a wrapped job":    `caddy-sync: {max_age: 15m}`,
+		"an artifact job":  `restic: {max_age: 7h, artifact: docker/restic/stage/reports/git.json}`,
+		"absolute":         `x: {max_age: 1h, artifact: /var/log/x.log}`,
+		"with notes":       `y: {max_age: 24h, notes: "daily pull"}`,
+		"longest and many": `a: {max_age: 8760h}, b: {max_age: 1m}`,
+	} {
+		if err := parse(t, with(block)).Validate(); err != nil {
+			t.Errorf("%s should be valid: %v", name, err)
+		}
+	}
+	for name, c := range map[string]struct{ block, where string }{
+		"no max_age":             {`caddy-sync: {}`, "jobs.caddy-sync.max_age"},
+		"max_age too small":      {`j: {max_age: 30s}`, "jobs.j.max_age"},
+		"max_age too large":      {`j: {max_age: 9000h}`, "jobs.j.max_age"},
+		"max_age not a duration": {`j: {max_age: soon}`, "jobs.j.max_age"},
+		"bad name":               {`"Bad Name": {max_age: 1h}`, "jobs.Bad Name"},
+		"artifact escapes":       {`j: {max_age: 1h, artifact: ../etc/passwd}`, "jobs.j.artifact"},
+		"artifact unclean":       {`j: {max_age: 1h, artifact: /var//log/x}`, "jobs.j.artifact"},
+	} {
+		err := parse(t, with(c.block)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %s: %v", name, c.where, err)
+		}
+	}
+	if _, err := Parse(strings.NewReader(strings.Replace(base, "role: worker, edge: true}", "role: worker, edge: true, jobs: {j: {max_age: 1h, every: 5m}}}", 1))); err == nil {
+		t.Error("an unknown job field is a typo")
+	}
+}

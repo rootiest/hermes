@@ -202,6 +202,7 @@ func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
 	}
 	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
 	old.db.Exec(`DROP TABLE guard`)
+	old.db.Exec(`DROP TABLE jobs`)
 	old.db.Exec(`PRAGMA user_version = 1`)
 	old.Close()
 	d, err := Open(p)
@@ -214,5 +215,71 @@ func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
 	}
 	if err := d.SetGuard(ctx, Guard{Task: "g", Tripped: ts(1)}); err != nil {
 		t.Errorf("the guard table exists after the upgrade: %v", err)
+	}
+}
+
+func TestJobs(t *testing.T) {
+	d, _ := open(t)
+	if j, err := d.Job(ctx, "caddy-sync"); j != nil || err != nil {
+		t.Fatalf("unknown job: %v %v", j, err)
+	}
+	// The daemon notes a job exists before it has ever run.
+	if err := d.SeenJob(ctx, "caddy-sync", ts(1000)); err != nil {
+		t.Fatal(err)
+	}
+	j, _ := d.Job(ctx, "caddy-sync")
+	if j == nil || j.FirstSeen != ts(1000) || !j.LastFinished.IsZero() || !j.LastOK.IsZero() || j.Runs != 0 {
+		t.Fatalf("seen, never run: %+v", j)
+	}
+	// Seeing it again changes nothing.
+	d.SeenJob(ctx, "caddy-sync", ts(5000))
+	if j, _ = d.Job(ctx, "caddy-sync"); j.FirstSeen != ts(1000) {
+		t.Errorf("first_seen must not move: %+v", j)
+	}
+	// A successful run, then a failing one: the last success stays.
+	if err := d.RecordJob(ctx, "caddy-sync", ts(2000), ts(2003), 0); err != nil {
+		t.Fatal(err)
+	}
+	d.RecordJob(ctx, "caddy-sync", ts(3000), ts(3001), 3)
+	j, _ = d.Job(ctx, "caddy-sync")
+	if j.LastStarted != ts(3000) || j.LastFinished != ts(3001) || j.LastExit != 3 || j.LastOK != ts(2003) || j.Runs != 2 || j.FirstSeen != ts(1000) {
+		t.Errorf("after a failure the last success is kept: %+v", j)
+	}
+	d.RecordJob(ctx, "caddy-sync", ts(4000), ts(4002), 0)
+	if j, _ = d.Job(ctx, "caddy-sync"); j.LastExit != 0 || j.LastOK != ts(4002) || j.Runs != 3 {
+		t.Errorf("a success: %+v", j)
+	}
+	// A run of a job nobody listed creates it, with its own first sighting.
+	d.RecordJob(ctx, "new-job", ts(100), ts(101), 0)
+	all, err := d.Jobs(ctx)
+	if err != nil || len(all) != 2 || all[0].Name != "caddy-sync" || all[1].Name != "new-job" || all[1].FirstSeen != ts(100) {
+		t.Errorf("jobs: %+v %v", all, err)
+	}
+}
+
+func TestMigrationFromSchemaTwoKeepsGuardAndRuns(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.db")
+	old, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.RecordRun(ctx, Run{Task: "t", Mode: "on", Started: ts(1), Finished: ts(2), Status: StatusOK})
+	old.SetGuard(ctx, Guard{Task: "g", Tripped: ts(5), Stopped: []string{"x"}})
+	old.db.Exec(`DROP TABLE jobs`)
+	old.db.Exec(`PRAGMA user_version = 2`)
+	old.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	defer d.Close()
+	if r, _ := d.Runs(ctx, "t", 5); len(r) != 1 {
+		t.Errorf("runs kept: %+v", r)
+	}
+	if g, _ := d.GetGuard(ctx, "g"); g == nil || len(g.Stopped) != 1 {
+		t.Errorf("guard kept: %+v", g)
+	}
+	if err := d.SeenJob(ctx, "j", ts(1)); err != nil {
+		t.Errorf("the jobs table exists after the upgrade: %v", err)
 	}
 }

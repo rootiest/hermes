@@ -116,3 +116,14 @@ Replaces the guard half of `maintain.sh` (which stopped the runner under 6 GB an
 **Modes.** `dry-run` plans and reports the low-disk line but stops nothing; `on` acts; the kill switch turns `on` into `dry-run` at once.
 
 **Where the line comes from.** `probe.Server.Extra` takes lines from every task that implements `Problemer`; M2d uses the same hook for failed and stale tasks.
+
+## Cron jobs
+
+The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...) can be seen without changing their scripts. The status page then says when one fails or stops running, which no script can do for itself (a cron line lost in an edit, cron not started after a reboot). A job is declared under the host's `jobs` in the [manifest](manifest.md#jobs) with a `max_age`, and is seen in one of two ways:
+
+- **Wrapped (preferred).** The crontab line gets `~/.local/share/hermes/hermes-job <name> --` in front of the command:
+  `*/5 * * * * $HOME/.local/share/hermes/hermes-job caddy-sync -- $HOME/docker/caddy/sync.sh >/dev/null 2>&1`.
+  `hermes-job` is a small shell script that deploy installs **next to the releases** (so it survives every release). It runs `hermes job run`, which runs the command **unchanged** (input, output and exit code pass through; a signal sent to the wrapper goes to the command; a command that is not found exits 127 as in a shell) and records when it started and finished and how it exited in `state.db`. **If Hermes is missing or too old to know `job`, the script runs the command plainly**, and if the recording itself fails (no database, a read-only disk) the command has already run and exits with its own code, with a warning on stderr: the wrapper can never make a job fail that would have succeeded.
+- **By artifact.** A job that leaves a trustworthy trace (the restic report files) names it and needs no wrapper: it has succeeded if the file was modified within `max_age`.
+
+`hermes job list` shows what has been seen (last run, exit code, last success, count). What Hermes reports from it comes next (stale and failed lines in `/problems`).

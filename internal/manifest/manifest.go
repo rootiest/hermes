@@ -80,6 +80,18 @@ type Host struct {
 	Backups          []Backup         `yaml:"backups,omitempty"`           // backup reports this host publishes at /backup/<id>.json for the status page
 	Checks           map[string]Check `yaml:"checks,omitempty"`            // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
 	Maintenance      *Maintenance     `yaml:"maintenance,omitempty"`       // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
+	Jobs             map[string]Job   `yaml:"jobs,omitempty"`              // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
+}
+
+// Job is a cron job on a host that Hermes watches without running it. The usual way to see a job is to wrap its crontab line in `hermes job run <name> --`;
+// a job that already leaves a trace can name it instead (Artifact), and then needs no wrapper.
+type Job struct {
+	// MaxAge is how long the job may go without succeeding before the status page says so (a Go duration, 1m to 8760h). Several times the interval it runs at.
+	MaxAge string `yaml:"max_age"`
+	// Artifact, if set, is a file (relative to the home directory, or absolute) the job writes when it succeeds: it counts as having succeeded when the
+	// file was modified within MaxAge. Failure cannot be seen this way, only that it stopped.
+	Artifact string `yaml:"artifact,omitempty"`
+	Notes    string `yaml:"notes,omitempty"`
 }
 
 // Task modes. A task that is off never runs; a dry-run builds and records its plan but changes nothing (the default); on applies the plan.

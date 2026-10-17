@@ -41,6 +41,25 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `checks` | Component checks for things with no hostname of their own, served at `/checks`: a map of id to `{kind, target}`. Kinds: `z2m` (a Zigbee2MQTT container: running, not unhealthy, web frontend answering; target is the container name), `otbr` (a Thread border router: its REST API's `/node` says leader, router or child; target is its base URL), `matter` (a Matter server: container running and not unhealthy, port answering; target is `container:port`). They run every minute |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 | `maintenance` | Scheduled upkeep tasks (below). A task that is not listed does not run on this host |
+| `jobs` | Cron jobs that stay bash and that Hermes watches (below) |
+
+## Jobs
+
+A cron job that is not Hermes's own can still be seen: the status page says when it fails or stops running ([tasks.md](tasks.md#cron-jobs)). Each is a key under the host's `jobs`:
+
+| Field | |
+|---|---|
+| `max_age` | Required: how long the job may go without succeeding (`1m` to `8760h`), several times the interval it runs at. No success within it is *stale* |
+| `artifact` | Optional file (relative to the home directory, or an absolute clean path) the job writes when it succeeds. With it Hermes needs no wrapper: the job counts as having succeeded when the file was modified within `max_age`. Only "it stopped" can be seen this way, not "it failed" |
+| `notes` | Free text |
+
+```yaml
+hosts:
+  heracles:
+    jobs:
+      caddy-sync: {max_age: 15m}                                              # wrapped in the crontab: hermes-job caddy-sync -- ...
+      restic:     {max_age: 7h, artifact: docker/restic/stage/reports/status.json}
+```
 
 ## Maintenance
 

@@ -134,6 +134,9 @@ func (m *Manifest) Validate() error {
 				add(where+".heartbeat_compare", "must be the old heartbeat's port (1 to 65535) and differ from heartbeat_port: %d", h.HeartbeatCompare)
 			}
 		}
+		for _, jn := range sortedKeys(h.Jobs) {
+			validateJob(where+".jobs."+jn, jn, h.Jobs[jn], add)
+		}
 		if mt := h.Maintenance; mt != nil {
 			validateTask(where+".maintenance.selftest", mt.Selftest, add)
 			if c := mt.Prune; c != nil {
@@ -376,6 +379,23 @@ func validatePrune(where string, c *PruneConfig, add func(string, string, ...any
 		}
 	}
 	validateAge(where+".build_cache_older_than", c.BuildCacheOlderThan, add)
+}
+
+// validateJob checks a watched cron job.
+func validateJob(where, name string, j Job, add func(string, string, ...any)) {
+	if !nameRE.MatchString(name) {
+		add(where, "name must match %s", nameRE)
+	}
+	if j.MaxAge == "" {
+		add(where+".max_age", "is required: how long the job may go without succeeding (for example 15m or 7h)")
+	} else if d, err := time.ParseDuration(j.MaxAge); err != nil || d < time.Minute || d > 365*24*time.Hour {
+		add(where+".max_age", "must be a duration between 1m and 8760h, got %q", j.MaxAge)
+	}
+	if j.Artifact != "" {
+		if err := checkDirPath(j.Artifact); err != nil {
+			add(where+".artifact", "%v", err)
+		}
+	}
 }
 
 func (m *Manifest) validateDiskGuard(where, host string, c *DiskGuardConfig, add func(string, string, ...any)) {

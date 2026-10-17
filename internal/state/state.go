@@ -100,6 +100,16 @@ var migrations = []string{
 		stopped    TEXT    NOT NULL,
 		free_bytes INTEGER NOT NULL
 	);`,
+	// 3: cron jobs that stay bash, seen through `hermes job run` (docs/m2.md, M2d): the last run and the last success of each.
+	`CREATE TABLE jobs (
+		name          TEXT    PRIMARY KEY,
+		first_seen    INTEGER NOT NULL,
+		last_started  INTEGER NOT NULL DEFAULT 0,
+		last_finished INTEGER NOT NULL DEFAULT 0,
+		last_exit     INTEGER NOT NULL DEFAULT 0,
+		last_ok       INTEGER NOT NULL DEFAULT 0,
+		runs          INTEGER NOT NULL DEFAULT 0
+	);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.
@@ -321,4 +331,82 @@ func (d *DB) GetGuard(ctx context.Context, task string) (*Guard, error) {
 func (d *DB) ClearGuard(ctx context.Context, task string) error {
 	_, err := d.db.ExecContext(ctx, `DELETE FROM guard WHERE task = ?`, task)
 	return err
+}
+
+// Job is what is known of one cron job that is run through `hermes job run`. A zero LastFinished means it has never been seen to run.
+type Job struct {
+	Name         string
+	FirstSeen    time.Time // when Hermes first heard of it (the daemon watching it, or its first run): "never ran" is counted from here
+	LastStarted  time.Time
+	LastFinished time.Time
+	LastExit     int       // exit code of the last run
+	LastOK       time.Time // when the last run that exited 0 finished
+	Runs         int64
+}
+
+// SeenJob notes that a job exists (the daemon does this at start for every job in the manifest), without touching a run that is already recorded.
+func (d *DB) SeenJob(ctx context.Context, name string, now time.Time) error {
+	_, err := d.db.ExecContext(ctx, `INSERT INTO jobs (name, first_seen) VALUES (?, ?) ON CONFLICT(name) DO NOTHING`, name, now.Unix())
+	return err
+}
+
+// RecordJob stores the end of a run: when it started and finished and how it exited. An exit of 0 also becomes the last success.
+func (d *DB) RecordJob(ctx context.Context, name string, started, finished time.Time, exit int) error {
+	ok := int64(0)
+	if exit == 0 {
+		ok = finished.Unix()
+	}
+	_, err := d.db.ExecContext(ctx, `INSERT INTO jobs (name, first_seen, last_started, last_finished, last_exit, last_ok, runs) VALUES (?, ?, ?, ?, ?, ?, 1)
+		ON CONFLICT(name) DO UPDATE SET last_started = excluded.last_started, last_finished = excluded.last_finished, last_exit = excluded.last_exit,
+			last_ok = CASE WHEN excluded.last_ok > 0 THEN excluded.last_ok ELSE jobs.last_ok END, runs = jobs.runs + 1`,
+		name, started.Unix(), started.Unix(), finished.Unix(), exit, ok)
+	return err
+}
+
+func scanJob(sc interface{ Scan(...any) error }) (Job, error) {
+	var j Job
+	var first, started, finished, ok int64
+	if err := sc.Scan(&j.Name, &first, &started, &finished, &j.LastExit, &ok, &j.Runs); err != nil {
+		return Job{}, err
+	}
+	at := func(u int64) time.Time {
+		if u == 0 {
+			return time.Time{}
+		}
+		return time.Unix(u, 0).UTC()
+	}
+	j.FirstSeen, j.LastStarted, j.LastFinished, j.LastOK = at(first), at(started), at(finished), at(ok)
+	return j, nil
+}
+
+const jobColumns = `name, first_seen, last_started, last_finished, last_exit, last_ok, runs`
+
+// Job returns one job, or nil if it has never been seen.
+func (d *DB) Job(ctx context.Context, name string) (*Job, error) {
+	j, err := scanJob(d.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE name = ?`, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+// Jobs lists every job, by name.
+func (d *DB) Jobs(ctx context.Context) ([]Job, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
 }

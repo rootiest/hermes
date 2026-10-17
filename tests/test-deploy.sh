@@ -57,7 +57,7 @@ install_release() {
   local stage="$T/stage-$v-$RANDOM"
   mkdir -p "$stage"
   cp "$T/hermes-$v" "$stage/hermes"
-  cp "$REPO/deploy/hermes.service" "$REPO/deploy/install-on-host.sh" "$stage/"
+  cp "$REPO/deploy/hermes.service" "$REPO/deploy/hermes-job" "$REPO/deploy/install-on-host.sh" "$stage/"
   [ -n "$mf" ] && cp "$mf" "$stage/manifest.yaml"
   HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
     VERSION=$v SHA256=${sha:-$(sha256sum "$T/hermes-$v" | cut -d' ' -f1)} TAILNET=100.64.0.1 HEALTH_WAIT=2 HEARTBEAT_PORT=${HB:-} \
@@ -144,6 +144,28 @@ check "and are reported" grep -q 'heartbeat pages answer on :8098' <<<"$out"
 echo down > "$T/pages"; echo t6 > "$T/health"
 install_release t6 >/dev/null && r=0 || r=$?
 check "with no heartbeat port the pages are not checked" test "$r" = 0
+
+# 11. hermes-job: installed beside the releases, and the crontab wrapper never stops a job from running
+check "hermes-job is installed next to the releases" test -x "$T/root/hermes-job"
+check "and is the one from the repository" cmp -s "$REPO/deploy/hermes-job" "$T/root/hermes-job"
+last_stage=$(find "$T" -maxdepth 1 -name 'stage-*' -printf '%T@ %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+check "and is not left in the stage of a successful install" test ! -e "$last_stage/hermes-job"
+J="$T/root/hermes-job"
+mkdir -p "$T/jhome/.local/share/hermes"
+out=$(HERMES_BIN="$T/nothing/here" "$J" some-job -- sh -c 'echo said; exit 3' 2>&1) && r=0 || r=$?
+check "with no Hermes the command still runs and keeps its exit code" test "$r" = 3
+check "and its output" grep -q said <<<"$out"
+printf '#!/bin/sh\nexit 2\n' > "$T/oldhermes"; chmod +x "$T/oldhermes"   # a Hermes from before `job` existed
+HERMES_BIN="$T/oldhermes" "$J" some-job -- sh -c 'exit 4' >/dev/null 2>&1 && r=0 || r=$?
+check "an old Hermes without the job command is treated as no Hermes" test "$r" = 4
+out=$(HOME="$T/jhome" HERMES_BIN="$T/hermes-t6" "$J" real-job -- sh -c 'echo through; exit 5' 2>&1) && r=0 || r=$?
+check "with Hermes the exit code and output pass through" test "$r" = 5
+check "and the output" grep -q through <<<"$out"
+check "and the run is recorded" bash -c "HOME=$T/jhome $T/hermes-t6 job list | grep -q real-job"
+"$J" >/dev/null 2>&1 && r=0 || r=$?
+check "no arguments is a usage error" test "$r" = 2
+"$J" name nodashes >/dev/null 2>&1 && r=0 || r=$?
+check "a missing -- is a usage error" test "$r" = 2
 
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

@@ -1,0 +1,10 @@
+#!/bin/sh
+# hermes-job NAME -- COMMAND [ARGS...]: run a cron job through Hermes so that it is seen (docs/tasks.md, "Cron jobs"), and run it plainly if Hermes is not there.
+# Put it in front of the command in the crontab line: */5 * * * * $HOME/.local/share/hermes/hermes-job caddy-sync -- $HOME/docker/caddy/sync.sh >/dev/null 2>&1
+# Installed next to the releases by install-on-host.sh, so it survives every release. With no Hermes (a failed install, a rollback to before `job` existed) the job
+# still runs, which is the point of using this instead of calling `hermes job run` directly.
+h=${HERMES_BIN:-$HOME/.local/share/hermes/current/hermes}
+[ "$2" = "--" ] && [ -n "$1" ] || { echo "usage: hermes-job NAME -- COMMAND [ARGS...]" >&2; exit 2; }
+if [ -x "$h" ] && "$h" job help >/dev/null 2>&1; then exec "$h" job run "$@"; fi
+shift 2
+exec "$@"

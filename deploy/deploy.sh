@@ -56,7 +56,7 @@ for h in "${want[@]}"; do
   ssh "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage"
   scp -q "${SSH_OPTS[@]}" "$BIN" "${alias}:$stage/hermes"
   scp -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml"
-  scp -q "${SSH_OPTS[@]}" deploy/hermes.service deploy/install-on-host.sh "${alias}:$stage/"
+  scp -q "${SSH_OPTS[@]}" deploy/hermes.service deploy/hermes-job deploy/install-on-host.sh "${alias}:$stage/"
   # shellcheck disable=SC2029  # the remote command is meant to be built here, on the client
   if out=$(ssh "${SSH_OPTS[@]}" "$alias" env "VERSION=$VERSION" "SHA256=$SHA256" "TAILNET=$tailnet" "HEARTBEAT_PORT=${hbport#-}" bash "$stage/install-on-host.sh" 2>&1); then
     printf '%s\n' "$out" | sed 's/^/   /'

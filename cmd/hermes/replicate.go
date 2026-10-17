@@ -13,12 +13,22 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
+
+// stringList is a flag that can be given several times.
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 const replicateUsage = `usage:
   hermes replicate snapshot [--wait D] SRC.db DST.db        a consistent, checked copy of a SQLite database (read-only on SRC)
   hermes replicate digest   [--wait D] [--json] DB          what a database holds, as hashes: schema and per-table rows
   hermes replicate compare  [--volatile T1,T2] A.db B.db    do two databases match? exit 0 for match or explained, 1 for a mismatch
+  hermes replicate manifest [--exclude P]... [--no-hash] [--json] DIR   what a tree holds: files, sizes and hashes (symlinks recorded, never followed)
+  hermes replicate trees    [--exclude P]... [--moving D] A B   byte-level comparison of two trees; files changed in the last D (default 0: none) are "moving"
+  hermes replicate report   [--days N] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean week per subject)
 Local only: nothing is transferred and nothing but DST is written (docs/m3.md).
 `
 
@@ -33,6 +43,11 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 	wait := fs.Duration("wait", 60*time.Second, "how long to wait for a writer (rollback-journal databases)")
 	var volatile *string
 	var asJSON *bool
+	var excludes stringList
+	var noHash *bool
+	var moving *time.Duration
+	var days *int
+	var statePath *string
 	switch sub {
 	case "snapshot", "digest":
 		if sub == "digest" {
@@ -40,6 +55,17 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		}
 	case "compare":
 		volatile = fs.String("volatile", "", "comma-separated tables whose differences are explained, not a mismatch")
+	case "manifest":
+		fs.Var(&excludes, "exclude", "a path or pattern to leave out (see docs/manifest.md, data exclude); may be repeated")
+		noHash = fs.Bool("no-hash", false, "do not hash the files (sizes and times only: fast on a big tree)")
+		asJSON = fs.Bool("json", false, "print JSON")
+	case "trees":
+		fs.Var(&excludes, "exclude", "a path or pattern to leave out; may be repeated")
+		moving = fs.Duration("moving", 0, "a file that differs and was modified within this long is moving, not a mismatch")
+	case "report":
+		days = fs.Int("days", 7, "the window the clean stretch must cover")
+		statePath = fs.String("state", defaultStatePath(), "state database")
+		asJSON = fs.Bool("json", false, "print JSON")
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, replicateUsage)
 		return 0
@@ -51,7 +77,7 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return 2
 	}
-	need := map[string]int{"snapshot": 2, "digest": 1, "compare": 2}[sub]
+	need := map[string]int{"snapshot": 2, "digest": 1, "compare": 2, "manifest": 1, "trees": 2, "report": 0}[sub]
 	if len(rest) != need {
 		fmt.Fprintf(stderr, "hermes replicate %s: wrong number of arguments\n\n%s", sub, replicateUsage)
 		return 2
@@ -86,6 +112,85 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		for n, why := range d.Skipped {
 			fmt.Fprintf(stdout, "  %-32s skipped: %s\n", n, why)
 		}
+	case "manifest":
+		m, err := replicate.Walk(ctx, rest[0], excludes, !*noHash, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			return printJSON(stdout, stderr, m)
+		}
+		var files, dirs, links int
+		for _, e := range m.Entries {
+			switch e.Type {
+			case "file":
+				files++
+			case "dir":
+				dirs++
+			default:
+				links++
+			}
+		}
+		fmt.Fprintf(stdout, "%d files (%d bytes), %d directories, %d symlinks, %d skipped\n", files, m.Bytes(), dirs, links, len(m.Skipped))
+		for _, p := range m.Skipped {
+			fmt.Fprintf(stdout, "  skipped: %s (not a file, directory or symlink)\n", p)
+		}
+	case "trees":
+		a, err := replicate.Walk(ctx, rest[0], excludes, true, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		b, err := replicate.Walk(ctx, rest[1], excludes, true, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		var newer int64
+		if *moving > 0 {
+			newer = time.Now().Add(-*moving).UnixNano()
+		}
+		res := replicate.CompareTrees(a, b, newer)
+		fmt.Fprintf(stdout, "%s (%d files against %d)\n", res.Verdict, len(a.Entries), len(b.Entries))
+		for _, d := range res.Diffs {
+			fmt.Fprintf(stdout, "  %-40s %-8s %s\n", d.Path, d.Kind, d.Detail)
+		}
+		if res.Verdict == replicate.Mismatch {
+			return 1
+		}
+	case "report":
+		db, err := state.Open(*statePath)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		defer db.Close()
+		window := time.Duration(*days) * 24 * time.Hour
+		stats, err := db.ReplicaStats(ctx, time.Now().Add(-window-24*time.Hour))
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		ev := replicate.Assess(stats, time.Now(), window, nil)
+		if *asJSON {
+			return printJSON(stdout, stderr, ev)
+		}
+		if len(ev) == 0 {
+			fmt.Fprintln(stdout, "no comparisons recorded yet")
+			return 0
+		}
+		ready := 0
+		for _, e := range ev {
+			status := "waiting: " + e.Why
+			if e.Ready {
+				status = "READY"
+				ready++
+			}
+			fmt.Fprintf(stdout, "%-14s %-28s %-6s %5d runs  %d match, %d explained, %d mismatch, %d error  %s\n",
+				e.Service, e.Subject, e.Kind, e.Runs, e.Matches, e.Explained, e.Mismatches, e.Errors, status)
+		}
+		fmt.Fprintf(stdout, "%d of %d subjects ready (a clean %d days)\n", ready, len(ev), *days)
 	case "compare":
 		a, err := replicate.Digest(ctx, rest[0], *wait)
 		if err != nil {

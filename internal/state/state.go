@@ -130,6 +130,29 @@ var migrations = []string{
 		note          TEXT    NOT NULL DEFAULT '',
 		PRIMARY KEY (service, source)
 	);`,
+	// 5: shadow replication (docs/m3.md): one row per comparison of a replica with its source or the old pull's copy, and the differences it found. The exit
+	// criterion (a week without a mismatch, per kind) is read from here.
+	`CREATE TABLE replica_runs (
+		id       INTEGER PRIMARY KEY,
+		service  TEXT    NOT NULL,
+		subject  TEXT    NOT NULL,
+		kind     TEXT    NOT NULL,
+		started  INTEGER NOT NULL,
+		finished INTEGER NOT NULL,
+		verdict  TEXT    NOT NULL,
+		summary  TEXT    NOT NULL DEFAULT '',
+		files    INTEGER NOT NULL DEFAULT 0,
+		bytes    INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX replica_runs_by_subject ON replica_runs (service, subject, started DESC);
+	CREATE TABLE replica_diffs (
+		run_id INTEGER NOT NULL REFERENCES replica_runs (id) ON DELETE CASCADE,
+		seq    INTEGER NOT NULL,
+		what   TEXT    NOT NULL,
+		kind   TEXT    NOT NULL,
+		detail TEXT    NOT NULL DEFAULT '',
+		PRIMARY KEY (run_id, seq)
+	);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.
@@ -573,4 +596,165 @@ func (d *DB) IconRecords(ctx context.Context) ([]IconRecord, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// Replica verdicts. error means the comparison could not be made (the owner did not answer, a copy failed): it is a gap in the evidence, not a difference.
+const (
+	VerdictMatch     = "match"
+	VerdictExplained = "explained"
+	VerdictMismatch  = "mismatch"
+	VerdictError     = "error"
+)
+
+// ReplicaDiff is one difference a comparison found.
+type ReplicaDiff struct {
+	What   string `json:"what"` // a table, a path
+	Kind   string `json:"kind"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// ReplicaRun is one comparison of a replica with what it copies.
+type ReplicaRun struct {
+	ID       int64         `json:"id"`
+	Service  string        `json:"service"`
+	Subject  string        `json:"subject"` // the data compared: a database or a tree, as the manifest names it
+	Kind     string        `json:"kind"`    // sqlite, files, boltdb
+	Started  time.Time     `json:"started"`
+	Finished time.Time     `json:"finished"`
+	Verdict  string        `json:"verdict"`
+	Summary  string        `json:"summary,omitempty"`
+	Files    int           `json:"files,omitempty"`
+	Bytes    int64         `json:"bytes,omitempty"`
+	Diffs    []ReplicaDiff `json:"diffs,omitempty"`
+}
+
+// RecordReplicaRun stores a comparison and its differences.
+func (d *DB) RecordReplicaRun(ctx context.Context, r ReplicaRun) (int64, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO replica_runs (service, subject, kind, started, finished, verdict, summary, files, bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Service, r.Subject, r.Kind, r.Started.Unix(), r.Finished.Unix(), r.Verdict, r.Summary, r.Files, r.Bytes)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	for i, df := range r.Diffs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO replica_diffs (run_id, seq, what, kind, detail) VALUES (?, ?, ?, ?, ?)`, id, i, df.What, df.Kind, df.Detail); err != nil {
+			return 0, err
+		}
+	}
+	return id, tx.Commit()
+}
+
+// ReplicaRuns lists comparisons of one service (and one subject when subject is not empty), newest first, since a time, with their differences.
+func (d *DB) ReplicaRuns(ctx context.Context, service, subject string, since time.Time, limit int) ([]ReplicaRun, error) {
+	q := `SELECT id, service, subject, kind, started, finished, verdict, summary, files, bytes FROM replica_runs WHERE service = ? AND started >= ?`
+	args := []any{service, since.Unix()}
+	if subject != "" {
+		q += ` AND subject = ?`
+		args = append(args, subject)
+	}
+	q += ` ORDER BY started DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := d.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []ReplicaRun
+	for rows.Next() {
+		var r ReplicaRun
+		var st, fin int64
+		if err := rows.Scan(&r.ID, &r.Service, &r.Subject, &r.Kind, &st, &fin, &r.Verdict, &r.Summary, &r.Files, &r.Bytes); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		r.Started, r.Finished = time.Unix(st, 0).UTC(), time.Unix(fin, 0).UTC()
+		out = append(out, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		drows, err := d.db.QueryContext(ctx, `SELECT what, kind, detail FROM replica_diffs WHERE run_id = ? ORDER BY seq`, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		for drows.Next() {
+			var df ReplicaDiff
+			if err := drows.Scan(&df.What, &df.Kind, &df.Detail); err != nil {
+				drows.Close()
+				return nil, err
+			}
+			out[i].Diffs = append(out[i].Diffs, df)
+		}
+		drows.Close()
+	}
+	return out, nil
+}
+
+// ReplicaStat summarises one subject's comparisons since a time.
+type ReplicaStat struct {
+	Service      string
+	Subject      string
+	Kind         string
+	Runs         int
+	Matches      int
+	Explained    int
+	Mismatches   int
+	Errors       int
+	First        time.Time // the first run in the window
+	Last         time.Time // the latest run
+	LastMismatch time.Time // zero if none in the window
+	LastVerdict  string
+}
+
+// ReplicaStats summarises every subject's comparisons since a time, by service and subject.
+func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT service, subject, kind, started, verdict FROM replica_runs WHERE started >= ? ORDER BY service, subject, started, id`, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReplicaStat
+	for rows.Next() {
+		var svc, sub, kind, verdict string
+		var st int64
+		if err := rows.Scan(&svc, &sub, &kind, &st, &verdict); err != nil {
+			return nil, err
+		}
+		if n := len(out); n == 0 || out[n-1].Service != svc || out[n-1].Subject != sub {
+			out = append(out, ReplicaStat{Service: svc, Subject: sub, Kind: kind, First: time.Unix(st, 0).UTC()})
+		}
+		s := &out[len(out)-1]
+		s.Runs++
+		s.Last, s.LastVerdict = time.Unix(st, 0).UTC(), verdict
+		switch verdict {
+		case VerdictMatch:
+			s.Matches++
+		case VerdictExplained:
+			s.Explained++
+		case VerdictMismatch:
+			s.Mismatches++
+			s.LastMismatch = time.Unix(st, 0).UTC()
+		default:
+			s.Errors++
+		}
+	}
+	return out, rows.Err()
+}
+
+// PruneReplicaRuns deletes comparisons older than a time (their differences go with them) and says how many.
+func (d *DB) PruneReplicaRuns(ctx context.Context, before time.Time) (int64, error) {
+	res, err := d.db.ExecContext(ctx, `DELETE FROM replica_runs WHERE started < ?`, before.Unix())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

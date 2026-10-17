@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
@@ -70,41 +69,6 @@ func TestBackupRoutesAreMountedOnTheServer(t *testing.T) {
 	}
 	if code, _ := serve(t, &Server{Source: &fakeSource{}}, "/backup/git.json"); code != 404 {
 		t.Errorf("without reports configured: %d", code)
-	}
-}
-
-func TestDiffBackups(t *testing.T) {
-	mk := func(epoch, src string) string {
-		return `{"service":"git","source":"` + src + `","destination":"Backblaze","last_backup_epoch":` + epoch + `}`
-	}
-	base := func(extra map[string]string) map[string]string {
-		m := map[string]string{"/": "ok\n", "/problems": "", "/checks": "", "/vitals": ""}
-		for k, v := range extra {
-			m[k] = v
-		}
-		return m
-	}
-	k := "/backup/git.json"
-	cases := []struct {
-		name     string
-		old, new map[string]string
-		want     string // substring, "" for no difference
-	}{
-		{"identical", base(map[string]string{k: mk("100", "Atlas")}), base(map[string]string{k: mk("100", "Atlas")}), ""},
-		{"the new side is newer (the old copy refreshes every 15 minutes)", base(map[string]string{k: mk("100", "Atlas")}), base(map[string]string{k: mk("200", "Atlas")}), ""},
-		{"the new side is older", base(map[string]string{k: mk("200", "Atlas")}), base(map[string]string{k: mk("100", "Atlas")}), "older than the old one"},
-		{"identity differs", base(map[string]string{k: mk("100", "Atlas")}), base(map[string]string{k: mk("100", "Heracles")}), "identity differs"},
-		{"only in old", base(map[string]string{k: mk("100", "Atlas")}), base(nil), "/backup/git.json: only in old"},
-		{"only in new", base(nil), base(map[string]string{k: mk("100", "Atlas")}), "/backup/git.json: only in new"},
-		{"not JSON", base(map[string]string{k: "x"}), base(map[string]string{k: mk("1", "Atlas")}), "not valid JSON"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := strings.Join(Diff(tc.old, tc.new), "\n")
-			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
-				t.Errorf("got %q, want it to contain %q", got, tc.want)
-			}
-		})
 	}
 }
 

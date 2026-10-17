@@ -236,22 +236,6 @@ services:
 	}
 }
 
-func TestHeartbeatCompare(t *testing.T) {
-	ok := parse(t, strings.Replace(base, "role: worker, edge: true", "role: worker, heartbeat_port: 8098, heartbeat_compare: 8099", 1))
-	if err := ok.Validate(); err != nil {
-		t.Fatalf("valid compare: %v", err)
-	}
-	for name, y := range map[string]string{
-		"compare without pages":    strings.Replace(base, "role: worker, edge: true", "role: worker, heartbeat_compare: 8099", 1),
-		"compare equals the pages": strings.Replace(base, "role: worker, edge: true", "role: worker, heartbeat_port: 8099, heartbeat_compare: 8099", 1),
-		"compare out of range":     strings.Replace(base, "role: worker, edge: true", "role: worker, heartbeat_port: 8098, heartbeat_compare: 99999", 1),
-	} {
-		if err := parse(t, y).Validate(); err == nil {
-			t.Errorf("%s must be rejected", name)
-		}
-	}
-}
-
 func TestBackupsAndRunnerDB(t *testing.T) {
 	const bk = `
 version: 1

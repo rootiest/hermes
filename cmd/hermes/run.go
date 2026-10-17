@@ -144,13 +144,6 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()
 		log.Printf("hermes: heartbeat pages on %s", hln.Addr())
-		if cmp := m.Hosts[self].HeartbeatCompare; cmp > 0 {
-			tail := m.Hosts[self].Tailnet
-			ids := backups.IDs()
-			fetch := func(addr string) (map[string]string, error) { return probe.Fetch(addr, ids...) }
-			go probe.Shadow(ctx, fetch, net.JoinHostPort(tail, strconv.Itoa(cmp)), net.JoinHostPort(tail, strconv.Itoa(port)), time.Minute, log.Printf)
-			log.Printf("hermes: shadow run: comparing with the old heartbeat on port %d every minute", cmp)
-		}
 	}
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)

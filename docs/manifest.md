@@ -183,7 +183,7 @@ Exactly one of `home` and `live` is required. A service whose home is a standalo
 | `kind` | `sqlite`, `boltdb`, `postgres`, `couchdb`, `files` or `none` (how a standby copy is kept: docs/design.md, section 7.2) |
 | `path` | Path under the host's home (required except for `none`, which must have none). With `volume`, the path **inside the volume** (empty means the whole volume, `files` only) |
 | `volume` | The data lives in this Docker **named volume** (Kutt's database and `custom/`, Portainer's data) and not under the home directory. For `sqlite`, `boltdb` and `files` |
-| `exclude` | Paths to skip (`files` only) |
+| `exclude` | Paths to skip (`files` only). A pattern without `*`, `?` or `[` is a path anchored at `path` that leaves out what is under it (`gitea/queues`); one with a glob character matches a file name, or the whole relative path when it has a slash (`*.tar.gz`, `memos_prod.db*`). Replication uses them on both sides, so they must mirror what the old pull leaves out |
 | `standby` | Where the old pull keeps its copy of this data on a `to` host (relative to its home), which Hermes's copy is compared with. Default: `path`, right where the standby directory mirrors the owner's |
 | `volatile` | Tables the application writes all the time (sessions, caches, logs; `sqlite` only): when a replica differs from its source only in these, the comparison says *explained*, not *mismatch* |
 | `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |
@@ -197,7 +197,7 @@ data:
 
 ### `replica`
 
-Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([m3.md](m3.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull) and:
+Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([m3.md](m3.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`, which is also the most a run of a tree copy transfers, default 2; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull) and:
 
 | Field | |
 |---|---|

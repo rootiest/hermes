@@ -145,20 +145,30 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 		if s.Replica.InstalledStamp != "" {
 			svc.InstalledStamp = filepath.Join(home, filepath.FromSlash(s.Replica.InstalledStamp))
 		}
-		seen := map[string]bool{}
+		if s.Replica.MaxGB > 0 {
+			svc.MaxBytes = int64(s.Replica.MaxGB) << 30
+		}
+		seen, seenTree := map[string]bool{}, map[string]bool{}
 		for _, d := range s.Data {
 			name := path.Base(d.Path)
-			if d.Kind != manifest.KindSQLite || d.Volume != "" || seen[name] {
+			if d.Volume != "" {
 				continue
 			}
-			seen[name] = true
 			standby := d.Path
 			if d.Standby != "" {
 				standby = d.Standby
 			}
-			svc.Subjects = append(svc.Subjects, replicate.FallbackSubject{Name: name, Standby: filepath.Join(home, filepath.FromSlash(standby)), Volatile: d.Volatile})
+			standby = filepath.Join(home, filepath.FromSlash(standby))
+			switch {
+			case d.Kind == manifest.KindSQLite && !seen[name]:
+				seen[name] = true
+				svc.Subjects = append(svc.Subjects, replicate.FallbackSubject{Name: name, Standby: standby, Volatile: d.Volatile})
+			case d.Kind == manifest.KindFiles && !seenTree[name]:
+				seenTree[name] = true
+				svc.Trees = append(svc.Trees, replicate.FallbackTree{Name: name, Standby: standby, Excludes: d.Exclude})
+			}
 		}
-		if len(svc.Subjects) > 0 {
+		if len(svc.Subjects) > 0 || len(svc.Trees) > 0 {
 			services = append(services, svc)
 		}
 	}
@@ -186,7 +196,7 @@ func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home 
 	done := make(chan struct{})
 	go func() { f.Run(sctx); close(done) }()
 	for _, s := range f.Services {
-		log.Printf("hermes: replica %s: %s, comparing %d database(s) with the old pull's copy, asking %s", s.Name, s.Mode, len(s.Subjects), s.OwnerURL)
+		log.Printf("hermes: replica %s: %s, comparing %d database(s) and %d tree(s) with the old pull's copy, asking %s", s.Name, s.Mode, len(s.Subjects), len(s.Trees), s.OwnerURL)
 	}
 	return func() { cancel(); <-done; db.Close() }
 }

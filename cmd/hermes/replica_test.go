@@ -151,8 +151,8 @@ services:
     compose: docker/f
     home: atlas
     fallbacks: [heracles]
-    data: [{path: docker/f/data, kind: files}]
-    replica: {mode: on, schedule: "every 5m"}
+    data: [{path: docker/f/data, kind: files, exclude: ["*.tar.gz"]}]
+    replica: {mode: on, schedule: "every 5m", max_gb: 4}
 `
 
 func TestReplicaFallbackForBuildsWhatThisHostComparesWithTheOldPull(t *testing.T) {
@@ -162,8 +162,8 @@ func TestReplicaFallbackForBuildsWhatThisHostComparesWithTheOldPull(t *testing.T
 	}
 	home := "/home/u"
 	f := replicaFallbackFor(m, "heracles", home)
-	if f == nil || len(f.Services) != 2 {
-		t.Fatalf("services: %+v", f)
+	if f == nil || len(f.Services) != 3 {
+		t.Fatalf("services (a files-only service is compared as a tree now): %+v", f)
 	}
 	by := map[string]int{}
 	for i, s := range f.Services {
@@ -183,8 +183,12 @@ func TestReplicaFallbackForBuildsWhatThisHostComparesWithTheOldPull(t *testing.T
 	if k.Mode != manifest.ModeOn || len(k.Subjects) != 1 || k.Subjects[0].Name != "x.db" || k.Subjects[0].Standby != filepath.Join(home, "docker/kutt/standby-data/db/x.db") {
 		t.Errorf("a standby path overrides, a volume is left for later: %+v", k)
 	}
+	if fo := f.Services[by["filesonly"]]; len(fo.Subjects) != 0 || len(fo.Trees) != 1 || fo.Trees[0].Name != "data" || fo.Trees[0].Standby != filepath.Join(home, "docker/f/data") ||
+		len(fo.Trees[0].Excludes) != 1 || fo.Trees[0].Excludes[0] != "*.tar.gz" || fo.MaxBytes != 4<<30 {
+		t.Errorf("a tree: its standby copy, its excludes and the byte bound from max_gb: %+v", fo)
+	}
 	for _, s := range f.Services {
-		if s.Name == "switchedoff" || s.Name == "filesonly" || s.Name == "supportdesk" {
+		if s.Name == "switchedoff" || s.Name == "supportdesk" {
 			t.Errorf("%s is not this host's to compare", s.Name)
 		}
 	}

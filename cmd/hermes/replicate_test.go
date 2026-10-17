@@ -4,6 +4,11 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"os"
 	"time"
 
@@ -184,4 +189,82 @@ func TestReplicateReport(t *testing.T) {
 	if strings.Contains(out.String(), "READY") {
 		t.Errorf("ten days of clean runs is not a clean month:\n%s", out.String())
 	}
+}
+
+func TestReplicateSyncComparesAndCopiesATreeByHand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	src := filepath.Join(t.TempDir(), "data")
+	os.MkdirAll(src, 0o755)
+	putFile(t, src, "repos/HEAD", "ref")
+	putFile(t, src, "top.txt", "top")
+	// The old pull's copy under this host's home, where the manifest says (docker/svc/data).
+	old := filepath.Join(home, "docker/svc/data")
+	putFile(t, old, "repos/HEAD", "ref")
+	putFile(t, old, "top.txt", "top")
+	for _, rel := range []string{"repos/HEAD", "top.txt"} {
+		at := time.Now().Add(-time.Hour)
+		os.Chtimes(filepath.Join(src, rel), at, at)
+		os.Chtimes(filepath.Join(old, rel), at, at)
+	}
+	o := &replicate.Owner{Services: []replicate.OwnerService{{Name: "svc", To: []string{"h2"}, Trees: []replicate.TreeSubject{{Name: "data", Root: src}}}}, Out: t.TempDir()}
+	if err := o.Start(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&api.Server{Auth: asHost{"h2"}, Replica: o}).Handler())
+	defer srv.Close()
+	dir := t.TempDir()
+	mf := filepath.Join(dir, "m.yaml")
+	os.WriteFile(mf, []byte(`version: 1
+hosts:
+  h1: {tailnet: 100.64.0.1, role: worker, edge: true}
+  h2: {tailnet: 100.64.0.2, role: witness}
+services:
+  svc:
+    compose: docker/svc
+    home: h1
+    fallbacks: [h2]
+    data: [{path: docker/svc/data, kind: files}]
+    replica: {mode: dry-run, schedule: "every 5m", max_gb: 1}
+`), 0o600)
+	sp := filepath.Join(dir, "state.db")
+	base := []string{"--manifest", mf, "--host", "h2", "--state", sp, "--owner", srv.URL}
+	var out, errb bytes.Buffer
+	if code := run(append([]string{"replicate", "sync"}, append(base, "svc", "data")...), &out, &errb); code != 0 || !strings.Contains(out.String(), "svc/data: match") {
+		t.Fatalf("a dry-run compares: code %d out %q err %q", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local/share/hermes/replicas")); err == nil {
+		t.Error("nothing is copied without --apply")
+	}
+	out.Reset()
+	if code := run(append([]string{"replicate", "sync", "--apply"}, append(base, "svc", "data")...), &out, &errb); code != 0 || !strings.Contains(out.String(), "copied 2 file(s)") {
+		t.Errorf("--apply copies: code %d out %q err %q", code, out.String(), errb.String())
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".local/share/hermes/replicas/svc/tree-data/repos/HEAD")); err != nil || string(b) != "ref" {
+		t.Errorf("the replica: %q %v", b, err)
+	}
+	// A difference in the old copy is a mismatch and a non-zero exit.
+	putFile(t, old, "top.txt", "TAMPERED")
+	at := time.Now().Add(-time.Hour)
+	os.Chtimes(filepath.Join(old, "top.txt"), at, at)
+	out.Reset()
+	if code := run(append([]string{"replicate", "sync", "--apply"}, append(base, "svc", "data")...), &out, &errb); code != 1 || !strings.Contains(out.String(), "mismatch") || !strings.Contains(out.String(), "top.txt") {
+		t.Errorf("a mismatch: code %d out %q", code, out.String())
+	}
+	// Errors: an unknown tree, a host that keeps nothing, usage.
+	if code := run(append([]string{"replicate", "sync"}, append(base, "svc", "nope")...), &out, &errb); code != 1 {
+		t.Errorf("an unknown tree: %d", code)
+	}
+	if code := run([]string{"replicate", "sync", "--manifest", mf, "--host", "h1", "--state", sp, "svc", "data"}, &out, &errb); code != 1 {
+		t.Errorf("the owner keeps no replica: %d", code)
+	}
+	if code := run(append([]string{"replicate", "sync"}, append(base, "svc")...), &out, &errb); code != 2 {
+		t.Errorf("one argument: %d", code)
+	}
+}
+
+type asHost struct{ name string }
+
+func (a asHost) Identify(*http.Request) (api.Identity, bool) {
+	return api.Identity{Name: a.name, Kind: "host"}, true
 }

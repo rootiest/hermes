@@ -36,6 +36,9 @@ type FallbackService struct {
 	OwnerURL       string // http://<tailnet address>:<port> of the owner's API
 	InstalledStamp string // the old pull's copy of the owner's stamp (absolute), or "" to compare without pairing the copies
 	Subjects       []FallbackSubject
+	Trees          []FallbackTree
+	MaxBytes       int64         // the most one run of a tree copy transfers (default 2 GiB); a larger one is started by hand with --large
+	Moving         time.Duration // a differing file modified this close to the old copy is moving, not a mismatch (default 5 minutes)
 	Mode           string        // manifest.ModeDryRun or manifest.ModeOn
 	Every          time.Duration // how often a comparison is expected (an error is recorded at most this often)
 }
@@ -53,11 +56,12 @@ type Fallback struct {
 	Now      func() time.Time
 	Logf     func(format string, args ...any)
 
-	mu       sync.Mutex
-	done     map[string]string    // the generation last compared, per service
-	errAt    map[string]time.Time // when an error was last recorded, per service
-	waiting  map[string]string    // the last "waiting" reason logged, per service
-	compared map[string]time.Time // when a service was last compared
+	mu         sync.Mutex
+	done       map[string]string    // the generation last compared, per service
+	errAt      map[string]time.Time // when an error was last recorded, per service
+	waiting    map[string]string    // the last "waiting" reason logged, per service
+	compared   map[string]time.Time // when a service was last compared
+	treeCaches map[string]*treeCaches
 }
 
 func (f *Fallback) now() time.Time {
@@ -188,8 +192,10 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	if !last.IsZero() && f.now().Sub(last) < s.Every-s.Every/10 {
 		return
 	}
-	// A snapshot that was not taken right after the old job's (the one made when the owner starts) is not comparable with the old job's copy.
-	if !idx.Paired {
+	// Databases are only comparable when the owner snapshotted them right after the old job's stamp (the snapshot made when the owner starts is not); the file
+	// trees do not depend on that.
+	snapshotsOK := idx.Paired || len(s.Subjects) == 0
+	if !snapshotsOK && len(s.Trees) == 0 {
 		f.setWaiting(s.Name, fmt.Sprintf("waiting: the owner's snapshot %s was not taken right after the old job's stamp (%s), so it is not compared", idx.Gen, idx.Stamp))
 		f.mu.Lock()
 		f.done[s.Name] = idx.Gen
@@ -197,6 +203,7 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 		return
 	}
 	// Pair the copies: the old pull must have installed the very snapshot whose stamp Hermes's was taken for.
+	stampAt := f.now()
 	if s.InstalledStamp != "" {
 		have, err := readStamp(s.InstalledStamp)
 		switch {
@@ -207,13 +214,22 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 			f.setWaiting(s.Name, fmt.Sprintf("waiting: the old pull has installed %q and Hermes's snapshot is for %q", have, idx.Stamp))
 			return
 		}
+		if st, err := os.Stat(s.InstalledStamp); err == nil {
+			stampAt = st.ModTime()
+		}
 	}
 	f.setWaiting(s.Name, "")
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
 		byName[sn.Name] = sn
 	}
+	if !snapshotsOK {
+		f.setWaiting(s.Name, fmt.Sprintf("the owner's snapshot %s was not taken right after the old job's stamp (%s): its databases are not compared, its trees are", idx.Gen, idx.Stamp))
+	}
 	for _, sub := range s.Subjects {
+		if !snapshotsOK {
+			break
+		}
 		sn, ok := byName[sub.Name]
 		if !ok {
 			why := idx.Errors[sub.Name]
@@ -224,6 +240,9 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 			continue
 		}
 		f.compareOne(ctx, s, idx, sub, sn)
+	}
+	for _, t := range s.Trees {
+		f.compareTree(ctx, s, t, stampAt, TreeOptions{})
 	}
 	f.mu.Lock()
 	f.done[s.Name], f.compared[s.Name] = idx.Gen, started

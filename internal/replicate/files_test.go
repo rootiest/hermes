@@ -438,3 +438,53 @@ func TestOnlyAFileMissingSinceTheCopyIsExplainedAndAnExtraFileNeverIs(t *testing
 		t.Errorf("a file only the replica has is never explained: %+v", r)
 	}
 }
+
+func TestAPathOnlyInTheOldCopyIsGoneWhenItsDirectoryChangedSinceAndStaleOtherwise(t *testing.T) {
+	src, rep := t.TempDir(), t.TempDir()
+	for _, root := range []string{src, rep} {
+		write(t, root, "refs/heads/main", "m")
+		write(t, root, "quiet/keep", "k")
+		write(t, root, "top-level-stale", "left behind")
+	}
+	// A branch (a directory with a file) and a file were deleted on the source after the old copy was made.
+	write(t, rep, "refs/heads/docs/og-more", "branch")
+	write(t, rep, "refs/heads/gone-file", "x")
+	// A stale file the copy failed to delete, in a directory that has not changed since.
+	write(t, rep, "quiet/stale", "never deleted")
+	old := time.Now().Add(-time.Hour)
+	copyMade := time.Now().Add(-10 * time.Minute).UnixNano()
+	for _, d := range []string{"quiet", "refs", "refs/heads"} {
+		os.Chtimes(filepath.Join(src, d), old, old)
+	}
+	os.Chtimes(filepath.Join(src, "refs/heads"), time.Now(), time.Now()) // deleting an entry changed refs/heads after the copy
+	os.Chtimes(filepath.Join(rep, "top-level-stale"), old, old)
+	os.Remove(filepath.Join(src, "top-level-stale"))
+
+	res := CompareTrees(walk(t, src), walk(t, rep), copyMade)
+	kinds := map[string]string{}
+	for _, d := range res.Diffs {
+		kinds[d.Path] = d.Kind
+	}
+	want := map[string]string{"refs/heads/docs": "gone", "refs/heads/docs/og-more": "gone", "refs/heads/gone-file": "gone", "quiet/stale": "extra", "top-level-stale": "extra"}
+	if len(kinds) != len(want) {
+		t.Fatalf("diffs: %v", kinds)
+	}
+	for p, k := range want {
+		if kinds[p] != k {
+			t.Errorf("%s: %q, want %q (all: %v)", p, kinds[p], k, kinds)
+		}
+	}
+	if res.Verdict != Mismatch {
+		t.Errorf("a stale file is still a mismatch: %s", res.Verdict)
+	}
+	// With only the gone ones, the verdict is explained.
+	os.Remove(filepath.Join(rep, "quiet/stale"))
+	os.Remove(filepath.Join(rep, "top-level-stale"))
+	if r := CompareTrees(walk(t, src), walk(t, rep), copyMade); r.Verdict != Explained {
+		t.Errorf("only things deleted since the copy: %+v", r)
+	}
+	// Without a copy time nothing is explained.
+	if r := CompareTrees(walk(t, src), walk(t, rep), 0); r.Verdict != Mismatch {
+		t.Errorf("no copy time: %+v", r)
+	}
+}

@@ -263,6 +263,8 @@ type TreeResult struct {
 
 // CompareTrees compares a replica (b) with its source or the old copy (a), byte for byte. A file whose content differs but which was modified after
 // newerThan (a unix-nanosecond time, normally when the older of the two copies was made) is **moving**, not a mismatch: it changed between the two copies.
+// A path that only the replica has is **gone** (explained) when the nearest directory above it that the source still has changed after newerThan: it was
+// deleted since the copy.
 func CompareTrees(a, b *Manifest, newerThan int64) TreeResult {
 	am := make(map[string]Entry, len(a.Entries))
 	for _, e := range a.Entries {
@@ -296,6 +298,12 @@ func CompareTrees(a, b *Manifest, newerThan int64) TreeResult {
 	}
 	for _, e := range b.Entries {
 		if _, ok := am[e.Path]; !ok {
+			// Only in the replica: deleted on the source since the copy, or left behind by a copy that failed to delete it. Removing an entry changes its
+			// directory's modification time, so if the nearest directory the source still has above it changed after the copy, it is gone since, not stale.
+			if newerThan > 0 && changedAbove(e.Path, am, newerThan) {
+				add(TreeDiff{e.Path, "gone", "deleted on the source since the copy"}, true)
+				continue
+			}
 			add(TreeDiff{e.Path, "extra", "only in the replica"}, false)
 		}
 	}
@@ -309,6 +317,17 @@ func CompareTrees(a, b *Manifest, newerThan int64) TreeResult {
 		res.Verdict = Explained
 	}
 	return res
+}
+
+// changedAbove reports whether the nearest ancestor of p that the source (am) still has was modified after the cutoff. A path at the top of the tree has no
+// ancestor in the manifest, so nothing explains it.
+func changedAbove(p string, am map[string]Entry, newerThan int64) bool {
+	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if anc, ok := am[dir]; ok {
+			return anc.Type == "dir" && anc.MTime > newerThan
+		}
+	}
+	return false
 }
 
 func describe(a, b Entry) string {

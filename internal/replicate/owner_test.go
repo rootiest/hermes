@@ -280,3 +280,39 @@ func TestCurrentReturnsACopy(t *testing.T) {
 		t.Errorf("the owner's own record is not shared: %+v", again)
 	}
 }
+
+func TestOnlyASnapshotTakenRightAfterTheStampIsPaired(t *testing.T) {
+	e := newOwner(t, "a.db")
+	// The owner starts four minutes after the old job finished: the stamp it finds is old.
+	old := time.Now().Add(-4 * time.Minute)
+	os.Chtimes(e.stamp, old, old)
+	e.o.Tick(bg)
+	c := e.o.Current("svc")
+	if c == nil || c.Paired {
+		t.Fatalf("the snapshot made at startup is not paired with a stamp from four minutes ago: %+v", c)
+	}
+	if d := c.StampAt.Sub(old); d < -time.Second || d > time.Second {
+		t.Errorf("the stamp's time is recorded: %v against %v", c.StampAt, old)
+	}
+	// The old job runs again: its stamp is new, so this snapshot is paired.
+	e.setStamp(t, "next")
+	e.o.Tick(bg)
+	if c := e.o.Current("svc"); !c.Paired || c.Stamp != "next" {
+		t.Errorf("a snapshot taken right after a new stamp: %+v", c)
+	}
+	// A snapshot that takes too long to be made after the stamp is not paired either.
+	e.o.Pairing = time.Nanosecond
+	e.setStamp(t, "slow")
+	time.Sleep(5 * time.Millisecond)
+	e.o.Tick(bg)
+	if c := e.o.Current("svc"); c.Paired {
+		t.Errorf("outside the pairing window: %+v", c)
+	}
+	// With no stamp to pair with (a timer), every snapshot is paired by definition.
+	e2 := newOwner(t, "a.db")
+	e2.o.Services[0].Stamp, e2.o.Services[0].Every = "", time.Minute
+	e2.o.Tick(bg)
+	if c := e2.o.Current("svc"); !c.Paired || !c.StampAt.IsZero() {
+		t.Errorf("timer mode: %+v", c)
+	}
+}

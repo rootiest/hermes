@@ -435,3 +435,24 @@ func TestTheScheduleIsTheLeastTimeBetweenComparisons(t *testing.T) {
 }
 
 func sprintfStamp(n int) string { return "S" + strings.Repeat("x", n) }
+
+func TestAnUnpairedGenerationIsNotComparedAndTheNextOneIs(t *testing.T) {
+	w := newWorld(t, manifest.ModeDryRun)
+	w.fb.Services[0].Every = time.Millisecond
+	old := time.Now().Add(-4 * time.Minute)
+	os.Chtimes(w.stamp, old, old) // the owner starts long after the old job's stamp
+	w.owner.Tick(bg)
+	w.install("S1")
+	w.fb.Tick(bg)
+	w.fb.Tick(bg)
+	if len(w.runs()) != 0 {
+		t.Fatalf("copies four minutes apart are not compared: %+v", w.runs())
+	}
+	w.setStamp("S2")
+	w.owner.Tick(bg)
+	w.install("S2")
+	w.fb.Tick(bg)
+	if r := w.runs(); len(r) != 1 || r[0].Verdict != state.VerdictMatch {
+		t.Errorf("the next, paired, generation is compared: %+v", r)
+	}
+}

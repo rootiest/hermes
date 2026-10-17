@@ -188,6 +188,14 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	if !last.IsZero() && f.now().Sub(last) < s.Every-s.Every/10 {
 		return
 	}
+	// A snapshot that was not taken right after the old job's (the one made when the owner starts) is not comparable with the old job's copy.
+	if !idx.Paired {
+		f.setWaiting(s.Name, fmt.Sprintf("waiting: the owner's snapshot %s was not taken right after the old job's stamp (%s), so it is not compared", idx.Gen, idx.Stamp))
+		f.mu.Lock()
+		f.done[s.Name] = idx.Gen
+		f.mu.Unlock()
+		return
+	}
 	// Pair the copies: the old pull must have installed the very snapshot whose stamp Hermes's was taken for.
 	if s.InstalledStamp != "" {
 		have, err := readStamp(s.InstalledStamp)

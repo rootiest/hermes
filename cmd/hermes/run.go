@@ -106,6 +106,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	go w.Run(ctx)
 	tasksStatus, tasksProblems, closeTasks := startTasks(ctx, m, self, o.docker, w.Latest)
 	defer closeTasks()
+	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
+	defer closeNotify()
 
 	var auth api.Authorizer = api.NewAllowlist(m)
 	authMode := "allowlist of the manifest's host and device addresses"
@@ -119,6 +121,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	if replicaOwner != nil { // a nil *Owner in the interface would not be nil
 		srv.Replica = replicaOwner
+	}
+	if notifier != nil { // nor a nil *Engine
+		srv.Notify = notifier
 	}
 	ln, err := listenRetry(ctx, addr)
 	if err != nil {
@@ -145,7 +150,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 		backups := probe.NewBackups(reports)
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: tasksProblems}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems)}
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

@@ -180,6 +180,14 @@ var migrations = []string{
 		error    TEXT    NOT NULL DEFAULT ''
 	);
 	CREATE INDEX notify_attempts_by_msg ON notify_attempts (msg_id, id);`,
+	// 7: the outbox: a message no notifier took is kept and retried until it expires, and a message carries the id its first host gave it, so a relay or a
+	// retry that arrives twice is recognised (docs/notify.md).
+	`ALTER TABLE notify_messages ADD COLUMN origin_id TEXT NOT NULL DEFAULT '';
+	ALTER TABLE notify_messages ADD COLUMN next_retry INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE notify_messages ADD COLUMN retries INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE notify_messages ADD COLUMN expires INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX notify_by_origin ON notify_messages (origin_id) WHERE origin_id != '';
+	CREATE INDEX notify_outbox ON notify_messages (status, next_retry) WHERE status = 'queued';`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

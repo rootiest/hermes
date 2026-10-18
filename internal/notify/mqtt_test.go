@@ -319,7 +319,7 @@ func TestAnMQTTNotifierThroughTheEngineUsesItsUserAndPasswordSecret(t *testing.T
 	b.connack = 4
 	b.mu.Unlock()
 	rc, _ = e.Send(context.Background(), Message{Severity: "warn", Title: "t2", Body: "b"})
-	if rc.Status != state.NotifyFailed || strings.Contains(rc.Error, "the-broker-pass") {
+	if rc.Status != state.NotifyQueued || strings.Contains(rc.Error, "the-broker-pass") {
 		t.Errorf("%+v", rc)
 	}
 }

@@ -317,3 +317,43 @@ func TestTheSignatureNamesItsKeysType(t *testing.T) {
 		}
 	}
 }
+
+// A real FIDO2 signature (yubikey5-satellite, touched, 2026-10-18) of a dummy manifest: what a token makes, not what the simulated one above makes.
+func TestARealTokenSignature(t *testing.T) {
+	read := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join("testdata", "fido2", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	manifest, sig := read("manifest.yaml"), read("manifest.yaml.sig")
+	owner, err := ParseAuthorizedKey(string(read("owner.pub")))
+	if err != nil || owner.Type != TypeSKEd25519 {
+		t.Fatalf("%+v %v", owner, err)
+	}
+	at := time.Date(2026, 10, 18, 21, 45, 2, 0, time.UTC)
+	res, err := VerifyManifest(manifest, sig, []PublicKey{owner}, at.Add(time.Hour))
+	if err != nil || !res.Signed.Equal(at) || res.By.Fingerprint() != "SHA256:WW7kZfshD/kebbBuwXlzyeu4SJioIl7IfjXu8GvcXcA" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := VerifyManifest(append(bytes.Clone(manifest), '#'), sig, []PublicKey{owner}, at); err == nil {
+		t.Error("a changed manifest")
+	}
+	if _, err := VerifyManifest(manifest, sig, []PublicKey{newTestKey(t, true).pub}, at); !errors.Is(err, ErrUnknownKey) {
+		t.Errorf("another token: %v", err)
+	}
+	// the flags byte the token signed: clearing "user present" breaks the signature, it does not pass as untouched-but-valid
+	statement, armored, _ := strings.Cut(string(sig), armorBegin)
+	body := strings.TrimSuffix(strings.TrimSpace(armored), armorEnd)
+	blob, _ := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
+	flagsAt := len(blob) - 5 // the signature ends with flags (1 byte) and counter (4)
+	if blob[flagsAt]&skUserPresent == 0 {
+		t.Fatalf("the token's flags %#x do not say it was touched", blob[flagsAt])
+	}
+	blob[flagsAt] &^= skUserPresent
+	forged := statement + armorBegin + "\n" + base64.StdEncoding.EncodeToString(blob) + "\n" + armorEnd + "\n"
+	if _, err := VerifyManifest(manifest, []byte(forged), []PublicKey{owner}, at); !errors.Is(err, ErrBadSig) {
+		t.Errorf("flags changed after signing: %v", err)
+	}
+}

@@ -15,6 +15,7 @@ type Evidence struct {
 	state.ReplicaStat
 	CleanSince time.Time     // the last mismatch, or the first comparison when there was none
 	CleanFor   time.Duration // zero while the latest comparison is a mismatch
+	ReadyAt    time.Time     // when the clean stretch reaches the window, if nothing goes wrong; zero while the latest comparison is a mismatch
 	Expected   int           // how many comparisons the window should hold at the schedule's interval (0: not known)
 	Ready      bool
 	Why        string // what stands in the way of Ready, or "" when it is
@@ -36,6 +37,7 @@ func Assess(stats []state.ReplicaStat, now time.Time, window time.Duration, inte
 		}
 		if s.LastVerdict != state.VerdictMismatch {
 			e.CleanFor = now.Sub(e.CleanSince)
+			e.ReadyAt = e.CleanSince.Add(window)
 		}
 		if interval != nil {
 			if iv := interval(s.Service, s.Subject); iv > 0 {

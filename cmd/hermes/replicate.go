@@ -31,7 +31,7 @@ const replicateUsage = `usage:
   hermes replicate compare  [--volatile T1,T2] A.db B.db    do two databases match? exit 0 for match or explained, 1 for a mismatch
   hermes replicate manifest [--exclude P]... [--no-hash] [--json] DIR   what a tree holds: files, sizes and hashes (symlinks recorded, never followed)
   hermes replicate trees    [--exclude P]... [--moving D] A B   byte-level comparison of two trees; files changed in the last D (default 0: none) are "moving"
-  hermes replicate report   [--days N] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean week per subject)
+  hermes replicate report   [--days N] [--manifest FILE] [--host H] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean week per subject; with the manifest, what this host compares and when each will be ready)
   hermes replicate sync     [--apply] [--large] [--owner URL] SERVICE TREE   compare (and with --apply copy) one tree now, by hand: the first big copy needs --large
 Local only: nothing is transferred and nothing but DST is written (docs/m3.md).
 `
@@ -77,6 +77,8 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 	case "report":
 		days = fs.Int("days", 7, "the window the clean stretch must cover")
 		statePath = fs.String("state", defaultStatePath(), "state database")
+		mf = fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml): with it the report lists what this host compares, however little has been compared, and checks the schedule was kept")
+		host = fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
 		asJSON = fs.Bool("json", false, "print JSON")
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, replicateUsage)
@@ -186,7 +188,30 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
 			return 1
 		}
-		ev := replicate.Assess(stats, time.Now(), window, nil)
+		var interval func(service, subject string) time.Duration
+		declared := declaredSubjects(*mf, *host)
+		if declared != nil {
+			every := map[string]time.Duration{}
+			for _, d := range declared {
+				every[d.Service+"/"+d.Subject] = d.Every
+			}
+			interval = func(service, subject string) time.Duration { return every[service+"/"+subject] }
+			kept := stats[:0:0]
+			for _, st := range stats {
+				if _, ok := every[st.Service+"/"+st.Subject]; ok {
+					kept = append(kept, st)
+				}
+			}
+			stats = kept
+		}
+		ev := replicate.Assess(stats, time.Now(), window, interval)
+		for _, d := range missing(declared, stats) {
+			kind := manifest.KindSQLite
+			if strings.HasSuffix(d.Subject, "/") {
+				kind = manifest.KindFiles
+			}
+			ev = append(ev, replicate.Evidence{ReplicaStat: state.ReplicaStat{Service: d.Service, Subject: d.Subject, Kind: kind}, Why: "not compared yet"})
+		}
 		if *asJSON {
 			return printJSON(stdout, stderr, ev)
 		}
@@ -200,6 +225,8 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 			if e.Ready {
 				status = "READY"
 				ready++
+			} else if !e.ReadyAt.IsZero() && e.CleanFor < window {
+				status += ", ready " + e.ReadyAt.Local().Format("Mon 2 Jan 15:04")
 			}
 			fmt.Fprintf(stdout, "%-14s %-28s %-6s %5d runs  %d match, %d explained, %d mismatch, %d error  %s\n",
 				e.Service, e.Subject, e.Kind, e.Runs, e.Matches, e.Explained, e.Mismatches, e.Errors, status)
@@ -294,4 +321,47 @@ func runReplicateSync(ctx context.Context, manifestPath, host, statePath, owner,
 		return 1
 	}
 	return 0
+}
+
+// declaredSubjects reads what this host compares from the manifest, or nil when there is no manifest, it does not load, or this host compares nothing: the
+// report then lists whatever has been recorded. The default manifest and the host found from the tailnet address are used when not given.
+func declaredSubjects(manifestPath, host string) []replicate.ShadowSubject {
+	if manifestPath == "" {
+		if manifestPath = defaultManifestPath(); manifestPath == "" {
+			return nil
+		}
+	}
+	m, err := manifest.Load(manifestPath)
+	if err != nil || m.Validate() != nil {
+		return nil
+	}
+	if host == "" {
+		if host = catalog.Self(m); host == "" {
+			return nil
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+	f := replicaFallbackFor(m, host, home)
+	if f == nil {
+		return nil
+	}
+	return shadowSubjects(f)
+}
+
+// missing lists the declared subjects that have no comparison recorded at all.
+func missing(declared []replicate.ShadowSubject, stats []state.ReplicaStat) []replicate.ShadowSubject {
+	have := map[string]bool{}
+	for _, st := range stats {
+		have[st.Service+"/"+st.Subject] = true
+	}
+	var out []replicate.ShadowSubject
+	for _, d := range declared {
+		if !have[d.Service+"/"+d.Subject] {
+			out = append(out, d)
+		}
+	}
+	return out
 }

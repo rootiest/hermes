@@ -5,10 +5,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"net/http"
+	"os"
 	"sync"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -68,5 +72,50 @@ func joinProblems(sources ...func(context.Context) []string) func(context.Contex
 			}
 		}
 		return out
+	}
+}
+
+// reloadNotify reads this host's notify secrets and host key again and gives them to the running engine: what a restart would load, without dropping the
+// API, the outbox or anything else. A secrets file that cannot be read leaves the engine as it was. It returns what it loaded, for the log.
+func reloadNotify(e *notify.Engine, m *manifest.Manifest, self, home string) (string, error) {
+	secrets, err := loadHostSecrets("", m.Hosts[self], home)
+	if err != nil {
+		return "", err
+	}
+	k := loadHostKey(m, self, defaultHostKey())
+	var sign func(req *http.Request, body []byte, target string) error
+	key := "no host key"
+	if k != nil {
+		sign = hostSigner(k, self)
+		pub, _ := hostkey.ParsePublic(k.Public())
+		key = "host key " + hostkey.Fingerprint(pub)
+	}
+	if err := e.Reload(secrets, k, sign); err != nil {
+		return "", err
+	}
+	n := 0
+	if secrets != nil {
+		n = len(secrets.Notifiers)
+	}
+	return fmt.Sprintf("%d notifier secret(s), %s", n, key), nil
+}
+
+// watchReload calls reload for each signal on hup (SIGHUP, which `systemctl --user reload hermes` sends) until ctx ends, and logs what came of it.
+func watchReload(ctx context.Context, hup <-chan os.Signal, reload func() (string, error)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			if reload == nil {
+				log.Printf("hermes: reload: this host has no notification engine to reload (a restart starts one once its secrets are readable)")
+				continue
+			}
+			if what, err := reload(); err != nil {
+				log.Printf("hermes: reload: kept the credentials it had: %v", err)
+			} else {
+				log.Printf("hermes: reload: %s", what)
+			}
+		}
 	}
 }

@@ -268,7 +268,7 @@ Everything a button needs short of what it does when pressed: the token, how eac
 
 1. **Declare the notifiers** in the manifest (`notifiers`, `notifications`: [manifest.md](manifest.md)). Deploying that alone changes nothing for callers: nothing sends until a caller is moved or someone runs `hermes notify`.
 2. **Make the host's secrets file** from the credentials the bash scripts already use, without typing or copying a secret anywhere: `bash deploy/notify-secrets.sh --check` says what it can read (names only), then `bash deploy/notify-secrets.sh` writes `~/.config/hermes/notify-secrets.yaml` (mode 0600, by a rename, never over an existing file unless `--force`). It reads `NTFY_TOKEN` from `docker/ntfy.env` and the broker password from the `-P` of `docker/failover/mqtt.opts`; today only Heracles and Atlas have those files. A host without them cannot send for itself and its messages are **relayed** through a host that can; giving it the credentials too (decision 2) is a separate step.
-3. **Check:** `hermes notify check` (does nothing on the network), then `hermes notify check --send` publishes a quiet `info` message to every endpoint, the real MQTT topic included.
+3. **Check:** `hermes notify check` (does nothing on the network; it reads the files on disk, so it also checks a credential the daemon has not reloaded yet: `systemctl --user reload hermes` then makes the daemon use it), then `hermes notify check --send` publishes a quiet `info` message to every endpoint, the real MQTT topic included.
 4. **Try a message:** `hermes notify --severity notice --title "test" "hello"`, then `hermes notify log`.
 
 ## Credentials per host

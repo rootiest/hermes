@@ -46,6 +46,7 @@ func (e *Engine) checkActions(actions []Action) error {
 	if len(actions) == 0 {
 		return nil
 	}
+	key, _ := e.hostKey()
 	switch {
 	case !e.ActionsEnabled:
 		return errors.New("notification actions are not available yet: the routes a button press goes to come with M4")
@@ -53,9 +54,9 @@ func (e *Engine) checkActions(actions []Action) error {
 		return errors.New("this manifest allows no notification actions (notifications.actions.ops)")
 	case len(actions) > maxActions:
 		return fmt.Errorf("a notification carries at most %d actions", maxActions)
-	case e.Key == nil:
+	case key == nil:
 		return errors.New("actions need this host's key (hermes keys init)")
-	case !e.keyListed():
+	case !e.keyListed(key):
 		return fmt.Errorf("actions need this host's key in the manifest (hosts.%s.keys): the host that is pressed checks the token against it", e.Self)
 	}
 	for i, a := range actions {
@@ -83,10 +84,10 @@ func (e *Engine) checkActions(actions []Action) error {
 	return nil
 }
 
-// keyListed is whether the manifest lists this host's key.
-func (e *Engine) keyListed() bool {
+// keyListed is whether the manifest lists key as this host's.
+func (e *Engine) keyListed(key *hostkey.Key) bool {
 	for _, pub := range e.Manifest.HostPublicKeys(e.Self) {
-		if hostkey.FormatPublic(pub) == e.Key.Public() {
+		if hostkey.FormatPublic(pub) == key.Public() {
 			return true
 		}
 	}
@@ -105,6 +106,10 @@ func (e *Engine) render(m Message) ([]RenderedAction, error) {
 	if port <= 0 {
 		port = DefaultAPIPort
 	}
+	key, _ := e.hostKey()
+	if key == nil {
+		return nil, errors.New("no host key to sign the actions with (hermes keys init)")
+	}
 	now := e.now()
 	out := make([]RenderedAction, 0, len(m.Actions))
 	for _, a := range m.Actions {
@@ -115,7 +120,7 @@ func (e *Engine) render(m Message) ([]RenderedAction, error) {
 		if a.ExpiresIn > 0 {
 			ttl = time.Duration(a.ExpiresIn) * time.Second
 		}
-		tok, err := SignToken(e.Key.Sign, ActionToken{Op: a.Op, Target: a.Target, Args: a.Args, IssuedBy: e.Self, Expires: now.Add(ttl).Unix()})
+		tok, err := SignToken(key.Sign, ActionToken{Op: a.Op, Target: a.Target, Args: a.Args, IssuedBy: e.Self, Expires: now.Add(ttl).Unix()})
 		if err != nil {
 			return nil, err
 		}

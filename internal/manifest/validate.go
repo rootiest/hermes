@@ -145,17 +145,27 @@ func (m *Manifest) Validate() error {
 				switch {
 				case h.Role != RoleWitness:
 					add(where+".maintenance.icon-digest", "runs on the witness only, and %s is a %s", name, h.Role)
-				case h.Notify == nil:
-					add(where+".maintenance.icon-digest", "needs this host's notify.ntfy_env to send anything")
+				case (h.Notify == nil || h.Notify.NtfyEnv == "") && len(m.Notifiers) == 0:
+					add(where+".maintenance.icon-digest", "needs this host's notify.ntfy_env (or declared notifiers) to send anything")
 				}
 			}
 		}
 		if h.Notify != nil {
-			if err := checkDirPath(h.Notify.NtfyEnv); err != nil {
-				add(where+".notify.ntfy_env", "%v", err)
+			if h.Notify.NtfyEnv == "" && h.Notify.Secrets == "" {
+				add(where+".notify.ntfy_env", "must not be empty (or set secrets)")
 			}
-			if h.Role != RoleWitness {
-				add(where+".notify", "is for the witness only (the weekly icon digest), and %s is a %s", name, h.Role)
+			if h.Notify.NtfyEnv != "" {
+				if err := checkDirPath(h.Notify.NtfyEnv); err != nil {
+					add(where+".notify.ntfy_env", "%v", err)
+				}
+				if h.Role != RoleWitness {
+					add(where+".notify.ntfy_env", "is for the witness only (the weekly icon digest), and %s is a %s", name, h.Role)
+				}
+			}
+			if h.Notify.Secrets != "" {
+				if err := checkDirPath(h.Notify.Secrets); err != nil {
+					add(where+".notify.secrets", "%v", err)
+				}
 			}
 		}
 		if h.PromotedMarker != "" {
@@ -175,6 +185,7 @@ func (m *Manifest) Validate() error {
 	if len(m.Hosts) > 0 && witnesses != 1 {
 		add("hosts", "exactly one host must have role %s, found %d", RoleWitness, witnesses)
 	}
+	m.validateNotify(add)
 
 	seenBackup := map[string]string{}
 	for _, name := range sortedKeys(m.Hosts) {

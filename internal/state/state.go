@@ -153,6 +153,33 @@ var migrations = []string{
 		detail TEXT    NOT NULL DEFAULT '',
 		PRIMARY KEY (run_id, seq)
 	);`,
+	// 6: the notification log: every message the notification function was given, and every attempt to deliver it (docs/notify.md).
+	`CREATE TABLE notify_messages (
+		id               INTEGER PRIMARY KEY,
+		created          INTEGER NOT NULL,
+		source           TEXT    NOT NULL,
+		severity         TEXT    NOT NULL,
+		route            TEXT    NOT NULL,
+		dedupe_key       TEXT    NOT NULL DEFAULT '',
+		title            TEXT    NOT NULL DEFAULT '',
+		body             TEXT    NOT NULL,
+		tags             TEXT    NOT NULL DEFAULT '[]',
+		status           TEXT    NOT NULL,
+		suppressed_count INTEGER NOT NULL DEFAULT 0,
+		last_error       TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX notify_by_created ON notify_messages (created DESC, id DESC);
+	CREATE INDEX notify_by_key ON notify_messages (dedupe_key, severity, created DESC);
+	CREATE TABLE notify_attempts (
+		id       INTEGER PRIMARY KEY,
+		msg_id   INTEGER NOT NULL REFERENCES notify_messages (id) ON DELETE CASCADE,
+		at       INTEGER NOT NULL,
+		notifier TEXT    NOT NULL,
+		endpoint TEXT    NOT NULL,
+		ok       INTEGER NOT NULL,
+		error    TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX notify_attempts_by_msg ON notify_attempts (msg_id, id);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

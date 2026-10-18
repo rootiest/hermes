@@ -1,6 +1,6 @@
 # M3.5: one notification function
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end; the open questions are not yet settled). Part of [design.md](design.md), section 12, between M3 and M4. Nothing in this document is built yet; the Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest) is built; the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
 **Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
@@ -18,14 +18,14 @@ Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at th
 ### Layers
 
 1. **`notify.Send(message)`**, a Go package every part of the binary calls: tasks, the heartbeat, the future controller, the icon digest.
-2. **`hermes notify`**, a CLI over the same function, so bash scripts and humans use the same path: `hermes notify --severity warn --title "..." --body "..." --key caddy-sync`. It sends from the host it runs on; it does not need the daemon.
+2. **`hermes notify`**, a CLI over the same function, so bash scripts and humans use the same path: `hermes notify --severity warn --title "..." --key caddy-sync "the body"`. It sends from the host it runs on; it does not need the daemon.
 3. **`POST /v1/notify`**, so a host can ask another host to send. It exists for hosts that cannot run Hermes (Talos, HAOS), for scripts that would rather call a peer, and as the last resort when this host's own channels are all down (see Delivery).
 
 ### The message
 
 | Field | Meaning |
 |---|---|
-| `severity` | `info`, `warn` or `critical`. Picks the route |
+| `severity` | A step of the ladder: `info`, `notice`, `warn` or `critical` (see Severities). Picks the route and the ntfy priority |
 | `title`, `body` | The text |
 | `key` | Optional dedupe key: the same key inside its window is suppressed, and counted |
 | `route` | Optional: name a route instead of using the severity's |
@@ -33,6 +33,21 @@ Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at th
 | `tags` | Optional: an icon or emoji hint, mapped by each notifier kind |
 
 The **source host is never taken from the message**: for the API it is the caller's node name from the Tailscale identity check, for the CLI and the library it is this host. A caller cannot claim to be another host.
+
+### Severities
+
+A notification is sent at one step of a ladder. The ladder is one small table in the code (`manifest.Severities`: name, rank, ntfy priority), so a step added there is accepted by the CLI, the API and the manifest at once. A name that is not on it is refused with the list.
+
+| Severity | ntfy priority | Meaning | Example |
+|---|---|---|---|
+| `info` | 2 (low: no sound) | Logged and published quietly. Nothing to do, nothing to read soon | a nightly job finished, a probe from `hermes notify check` |
+| `notice` | 3 (default) | Worth reading, nothing to do soon | planned maintenance next week, a deploy finished, the weekly icon digest, a failover test result |
+| `warn` | 4 (high) | Something is wrong or degrading: look today | a snapshot job failed, a replica mismatch that lasts |
+| `critical` | 5 (urgent) | Act now | the witness is silent, disk almost full, a failover is happening |
+
+`alert` and `urgent` are deliberately not steps: next to `critical` they blur ("is an alert paged?"), and ntfy already calls its top priority `urgent`. How important a message is (maintenance next week) is different from how bad it is; a route named for it (`maintenance`, chosen with `--route`) carries that, so it can go to a different channel without a new step.
+
+A severity with no route of its own uses the nearest **higher** route (a message is never quieter than the manifest meant), then the nearest lower. `critical` is delivered to every notifier of its route unless the route says `deliver: first`.
 
 ### Manifest
 
@@ -57,10 +72,12 @@ notifiers:                       # how to reach each channel; addresses only, ne
     receiver: prometheus         # the host whose Hermes Mattermost calls when a button is pressed
     users: [<mattermost user id>]   # optional: only these users' presses are accepted
 
-notify:
-  actions: {secret: action-key, ttl: 1h}   # signing key (a secret NAME) and how long a button stays valid
-  routes:                        # severity -> notifiers, in order
+notifications:                   # (not `notify`: a host's own `notify` block says where it finds its credentials)
+  actions: {secret: action-key, ttl: 1h}   # M3.5d: signing key (a secret NAME) and how long a button stays valid
+  routes:                        # severity or route name -> notifiers, in order
     info:     {notifiers: [ntfy],                      deliver: first}
+    notice:   {notifiers: [ntfy, mattermost],          deliver: first}
+    maintenance: {notifiers: [mattermost, ntfy]}       # chosen with --route
     warn:     {notifiers: [ntfy, mattermost],          deliver: first}
     critical: {notifiers: [ntfy, mqtt, mattermost],    deliver: all}
   dedupe: {window: 1h}
@@ -75,17 +92,19 @@ notify:
 
 Every host holds the credentials for every notifier, so any host can send for itself in a real emergency (the witness down, the tailnet partitioned, the host that runs ntfy gone) without depending on a peer being reachable.
 
-- The manifest holds the secret's **name**. Each host has a mode-`0600` secrets file (path in the host's block, default `~/.config/hermes/notify.secrets`, one `name=value` per line). It is never in git and never pushed by deploy; `hermes notify check` reports which notifiers are usable from this host and why not.
+- The manifest holds the secret's **name**. Each host has a mode-`0600` secrets file (`hosts.<h>.notify.secrets`, default `~/.config/hermes/notify-secrets.yaml`), strict YAML: `notifiers: {ntfy-token: tk_...}`. A file others can read, an unknown key or a secret shorter than 6 characters is refused, and an error or log line never carries a secret (every one is redacted). It is never in git and never pushed by deploy; `hermes notify check` reports which notifiers are usable from this host and why not.
 - Credentials are **publish-only**: an ntfy token that can only publish to the alert topic (what Heracles has today), an MQTT login whose ACL allows only publishing to the alert topic, a Mattermost incoming webhook. A leaked secret on one host can post alerts and nothing else.
 
 ### Delivery
 
 1. Resolve the route for the severity, then try its notifiers and endpoints as above.
-2. If nothing was accepted, **relay**: ask the other manifest hosts, in manifest order, through `POST /v1/notify` (marked as a relay, so the receiver sends locally and never relays again: one hop, no loops). This covers a host whose own uplink is down while a peer's is not.
-3. If that fails too, the message goes into an **outbox** in the state DB and is retried with backoff; a line is always written to the journal. A message undelivered for longer than its route's limit shows up as a `/problems` line, so the status page says "notifications are failing" through the channel that does not depend on them.
+2. (M3.5c) If nothing was accepted, **relay**: ask the other manifest hosts, in manifest order, through `POST /v1/notify` (marked as a relay, so the receiver sends locally and never relays again: one hop, no loops). This covers a host whose own uplink is down while a peer's is not.
+3. (M3.5c) If that fails too, the message goes into an **outbox** in the state DB and is retried with backoff; a line is always written to the journal. A message undelivered for longer than its route's limit shows up as a `/problems` line, so the status page says "notifications are failing" through the channel that does not depend on them.
 4. Every message and every attempt (route, notifier, endpoint, result, time) is recorded in the state DB. "Why did I not get that alert" is a query, and `hermes notify log` prints it.
 
 Dedupe and rate limits live in the same function, so a flapping condition cannot storm the owner, and the hourly repeat that the witness-silence question needs is a key with a window, not a loop in the controller.
+
+**Dedupe** suppresses a message only when one with the **same key and the same severity** was delivered inside the window (default one hour, what `alert.sh` does per kind). A different severity under the same key always goes through, so a recovery (lower) and an escalation (higher) are never swallowed by the failure they follow; `--no-dedupe` sends regardless. A message that failed to deliver never suppresses its retry. Critical messages are never rate limited, but they are deduped like the rest.
 
 ### The endpoint
 
@@ -183,11 +202,12 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 | 6 | Who may press (Mattermost) | The private channel is the gate; an optional user-id allowlist is a nice-to-have in the manifest; Mattermost groups are not used |
 | 7 | Which Hermes receives a press | The Hermes on the Mattermost host (Prometheus); it verifies and forwards to the token's target |
 | 8 | Authentication of a button press | A signed, expiring, single-use token plus the allowlist on a separate route, not the Tailscale identity check |
+| 9 | Severities (2026-10-18) | `info`, `notice`, `warn`, `critical`, mapped to ntfy priorities 2 to 5; `info` is quiet, `notice` is the new step for things to read with nothing to do. No `alert`/`urgent` (blurs with `critical`); importance is a route, not a step |
+| 10 | Dedupe identity (2026-10-18) | key + severity, so recoveries and escalations go through; `--no-dedupe` to force |
 
 ## Open questions
 
-- Severity names and whether `info` should ever page (a quiet, log-only route).
-- Default `deliver` mode per severity, and the dedupe and rate numbers above (placeholders).
+- The rate numbers above (placeholders; there are no limits unless the manifest sets them).
 - Outbox retention and how long a message may sit undelivered before the `/problems` line.
 - Whether Hermes's reply can update the post and remove the buttons as planned (not tried; it needs the M4 route), and whether Mattermost checks channel access at press time (believed, to be confirmed in the build).
 - The action key: how it is generated and rotated, and the default `ttl`.
@@ -197,3 +217,24 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 ## Not in this milestone
 
 Deciding **what** deserves a notification (each caller keeps its own rule), what each approval operation does and the action routes (M4), free-text replies or two-way chat commands (only buttons and links answer a question), and email.
+
+## Slices
+
+Built one pull request at a time, each useful alone; the old bash alert paths are untouched until the last.
+
+| Slice | What | State |
+|---|---|---|
+| **M3.5a** | The severity ladder, `notifiers` and `notifications` in the manifest, the engine (routes, `first`/`all`, endpoint failover, dedupe, rate limits, a send timeout, redaction), the ntfy adapter (through `internal/ntfy`), the in-memory `Sink`, the M2 `ntfy_env` as the first notifier, `hermes notify`, `hermes notify check [--send]`, `hermes notify log`, the notification log in `state.db` (schema 6) | built |
+| M3.5b | MQTT (a small MQTT 3.1.1 client) and Mattermost notifiers | planned |
+| M3.5c | The outbox with expiry, relay with an origin id (the sending host owns a message; a receiver never queues a relayed one), `POST /v1/notify`, the `/problems` line, the daemon's drain loop | planned |
+| M3.5d | Action tokens and their rendering for each notifier, guarded until M4 adds the routes they point at | planned |
+| after the shadow week | Moving the callers: the bash `curl` alerts become `hermes notify`, then the icon digest; the `ntfy_env` stopgap is dropped | planned |
+
+### M3.5a: how it behaves
+
+- **A send is bounded.** One send gives up after `--timeout` (30 s) however many notifiers and endpoints it has, and is still written to the log when it runs out of time.
+- **Exit status** of `hermes notify`: 0 when the message was delivered, suppressed as a duplicate or rate limited; 1 when no notifier took it (a script that must never fail adds `|| true`, as `alert.sh` does with its `curl`). The body comes from the arguments or, when none are given, from a pipe.
+- **`check` does not claim what it did not test.** Without `--send` an endpoint is `configured` (the secret is here and the URL looks right), not `ok`; `--send` publishes a quiet `info` message to each endpoint and says `ok` or `fail`. A check is not a notification: it is not logged or deduped.
+- **The log** (`hermes notify log`, `state.db`): every message with its route, status (`delivered`, `failed`, `suppressed`, `rate-limited`), the error when there was one and each attempt. Messages are kept 14 days.
+- **A title that is not ASCII** is sent RFC 2047 encoded (ntfy decodes it) instead of being refused; tags that cannot travel in a header are dropped.
+

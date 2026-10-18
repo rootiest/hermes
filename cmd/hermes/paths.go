@@ -37,6 +37,15 @@ func defaultKillSwitch() string {
 	return filepath.Join(home, ".config", "hermes", "tasks.off")
 }
 
+// defaultNotifySecrets is where a host keeps its notification secrets unless its manifest says otherwise (hosts.<h>.notify.secrets).
+func defaultNotifySecrets() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "hermes", "notify-secrets.yaml")
+}
+
 // defaultManifestPath returns the first manifest that exists, or "" if there is none.
 func defaultManifestPath() string {
 	for _, p := range manifestSearch() {

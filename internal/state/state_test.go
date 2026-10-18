@@ -207,6 +207,8 @@ func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
 	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
+	old.db.Exec(`DROP TABLE notify_attempts`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 1`)
 	old.Close()
 	d, err := Open(p)
@@ -274,6 +276,8 @@ func TestMigrationFromSchemaTwoKeepsGuardAndRuns(t *testing.T) {
 	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
+	old.db.Exec(`DROP TABLE notify_attempts`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 2`)
 	old.Close()
 	d, err := Open(p)
@@ -303,6 +307,8 @@ func TestMigrationFromSchemaThreeAddsTheIconTablesAndKeepsJobs(t *testing.T) {
 	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
+	old.db.Exec(`DROP TABLE notify_attempts`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 3`)
 	old.Close()
 	d, err := Open(p)
@@ -382,6 +388,8 @@ func TestMigrationFromSchemaFourAddsTheReplicaTablesAndKeepsIconRecords(t *testi
 	old.PutIconRecord(ctx, IconRecord{Service: "s", Source: "color/x.svg", SHA256: "ab", DeployedAt: ts(5)})
 	old.db.Exec(`DROP TABLE replica_diffs`)
 	old.db.Exec(`DROP TABLE replica_runs`)
+	old.db.Exec(`DROP TABLE notify_attempts`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 4`)
 	old.Close()
 	d, err := Open(p)

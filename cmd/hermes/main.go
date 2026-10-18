@@ -42,6 +42,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runReplicate(args[1:], stdout, stderr)
 	case "job":
 		return runJob(args[1:], stdout, stderr)
+	case "notify":
+		return runNotify(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -67,6 +69,7 @@ Commands:
   replicate snapshot|digest|compare   a checked copy of a SQLite database, what it holds, and whether two match (docs/m3.md)
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)
   job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
+  notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   help                       print this help

@@ -1,0 +1,435 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package notify
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/ntfy"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+const (
+	// DefaultDedupeWindow is how long a message with the same key and severity as a delivered one is suppressed: what the bash alert.sh does per kind.
+	DefaultDedupeWindow = time.Hour
+	// DefaultTimeout bounds one Send, however many notifiers and endpoints it has to try.
+	DefaultTimeout = 30 * time.Second
+	// HistoryAge is how long the log keeps a message.
+	HistoryAge = 14 * 24 * time.Hour
+
+	maxBody  = 16 << 10
+	maxTitle = 256
+)
+
+// legacySecret is the name under which the ntfy token of a host's M2 ntfy_env file is held.
+const legacySecret = "legacy-ntfy-env"
+
+// Message is what the function is asked to send.
+type Message struct {
+	Source   string   `json:"source,omitempty"`   // who is sending: a host, or host/component; the sending host by default
+	Severity string   `json:"severity,omitempty"` // a step of the ladder (manifest.Severities); info by default
+	Route    string   `json:"route,omitempty"`    // a named route instead of the severity's
+	Key      string   `json:"key,omitempty"`      // messages with the same key and severity inside the dedupe window are sent once
+	Title    string   `json:"title,omitempty"`
+	Body     string   `json:"body"`
+	Tags     []string `json:"tags,omitempty"`
+	// NoDedupe sends the message even if one with the same key and severity was sent inside the window (and does not count it as a duplicate).
+	NoDedupe bool `json:"no_dedupe,omitempty"`
+}
+
+// Receipt says what became of a message.
+type Receipt struct {
+	ID              int64                 `json:"id,omitempty"`
+	Status          string                `json:"status"`
+	Route           string                `json:"route"`
+	SuppressedBy    int64                 `json:"suppressed_by,omitempty"`
+	SuppressedCount int                   `json:"suppressed_count,omitempty"`
+	Attempts        []state.NotifyAttempt `json:"attempts,omitempty"`
+	Error           string                `json:"error,omitempty"`
+}
+
+// Engine sends messages for one host.
+type Engine struct {
+	Manifest *manifest.Manifest
+	Self     string
+	Secrets  *Secrets
+	Store    *state.DB // nil: nothing is logged, and dedupe and rate limits do not apply
+	Client   *http.Client
+	Now      func() time.Time
+	Timeout  time.Duration
+	// Adapters replaces the adapter of a notifier by name (tests, the simulator).
+	Adapters map[string]Adapter
+
+	notifiers map[string]manifest.Notifier
+	policy    manifest.Notifications
+	secrets   map[string]string
+}
+
+// Config is what New needs.
+type Config struct {
+	Manifest *manifest.Manifest
+	Self     string
+	Home     string // resolves a relative ntfy_env
+	Secrets  *Secrets
+	Store    *state.DB
+}
+
+// New builds the engine for host cfg.Self. A manifest that declares no notifiers but whose host has the M2 ntfy_env file gets one ntfy notifier made from
+// that file and a route to it for every severity, so a host keeps notifying as it did until its manifest is moved to declared notifiers.
+func New(cfg Config) (*Engine, error) {
+	m := cfg.Manifest
+	if m == nil {
+		return nil, errors.New("notify: no manifest")
+	}
+	h, ok := m.Hosts[cfg.Self]
+	if !ok {
+		return nil, fmt.Errorf("notify: host %q is not in the manifest", cfg.Self)
+	}
+	e := &Engine{Manifest: m, Self: cfg.Self, Secrets: cfg.Secrets, Store: cfg.Store, Client: &http.Client{Timeout: attemptTimeout},
+		Now: func() time.Time { return time.Now().UTC() }, Timeout: DefaultTimeout, Adapters: map[string]Adapter{},
+		notifiers: map[string]manifest.Notifier{}, secrets: map[string]string{}}
+	if cfg.Secrets != nil {
+		for k, v := range cfg.Secrets.Notifiers {
+			e.secrets[k] = v
+		}
+	}
+	for id, n := range m.Notifiers {
+		e.notifiers[id] = n
+	}
+	if m.Notifications != nil {
+		e.policy = *m.Notifications
+	}
+	if len(e.notifiers) == 0 && h.Notify != nil && h.Notify.NtfyEnv != "" {
+		path := h.Notify.NtfyEnv
+		if !filepath.IsAbs(path) && cfg.Home != "" {
+			path = filepath.Join(cfg.Home, path)
+		}
+		s, err := ntfy.FromEnvFile(path)
+		if err != nil {
+			return nil, err
+		}
+		e.notifiers["ntfy"] = manifest.Notifier{Kind: manifest.NotifierNtfy, Topic: s.Topic, Endpoints: []string{s.URL}, Secret: legacySecret}
+		e.secrets[legacySecret] = s.Token
+		e.policy = manifest.Notifications{}
+	}
+	return e, nil
+}
+
+func (e *Engine) now() time.Time { return e.Now().UTC() }
+
+func (e *Engine) redact(s string) string {
+	for _, v := range e.secrets {
+		if len(v) >= minSecretLen {
+			s = strings.ReplaceAll(s, v, "[redacted]")
+		}
+	}
+	return s
+}
+
+// normalize checks and fills in a message: the severity must be a step of the ladder, and the text bounded.
+func (e *Engine) normalize(m Message) (Message, manifest.Severity, error) {
+	if strings.TrimSpace(m.Body) == "" && strings.TrimSpace(m.Title) == "" {
+		return m, manifest.Severity{}, errors.New("a notification needs a title or a body")
+	}
+	if len(m.Body) > maxBody || len(m.Title) > maxTitle {
+		return m, manifest.Severity{}, fmt.Errorf("a notification is at most %d bytes of body and %d of title", maxBody, maxTitle)
+	}
+	if m.Severity == "" {
+		m.Severity = manifest.SeverityInfo
+	}
+	sev, ok := manifest.SeverityByName(m.Severity)
+	if !ok {
+		return m, sev, fmt.Errorf("unknown severity %q (want %s)", m.Severity, strings.Join(manifest.SeverityNames(), ", "))
+	}
+	if m.Source == "" {
+		m.Source = e.Self
+	}
+	return m, sev, nil
+}
+
+// Send delivers a message by the manifest's routes and logs what happened. An error is returned only when the message is not valid or the log cannot be
+// written; a message that no notifier took is a Receipt with the status "failed".
+func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
+	m, sev, err := e.normalize(m)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if e.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.Timeout)
+		defer cancel()
+	}
+	routeName, route, err := e.resolveRoute(m.Route, sev)
+	if err != nil {
+		return Receipt{}, err
+	}
+	now := e.now()
+	rec := state.NotifyMessage{Created: now, Source: m.Source, Severity: m.Severity, Route: routeName, Key: m.Key, Title: m.Title, Body: m.Body, Tags: m.Tags}
+
+	if e.Store != nil && m.Key != "" && !m.NoDedupe {
+		if id, n, dup, err := e.Store.CheckDedupe(ctx, m.Key, m.Severity, now.Add(-e.dedupeWindow())); err != nil {
+			return Receipt{}, err
+		} else if dup {
+			rec.Status, rec.SuppressedCount = state.NotifySuppressed, n
+			rid, err := e.Store.RecordNotify(ctx, rec)
+			return Receipt{ID: rid, Status: rec.Status, Route: routeName, SuppressedBy: id, SuppressedCount: n}, err
+		}
+	}
+	if e.Store != nil && sev.Name != manifest.SeverityCritical {
+		limited, why, err := e.rateLimited(ctx, m.Key, now)
+		if err != nil {
+			return Receipt{}, err
+		}
+		if limited {
+			rec.Status, rec.LastError = state.NotifyRateLimited, why
+			rid, err := e.Store.RecordNotify(ctx, rec)
+			return Receipt{ID: rid, Status: rec.Status, Route: routeName, Error: why}, err
+		}
+	}
+
+	attempts, delivered, lastErr := e.deliver(ctx, m, route)
+	rec.Attempts = attempts
+	rc := Receipt{Route: routeName, Attempts: attempts}
+	if delivered {
+		rec.Status, rec.LastError = state.NotifyDelivered, lastErr // under "all" lastErr names the notifiers that did not take it
+		rc.Error = lastErr
+	} else {
+		rec.Status, rec.LastError = state.NotifyFailed, lastErr
+		rc.Error = lastErr
+	}
+	rc.Status = rec.Status
+	if e.Store != nil {
+		// the log is written even when the send ran out of time: that is when it matters most
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		id, err := e.Store.RecordNotify(lctx, rec)
+		if err != nil {
+			return rc, err
+		}
+		rc.ID = id
+		_, _ = e.Store.PruneNotifications(lctx, now.Add(-HistoryAge))
+	}
+	return rc, nil
+}
+
+// resolveRoute picks the route for a message. A named route must exist. Otherwise the route named after the severity serves it; a severity with no route
+// of its own uses the nearest higher one (so a message is never quieter than the manifest meant), then the nearest lower. With no routes declared every
+// notifier is one route ("default"), in name order.
+func (e *Engine) resolveRoute(requested string, sev manifest.Severity) (string, manifest.NotifyRoute, error) {
+	if len(e.notifiers) == 0 {
+		return "", manifest.NotifyRoute{}, errors.New("no notifiers are declared in the manifest (and this host has no ntfy_env)")
+	}
+	var name string
+	var r manifest.NotifyRoute
+	switch {
+	case requested != "":
+		var ok bool
+		if r, ok = e.policy.Routes[requested]; !ok {
+			return "", r, fmt.Errorf("unknown route %q", requested)
+		}
+		name = requested
+	case len(e.policy.Routes) == 0:
+		ids := make([]string, 0, len(e.notifiers))
+		for id := range e.notifiers {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		name, r = "default", manifest.NotifyRoute{Notifiers: ids}
+	default:
+		for _, cand := range ladderFrom(sev) {
+			if rr, ok := e.policy.Routes[cand]; ok {
+				name, r = cand, rr
+				break
+			}
+		}
+		if name == "" {
+			return "", r, fmt.Errorf("no route serves severity %s: the manifest's routes are named otherwise (use --route)", sev.Name)
+		}
+	}
+	if r.Deliver == "" {
+		r.Deliver = manifest.DeliverFirst
+		if sev.Name == manifest.SeverityCritical {
+			r.Deliver = manifest.DeliverAll
+		}
+	}
+	return name, r, nil
+}
+
+// ladderFrom lists severity names to try for a message: its own, then each higher one, then each lower one, nearest first.
+func ladderFrom(sev manifest.Severity) []string {
+	out := []string{sev.Name}
+	for _, s := range manifest.Severities {
+		if s.Rank > sev.Rank {
+			out = append(out, s.Name)
+		}
+	}
+	for i := len(manifest.Severities) - 1; i >= 0; i-- {
+		if s := manifest.Severities[i]; s.Rank < sev.Rank {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+func (e *Engine) dedupeWindow() time.Duration {
+	if d := e.policy.Dedupe; d != nil && d.Window != "" {
+		if w, err := time.ParseDuration(d.Window); err == nil && w > 0 {
+			return w
+		}
+	}
+	return DefaultDedupeWindow
+}
+
+func (e *Engine) rateLimited(ctx context.Context, key string, now time.Time) (bool, string, error) {
+	r := e.policy.Rate
+	if r == nil {
+		return false, "", nil
+	}
+	for _, c := range []struct{ spec, key, label string }{{r.PerKey, key, "per_key"}, {r.Global, "", "global"}} {
+		if c.spec == "" || (c.label == "per_key" && key == "") {
+			continue
+		}
+		limit, per, err := manifest.ParseRate(c.spec)
+		if err != nil {
+			return false, "", err
+		}
+		n, err := e.Store.CountSent(ctx, c.key, now.Add(-per))
+		if err != nil {
+			return false, "", err
+		}
+		if n >= limit {
+			return true, fmt.Sprintf("the %s rate limit %s is reached (%d sent)", c.label, c.spec, n), nil
+		}
+	}
+	return false, "", nil
+}
+
+func (e *Engine) adapterFor(id string, n manifest.Notifier) Adapter {
+	if a, ok := e.Adapters[id]; ok {
+		return a
+	}
+	switch n.Kind {
+	case manifest.NotifierNtfy:
+		return &NtfyAdapter{Topic: n.Topic, Client: e.Client}
+	}
+	return failAdapter{fmt.Errorf("the notifier kind %q is not built", n.Kind)}
+}
+
+type failAdapter struct{ err error }
+
+func (a failAdapter) Send(context.Context, string, string, Message) error { return a.err }
+
+// secretFor is the credential of a notifier; the bool is false when it names a secret this host does not have.
+func (e *Engine) secretFor(n manifest.Notifier) (string, bool) {
+	if n.Secret == "" {
+		return "", true
+	}
+	v, ok := e.secrets[n.Secret]
+	return v, ok
+}
+
+// deliver tries the route's notifiers in order, each through its endpoints in order. With "first" it stops at the first notifier that takes the message;
+// with "all" it goes on through every notifier and the message counts as delivered when at least one took it, the error naming those that did not.
+func (e *Engine) deliver(ctx context.Context, m Message, r manifest.NotifyRoute) (attempts []state.NotifyAttempt, delivered bool, lastErr string) {
+	var failed []string
+	for _, id := range r.Notifiers {
+		n, ok := e.notifiers[id]
+		if !ok {
+			failed = append(failed, fmt.Sprintf("%s: not declared", id))
+			continue
+		}
+		secret, ok := e.secretFor(n)
+		if !ok {
+			failed = append(failed, fmt.Sprintf("%s: this host has no secret %q", id, n.Secret))
+			continue
+		}
+		a := e.adapterFor(id, n)
+		took := false
+		why := "no endpoints"
+		for _, ep := range n.Endpoints {
+			if ctx.Err() != nil {
+				why = ctx.Err().Error()
+				break
+			}
+			err := a.Send(ctx, ep, secret, m)
+			at := state.NotifyAttempt{At: e.now(), Notifier: id, Endpoint: ep, OK: err == nil}
+			if err != nil {
+				at.Error = e.redact(err.Error())
+				why = at.Error
+			}
+			attempts = append(attempts, at)
+			if err == nil {
+				took = true
+				break
+			}
+		}
+		if took {
+			delivered = true
+			if r.Deliver != manifest.DeliverAll {
+				return attempts, true, ""
+			}
+			continue
+		}
+		failed = append(failed, fmt.Sprintf("%s: %s", id, why))
+	}
+	if delivered {
+		return attempts, true, strings.Join(failed, "; ") // under "all": delivered, but not everywhere
+	}
+	if len(failed) == 0 {
+		failed = append(failed, "the route has no notifiers")
+	}
+	return attempts, false, strings.Join(failed, "; ")
+}
+
+// CheckEntry is what Check found out about one endpoint.
+type CheckEntry struct {
+	Notifier string `json:"notifier"`
+	Kind     string `json:"kind"`
+	Endpoint string `json:"endpoint"`
+	Status   string `json:"status"` // "ok" (a probe was sent and taken), "configured" (nothing was sent), "fail"
+	Error    string `json:"error,omitempty"`
+}
+
+// Check looks at every notifier of the manifest: that this host has its secret, and, when probe is true, that each endpoint takes a message (an info one,
+// published quietly). Without probe nothing leaves the host, and an endpoint that looks right is "configured", not "ok".
+func (e *Engine) Check(ctx context.Context, probe bool) []CheckEntry {
+	ids := make([]string, 0, len(e.notifiers))
+	for id := range e.notifiers {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []CheckEntry
+	for _, id := range ids {
+		n := e.notifiers[id]
+		secret, ok := e.secretFor(n)
+		if !ok {
+			out = append(out, CheckEntry{Notifier: id, Kind: n.Kind, Status: "fail", Error: fmt.Sprintf("this host has no secret %q", n.Secret)})
+			continue
+		}
+		a := e.adapterFor(id, n)
+		for _, ep := range n.Endpoints {
+			entry := CheckEntry{Notifier: id, Kind: n.Kind, Endpoint: ep, Status: "configured"}
+			if probe {
+				cctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+				err := a.Send(cctx, ep, secret, Message{Source: e.Self, Severity: manifest.SeverityInfo, Title: "hermes notify check", Body: "hermes notify check from " + e.Self})
+				cancel()
+				if err != nil {
+					entry.Status, entry.Error = "fail", e.redact(err.Error())
+				} else {
+					entry.Status = "ok"
+				}
+			}
+			out = append(out, entry)
+		}
+	}
+	return out
+}

@@ -245,3 +245,23 @@ func TestNotificationActionsPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestAnMQTTUserCanBeNamedAfterTheHost(t *testing.T) {
+	mq := func(user string) string {
+		return withNotify("notifiers:\n  m: {kind: mqtt, topic: a/b, endpoints: [\"mqtt://h:1883\"], user: \"" + user + "\", secret: broker-pw}")
+	}
+	for _, u := range []string{"failover", "hermes-{host}", "{host}", "alerts-{host}-v2"} {
+		if err := parse(t, mq(u)).Validate(); err != nil {
+			t.Errorf("%q should be valid: %v", u, err)
+		}
+	}
+	for _, u := range []string{"hermes-{hos}", "hermes-{{host}}", "hermes-{host", "a b", "a:b", "x}"} {
+		if err := parse(t, mq(u)).Validate(); err == nil || !strings.Contains(err.Error(), "notifiers.m.user") {
+			t.Errorf("%q must be refused naming the user: %v", u, err)
+		}
+	}
+	n := Notifier{User: "hermes-{host}"}
+	if n.MQTTUser("atlas") != "hermes-atlas" || (Notifier{User: "failover"}).MQTTUser("atlas") != "failover" || (Notifier{}).MQTTUser("atlas") != "" {
+		t.Error("MQTTUser")
+	}
+}

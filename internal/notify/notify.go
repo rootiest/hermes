@@ -428,7 +428,7 @@ func (e *Engine) adapterFor(id string, n manifest.Notifier) Adapter {
 	case manifest.NotifierNtfy:
 		return &NtfyAdapter{Topic: n.Topic, Client: e.Client}
 	case manifest.NotifierMQTT:
-		return &MQTTAdapter{Topic: n.Topic, User: n.User, Payload: n.Payload, Self: e.Self}
+		return &MQTTAdapter{Topic: n.Topic, User: n.MQTTUser(e.Self), Payload: n.Payload, Self: e.Self}
 	case manifest.NotifierMattermost:
 		return &MattermostAdapter{Client: e.Client}
 	}

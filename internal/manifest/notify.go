@@ -63,6 +63,9 @@ const (
 	NotifierMattermost = "mattermost"
 )
 
+// MQTTUser is the broker user of a notifier on a host: "{host}" in the manifest's user is the host's name.
+func (n Notifier) MQTTUser(host string) string { return strings.ReplaceAll(n.User, "{host}", host) }
+
 // MQTT payload formats: the plain text the bash alerts publish today, or a JSON object.
 const (
 	PayloadText = "text"
@@ -81,7 +84,7 @@ type Notifier struct {
 	Topic     string   `yaml:"topic,omitempty"`   // ntfy and mqtt
 	Endpoints []string `yaml:"endpoints"`         // tried in order: the first that accepts the message wins (endpoint failover)
 	Secret    string   `yaml:"secret,omitempty"`  // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt password, a mattermost incoming-webhook id
-	User      string   `yaml:"user,omitempty"`    // mqtt: the broker user (the password is the secret)
+	User      string   `yaml:"user,omitempty"`    // mqtt: the broker user (the password is the secret); "{host}" is this host's name, so "hermes-{host}" is a user of its own on every host
 	Payload   string   `yaml:"payload,omitempty"` // mqtt: "text" (default, what the bash alerts publish) or "json"
 }
 
@@ -228,6 +231,9 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		case NotifierMQTT:
 			if n.Topic == "" || strings.ContainsAny(n.Topic, " \t+#") || strings.HasPrefix(n.Topic, "/") || strings.HasSuffix(n.Topic, "/") || len(n.Topic) > 256 {
 				add(where+".topic", "mqtt needs a publish topic without wildcards or spaces, got %q", n.Topic)
+			}
+			if strings.Contains(strings.ReplaceAll(n.User, "{host}", ""), "{") || strings.Contains(strings.ReplaceAll(n.User, "{host}", ""), "}") || strings.ContainsAny(n.User, " \t:") {
+				add(where+".user", "must be a broker user name, with {host} as the only placeholder: %q", n.User)
 			}
 			if n.User != "" && n.Secret == "" {
 				add(where+".secret", "a broker user needs the secret that holds its password")

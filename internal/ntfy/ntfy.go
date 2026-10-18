@@ -33,6 +33,7 @@ type Message struct {
 	Body     string
 	Tags     []string
 	Priority int
+	Actions  string // the value of the Actions header (ntfy's action buttons), plain ASCII on one line
 }
 
 // ParseEnv reads KEY=VALUE lines (blank lines, comments, an optional `export`, and one pair of quotes around a value are allowed).
@@ -90,8 +91,8 @@ func plain(s string) bool {
 
 // Send publishes the message.
 func (s *Sender) Send(ctx context.Context, m Message) error {
-	if !plain(m.Title) || !plain(strings.Join(m.Tags, ",")) {
-		return fmt.Errorf("ntfy: a title and tags must be plain ASCII on one line")
+	if !plain(m.Title) || !plain(strings.Join(m.Tags, ",")) || !plain(m.Actions) {
+		return fmt.Errorf("ntfy: a title, tags and actions must be plain ASCII on one line")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/"+s.Topic, strings.NewReader(m.Body))
 	if err != nil {
@@ -102,6 +103,9 @@ func (s *Sender) Send(ctx context.Context, m Message) error {
 	}
 	if len(m.Tags) > 0 {
 		req.Header.Set("Tags", strings.Join(m.Tags, ","))
+	}
+	if m.Actions != "" {
+		req.Header.Set("Actions", m.Actions)
 	}
 	if m.Priority > 0 {
 		req.Header.Set("Priority", fmt.Sprint(m.Priority))

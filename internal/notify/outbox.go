@@ -5,6 +5,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -55,7 +56,11 @@ func (e *Engine) Drain(ctx context.Context) (int, error) {
 		if rerr != nil {
 			lastErr = rerr.Error() // the route was removed from the manifest: say so, and wait, instead of trying again at once
 		} else {
-			m := Message{ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
+			var actions []Action
+			if row.ActionsJSON != "" && row.ActionsJSON != "[]" {
+				_ = json.Unmarshal([]byte(row.ActionsJSON), &actions)
+			}
+			m := Message{Actions: actions, ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
 			tctx, cancel := context.WithTimeout(ctx, e.sendTimeout())
 			attempts, ok, lastErr = e.attempt(tctx, m, route)
 			cancel()

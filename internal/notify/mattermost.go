@@ -36,11 +36,24 @@ type mmPayload struct {
 }
 
 type mmAttachment struct {
-	Fallback string `json:"fallback"`
-	Color    string `json:"color,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Footer   string `json:"footer,omitempty"`
+	Fallback string     `json:"fallback"`
+	Color    string     `json:"color,omitempty"`
+	Title    string     `json:"title,omitempty"`
+	Text     string     `json:"text,omitempty"`
+	Footer   string     `json:"footer,omitempty"`
+	Actions  []mmAction `json:"actions,omitempty"`
+}
+
+// mmAction is an interactive button: pressing it makes the Mattermost server POST the context to the URL, so the token is carried in the context.
+type mmAction struct {
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Integration mmIntegration `json:"integration"`
+}
+
+type mmIntegration struct {
+	URL     string            `json:"url"`
+	Context map[string]string `json:"context"`
 }
 
 // Send posts m. The message is one attachment with a stripe in the severity's colour and a footer naming the source and the severity, so a channel shows
@@ -61,6 +74,10 @@ func (a *MattermostAdapter) Send(ctx context.Context, endpoint, secret string, m
 		fallback = m.Title
 	}
 	att := mmAttachment{Fallback: fallback, Color: mattermostColors[m.Severity], Title: m.Title, Text: m.Body, Footer: footer(m)}
+	for i, a := range m.Rendered {
+		att.Actions = append(att.Actions, mmAction{ID: fmt.Sprintf("act%d", i+1), Name: a.Label,
+			Integration: mmIntegration{URL: strings.TrimRight(a.BaseURL, "/") + "/v1/act/mattermost", Context: map[string]string{"token": a.Token}}})
+	}
 	raw, err := json.Marshal(mmPayload{Attachments: []mmAttachment{att}})
 	if err != nil {
 		return fmt.Errorf("mattermost: %w", err)

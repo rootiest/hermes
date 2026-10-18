@@ -188,6 +188,15 @@ var migrations = []string{
 	ALTER TABLE notify_messages ADD COLUMN expires INTEGER NOT NULL DEFAULT 0;
 	CREATE INDEX notify_by_origin ON notify_messages (origin_id) WHERE origin_id != '';
 	CREATE INDEX notify_outbox ON notify_messages (status, next_retry) WHERE status = 'queued';`,
+	// 8: the actions a notification carries (kept so a queued message is sent with them), and the nonces of action tokens that have been used, so a token
+	// works once (docs/notify.md).
+	`ALTER TABLE notify_messages ADD COLUMN actions_json TEXT NOT NULL DEFAULT '[]';
+	CREATE TABLE action_nonces (
+		nonce   TEXT    PRIMARY KEY,
+		op      TEXT    NOT NULL,
+		used_at INTEGER NOT NULL,
+		expires INTEGER NOT NULL
+	);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

@@ -20,6 +20,7 @@ func TestMigrationFromSchemaFiveAddsTheNotificationLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.RecordReplicaRun(ctx, ReplicaRun{Service: "s", Subject: "x.db", Kind: "sqlite", Started: ts(1), Finished: ts(2), Verdict: VerdictMatch})
+	old.db.Exec(`DROP TABLE action_nonces`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 5`)
@@ -158,7 +159,8 @@ func TestMigrationFromSchemaSixAddsTheOutboxColumnsAndKeepsTheLog(t *testing.T) 
 	// a schema 6 database: the log without the outbox columns
 	old.db.Exec(`DROP INDEX notify_by_origin`)
 	old.db.Exec(`DROP INDEX notify_outbox`)
-	for _, col := range []string{"origin_id", "next_retry", "retries", "expires"} {
+	old.db.Exec(`DROP TABLE action_nonces`)
+	for _, col := range []string{"actions_json", "origin_id", "next_retry", "retries", "expires"} {
 		if _, err := old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN ` + col); err != nil {
 			t.Fatal(err)
 		}
@@ -274,5 +276,44 @@ func TestStaleOutboxAndExpiredCounts(t *testing.T) {
 	}
 	if n, _ := d.CountExpiredSince(ctx, ts(0)); n != 2 {
 		t.Errorf("%d", n)
+	}
+}
+
+func TestActionNoncesAreUsedOnceAndForgottenWhenTheyExpire(t *testing.T) {
+	d, _ := open(t)
+	used, err := d.ConsumeActionNonce(ctx, "n1", "op", ts(100), ts(200))
+	if err != nil || used {
+		t.Fatalf("first use: %v %v", used, err)
+	}
+	if used, _ := d.ConsumeActionNonce(ctx, "n1", "op", ts(110), ts(200)); !used {
+		t.Error("second use")
+	}
+	if used, _ := d.ConsumeActionNonce(ctx, "n2", "op", ts(110), ts(300)); used {
+		t.Error("another nonce")
+	}
+	// once a nonce has expired it is forgotten (a token that late is refused before this is asked)
+	if used, _ := d.ConsumeActionNonce(ctx, "n3", "op", ts(250), ts(400)); used {
+		t.Fatal("n3")
+	}
+	var n int
+	d.db.QueryRow(`SELECT COUNT(*) FROM action_nonces`).Scan(&n)
+	if n != 2 {
+		t.Errorf("n1 (expired at 200) was forgotten, n2 and n3 kept: %d", n)
+	}
+}
+
+func TestAMessagesActionsRoundTrip(t *testing.T) {
+	d, _ := open(t)
+	m := msg(1, "warn", "", NotifyQueued, 100)
+	m.ActionsJSON = `[{"label":"Take over","op":"failover.takeover"}]`
+	m.NextRetry = ts(105)
+	id, _ := d.RecordNotify(ctx, m)
+	due, _ := d.DueOutbox(ctx, ts(200), 5)
+	if len(due) != 1 || due[0].ID != id || due[0].ActionsJSON != m.ActionsJSON {
+		t.Errorf("%+v", due)
+	}
+	d.RecordNotify(ctx, msg(2, "warn", "", NotifyDelivered, 300))
+	if got, _ := d.Notifications(ctx, 5); got[0].ActionsJSON != "[]" {
+		t.Errorf("none is []: %q", got[0].ActionsJSON)
 	}
 }

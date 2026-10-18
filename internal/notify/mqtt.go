@@ -79,12 +79,24 @@ func (a *MQTTAdapter) Send(ctx context.Context, endpoint, secret string, m Messa
 }
 
 type mqttJSON struct {
-	ID       string   `json:"id,omitempty"`
-	Severity string   `json:"severity"`
-	Source   string   `json:"source"`
-	Title    string   `json:"title,omitempty"`
-	Message  string   `json:"message"`
-	Tags     []string `json:"tags,omitempty"`
+	ID       string       `json:"id,omitempty"`
+	Severity string       `json:"severity"`
+	Source   string       `json:"source"`
+	Title    string       `json:"title,omitempty"`
+	Message  string       `json:"message"`
+	Tags     []string     `json:"tags,omitempty"`
+	Actions  []mqttAction `json:"actions,omitempty"`
+}
+
+// mqttAction is a button in the JSON payload: what to run, where, and the token and link that authorise it.
+type mqttAction struct {
+	Label   string            `json:"label"`
+	Op      string            `json:"op"`
+	Target  string            `json:"target"`
+	Args    map[string]string `json:"args,omitempty"`
+	URL     string            `json:"url"` // POST the token here
+	Token   string            `json:"token"`
+	Confirm string            `json:"confirm"` // or open this, which asks first
 }
 
 // payload is the message as the broker's subscribers get it: by default the plain text the bash alerts publish to rootiest/failover/alert (the title, a
@@ -93,7 +105,11 @@ func (a *MQTTAdapter) payload(m Message) ([]byte, error) {
 	var b []byte
 	if a.Payload == manifest.PayloadJSON {
 		var err error
-		if b, err = json.Marshal(mqttJSON{ID: m.Key, Severity: m.Severity, Source: m.Source, Title: m.Title, Message: m.Body, Tags: m.Tags}); err != nil {
+		doc := mqttJSON{ID: m.Key, Severity: m.Severity, Source: m.Source, Title: m.Title, Message: m.Body, Tags: m.Tags}
+		for _, r := range m.Rendered {
+			doc.Actions = append(doc.Actions, mqttAction{Label: r.Label, Op: r.Op, Target: r.Target, Args: r.Args, URL: strings.TrimRight(r.BaseURL, "/") + "/v1/act", Token: r.Token, Confirm: r.Confirm})
+		}
+		if b, err = json.Marshal(doc); err != nil {
 			return nil, err
 		}
 	} else {
@@ -103,6 +119,9 @@ func (a *MQTTAdapter) payload(m Message) ([]byte, error) {
 			text = m.Title + ": " + m.Body
 		case m.Body == "":
 			text = m.Title
+		}
+		for _, r := range m.Rendered { // plain text has no buttons: a link to the page that asks first
+			text += "\n" + r.Label + ": " + r.Confirm
 		}
 		b = []byte(text)
 	}

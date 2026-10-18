@@ -131,7 +131,7 @@ A link never acts on `GET`: chat apps and browsers prefetch links, so it opens a
 
 ### The action token
 
-Every rendering carries the same signed token: `{op, target, args, issued_by, expires, nonce}`, signed (HMAC) with the fleet's action key. The key is a secret like the notifier credentials (the name in `notify.actions.secret`), held on every host.
+Every rendering carries the same signed token: `{op, target, args, issued_by, expires, nonce}`, signed with the **host key** of the host that issues it ([security.md](security.md)), and checked where it is pressed against that host's keys in the manifest. No secret is shared between hosts for it.
 
 - It **expires** (`notify.actions.ttl`, default an hour, so a forgotten question cannot be answered next week) and is **single use**: the host that runs the operation records the nonce in its state DB and refuses a second press.
 - The Hermes that receives a press verifies the signature, the expiry and the user, then **forwards the action to its `target`**, which re-verifies and runs it. "Adopt on Atlas" runs on Atlas whichever Hermes received the press, so there is no routing problem to solve: the token names the executor.
@@ -185,11 +185,11 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 
 ## Risks
 
-- **A notifier that shares fate with what it reports.** Mitigated by endpoint and channel failover, a key on every host, relay and the outbox, but not eliminated: if every channel is down the owner only learns it from the status page.
+- **A notifier that shares fate with what it reports.** Mitigated by endpoint and channel failover, credentials on every host, relay and the outbox, but not eliminated: if every channel is down the owner only learns it from the status page.
 - **Secrets on five hosts instead of one.** Mitigated by publish-only credentials and by keeping them out of git and out of the deploy push. The decision is the owner's: more resilience for more places to rotate.
 - **An alert storm** from a bug in a caller. Dedupe, per-key and global rate limits, and a `critical` route that must be deliberately wide.
 - **A write endpoint before M4.** Bounded to sending, authenticated, rate-limited and logged; it has no effect on placement or on any service.
-- **A route that does not use the identity check** (`/v1/act/mattermost`, M4). It is the one place a request is trusted without `whois`, so it rests on the token alone: a leaked action key on any host would let someone mint a valid button. Mitigated by short expiry, single use, the user allowlist, the key being one fleet secret that is rotated by redeploying the secrets file, and the route doing only what a token names.
+- **A route that does not use the identity check** (`/v1/act/mattermost`, M4). It is the one place a request is trusted without `whois`, so it rests on the token alone: a leaked host key would let someone mint a valid button as that host. Mitigated by short expiry, single use, the user allowlist, the list of operations, the key being that one host's (removing it from the manifest voids every button it issued, and no other host's), and the route doing only what a token names.
 - **Mattermost is a human-facing service on a managed host.** Its admins can read and join private channels, and a Mattermost outage takes the buttons with it. ntfy and the signed links stay as the other ways to answer.
 
 ## Decisions (owner, 2026-10-16)
@@ -212,7 +212,7 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 - The rate numbers above (placeholders; there are no limits unless the manifest sets them).
 - Outbox retention and how long a message may sit undelivered before the `/problems` line.
 - Whether Hermes's reply can update the post and remove the buttons as planned (not tried; it needs the M4 route), and whether Mattermost checks channel access at press time (believed, to be confirmed in the build).
-- The action key: how it is generated and rotated, and the default `ttl`.
+- The default `ttl`. (The key is the host key, generated and rotated as [security.md](security.md) says.)
 - The MQTT payload: match the existing Home Assistant approval channel exactly, or define a new one.
 - Quiet hours or a mute switch, and whether they belong here or stay out of scope.
 
@@ -258,11 +258,11 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 
 Everything a button needs short of what it does when pressed: the token, how each notifier shows it, how a press is verified. A message with `actions` is **refused** (`Engine.ActionsEnabled` is false) until M4 serves `POST /v1/act`, `POST /v1/act/mattermost` and `GET /v1/act/confirm`, because a button that leads nowhere is worse than none. There is no `--action` flag on the CLI for the same reason.
 
-- **Only listed operations.** `notifications.actions.ops` names the operations a notification may carry a button for, and `ttl` how long a button stays valid (default 1 h, at most 168 h). Every host holds the action key and can post to `/v1/notify`, so without this list a compromised host could put a button for anything in front of the owner. A message carries at most 3 actions (what ntfy shows), with a label of at most 40 characters and at most 8 short arguments; a `target` must be a host of the manifest and defaults to the host that sent the message. `expires_in` is in **seconds** (a Go duration would be nanoseconds on the wire) and at most the ttl.
-- **The key** is `action_key` in the host's secrets file (at least 16 characters, the same on every host, redacted from every error). Without it a host refuses to carry actions and to verify a token: with no key an HMAC is something anyone can compute.
-- **The token** is `{op, target, args, issued_by, expires, nonce}`, JSON, HMAC-SHA256, base64url. It is checked in this order: signature, completeness, **expiry**, **target**, and last the **nonce**, which it uses. A token that is expired or for another host therefore never burns its nonce. Used nonces are kept in `state.db` (schema 8) until the token would have expired anyway.
+- **Only listed operations.** `notifications.actions.ops` names the operations a notification may carry a button for, and `ttl` how long a button stays valid (default 1 h, at most 168 h). Every host can issue buttons and post to `/v1/notify`, so without this list a compromised host could put a button for anything in front of the owner. A message carries at most 3 actions (what ntfy shows), with a label of at most 40 characters and at most 8 short arguments; a `target` must be a host of the manifest and defaults to the host that sent the message. `expires_in` is in **seconds** (a Go duration would be nanoseconds on the wire) and at most the ttl.
+- **The key** is the host's own key (`hermes keys init`, [security.md](security.md)). A host carries actions only when it has one and the manifest lists it (`hosts.<h>.keys`), since that is what the host that is pressed checks. The `action_key` of the first build is gone, and a secrets file that still has one is refused.
+- **The token** is `<payload>.<signature>`, both base64url: the payload is `{op, target, args, issued_by, expires, nonce}` as JSON, the signature ed25519 over `hermes-action-v1\n` and the payload (so a signed request can never pass for a token, or the reverse), at most 4096 bytes. It is checked in this order: completeness, the **signature** with one of the manifest's keys for `issued_by` (an issuer with none signs nothing; nothing else in the payload is used before this holds), **expiry**, **target**, and last the **nonce**, which it uses. A token that is expired or for another host therefore never burns its nonce. Used nonces are kept in `state.db` (schema 8) until the token would have expired anyway. Removing a host's key from the manifest voids every button it issued; during a rotation both keys verify.
 - **Rendering.** ntfy: an `Actions` header with one `http` button per action that POSTs `{"token": ...}` to the target's `/v1/act` and clears the notification (the phone is an owner device on the tailnet, so the API's identity check applies). Mattermost: an interactive button per action in the attachment, whose `context` carries the token (the Mattermost server makes the call; its route has its own authentication, M4). MQTT: with `payload: json` an `actions` array (`label, op, target, args, url, token, confirm`); with the default text payload a line per action with the **link to the confirmation page**, which is also what any kind without buttons gets. The page (`api.ConfirmPage`) names the operation and host and has one button that POSTs the token: opening a link does nothing, because chat apps, mail scanners and browsers prefetch links.
-- **A relay carries the actions unsigned.** The host that sends the message signs them, as issued by the host the message came from, so a peer's key is never used for another host's question. A message that waited in the outbox is signed again when it is sent, so it is pressable for the whole ttl.
+- **A relay carries the actions unsigned.** The host that sends the message signs them with its own key and is the `issued_by`: only the signer can be the issuer, and it is the host that checked the actions against the manifest. The target still defaults to the host the message came from. A message that waited in the outbox is signed again when it is sent, so it is pressable for the whole ttl.
 
 ## Setting up a host
 

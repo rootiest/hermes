@@ -16,6 +16,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
 )
 
 const keysUsage = `usage:
@@ -68,9 +69,23 @@ func runKeys(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// hostSigner loads this host's key and returns what signs a request to another host with it; nil when there is no key yet. A key that the manifest does not
-// list for this host is logged: the other hosts will refuse what it signs.
-func hostSigner(m *manifest.Manifest, self, path string) func(req *http.Request, body []byte, target string) error {
+// useHostKey gives an engine this host's key: it signs requests to other hosts and the action tokens of buttons. Without a key it does neither.
+func useHostKey(e *notify.Engine, m *manifest.Manifest, self string) {
+	if k := loadHostKey(m, self, defaultHostKey()); k != nil {
+		e.Key, e.Sign = k, hostSigner(k, self)
+	}
+}
+
+// hostSigner is what signs a request to another host with k, as host self.
+func hostSigner(k *hostkey.Key, self string) func(req *http.Request, body []byte, target string) error {
+	return func(req *http.Request, body []byte, target string) error {
+		return k.SignRequest(req, body, self, target, time.Now())
+	}
+}
+
+// loadHostKey loads this host's key; nil when there is no key yet. A key that the manifest does not list for this host is logged: the other hosts will
+// refuse what it signs.
+func loadHostKey(m *manifest.Manifest, self, path string) *hostkey.Key {
 	k, err := hostkey.Load(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -87,7 +102,5 @@ func hostSigner(m *manifest.Manifest, self, path string) func(req *http.Request,
 	if !listed && len(m.Hosts[self].Keys) > 0 {
 		log.Printf("hermes: this host's key (%s) is not one the manifest lists for %s: the other hosts will refuse its requests", k.Public(), self)
 	}
-	return func(req *http.Request, body []byte, target string) error {
-		return k.SignRequest(req, body, self, target, time.Now())
-	}
+	return k
 }

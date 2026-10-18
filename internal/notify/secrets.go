@@ -20,15 +20,9 @@ import (
 // every message; a real token or webhook id is far longer.
 const minSecretLen = 6
 
-// minActionKeyLen is the shortest action key accepted: it signs tokens that run operations.
-const minActionKeyLen = 16
-
 // Secrets are the credentials of a host's notifiers, by the names the manifest gives them.
 type Secrets struct {
 	Notifiers map[string]string `yaml:"notifiers"`
-	// ActionKey signs and verifies the action tokens of buttons. Every host holds the same one, so the host that is pressed can check a token another
-	// host made.
-	ActionKey string `yaml:"action_key"`
 }
 
 // LoadSecrets reads a notification secrets file: strict YAML, and the file must not be readable by group or others. The error never contains a value from the
@@ -36,7 +30,6 @@ type Secrets struct {
 //
 //	notifiers:
 //	  ntfy-token: tk_...
-//	action_key: <at least 16 characters>
 func LoadSecrets(path string) (*Secrets, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -59,9 +52,6 @@ func LoadSecrets(path string) (*Secrets, error) {
 		if len(v) < minSecretLen {
 			return nil, fmt.Errorf("notify secrets %s: the secret %q is shorter than %d characters", path, name, minSecretLen)
 		}
-	}
-	if s.ActionKey != "" && len(s.ActionKey) < minActionKeyLen {
-		return nil, fmt.Errorf("notify secrets %s: the action key is shorter than %d characters", path, minActionKeyLen)
 	}
 	return s, nil
 }
@@ -86,9 +76,6 @@ func (s *Secrets) Redact(in string) string {
 		return in
 	}
 	out := in
-	if len(s.ActionKey) >= minSecretLen {
-		out = strings.ReplaceAll(out, s.ActionKey, "[redacted]")
-	}
 	for _, v := range s.Notifiers {
 		if len(v) >= minSecretLen {
 			out = strings.ReplaceAll(out, v, "[redacted]")

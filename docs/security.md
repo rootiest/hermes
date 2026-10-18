@@ -1,6 +1,6 @@
 # Security: identities, credentials, revocation
 
-Status: per-host credentials for ntfy and MQTT are live (2026-10-18); host identity keys and signed writes are built, and on once every host lists its key.
+Status: per-host credentials for ntfy and MQTT, host identity keys and signed writes are live on every host (2026-10-18); action tokens are signed with host keys (still switched off until M4).
 
 ## The rule
 
@@ -15,6 +15,7 @@ mode-0600 files that never enter git or the deploy.
 | Tailscale (WireGuard) | Every byte between hosts is encrypted and authenticated to a node; the API binds only the tailnet address | It trusts everything on a node: a container on the host network, or a stolen node key, is "that host" |
 | Tailscale identity (`whois`, tag, owner) | The API knows which manifest host or device a caller is; unknown callers get 403 | The same: it is the node, not the program |
 | **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered | It does not encrypt (WireGuard does) |
+| **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
 | Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic) | |
 
 ## Host identity keys
@@ -36,7 +37,7 @@ mode-0600 files that never enter git or the deploy.
 
 **Revoke a host** (it is lost, leaked or retired)
 
-1. Hermes: remove its `keys` from the manifest and deploy. From then on every other host refuses what it signs. (Removing the host from the manifest also
+1. Hermes: remove its `keys` from the manifest and deploy. From then on every other host refuses what it signs, requests and buttons alike. (Removing the host from the manifest also
    removes it from the Tailscale allowlist.)
 2. ntfy: `docker exec ntfy ntfy token list racknerd-monitor`, then `docker exec ntfy ntfy token remove racknerd-monitor <token>` for `hermes-<host>` (and
    `scripts-<host>` if it has one). Runs on Heracles; Atlas's copy follows with the user.db sync.
@@ -62,8 +63,6 @@ None of this touches the other hosts.
 
 ## Planned
 
-- **Action tokens signed by host keys** (before M4 uses them): the fleet-wide HMAC `action_key` of M3.5d is replaced by the issuing host's signature, checked
-  with its manifest key, so no secret is shared for buttons either.
 - **A signed manifest**: the owner signs the manifest with a key of their own and hosts refuse one that does not verify, which protects the list of keys
   itself. (A k-of-n vote among hosts to add or drop a key was considered and is not worth it at five hosts.)
 - **TLS on the API with pinned host certificates** from the same keys, so it is mutual and does not rely on the tailnet; and with it, perhaps, a narrow

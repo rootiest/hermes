@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/ntfy"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -94,6 +95,8 @@ type Engine struct {
 	APIPort int
 	// Sign signs a request to another host (relay) as this host, for target; nil sends it unsigned (a host with no key yet).
 	Sign func(req *http.Request, body []byte, target string) error
+	// Key is this host's identity key, which signs the action tokens of the buttons it sends; nil (no key yet) means it carries no actions.
+	Key *hostkey.Key
 	// RelayTimeout bounds the ask to one other host (default 5 s).
 	RelayTimeout time.Duration
 	// AlertAfter is how long a queued message waits before /problems says so (default 1 h), ExpireAfter how long before it is dropped (default 24 h).
@@ -109,7 +112,6 @@ type Engine struct {
 	notifiers map[string]manifest.Notifier
 	policy    manifest.Notifications
 	secrets   map[string]string
-	actionKey string
 }
 
 // Config is what New needs.
@@ -140,7 +142,6 @@ func New(cfg Config) (*Engine, error) {
 		for k, v := range cfg.Secrets.Notifiers {
 			e.secrets[k] = v
 		}
-		e.actionKey = cfg.Secrets.ActionKey
 	}
 	for id, n := range m.Notifiers {
 		e.notifiers[id] = n
@@ -178,9 +179,6 @@ func New(cfg Config) (*Engine, error) {
 func (e *Engine) now() time.Time { return e.Now().UTC() }
 
 func (e *Engine) redact(s string) string {
-	if len(e.actionKey) >= minSecretLen {
-		s = strings.ReplaceAll(s, e.actionKey, "[redacted]")
-	}
 	for _, v := range e.secrets {
 		if len(v) >= minSecretLen {
 			s = strings.ReplaceAll(s, v, "[redacted]")

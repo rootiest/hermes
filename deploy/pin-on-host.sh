@@ -28,7 +28,7 @@ sctl() { "$SYSTEMCTL" --user "$@"; }
 HERMES=$ROOT/current/hermes
 KEYS=$STAGE/owner.keys
 PIN=$CONFIG/owner.keys
-trap 'rm -f "$KEYS"' EXIT   # the staged copy goes, whatever happens
+trap 'rm -f "$KEYS" "$STAGE/pin-on-host.sh"; rmdir -- "$STAGE" 2>/dev/null || true' EXIT   # the stage goes, whatever happens
 
 # ---- check before touching anything --------------------------------------------------------------------------------------------
 [ -x "$HERMES" ] || die "no Hermes installed at $HERMES"

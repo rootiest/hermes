@@ -90,6 +90,16 @@ type Notifications struct {
 	Routes map[string]NotifyRoute `yaml:"routes,omitempty"`
 	Dedupe *NotifyDedupe          `yaml:"dedupe,omitempty"`
 	Rate   *NotifyRate            `yaml:"rate,omitempty"`
+	Outbox *NotifyOutbox          `yaml:"outbox,omitempty"`
+	// Relay turns off asking the other hosts to send a message this host could not (default true).
+	Relay *bool `yaml:"relay,omitempty"`
+}
+
+// NotifyOutbox is what happens to a message no notifier took: it is kept and retried, a line shows in /problems when it has waited AlertAfter, and it is
+// dropped (and counted in /problems for a day) when it has waited ExpireAfter.
+type NotifyOutbox struct {
+	AlertAfter  string `yaml:"alert_after,omitempty"`  // a Go duration, default 1h
+	ExpireAfter string `yaml:"expire_after,omitempty"` // a Go duration, default 24h
 }
 
 // NotifyRoute is an ordered list of notifiers (channel fallback). A route named after a severity serves that severity.
@@ -273,6 +283,26 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 	if d := np.Dedupe; d != nil && d.Window != "" {
 		if w, err := time.ParseDuration(d.Window); err != nil || w < time.Second || w > 168*time.Hour {
 			add("notifications.dedupe.window", "must be a duration between 1s and 168h, got %q", d.Window)
+		}
+	}
+	if o := np.Outbox; o != nil {
+		var alert, expire time.Duration
+		for _, c := range []struct {
+			v, name string
+			into    *time.Duration
+		}{{o.AlertAfter, "alert_after", &alert}, {o.ExpireAfter, "expire_after", &expire}} {
+			if c.v == "" {
+				continue
+			}
+			d, err := time.ParseDuration(c.v)
+			if err != nil || d < time.Minute || d > 30*24*time.Hour {
+				add("notifications.outbox."+c.name, "must be a duration between 1m and 720h, got %q", c.v)
+				continue
+			}
+			*c.into = d
+		}
+		if alert > 0 && expire > 0 && alert >= expire {
+			add("notifications.outbox", "alert_after (%s) must be shorter than expire_after (%s), or a message expires before anyone is told", o.AlertAfter, o.ExpireAfter)
 		}
 	}
 	if r := np.Rate; r != nil {

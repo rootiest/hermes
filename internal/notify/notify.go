@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -25,10 +26,18 @@ const (
 	DefaultTimeout = 30 * time.Second
 	// HistoryAge is how long the log keeps a message.
 	HistoryAge = 14 * 24 * time.Hour
+	// DefaultAPIPort is the port of Hermes's API on every host.
+	DefaultAPIPort = 8421
+	// DefaultAlertAfter and DefaultExpireAfter are how long a queued message waits before /problems says so and before it is dropped.
+	DefaultAlertAfter  = time.Hour
+	DefaultExpireAfter = 24 * time.Hour
 
 	maxBody  = 16 << 10
 	maxTitle = 256
 )
+
+// defaultRoute is what the route over every notifier is called when the manifest declares no routes.
+const defaultRoute = "default"
 
 // legacySecret is the name under which the ntfy token of a host's M2 ntfy_env file is held.
 const legacySecret = "legacy-ntfy-env"
@@ -44,6 +53,12 @@ type Message struct {
 	Tags     []string `json:"tags,omitempty"`
 	// NoDedupe sends the message even if one with the same key and severity was sent inside the window (and does not count it as a duplicate).
 	NoDedupe bool `json:"no_dedupe,omitempty"`
+	// ID is what the first host called the message. A relay carries it, so the host that receives it recognises a message it has already taken; a host that
+	// is given none makes one.
+	ID string `json:"id,omitempty"`
+	// Relay marks a message that arrived from another host because it could not send it: it is sent from here only, and never kept or passed on. It can only
+	// make a receiver do less, so a caller gains nothing by setting it.
+	Relay bool `json:"relay,omitempty"`
 }
 
 // Receipt says what became of a message.
@@ -53,6 +68,7 @@ type Receipt struct {
 	Route           string                `json:"route"`
 	SuppressedBy    int64                 `json:"suppressed_by,omitempty"`
 	SuppressedCount int                   `json:"suppressed_count,omitempty"`
+	Duplicate       bool                  `json:"duplicate,omitempty"` // this host had already taken the message under its id
 	Attempts        []state.NotifyAttempt `json:"attempts,omitempty"`
 	Error           string                `json:"error,omitempty"`
 }
@@ -68,6 +84,16 @@ type Engine struct {
 	Timeout  time.Duration
 	// Adapters replaces the adapter of a notifier by name (tests, the simulator).
 	Adapters map[string]Adapter
+	// APIPort is the port of the other hosts' Hermes API, which relay talks to (default 8421).
+	APIPort int
+	// RelayTimeout bounds the ask to one other host (default 5 s).
+	RelayTimeout time.Duration
+	// AlertAfter is how long a queued message waits before /problems says so (default 1 h), ExpireAfter how long before it is dropped (default 24 h).
+	AlertAfter, ExpireAfter time.Duration
+	// Relay is whether other hosts are asked to send what this one could not (the manifest's notifications.relay, default true).
+	Relay bool
+
+	drainMu sync.Mutex
 
 	notifiers map[string]manifest.Notifier
 	policy    manifest.Notifications
@@ -96,6 +122,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	e := &Engine{Manifest: m, Self: cfg.Self, Secrets: cfg.Secrets, Store: cfg.Store, Client: &http.Client{Timeout: attemptTimeout},
 		Now: func() time.Time { return time.Now().UTC() }, Timeout: DefaultTimeout, Adapters: map[string]Adapter{},
+		APIPort: DefaultAPIPort, RelayTimeout: 5 * time.Second, AlertAfter: DefaultAlertAfter, ExpireAfter: DefaultExpireAfter, Relay: true,
 		notifiers: map[string]manifest.Notifier{}, secrets: map[string]string{}}
 	if cfg.Secrets != nil {
 		for k, v := range cfg.Secrets.Notifiers {
@@ -107,6 +134,17 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if m.Notifications != nil {
 		e.policy = *m.Notifications
+		if r := e.policy.Relay; r != nil {
+			e.Relay = *r
+		}
+		if o := e.policy.Outbox; o != nil {
+			if d, err := time.ParseDuration(o.AlertAfter); err == nil && d > 0 {
+				e.AlertAfter = d
+			}
+			if d, err := time.ParseDuration(o.ExpireAfter); err == nil && d > 0 {
+				e.ExpireAfter = d
+			}
+		}
 	}
 	if len(e.notifiers) == 0 && h.Notify != nil && h.Notify.NtfyEnv != "" {
 		path := h.Notify.NtfyEnv
@@ -173,8 +211,19 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		return Receipt{}, err
 	}
 	now := e.now()
-	rec := state.NotifyMessage{Created: now, Source: m.Source, Severity: m.Severity, Route: routeName, Key: m.Key, Title: m.Title, Body: m.Body, Tags: m.Tags}
+	if m.ID == "" {
+		m.ID = e.newID()
+	}
+	rec := state.NotifyMessage{Created: now, Source: m.Source, Severity: m.Severity, Route: routeName, Key: m.Key, Title: m.Title, Body: m.Body, Tags: m.Tags, OriginID: m.ID}
 
+	if e.Store != nil {
+		// a message this host already took under this id (a relay or a retry that arrived twice) is answered with what became of it, not sent again
+		if prior, found, err := e.Store.FindOrigin(ctx, m.ID); err != nil {
+			return Receipt{}, err
+		} else if found && (prior.Status == state.NotifyDelivered || prior.Status == state.NotifyQueued || prior.Status == state.NotifySuppressed) {
+			return Receipt{ID: prior.ID, Status: prior.Status, Route: prior.Route, Duplicate: true}, nil
+		}
+	}
 	if e.Store != nil && m.Key != "" && !m.NoDedupe {
 		if id, n, dup, err := e.Store.CheckDedupe(ctx, m.Key, m.Severity, now.Add(-e.dedupeWindow())); err != nil {
 			return Receipt{}, err
@@ -191,22 +240,32 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		}
 		if limited {
 			rec.Status, rec.LastError = state.NotifyRateLimited, why
+			if m.Relay { // the host that asked owns the message and will ask again: one row per ask would fill the log
+				return Receipt{Status: rec.Status, Route: routeName, Error: why}, nil
+			}
 			rid, err := e.Store.RecordNotify(ctx, rec)
 			return Receipt{ID: rid, Status: rec.Status, Route: routeName, Error: why}, err
 		}
 	}
 
-	attempts, delivered, lastErr := e.deliver(ctx, m, route)
+	attempts, delivered, lastErr := e.attempt(ctx, m, route)
 	rec.Attempts = attempts
-	rc := Receipt{Route: routeName, Attempts: attempts}
-	if delivered {
+	rc := Receipt{Route: routeName, Attempts: attempts, Error: lastErr}
+	switch {
+	case delivered:
 		rec.Status, rec.LastError = state.NotifyDelivered, lastErr // under "all" lastErr names the notifiers that did not take it
-		rc.Error = lastErr
-	} else {
+	case e.Store != nil && !m.Relay:
+		// this host owns the message now: it is kept and retried until it expires. A relayed message is never kept by the host it was relayed to: the host
+		// that asked owns it and will ask again, and two owners retrying each other is how a message becomes thousands.
+		rec.Status, rec.LastError = state.NotifyQueued, lastErr
+		rec.NextRetry, rec.Expires = now.Add(backoff(0)), now.Add(e.expireAfter())
+	default:
 		rec.Status, rec.LastError = state.NotifyFailed, lastErr
-		rc.Error = lastErr
 	}
 	rc.Status = rec.Status
+	if m.Relay && !delivered {
+		return rc, nil // not kept and not logged: the sender's attempt records why, and asks again
+	}
 	if e.Store != nil {
 		// the log is written even when the send ran out of time: that is when it matters most
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -219,6 +278,23 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		_, _ = e.Store.PruneNotifications(lctx, now.Add(-HistoryAge))
 	}
 	return rc, nil
+}
+
+// attempt tries to get a message out: this host's notifiers, then (unless it arrived by relay, or relay is off) the other hosts, one after another.
+func (e *Engine) attempt(ctx context.Context, m Message, route manifest.NotifyRoute) (attempts []state.NotifyAttempt, delivered bool, lastErr string) {
+	attempts, delivered, lastErr = e.deliver(ctx, m, route)
+	if delivered || m.Relay || !e.relayOn() {
+		return attempts, delivered, lastErr
+	}
+	ra, ok, rerr := e.relay(ctx, m)
+	attempts = append(attempts, ra...)
+	if ok {
+		return attempts, true, ""
+	}
+	if rerr != "" {
+		lastErr += "; relay: " + rerr
+	}
+	return attempts, false, lastErr
 }
 
 // resolveRoute picks the route for a message. A named route must exist. Otherwise the route named after the severity serves it; a severity with no route
@@ -243,7 +319,7 @@ func (e *Engine) resolveRoute(requested string, sev manifest.Severity) (string, 
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		name, r = "default", manifest.NotifyRoute{Notifiers: ids}
+		name, r = defaultRoute, manifest.NotifyRoute{Notifiers: ids}
 	default:
 		for _, cand := range ladderFrom(sev) {
 			if rr, ok := e.policy.Routes[cand]; ok {
@@ -263,6 +339,8 @@ func (e *Engine) resolveRoute(requested string, sev manifest.Severity) (string, 
 	}
 	return name, r, nil
 }
+
+func severityOf(name string) (manifest.Severity, bool) { return manifest.SeverityByName(name) }
 
 // ladderFrom lists severity names to try for a message: its own, then each higher one, then each lower one, nearest first.
 func ladderFrom(sev manifest.Severity) []string {

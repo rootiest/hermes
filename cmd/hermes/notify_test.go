@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
 )
 
 type notifyRig struct {
@@ -48,6 +52,7 @@ hosts:
   h2: {tailnet: 100.64.0.2, role: worker}
 notifiers:
   ntfy: {kind: ntfy, topic: rootiest-alerts, endpoints: ["`+srv.URL+`"], secret: ntfy-token}
+notifications: {relay: false}   # h2 is not a real host here: asking it would only wait for a timeout
 services: {}
 `), 0o600)
 	os.MkdirAll(filepath.Join(r.home, ".config/hermes"), 0o700)
@@ -117,12 +122,15 @@ func TestNotifyReadsThePipedBodyAndRefusesNothing(t *testing.T) {
 	}
 }
 
-func TestNotifyExitsOneWhenNoNotifierTookTheMessageAndNeverShowsTheToken(t *testing.T) {
+func TestAMessageNoNotifierTookIsQueuedExitsZeroAndNeverShowsTheToken(t *testing.T) {
 	r := newNotifyRig(t)
 	r.status = 500
 	code, out, errb := r.run("", "--severity", "critical", "down")
-	if code != 1 || !strings.Contains(out, "failed") || strings.Contains(out+errb, "tk_the_token_value") {
-		t.Errorf("code %d out %q err %q", code, out, errb)
+	if code != 0 || !strings.Contains(out, "queued") || strings.Contains(out+errb, "tk_the_token_value") {
+		t.Errorf("accepted for retry: code %d out %q err %q", code, out, errb)
+	}
+	if code, out, _ := r.run("", "log"); code != 0 || !strings.Contains(out, "queued (0 retries, until ") {
+		t.Errorf("the log says it is waiting: %d %q", code, out)
 	}
 	if code, _, errb := r.run("", "--severity", "urgent", "x"); code != 1 || !strings.Contains(errb, "info, notice, warn, critical") {
 		t.Errorf("a severity that is not on the ladder: %d %q", code, errb)
@@ -161,7 +169,7 @@ func TestNotifyLogListsWhatWasSent(t *testing.T) {
 	r.status = 500
 	r.run("", "--severity", "critical", "--title", "bad", "y")
 	code, out, _ := r.run("", "log")
-	for _, want := range []string{"first", "delivered (+1 suppressed)", "suppressed", "failed", "critical", "h1"} {
+	for _, want := range []string{"first", "delivered (+1 suppressed)", "suppressed", "queued", "critical", "h1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
@@ -199,5 +207,53 @@ func TestNotifyHelpAndUsage(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"notify", "help"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "info (quiet), notice, warn, critical") {
 		t.Errorf("%d %q", code, out.String())
+	}
+}
+
+func TestHostNotifiesAndStartNotify(t *testing.T) {
+	r := newNotifyRig(t)
+	m, err := manifest.Load(r.manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hostNotifies(m, "h1") || !hostNotifies(m, "h2") {
+		t.Error("declared notifiers are every host's")
+	}
+	bare := &manifest.Manifest{Hosts: map[string]manifest.Host{"h1": {Tailnet: "100.64.0.1"}, "w": {Tailnet: "100.64.0.9", Notify: &manifest.Notify{NtfyEnv: "docker/ntfy.env"}}}}
+	if hostNotifies(bare, "h1") || !hostNotifies(bare, "w") {
+		t.Error("with no notifiers only the host with the M2 ntfy_env notifies")
+	}
+	if e, p, closeFn := startNotify(t.Context(), bare, "h1", r.home); e != nil || p != nil {
+		t.Error("a host with nothing to notify with gets no engine")
+		closeFn()
+	}
+	e, problems, closeFn := startNotify(t.Context(), m, "h1", r.home)
+	if e == nil || problems == nil {
+		t.Fatal("an engine for a host with notifiers")
+	}
+	rc, err := e.Send(t.Context(), notify.Message{Body: "x"})
+	if err != nil || rc.Status != "delivered" || len(r.got) != 1 {
+		t.Errorf("%+v %v", rc, err)
+	}
+	if got := problems(t.Context()); len(got) != 0 {
+		t.Errorf("%v", got)
+	}
+	closeFn()
+	// secrets this host cannot read: logged, no engine, the daemon carries on
+	os.Chmod(filepath.Join(r.home, ".config/hermes/notify-secrets.yaml"), 0o644)
+	if e, _, closeFn := startNotify(t.Context(), m, "h1", r.home); e != nil {
+		t.Error("a secrets file others can read must switch notifications off, not be used")
+		closeFn()
+	}
+}
+
+func TestJoinProblemsSkipsNilSources(t *testing.T) {
+	one := func(context.Context) []string { return []string{"a"} }
+	two := func(context.Context) []string { return []string{"b", "c"} }
+	if got := joinProblems(one, nil, two)(t.Context()); len(got) != 3 || got[0] != "a" || got[2] != "c" {
+		t.Errorf("%v", got)
+	}
+	if len(joinProblems(nil, nil)(t.Context())) != 0 {
+		t.Error("nothing in, nothing out")
 	}
 }

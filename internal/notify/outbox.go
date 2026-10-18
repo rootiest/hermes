@@ -48,14 +48,14 @@ func (e *Engine) Drain(ctx context.Context) (int, error) {
 			continue
 		}
 		sev, _ := severityOf(row.Severity)
-		_, route, rerr := e.resolveRoute(row.Route, sev)
+		_, route, rerr := e.resolveRoute(e.storedRoute(row.Route), sev)
 		var attempts []state.NotifyAttempt
 		var ok bool
 		lastErr := ""
 		if rerr != nil {
 			lastErr = rerr.Error() // the route was removed from the manifest: say so, and wait, instead of trying again at once
 		} else {
-			m := Message{ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: row.Route, Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
+			m := Message{ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
 			tctx, cancel := context.WithTimeout(ctx, e.sendTimeout())
 			attempts, ok, lastErr = e.attempt(tctx, m, route)
 			cancel()
@@ -137,4 +137,15 @@ func ago(d time.Duration) string {
 		return fmt.Sprintf("%d h", int(d.Round(time.Hour).Hours()))
 	}
 	return fmt.Sprintf("%d d", int(d.Hours())/24)
+}
+
+// storedRoute turns the route name a message was logged under back into what resolveRoute takes: "default" is the name given to the route over every
+// notifier when the manifest has no routes, not a route the manifest declares.
+func (e *Engine) storedRoute(name string) string {
+	if name == defaultRoute {
+		if _, ok := e.policy.Routes[defaultRoute]; !ok {
+			return ""
+		}
+	}
+	return name
 }

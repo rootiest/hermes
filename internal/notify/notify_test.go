@@ -199,11 +199,11 @@ func TestEndpointFailoverAndDeliverModes(t *testing.T) {
 	r = newRig(t, notifiers, policy("all"))
 	r.sink.Fail("*", errors.New("network is unreachable"))
 	rc = r.send(Message{Body: "x"})
-	if rc.Status != state.NotifyFailed || !strings.Contains(rc.Error, "one: network is unreachable") || !strings.Contains(rc.Error, "two: network is unreachable") {
+	if rc.Status != state.NotifyQueued || !strings.Contains(rc.Error, "one: network is unreachable") || !strings.Contains(rc.Error, "two: network is unreachable") {
 		t.Fatalf("all down: %+v", rc)
 	}
 	got, _ := r.db.Notifications(context.Background(), 1)
-	if got[0].Status != state.NotifyFailed || len(got[0].Attempts) != 3 {
+	if got[0].Status != state.NotifyQueued || len(got[0].Attempts) != 3 {
 		t.Errorf("log of a failure: %+v", got[0])
 	}
 }
@@ -211,7 +211,7 @@ func TestEndpointFailoverAndDeliverModes(t *testing.T) {
 func TestAMissingSecretIsReportedNotSkippedSilently(t *testing.T) {
 	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("absent")}, nil)
 	rc := r.send(Message{Body: "x"})
-	if rc.Status != state.NotifyFailed || !strings.Contains(rc.Error, `no secret "absent"`) || len(r.sink.Deliveries()) != 0 {
+	if rc.Status != state.NotifyQueued || !strings.Contains(rc.Error, `no secret "absent"`) || len(r.sink.Deliveries()) != 0 {
 		t.Errorf("%+v", rc)
 	}
 }
@@ -264,15 +264,36 @@ func TestDedupeBySeverityAndKey(t *testing.T) {
 	}
 }
 
-func TestAFailedMessageDoesNotSuppressItsRetry(t *testing.T) {
+func TestAQueuedMessageSuppressesItsDuplicatesUntilItIsSent(t *testing.T) {
 	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, nil)
+	r.e.Relay = false
 	r.sink.Fail("*", errors.New("down"))
-	if rc := r.send(Message{Key: "k", Body: "x"}); rc.Status != state.NotifyFailed {
-		t.Fatal(rc)
+	first := r.send(Message{Key: "k", Severity: "warn", Body: "x"})
+	if first.Status != state.NotifyQueued {
+		t.Fatal(first)
 	}
-	r.sink.Fail("*", nil)
-	if rc := r.send(Message{Key: "k", Body: "x"}); rc.Status != state.NotifyDelivered {
-		t.Errorf("a message that was never delivered is not a duplicate: %+v", rc)
+	// a flapping alert must not fill the outbox: the one that is waiting stands for the rest
+	for i := 0; i < 3; i++ {
+		r.now = r.now.Add(time.Minute)
+		if rc := r.send(Message{Key: "k", Severity: "warn", Body: "again"}); rc.Status != state.NotifySuppressed || rc.SuppressedBy != first.ID {
+			t.Fatalf("%d: %+v", i, rc)
+		}
+	}
+	if q, _ := r.db.DueOutbox(context.Background(), r.now.Add(time.Hour), 100); len(q) != 1 {
+		t.Errorf("one queued message, not %d", len(q))
+	}
+	// a different severity under the key still goes through (and is queued too)
+	if rc := r.send(Message{Key: "k", Severity: "critical", Body: "worse"}); rc.Status != state.NotifyQueued {
+		t.Errorf("%+v", rc)
+	}
+}
+
+func TestWithoutALogAMessageNoNotifierTookIsFailedNotQueued(t *testing.T) {
+	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, nil)
+	r.e.Store, r.e.Relay = nil, false
+	r.sink.Fail("*", errors.New("down"))
+	if rc := r.send(Message{Body: "x"}); rc.Status != state.NotifyFailed || !strings.Contains(rc.Error, "n: down") {
+		t.Errorf("there is nowhere to keep it: %+v", rc)
 	}
 }
 
@@ -341,7 +362,7 @@ func TestTheSendTimeoutBoundsTheWholeSend(t *testing.T) {
 	r.e.Timeout = 150 * time.Millisecond
 	start := time.Now()
 	rc := r.send(Message{Body: "x"})
-	if took := time.Since(start); took > 2*time.Second || rc.Status != state.NotifyFailed {
+	if took := time.Since(start); took > 2*time.Second || rc.Status != state.NotifyQueued {
 		t.Errorf("a send is bounded by the timeout, not by endpoints x 10 s: %v %+v", took, rc)
 	}
 }
@@ -440,7 +461,7 @@ func TestNtfyErrorsNeverCarryTheToken(t *testing.T) {
 	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("tok", srv.URL)}, nil)
 	r.e.Adapters = nil
 	rc := r.send(Message{Body: "x"})
-	if rc.Status != state.NotifyFailed || strings.Contains(rc.Error, "tk_secret_value") {
+	if rc.Status != state.NotifyQueued || strings.Contains(rc.Error, "tk_secret_value") {
 		t.Errorf("the error is redacted: %+v", rc)
 	}
 	log, _ := r.db.Notifications(context.Background(), 1)
@@ -537,7 +558,7 @@ func TestAPerKeyLimitDoesNotCountMessagesWithoutAKey(t *testing.T) {
 
 func TestANotifierWithNoEndpointsSaysSo(t *testing.T) {
 	r := newRig(t, map[string]manifest.Notifier{"n": {Kind: manifest.NotifierNtfy, Topic: "t"}}, nil)
-	if rc := r.send(Message{Body: "x"}); rc.Status != state.NotifyFailed || !strings.Contains(rc.Error, "n: no endpoints") {
+	if rc := r.send(Message{Body: "x"}); rc.Status != state.NotifyQueued || !strings.Contains(rc.Error, "n: no endpoints") {
 		t.Errorf("%+v", rc)
 	}
 }
@@ -559,10 +580,10 @@ func TestNoEndpointIsTriedOnceTheSendHasRunOutOfTime(t *testing.T) {
 	calls := 0
 	r.e.Adapters["n"] = cancelAdapter{cancel: cancel, calls: &calls}
 	rc, err := r.e.Send(ctx, Message{Body: "x"})
-	if err != nil || rc.Status != state.NotifyFailed || calls != 1 || len(rc.Attempts) != 1 {
+	if err != nil || rc.Status != state.NotifyQueued || calls != 1 || len(rc.Attempts) != 1 {
 		t.Errorf("a cancelled send stops at once and is still logged: calls %d %+v %v", calls, rc, err)
 	}
-	if log, _ := r.db.Notifications(context.Background(), 1); len(log) != 1 || log[0].Status != state.NotifyFailed {
+	if log, _ := r.db.Notifications(context.Background(), 1); len(log) != 1 || log[0].Status != state.NotifyQueued {
 		t.Errorf("%+v", log)
 	}
 }

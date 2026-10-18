@@ -180,3 +180,44 @@ notifications:
 		}()
 	}
 }
+
+func TestOutboxAndRelaySettings(t *testing.T) {
+	n := "notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\n"
+	if err := parse(t, withNotify(n+"notifications:\n  relay: false\n  outbox: {alert_after: 30m, expire_after: 12h}")).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	m := parse(t, withNotify(n+"notifications:\n  relay: false"))
+	if m.Notifications.Relay == nil || *m.Notifications.Relay {
+		t.Error("relay: false is read as false, and absent stays unset")
+	}
+	if m := parse(t, withNotify(n+"notifications:\n  dedupe: {window: 1h}")); m.Notifications.Relay != nil {
+		t.Error("an absent relay is nil (the default is on)")
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"alert too short":      {n + "notifications:\n  outbox: {alert_after: 30s}", "outbox.alert_after"},
+		"expire not a time":    {n + "notifications:\n  outbox: {expire_after: tomorrow}", "outbox.expire_after"},
+		"expire too long":      {n + "notifications:\n  outbox: {expire_after: 9000h}", "outbox.expire_after"},
+		"alert after expire":   {n + "notifications:\n  outbox: {alert_after: 24h, expire_after: 12h}", "must be shorter than expire_after"},
+		"alert equals expire":  {n + "notifications:\n  outbox: {alert_after: 2h, expire_after: 2h}", "must be shorter than expire_after"},
+		"relay is a yes or no": {n + "notifications:\n  relay: sometimes", ""},
+	} {
+		y := withNotify(c.y)
+		m, err := Parse(strings.NewReader(y))
+		if c.want == "" {
+			if err == nil {
+				t.Errorf("%s: the strict parser must refuse it", name)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if err := m.Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// only one of the two set: the other keeps its default and is not compared
+	if err := parse(t, withNotify(n+"notifications:\n  outbox: {alert_after: 100h}")).Validate(); err != nil {
+		t.Errorf("an alert time alone is fine: %v", err)
+	}
+}

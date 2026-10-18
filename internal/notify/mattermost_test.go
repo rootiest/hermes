@@ -65,7 +65,7 @@ func TestMattermostErrorsAreErrorsAndNeverCarryTheWebhookId(t *testing.T) {
 		Notifiers: map[string]manifest.Notifier{"mm": {Kind: manifest.NotifierMattermost, Endpoints: []string{srv.URL}, Secret: "mm-hook"}}}
 	e, _ := New(Config{Manifest: m, Self: "h1", Secrets: &Secrets{Notifiers: map[string]string{"mm-hook": "webhookid-abcdef"}}, Store: db})
 	rc, _ := e.Send(context.Background(), Message{Body: "x"})
-	if rc.Status != state.NotifyFailed || !strings.Contains(rc.Error, "404") || strings.Contains(rc.Error, "webhookid-abcdef") {
+	if rc.Status != state.NotifyQueued || !strings.Contains(rc.Error, "404") || strings.Contains(rc.Error, "webhookid-abcdef") {
 		t.Errorf("the status is reported and the id is redacted: %+v", rc)
 	}
 	// a transport error carries the URL, which holds the id: the engine redacts it
@@ -75,7 +75,7 @@ func TestMattermostErrorsAreErrorsAndNeverCarryTheWebhookId(t *testing.T) {
 	m.Notifiers["mm"] = manifest.Notifier{Kind: manifest.NotifierMattermost, Endpoints: []string{url}, Secret: "mm-hook"}
 	e, _ = New(Config{Manifest: m, Self: "h1", Secrets: &Secrets{Notifiers: map[string]string{"mm-hook": "webhookid-abcdef"}}, Store: db})
 	rc, _ = e.Send(context.Background(), Message{Body: "x"})
-	if rc.Status != state.NotifyFailed || strings.Contains(rc.Error, "webhookid-abcdef") || !strings.Contains(rc.Error, "[redacted]") {
+	if rc.Status != state.NotifyQueued || strings.Contains(rc.Error, "webhookid-abcdef") || !strings.Contains(rc.Error, "[redacted]") {
 		t.Errorf("a transport error: %+v", rc)
 	}
 	if err := (&MattermostAdapter{}).Send(context.Background(), url, "", Message{Body: "x"}); err == nil {

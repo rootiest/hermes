@@ -38,7 +38,7 @@ send flags:
   --json          print the receipt as JSON
 
 common flags: --manifest FILE, --host NAME, --state FILE, --secrets FILE
-exit status: 0 when the message was delivered, suppressed as a duplicate or rate limited; 1 when no notifier took it (a script that must not fail adds || true).
+exit status: 0 when the message was delivered, queued for retry (no notifier took it yet: the daemon keeps trying, and asks the other hosts to send it), suppressed as a duplicate or rate limited; 1 when it is not valid or the notifiers cannot be set up. A script that must never fail adds || true.
 `
 
 // notifyStdin is what a piped message body is read from.
@@ -278,8 +278,11 @@ func runNotifyLog(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(tw, "ID\tWHEN (UTC)\tSOURCE\tSEVERITY\tROUTE\tSTATUS\tKEY\tTITLE")
 	for _, m := range msgs {
 		status := m.Status
-		if m.SuppressedCount > 0 && m.Status == state.NotifyDelivered {
+		switch {
+		case m.SuppressedCount > 0 && m.Status == state.NotifyDelivered:
 			status += fmt.Sprintf(" (+%d suppressed)", m.SuppressedCount)
+		case m.Status == state.NotifyQueued:
+			status += fmt.Sprintf(" (%d retries, until %s)", m.Retries, m.Expires.UTC().Format("Jan 2 15:04"))
 		}
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m.ID, m.Created.Format(time.DateTime), m.Source, m.Severity, m.Route, status, m.Key, m.Title)
 	}

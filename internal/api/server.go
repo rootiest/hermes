@@ -29,6 +29,10 @@ type Server struct {
 	Icons func() any
 	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/m3.md); nil on a host that has none.
 	Replica ReplicaSource
+	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
+	Notify Notifier
+
+	notifyLimit notifyLimiter
 }
 
 // Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.
@@ -49,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile)
 	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}", s.replicaTree)
 	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}/file", s.replicaTreeFile)
+	mux.HandleFunc("POST /v1/notify", s.notifyPost)
 	return mux
 }
 

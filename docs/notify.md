@@ -1,6 +1,6 @@
 # M3.5: one notification function
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest) and M3.5b (MQTT and Mattermost) are built; the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) and M3.5c (outbox, relay, the endpoint) are built; the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
 **Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
@@ -98,9 +98,11 @@ Every host holds the credentials for every notifier, so any host can send for it
 ### Delivery
 
 1. Resolve the route for the severity, then try its notifiers and endpoints as above.
-2. (M3.5c) If nothing was accepted, **relay**: ask the other manifest hosts, in manifest order, through `POST /v1/notify` (marked as a relay, so the receiver sends locally and never relays again: one hop, no loops). This covers a host whose own uplink is down while a peer's is not.
-3. (M3.5c) If that fails too, the message goes into an **outbox** in the state DB and is retried with backoff; a line is always written to the journal. A message undelivered for longer than its route's limit shows up as a `/problems` line, so the status page says "notifications are failing" through the channel that does not depend on them.
-4. Every message and every attempt (route, notifier, endpoint, result, time) is recorded in the state DB. "Why did I not get that alert" is a query, and `hermes notify log` prints it.
+2. If nothing was accepted, **relay**: ask the other manifest hosts, in name order, one after another, through `POST /v1/notify` (at most 5 s each), and stop at the first that has the message. The request is marked `relay` and carries the **id the first host gave the message**. The host that takes a relay sends **from there only**: it never relays again, **never keeps the message and never logs a failure**. This covers a host whose own uplink is down while a peer's is not.
+3. If that fails too, the host that was asked to send the message **owns it**: it goes into the **outbox** in the state DB and is retried with backoff (5 s, doubling, at most 5 min; the daemon drains it every 5 s, a batch at a time, oldest first), including through relay. It is dropped when it has waited `expire_after` (24 h), so an alert is never delivered days late. A line is written to the journal when queued messages are delivered, `/problems` says "notify: N notification(s) undelivered for over 1 h ..." after `alert_after`, and "N notification(s) expired undelivered in the last 24 h" for a day after any is dropped, so the status page says "notifications are failing" through the channel that does not depend on them.
+4. Every message and every attempt (notifier, endpoint, result, time) is recorded in the state DB. "Why did I not get that alert" is a query, and `hermes notify log` prints it.
+
+**One owner per message.** The first design let the host that received a relay queue the message it could not send either; each host then relayed it back at every retry and each relay made a new queued copy, so with every channel down on two hosts one message became 256 copies on each after eight rounds, all delivered when a channel came back. Now only the host that was asked owns a message; a relay that fails is an answer, not a row. The **id** also makes a relay that arrives twice harmless (the sender gave up on a slow host that went on to send it: the retry is answered "already sent"), and a flapping alert does not fill the outbox: a queued message counts as on its way for **dedupe**, so its duplicates are suppressed until it is delivered or expires.
 
 Dedupe and rate limits live in the same function, so a flapping condition cannot storm the owner, and the hourly repeat that the witness-silence question needs is a key with a window, not a loop in the controller.
 
@@ -108,7 +110,7 @@ Dedupe and rate limits live in the same function, so a flapping condition cannot
 
 ### The endpoint
 
-`POST /v1/notify` takes the message above and answers with the per-notifier results. It is the **only** write endpoint before M4. It can be called by a tagged host or the owner's devices (the existing identity check, fails closed), is rate-limited per caller, and cannot change any state on the host beyond the notification log, which is why it is allowed ahead of the M4 actions. Binding the API to the tailnet address and the whois check are unchanged. [api.md](api.md) and [m2.md](m2.md) rule 9 are amended when this is built to say "read-only except `/v1/notify`".
+`POST /v1/notify` takes the message above and answers with a receipt (the status and each attempt). It is the **only** write endpoint before M4. It can be called by a **host** only (the existing identity check, fails closed; the owner's devices are refused for now, they have no need), is limited to 60 posts a minute per host, and cannot change any state on the host beyond the notification log, which is why it is allowed ahead of the M4 actions. Binding the API to the tailnet address and the whois check are unchanged. [api.md](api.md) and [m2.md](m2.md) rule 9 are amended when this is built to say "read-only except `/v1/notify`".
 
 ## Actions and approvals
 
@@ -226,7 +228,7 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 |---|---|---|
 | **M3.5a** | The severity ladder, `notifiers` and `notifications` in the manifest, the engine (routes, `first`/`all`, endpoint failover, dedupe, rate limits, a send timeout, redaction), the ntfy adapter (through `internal/ntfy`), the in-memory `Sink`, the M2 `ntfy_env` as the first notifier, `hermes notify`, `hermes notify check [--send]`, `hermes notify log`, the notification log in `state.db` (schema 6) | built |
 | **M3.5b** | MQTT (a small MQTT 3.1.1 client, QoS 1) and Mattermost (incoming webhook) notifiers | built |
-| M3.5c | The outbox with expiry, relay with an origin id (the sending host owns a message; a receiver never queues a relayed one), `POST /v1/notify`, the `/problems` line, the daemon's drain loop | planned |
+| **M3.5c** | The outbox with expiry, relay with an origin id (the sending host owns a message; a receiver never queues a relayed one), `POST /v1/notify`, the `/problems` line, the daemon's drain loop | built |
 | M3.5d | Action tokens and their rendering for each notifier, guarded until M4 adds the routes they point at | planned |
 | after the shadow week | Moving the callers: the bash `curl` alerts become `hermes notify`, then the icon digest; the `ntfy_env` stopgap is dropped | planned |
 
@@ -244,4 +246,11 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 - **Mattermost** posts one attachment to the incoming webhook `<endpoint>/hooks/<secret>` (the secret is the webhook id): a stripe in the severity's colour (grey, blue, amber, red), the title, the text and a footer with the source and the severity. The webhook id is in the URL a transport error carries, and the engine redacts it like any secret.
 - **`hermes notify check --send` publishes a real message** to each endpoint (an `info` one), including the real MQTT topic, so a subscriber will see "hermes notify check from <host>".
 - Buttons are not here: they come with the action tokens (M3.5d), so a Mattermost notifier needs no `receiver` or `users` yet.
+
+### M3.5c: what to know
+
+- **The `relay` flag in the body can only make a receiver do less** (send locally, never queue, never pass on), so a caller gains nothing by setting it; dedupe and rate limits apply to a relayed message like any other. A relay must carry a well-formed `id`; a host's own message is given an id by the host that takes it.
+- **Where the engine runs.** On every host with declared notifiers, and on the witness through its M2 `ntfy_env` (which then also takes relays and drains its outbox). A host with neither has no engine: it answers 403, and a `hermes notify` there still sends and queues in its own `state.db`, but nothing drains the queue until its daemon has notifiers.
+- **Exit status** of `hermes notify` is 0 for a queued message: it was accepted and will be retried.
+- **Cost of an outage.** A send that cannot reach any channel spends up to 5 s on each other host before it is queued, within the 30 s send limit (`--timeout`). Switch relay off with `notifications: {relay: false}` where that matters.
 

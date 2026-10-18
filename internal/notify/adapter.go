@@ -39,7 +39,31 @@ func (a *NtfyAdapter) Send(ctx context.Context, endpoint, secret string, m Messa
 		body = m.Title
 	}
 	s := &ntfy.Sender{URL: strings.TrimRight(endpoint, "/"), Topic: strings.Trim(a.Topic, "/"), Token: secret, HTTP: a.Client}
-	return s.Send(ctx, ntfy.Message{Title: headerText(m.Title), Body: body, Tags: plainTags(m.Tags), Priority: sev.NtfyPriority})
+	return s.Send(ctx, ntfy.Message{Title: headerText(m.Title), Body: body, Tags: plainTags(m.Tags), Priority: sev.NtfyPriority, Actions: ntfyActions(m.Rendered)})
+}
+
+// ntfyActions is the Actions header: one http button per action that POSTs the token to the target host's /v1/act (the phone is an owner device on the
+// tailnet, so the API's identity check applies) and clears the notification when pressed.
+func ntfyActions(acts []RenderedAction) string {
+	parts := make([]string, 0, len(acts))
+	for _, a := range acts {
+		parts = append(parts, fmt.Sprintf("http, %s, %s/v1/act, method=POST, headers.Content-Type=application/json, body='{\"token\":\"%s\"}', clear=true",
+			actionLabel(a.Label), strings.TrimRight(a.BaseURL, "/"), a.Token))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// actionLabel makes a label safe inside ntfy's comma and semicolon separated action syntax.
+func actionLabel(s string) string {
+	s = strings.NewReplacer(",", " ", ";", " ", "'", " ", "\"", " ", "\r", " ", "\n", " ").Replace(s)
+	out := strings.Join(strings.Fields(s), " ")
+	var b strings.Builder
+	for _, r := range out {
+		if r >= 0x20 && r <= 0x7e {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // headerText makes a title safe for an HTTP header: one line, and RFC 2047 encoded when it is not plain ASCII (ntfy decodes that).
@@ -82,7 +106,7 @@ type Sink struct {
 type Delivery struct {
 	Notifier string
 	Endpoint string
-	Message  Message
+	Message  Message // with Rendered: the actions as the notifier was given them
 }
 
 // NewSink makes an empty Sink.

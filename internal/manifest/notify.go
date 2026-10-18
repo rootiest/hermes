@@ -91,9 +91,20 @@ type Notifications struct {
 	Dedupe *NotifyDedupe          `yaml:"dedupe,omitempty"`
 	Rate   *NotifyRate            `yaml:"rate,omitempty"`
 	Outbox *NotifyOutbox          `yaml:"outbox,omitempty"`
+	// Actions lets a notification carry buttons that run an operation (docs/notify.md): which operations, and how long a button stays valid.
+	Actions *NotifyActions `yaml:"actions,omitempty"`
 	// Relay turns off asking the other hosts to send a message this host could not (default true).
 	Relay *bool `yaml:"relay,omitempty"`
 }
+
+// NotifyActions is what a notification may ask the owner to press: only the listed operations (a host that posts an action for another operation is
+// refused, so a compromised host cannot put a button for anything it likes in front of the owner), each valid for TTL.
+type NotifyActions struct {
+	Ops []string `yaml:"ops"`
+	TTL string   `yaml:"ttl,omitempty"` // a Go duration, default 1h
+}
+
+var opRE = regexp.MustCompile(`^[a-z][a-z0-9]*([.-][a-z0-9]+)*$`)
 
 // NotifyOutbox is what happens to a message no notifier took: it is kept and retried, a line shows in /problems when it has waited AlertAfter, and it is
 // dropped (and counted in /problems for a day) when it has waited ExpireAfter.
@@ -283,6 +294,26 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 	if d := np.Dedupe; d != nil && d.Window != "" {
 		if w, err := time.ParseDuration(d.Window); err != nil || w < time.Second || w > 168*time.Hour {
 			add("notifications.dedupe.window", "must be a duration between 1s and 168h, got %q", d.Window)
+		}
+	}
+	if a := np.Actions; a != nil {
+		if len(a.Ops) == 0 {
+			add("notifications.actions.ops", "at least one operation is required (the only ones a notification may carry a button for)")
+		}
+		seen := map[string]bool{}
+		for _, op := range a.Ops {
+			if !opRE.MatchString(op) {
+				add("notifications.actions.ops", "%q is not an operation name (lower case words joined by . or -)", op)
+			}
+			if seen[op] {
+				add("notifications.actions.ops", "%q is listed twice", op)
+			}
+			seen[op] = true
+		}
+		if a.TTL != "" {
+			if d, err := time.ParseDuration(a.TTL); err != nil || d < time.Minute || d > 168*time.Hour {
+				add("notifications.actions.ttl", "must be a duration between 1m and 168h, got %q", a.TTL)
+			}
 		}
 	}
 	if o := np.Outbox; o != nil {

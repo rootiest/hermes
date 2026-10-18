@@ -587,3 +587,11 @@ func TestNoEndpointIsTriedOnceTheSendHasRunOutOfTime(t *testing.T) {
 		t.Errorf("%+v", log)
 	}
 }
+
+// writeSecret writes a secrets file the way a person would: readable by its owner only.
+func writeSecret(path, body string) error {
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}

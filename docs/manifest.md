@@ -150,7 +150,7 @@ Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, to
 | `mattermost` | the server's `https://` URL | none | the incoming-webhook id (required) | |
 
 
-`notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`), `dedupe: {window: 1h}`, `rate: {per_key: 1/10m, global: 30/h}`, `relay: false` (the default is on: when no notifier of a host takes a message, the other hosts are asked to send it) and `outbox: {alert_after: 1h, expire_after: 24h}` (a message no notifier took is kept and retried; `/problems` says so after `alert_after`, and it is dropped, and counted in `/problems` for a day, after `expire_after`). The severities are `info`, `notice`, `warn` and `critical`.
+`notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`), `dedupe: {window: 1h}`, `rate: {per_key: 1/10m, global: 30/h}`, `relay: false` (the default is on: when no notifier of a host takes a message, the other hosts are asked to send it) and `outbox: {alert_after: 1h, expire_after: 24h}` (a message no notifier took is kept and retried; `/problems` says so after `alert_after`, and it is dropped, and counted in `/problems` for a day, after `expire_after`) and `actions: {ops: [...], ttl: 1h}` (the operations a notification may carry a button for; buttons stay switched off until M4). The severities are `info`, `notice`, `warn` and `critical`.
 
 ```yaml
 notifiers:

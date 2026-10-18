@@ -221,3 +221,27 @@ func TestOutboxAndRelaySettings(t *testing.T) {
 		t.Errorf("an alert time alone is fine: %v", err)
 	}
 }
+
+func TestNotificationActionsPolicy(t *testing.T) {
+	n := "notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\n"
+	if err := parse(t, withNotify(n+"notifications:\n  actions: {ops: [failover.takeover, witness.adopt, flip-back], ttl: 30m}")).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"no operations":      {"actions: {ttl: 1h}", "notifications.actions.ops"},
+		"an empty list":      {"actions: {ops: []}", "notifications.actions.ops"},
+		"upper case":         {"actions: {ops: [Failover]}", "not an operation name"},
+		"a path":             {"actions: {ops: [\"../x\"]}", "not an operation name"},
+		"a space":            {"actions: {ops: [\"a b\"]}", "not an operation name"},
+		"a trailing dot":     {"actions: {ops: [\"a.\"]}", "not an operation name"},
+		"twice":              {"actions: {ops: [a.b, a.b]}", "listed twice"},
+		"a ttl of seconds":   {"actions: {ops: [a.b], ttl: 10s}", "notifications.actions.ttl"},
+		"a ttl of a month":   {"actions: {ops: [a.b], ttl: 720h}", "notifications.actions.ttl"},
+		"a ttl that is junk": {"actions: {ops: [a.b], ttl: soon}", "notifications.actions.ttl"},
+	} {
+		err := parse(t, withNotify(n+"notifications:\n  "+c.y)).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

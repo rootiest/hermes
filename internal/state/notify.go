@@ -44,6 +44,7 @@ type NotifyMessage struct {
 	Status          string          `json:"status"`
 	SuppressedCount int             `json:"suppressed_count,omitempty"` // on a delivered message: how many later ones it suppressed
 	LastError       string          `json:"last_error,omitempty"`
+	ActionsJSON     string          `json:"-"`                   // the actions the message carries, as JSON ("[]" for none)
 	OriginID        string          `json:"origin_id,omitempty"` // the id the first host gave the message
 	NextRetry       time.Time       `json:"next_retry,omitempty"`
 	Retries         int             `json:"retries,omitempty"`
@@ -57,16 +58,20 @@ func (d *DB) RecordNotify(ctx context.Context, m NotifyMessage) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	actions := m.ActionsJSON
+	if actions == "" {
+		actions = "[]"
+	}
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO notify_messages
-		(created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires, actions_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Created.Unix(), m.Source, m.Severity, m.Route, m.Key, m.Title, m.Body, string(tags), m.Status, m.SuppressedCount, m.LastError,
-		m.OriginID, unixOf(m.NextRetry), m.Retries, unixOf(m.Expires))
+		m.OriginID, unixOf(m.NextRetry), m.Retries, unixOf(m.Expires), actions)
 	if err != nil {
 		return 0, err
 	}
@@ -126,14 +131,14 @@ func (d *DB) CountSent(ctx context.Context, key string, since time.Time) (int, e
 	return n, err
 }
 
-const notifyColumns = `id, created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires`
+const notifyColumns = `id, created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires, actions_json`
 
 func scanNotify(sc interface{ Scan(...any) error }) (NotifyMessage, error) {
 	var m NotifyMessage
 	var created, next, expires int64
 	var tags string
 	if err := sc.Scan(&m.ID, &created, &m.Source, &m.Severity, &m.Route, &m.Key, &m.Title, &m.Body, &tags, &m.Status, &m.SuppressedCount, &m.LastError,
-		&m.OriginID, &next, &m.Retries, &expires); err != nil {
+		&m.OriginID, &next, &m.Retries, &expires, &m.ActionsJSON); err != nil {
 		return m, err
 	}
 	m.Created = unixOrZero(created)
@@ -277,4 +282,27 @@ func (d *DB) PruneNotifications(ctx context.Context, before time.Time) (int64, e
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ConsumeActionNonce records that an action token's nonce has been used and reports whether it already had been. Nonces that have expired are forgotten
+// (a token past its expiry is refused before its nonce is looked at).
+func (d *DB) ConsumeActionNonce(ctx context.Context, nonce, op string, now, expires time.Time) (alreadyUsed bool, err error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM action_nonces WHERE expires < ?`, now.Unix()); err != nil {
+		return false, err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO action_nonces (nonce, op, used_at, expires) VALUES (?, ?, ?, ?) ON CONFLICT(nonce) DO NOTHING`,
+		nonce, op, now.Unix(), expires.Unix())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 0, tx.Commit()
 }

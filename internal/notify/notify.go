@@ -5,6 +5,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -53,6 +54,11 @@ type Message struct {
 	Tags     []string `json:"tags,omitempty"`
 	// NoDedupe sends the message even if one with the same key and severity was sent inside the window (and does not count it as a duplicate).
 	NoDedupe bool `json:"no_dedupe,omitempty"`
+	// Actions are buttons the message carries. They are refused until M4 adds the routes a press goes to (Engine.ActionsEnabled), and only for the
+	// operations the manifest lists.
+	Actions []Action `json:"actions,omitempty"`
+	// Rendered is Actions with their signed tokens, made by the engine just before the notifiers get the message: never read from a caller.
+	Rendered []RenderedAction `json:"-"`
 	// ID is what the first host called the message. A relay carries it, so the host that receives it recognises a message it has already taken; a host that
 	// is given none makes one.
 	ID string `json:"id,omitempty"`
@@ -90,6 +96,9 @@ type Engine struct {
 	RelayTimeout time.Duration
 	// AlertAfter is how long a queued message waits before /problems says so (default 1 h), ExpireAfter how long before it is dropped (default 24 h).
 	AlertAfter, ExpireAfter time.Duration
+	// ActionsEnabled lets a message carry actions. It stays false until M4 serves the routes a button press goes to: a button that leads nowhere is worse
+	// than none.
+	ActionsEnabled bool
 	// Relay is whether other hosts are asked to send what this one could not (the manifest's notifications.relay, default true).
 	Relay bool
 
@@ -98,6 +107,7 @@ type Engine struct {
 	notifiers map[string]manifest.Notifier
 	policy    manifest.Notifications
 	secrets   map[string]string
+	actionKey string
 }
 
 // Config is what New needs.
@@ -128,6 +138,7 @@ func New(cfg Config) (*Engine, error) {
 		for k, v := range cfg.Secrets.Notifiers {
 			e.secrets[k] = v
 		}
+		e.actionKey = cfg.Secrets.ActionKey
 	}
 	for id, n := range m.Notifiers {
 		e.notifiers[id] = n
@@ -165,6 +176,9 @@ func New(cfg Config) (*Engine, error) {
 func (e *Engine) now() time.Time { return e.Now().UTC() }
 
 func (e *Engine) redact(s string) string {
+	if len(e.actionKey) >= minSecretLen {
+		s = strings.ReplaceAll(s, e.actionKey, "[redacted]")
+	}
 	for _, v := range e.secrets {
 		if len(v) >= minSecretLen {
 			s = strings.ReplaceAll(s, v, "[redacted]")
@@ -191,6 +205,9 @@ func (e *Engine) normalize(m Message) (Message, manifest.Severity, error) {
 	if m.Source == "" {
 		m.Source = e.Self
 	}
+	if err := e.checkActions(m.Actions); err != nil {
+		return m, sev, err
+	}
 	return m, sev, nil
 }
 
@@ -215,6 +232,10 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		m.ID = e.newID()
 	}
 	rec := state.NotifyMessage{Created: now, Source: m.Source, Severity: m.Severity, Route: routeName, Key: m.Key, Title: m.Title, Body: m.Body, Tags: m.Tags, OriginID: m.ID}
+	if len(m.Actions) > 0 {
+		b, _ := json.Marshal(m.Actions)
+		rec.ActionsJSON = string(b)
+	}
 
 	if e.Store != nil {
 		// a message this host already took under this id (a relay or a retry that arrived twice) is answered with what became of it, not sent again
@@ -282,7 +303,15 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 
 // attempt tries to get a message out: this host's notifiers, then (unless it arrived by relay, or relay is off) the other hosts, one after another.
 func (e *Engine) attempt(ctx context.Context, m Message, route manifest.NotifyRoute) (attempts []state.NotifyAttempt, delivered bool, lastErr string) {
-	attempts, delivered, lastErr = e.deliver(ctx, m, route)
+	local := m
+	if len(m.Actions) > 0 { // tokens are made fresh for every try, so a message that waited in the outbox is pressable for the full ttl
+		rendered, err := e.render(m)
+		if err != nil {
+			return nil, false, err.Error()
+		}
+		local.Rendered = rendered
+	}
+	attempts, delivered, lastErr = e.deliver(ctx, local, route)
 	if delivered || m.Relay || !e.relayOn() {
 		return attempts, delivered, lastErr
 	}

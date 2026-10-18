@@ -323,3 +323,23 @@ func TestAnMQTTNotifierThroughTheEngineUsesItsUserAndPasswordSecret(t *testing.T
 		t.Errorf("%+v", rc)
 	}
 }
+
+func TestTheBrokerUserIsNamedAfterTheHostThatSends(t *testing.T) {
+	b := newBroker(t)
+	for _, host := range []string{"atlas", "hestia"} {
+		db, _ := state.Open(t.TempDir() + "/s.db")
+		m := &manifest.Manifest{Hosts: map[string]manifest.Host{host: {Tailnet: "100.64.0.1"}},
+			Notifiers: map[string]manifest.Notifier{"mqtt": {Kind: manifest.NotifierMQTT, Topic: "t", Endpoints: []string{b.endpoint()}, User: "hermes-{host}", Secret: "pw"}}}
+		e, err := New(Config{Manifest: m, Self: host, Secrets: &Secrets{Notifiers: map[string]string{"pw": "the-broker-pass"}}, Store: db})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rc, _ := e.Send(context.Background(), Message{Body: "x"}); rc.Status != state.NotifyDelivered {
+			t.Fatalf("%s: %+v", host, rc)
+		}
+		db.Close()
+	}
+	if len(b.connects) != 2 || b.connects[0].user != "hermes-atlas" || b.connects[1].user != "hermes-hestia" || b.connects[0].pass != "the-broker-pass" {
+		t.Errorf("each host connects as its own user: %+v", b.connects)
+	}
+}

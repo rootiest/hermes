@@ -146,7 +146,7 @@ Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, to
 | `kind` | `endpoints` | `topic` | `secret` is | Also |
 |---|---|---|---|---|
 | `ntfy` | `https://ntfy.example.org` | the ntfy topic | the bearer token | |
-| `mqtt` | `mqtt://host:1883` | the publish topic (no wildcards) | the broker password | `user` (needs the secret, and the secret needs it), `payload: text` (default, what the bash alerts publish) or `json` |
+| `mqtt` | `mqtt://host:1883` | the publish topic (no wildcards) | the broker password | `user` (needs the secret, and the secret needs it; `{host}` in it is the sending host's name, so `hermes-{host}` is a broker user of its own on every host and one can be revoked alone), `payload: text` (default, what the bash alerts publish) or `json` |
 | `mattermost` | the server's `https://` URL | none | the incoming-webhook id (required) | |
 
 

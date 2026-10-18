@@ -5,6 +5,7 @@ package notify
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,12 +19,14 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// actionRig is an engine that may carry actions: enabled, with a manifest allowing two operations, the action key, and hosts h1 and atlas.
+// actionRig is an engine that may carry actions: enabled, with a manifest allowing two operations, a key of its own that the manifest lists, and hosts h1
+// and atlas.
 func actionRig(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("")}, &manifest.Notifications{Actions: &manifest.NotifyActions{Ops: []string{"failover.takeover", "witness.adopt"}, TTL: "30m"}})
 	r.e.Manifest.Hosts["atlas"] = manifest.Host{Tailnet: "100.64.0.7"}
-	r.e.ActionsEnabled, r.e.actionKey, r.e.Relay = true, testKey, false
+	r.e.ActionsEnabled, r.e.Relay = true, false
+	giveKey(t, r.e)
 	return r
 }
 
@@ -33,7 +36,7 @@ func take() Action {
 
 func TestActionsAreRefusedUntilM4AndUnlessTheManifestAllowsThem(t *testing.T) {
 	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("")}, nil)
-	r.e.actionKey = testKey
+	giveKey(t, r.e)
 	if _, err := r.e.Send(context.Background(), Message{Body: "x", Actions: []Action{take()}}); err == nil || !strings.Contains(err.Error(), "M4") {
 		t.Errorf("by default no engine carries actions, a button that leads nowhere is worse than none: %v", err)
 	}
@@ -75,12 +78,17 @@ func TestWhichActionsAreAllowed(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 	}
-	// no action key on this host
-	r.e.actionKey = ""
-	if _, err := r.e.Send(context.Background(), Message{Body: "x", Actions: []Action{take()}}); err == nil || !strings.Contains(err.Error(), "action key") {
+	// no key on this host, or one the manifest does not list: the host that is pressed could not check what it signs
+	key := r.e.Key
+	r.e.Key = nil
+	if _, err := r.e.Send(context.Background(), Message{Body: "x", Actions: []Action{take()}}); err == nil || !strings.Contains(err.Error(), "hermes keys init") {
 		t.Errorf("%v", err)
 	}
-	r.e.actionKey = testKey
+	r.e.Key = newKey(t)
+	if _, err := r.e.Send(context.Background(), Message{Body: "x", Actions: []Action{take()}}); err == nil || !strings.Contains(err.Error(), "hosts.h1.keys") {
+		t.Errorf("%v", err)
+	}
+	r.e.Key = key
 	if len(r.sink.Deliveries()) != 0 {
 		t.Fatal("none of those was sent")
 	}
@@ -98,9 +106,10 @@ func TestEachActionIsSignedForItsTargetAndCanBeVerifiedThere(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%+v", got)
 	}
-	// the host that runs it is the one that verifies: its engine has the same key and is called atlas
+	// the host that runs it is the one that verifies, with h1's key from its manifest; it holds no secret of h1's
 	atlas := newRig(t, map[string]manifest.Notifier{"n": ntfyN("")}, nil)
-	atlas.e.Self, atlas.e.actionKey = "atlas", testKey
+	atlas.e.Self = "atlas"
+	atlas.e.Manifest.Hosts["h1"] = r.e.Manifest.Hosts["h1"]
 	atlas.e.Now = func() time.Time { return t0.Add(time.Minute) }
 	tok, err := atlas.e.VerifyAction(context.Background(), got[0].Token)
 	if err != nil || tok.Op != "failover.takeover" || tok.Target != "atlas" || tok.Args["unit"] != "ha" || tok.IssuedBy != "h1" || tok.Expires != t0.Add(30*time.Minute).Unix() {
@@ -111,7 +120,7 @@ func TestEachActionIsSignedForItsTargetAndCanBeVerifiedThere(t *testing.T) {
 	}
 	// the second action defaults its target to the sending host, with its own time
 	h1 := newRig(t, map[string]manifest.Notifier{"n": ntfyN("")}, nil)
-	h1.e.actionKey = testKey
+	h1.e.Manifest.Hosts["h1"] = r.e.Manifest.Hosts["h1"]
 	h1.e.Now = func() time.Time { return t0.Add(time.Minute) }
 	tok, err = h1.e.VerifyAction(context.Background(), got[1].Token)
 	if err != nil || tok.Target != "h1" || tok.Expires != t0.Add(10*time.Minute).Unix() || got[1].Target != "h1" {
@@ -147,7 +156,7 @@ func TestAMessageQueuedWithActionsIsSentWithFreshTokens(t *testing.T) {
 	if len(got) != 1 || got[0].Op != "failover.takeover" || got[0].Args["unit"] != "ha" {
 		t.Fatalf("%+v", got)
 	}
-	tok, err := VerifyToken(context.Background(), testKey, got[0].Token, "atlas", r.now.Add(time.Minute), nil)
+	tok, err := VerifyToken(context.Background(), r.e.Manifest.HostPublicKeys, got[0].Token, "atlas", r.now.Add(time.Minute), nil)
 	if err != nil || tok.Expires != r.now.Add(30*time.Minute).Unix() {
 		t.Errorf("a message that waited 20 minutes is pressable for the full ttl: %+v %v", tok, err)
 	}
@@ -156,12 +165,14 @@ func TestAMessageQueuedWithActionsIsSentWithFreshTokens(t *testing.T) {
 func TestActionsTravelWithARelayAndAreSignedByTheHostThatSendsIt(t *testing.T) {
 	peers, port := newPeers(t, "atlas")
 	for _, p := range peers {
-		p.r.e.ActionsEnabled, p.r.e.actionKey = true, testKey
+		p.r.e.ActionsEnabled = true
 		p.r.e.policy.Actions = &manifest.NotifyActions{Ops: []string{"failover.takeover"}}
 		p.r.e.Manifest.Hosts["h1"] = manifest.Host{Tailnet: "100.64.0.1"}
+		giveKey(t, p.r.e)
 	}
 	r := relayRig(t, peers, port)
-	r.e.ActionsEnabled, r.e.actionKey = true, testKey
+	r.e.ActionsEnabled = true
+	giveKey(t, r.e)
 	r.e.policy.Actions = &manifest.NotifyActions{Ops: []string{"failover.takeover"}}
 	rc := r.send(Message{Source: "h1", Body: "x", Actions: []Action{{Label: "Take over", Op: "failover.takeover"}}})
 	if rc.Status != state.NotifyDelivered {
@@ -175,9 +186,14 @@ func TestActionsTravelWithARelayAndAreSignedByTheHostThatSendsIt(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("%+v", got)
 	}
-	tok, err := VerifyToken(context.Background(), testKey, got[0].Token, "h1", t0, nil)
-	if err != nil || tok.IssuedBy != "h1" || tok.Target != "h1" {
-		t.Errorf("the token is for the host that sent the message, not the one that relayed it: %+v %v", tok, err)
+	// h1 checks it with atlas's key, as its manifest lists it
+	h1keys := func(h string) []ed25519.PublicKey { return peers[0].r.e.Manifest.HostPublicKeys(h) }
+	tok, err := VerifyToken(context.Background(), h1keys, got[0].Token, "h1", t0, nil)
+	if err != nil || tok.IssuedBy != "atlas" || tok.Target != "h1" {
+		t.Errorf("the button runs on the host the message came from and is signed by the host that sent it: %+v %v", tok, err)
+	}
+	if _, err := VerifyToken(context.Background(), r.e.Manifest.HostPublicKeys, got[0].Token, "h1", t0, nil); !errors.Is(err, ErrInvalidToken) {
+		t.Errorf("h1's own key did not sign it: %v", err)
 	}
 }
 
@@ -260,27 +276,12 @@ func TestMQTTCarriesActionsAsLinksInTextAndAsDataInJSON(t *testing.T) {
 	}
 }
 
-func TestTheActionKeyIsAFileSecretWithAMinimumAndIsRedacted(t *testing.T) {
-	dir := t.TempDir()
-	write := func(body string) string {
-		p := dir + "/s.yaml"
-		if err := writeSecret(p, body); err != nil {
-			t.Fatal(err)
-		}
-		return p
+func TestTheSecretsFileHasNoActionKey(t *testing.T) {
+	p := t.TempDir() + "/s.yaml"
+	if err := writeSecret(p, "action_key: 0123456789abcdef0123456789abcdef\n"); err != nil {
+		t.Fatal(err)
 	}
-	s, err := LoadSecrets(write("action_key: " + testKey + "\nnotifiers: {n: tk_secret_value}\n"))
-	if err != nil || s.ActionKey != testKey {
-		t.Fatalf("%+v %v", s, err)
-	}
-	if got := s.Redact("signing with " + testKey); strings.Contains(got, testKey) {
-		t.Errorf("%q", got)
-	}
-	if _, err := LoadSecrets(write("action_key: tooshort\n")); err == nil || !strings.Contains(err.Error(), "action key") || strings.Contains(err.Error(), "tooshort") {
-		t.Errorf("%v", err)
-	}
-	e := actionRig(t).e
-	if got := e.redact("x " + testKey + " y"); strings.Contains(got, testKey) {
-		t.Errorf("the engine redacts it too: %q", got)
+	if _, err := LoadSecrets(p); err == nil || !strings.Contains(err.Error(), "action_key") || strings.Contains(err.Error(), "0123456789abcdef") {
+		t.Errorf("buttons are signed with the host key, a shared key is refused (without its value): %v", err)
 	}
 }

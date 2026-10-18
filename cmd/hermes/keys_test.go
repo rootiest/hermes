@@ -42,17 +42,18 @@ func TestHostSignerSignsAsThisHostAndSaysWhenTheManifestDisagrees(t *testing.T) 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "host.key")
 	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"h1": {}}}
-	if hostSigner(m, "h1", path) != nil {
+	if loadHostKey(m, "h1", path) != nil {
 		t.Error("no key, no signer")
 	}
 	k, err := hostkey.Generate(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sign := hostSigner(m, "h1", path)
-	if sign == nil {
-		t.Fatal("a signer")
+	loaded := loadHostKey(m, "h1", path)
+	if loaded == nil || loaded.Public() != k.Public() {
+		t.Fatal("the key")
 	}
+	sign := hostSigner(loaded, "h1")
 	req := httptest.NewRequest("POST", "/v1/notify", nil)
 	if err := sign(req, []byte("b"), "h2"); err != nil || !strings.HasPrefix(req.Header.Get(hostkey.Header), "host=h1;") {
 		t.Errorf("%v %q", err, req.Header.Get(hostkey.Header))

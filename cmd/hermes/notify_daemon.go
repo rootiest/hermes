@@ -45,7 +45,7 @@ func startNotify(ctx context.Context, m *manifest.Manifest, self, home string) (
 		db.Close()
 		return nil, nil, none
 	}
-	e.Sign = hostSigner(m, self, defaultHostKey())
+	useHostKey(e, m, self)
 	nctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)

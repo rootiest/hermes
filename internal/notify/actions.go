@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 )
 
 const (
@@ -38,7 +40,8 @@ func (e *Engine) actionTTL() time.Duration {
 }
 
 // checkActions refuses actions this host must not carry: any, until M4 serves the routes a press goes to, then only for the operations the manifest lists, a
-// few of them, with plain labels and arguments, for a host that exists, and signed with a key this host has.
+// few of them, with plain labels and arguments, for a host that exists, and only from a host whose key the manifest lists, since a token is checked
+// against those keys where it is pressed.
 func (e *Engine) checkActions(actions []Action) error {
 	if len(actions) == 0 {
 		return nil
@@ -50,8 +53,10 @@ func (e *Engine) checkActions(actions []Action) error {
 		return errors.New("this manifest allows no notification actions (notifications.actions.ops)")
 	case len(actions) > maxActions:
 		return fmt.Errorf("a notification carries at most %d actions", maxActions)
-	case len(e.actionKey) < minActionKeyLen:
-		return errors.New("actions need the action key (secrets: action_key) on this host")
+	case e.Key == nil:
+		return errors.New("actions need this host's key (hermes keys init)")
+	case !e.keyListed():
+		return fmt.Errorf("actions need this host's key in the manifest (hosts.%s.keys): the host that is pressed checks the token against it", e.Self)
 	}
 	for i, a := range actions {
 		switch {
@@ -78,7 +83,19 @@ func (e *Engine) checkActions(actions []Action) error {
 	return nil
 }
 
-// render signs a token for each action: for the host that runs it, issued by the host that sent the message, valid for the action's time or the manifest's.
+// keyListed is whether the manifest lists this host's key.
+func (e *Engine) keyListed() bool {
+	for _, pub := range e.Manifest.HostPublicKeys(e.Self) {
+		if hostkey.FormatPublic(pub) == e.Key.Public() {
+			return true
+		}
+	}
+	return false
+}
+
+// render signs a token for each action with this host's key: for the host that runs it (the host the message came from by default), issued by this host,
+// which is the one that sends it, valid for the action's time or the manifest's. A relayed message's buttons are therefore signed by the host that relayed
+// it: only the signer can be the issuer, and it is the host that checked the actions against the manifest.
 func (e *Engine) render(m Message) ([]RenderedAction, error) {
 	origin := sourceHost(m.Source)
 	if origin == "" {
@@ -98,7 +115,7 @@ func (e *Engine) render(m Message) ([]RenderedAction, error) {
 		if a.ExpiresIn > 0 {
 			ttl = time.Duration(a.ExpiresIn) * time.Second
 		}
-		tok, err := SignToken(e.actionKey, ActionToken{Op: a.Op, Target: a.Target, Args: a.Args, IssuedBy: origin, Expires: now.Add(ttl).Unix()})
+		tok, err := SignToken(e.Key.Sign, ActionToken{Op: a.Op, Target: a.Target, Args: a.Args, IssuedBy: e.Self, Expires: now.Add(ttl).Unix()})
 		if err != nil {
 			return nil, err
 		}
@@ -111,11 +128,12 @@ func (e *Engine) render(m Message) ([]RenderedAction, error) {
 	return out, nil
 }
 
-// VerifyAction checks a token a button press brought, as this host: its signature, expiry and target (this host), and uses its nonce.
+// VerifyAction checks a token a button press brought, as this host: its signature against its issuer's keys in the manifest, its expiry and target (this
+// host), and uses its nonce.
 func (e *Engine) VerifyAction(ctx context.Context, token string) (ActionToken, error) {
 	var store NonceStore
 	if e.Store != nil {
 		store = e.Store
 	}
-	return VerifyToken(ctx, e.actionKey, token, e.Self, e.now(), store)
+	return VerifyToken(ctx, e.Manifest.HostPublicKeys, token, e.Self, e.now(), store)
 }

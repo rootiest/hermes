@@ -5,9 +5,8 @@ package notify
 
 import (
 	"context"
-	"crypto/hmac"
+	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -31,12 +30,13 @@ type Action struct {
 	ExpiresIn int               `json:"expires_in,omitempty"` // seconds the button stays valid, at most the manifest's ttl (a duration would be nanoseconds on the wire)
 }
 
-// ActionToken is what a button presses: signed, so only a host with the action key can make one.
+// ActionToken is what a button presses: signed with the host key of the host that issued it, and checked with that host's keys in the manifest, so no
+// secret is shared between hosts and removing a host's key from the manifest voids every button it issued.
 type ActionToken struct {
 	Op       string            `json:"op"`
 	Target   string            `json:"target"`
 	Args     map[string]string `json:"args,omitempty"`
-	IssuedBy string            `json:"issued_by"`
+	IssuedBy string            `json:"issued_by"` // the host that signed it
 	Expires  int64             `json:"expires"`
 	Nonce    string            `json:"nonce"`
 }
@@ -70,17 +70,18 @@ func newNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-func mac(key, payload string) []byte {
-	h := hmac.New(sha256.New, []byte(key))
-	h.Write([]byte(payload))
-	return h.Sum(nil)
-}
+// maxToken bounds a token before it is decoded: three short actions' worth of JSON, in base64, with a signature.
+const maxToken = 4096
 
-// SignToken makes "<payload>.<signature>" (both base64url): the token as JSON and its HMAC-SHA256 under key. A token needs an operation, a target, an issuer and
-// an expiry; the nonce is made when it has none.
-func SignToken(key string, t ActionToken) (string, error) {
-	if len(key) < minActionKeyLen {
-		return "", errors.New("no action key (secrets: action_key)")
+// actionContext separates what an action token signs from what a signed request does (hostkey's "hermes-request-v1"), so one can never pass for the
+// other.
+const actionContext = "hermes-action-v1\n"
+
+// SignToken makes "<payload>.<signature>" (both base64url): the token as JSON and its ed25519 signature by sign, the issuing host's key. A token needs an
+// operation, a target, an issuer and an expiry; the nonce is made when it has none.
+func SignToken(sign func(msg []byte) []byte, t ActionToken) (string, error) {
+	if sign == nil {
+		return "", errors.New("no host key to sign an action token with (hermes keys init)")
 	}
 	if t.Op == "" || t.Target == "" || t.IssuedBy == "" || t.Expires <= 0 {
 		return "", errors.New("an action token needs an operation, a target, an issuer and an expiry")
@@ -96,14 +97,19 @@ func SignToken(key string, t ActionToken) (string, error) {
 		return "", err
 	}
 	payload := base64.RawURLEncoding.EncodeToString(raw)
-	return payload + "." + base64.RawURLEncoding.EncodeToString(mac(key, payload)), nil
+	tok := payload + "." + base64.RawURLEncoding.EncodeToString(sign([]byte(actionContext+payload)))
+	if len(tok) > maxToken {
+		return "", fmt.Errorf("an action token is at most %d bytes", maxToken)
+	}
+	return tok, nil
 }
 
-// VerifyToken checks a token in this order: the signature, that it is complete, that it has not expired, that it is for expectedTarget (when that is not
-// empty), and last that its nonce has not been used (when there is a store), which uses it. A token for another host or an expired one therefore never uses
-// up its nonce.
-func VerifyToken(ctx context.Context, key, token, expectedTarget string, now time.Time, store NonceStore) (ActionToken, error) {
-	if len(key) < minActionKeyLen {
+// VerifyToken checks a token in this order: that it is complete, that its signature verifies with one of its issuer's keys (keys, from the manifest; an
+// issuer with none signs nothing), that it has not expired, that it is for expectedTarget (when that is not empty), and last that its nonce has not been used
+// (when there is a store), which uses it. Nothing in the payload but the issuer's name is used before the signature holds, and a token that is expired or
+// for another host never uses up its nonce.
+func VerifyToken(ctx context.Context, keys func(host string) []ed25519.PublicKey, token, expectedTarget string, now time.Time, store NonceStore) (ActionToken, error) {
+	if keys == nil || len(token) > maxToken {
 		return ActionToken{}, ErrInvalidToken
 	}
 	payload, sig, ok := strings.Cut(token, ".")
@@ -111,7 +117,7 @@ func VerifyToken(ctx context.Context, key, token, expectedTarget string, now tim
 		return ActionToken{}, ErrInvalidToken
 	}
 	got, err := base64.RawURLEncoding.DecodeString(sig)
-	if err != nil || !hmac.Equal(got, mac(key, payload)) {
+	if err != nil || len(got) != ed25519.SignatureSize {
 		return ActionToken{}, ErrInvalidToken
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(payload)
@@ -119,7 +125,17 @@ func VerifyToken(ctx context.Context, key, token, expectedTarget string, now tim
 		return ActionToken{}, ErrInvalidToken
 	}
 	var t ActionToken
-	if err := json.Unmarshal(raw, &t); err != nil || t.Op == "" || t.Target == "" || t.Nonce == "" || t.Expires <= 0 {
+	if err := json.Unmarshal(raw, &t); err != nil || t.Op == "" || t.Target == "" || t.IssuedBy == "" || t.Nonce == "" || t.Expires <= 0 {
+		return ActionToken{}, ErrInvalidToken
+	}
+	signed := false
+	for _, pub := range keys(t.IssuedBy) {
+		if ed25519.Verify(pub, []byte(actionContext+payload), got) {
+			signed = true
+			break
+		}
+	}
+	if !signed {
 		return ActionToken{}, ErrInvalidToken
 	}
 	exp := time.Unix(t.Expires, 0).UTC()

@@ -11,6 +11,7 @@ hosts:
     role: worker
     edge: true          # serves public traffic through Caddy
     ram_mb: 4096
+    promoted_marker: docker/standby/PROMOTED   # exists while this host serves its standby copies
   beta:
     nickname: Beta
     tailnet: 100.64.0.2
@@ -32,6 +33,11 @@ access:
   tag: tag:example-server
   owner: owner@example.com
 
+# Failover groups (docs/m4.md): each moves together, and the owner allows or rejects the move of the whole group. The witness decides, unless it is the
+# group's home; then the first backup does. The first backup needs a promoted_marker.
+failover_groups:
+  core: {home: gamma, backups: [alpha, beta]}
+
 services:
   git:
     name: Git forge
@@ -43,6 +49,7 @@ services:
     compose: docker/git
     home: gamma
     fallbacks: [alpha, beta]      # first healthy host with a fresh copy and enough free memory
+    failover: core                # moves with this group: the group's home, and its backups as fallbacks
     budget: {ram_mb: 900, disk_gb: 12}
     criticality: high
     health: {http: "http://{host}:3675/api/healthz"}
@@ -59,6 +66,7 @@ services:
     compose: docker/chat
     home: gamma
     fallbacks: [alpha]
+    failover: none                # stays where it is (without this it would be adopted by core, and manifest check would say so)
     budget: {ram_mb: 1200}
     criticality: medium
     health: {http: "http://{host}:8065/api/v4/system/ping"}

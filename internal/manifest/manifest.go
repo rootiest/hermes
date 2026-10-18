@@ -44,6 +44,8 @@ type Manifest struct {
 	Devices  map[string]Device  `yaml:"devices,omitempty"`
 	Access   *Access            `yaml:"access,omitempty"`
 	Services map[string]Service `yaml:"services"`
+	// FailoverGroups are the units that fail over and back together (docs/m4.md); a service joins one with Service.Failover.
+	FailoverGroups map[string]FailoverGroup `yaml:"failover_groups,omitempty"`
 	// Notifiers are the ways to reach the owner (addresses and secret names only) and Notifications the routing and limits over them: the notification
 	// function of docs/notify.md.
 	Notifiers     map[string]Notifier `yaml:"notifiers,omitempty"`
@@ -221,12 +223,15 @@ type Backup struct {
 
 // Service is one Compose project, or a group of them.
 type Service struct {
-	Name        string            `yaml:"name,omitempty"`
-	Group       string            `yaml:"group,omitempty"`      // joins projects that form one stack
-	Compose     string            `yaml:"compose"`              // directory under the host's home
-	ComposeOn   map[string]string `yaml:"compose_on,omitempty"` // per-host override of compose, where a host keeps it elsewhere
-	Home        string            `yaml:"home,omitempty"`       // single-owner services: the preferred host
-	Fallbacks   []string          `yaml:"fallbacks,omitempty"`
+	Name      string            `yaml:"name,omitempty"`
+	Group     string            `yaml:"group,omitempty"`      // joins projects that form one stack
+	Compose   string            `yaml:"compose"`              // directory under the host's home
+	ComposeOn map[string]string `yaml:"compose_on,omitempty"` // per-host override of compose, where a host keeps it elsewhere
+	Home      string            `yaml:"home,omitempty"`       // single-owner services: the preferred host
+	Fallbacks []string          `yaml:"fallbacks,omitempty"`
+	// Failover names the failover group the service moves with (docs/m4.md), or "none" to leave it where it is. Unset, it is adopted by its home's
+	// largest group when it has a copy there, and hermes manifest check says so.
+	Failover    string            `yaml:"failover,omitempty"`
 	Live        []string          `yaml:"live,omitempty"` // run on all of these at once (instead of home)
 	Budget      Budget            `yaml:"budget,omitempty"`
 	Criticality string            `yaml:"criticality,omitempty"` // low, medium or high
@@ -369,9 +374,10 @@ func (s Service) ComposeDir(host string) string {
 // NoLogo is the explicit "this service has no logo" value of Service.Logo.
 const NoLogo = "none"
 
-// Lint returns advisory notes that do not make a manifest invalid: currently, services that have not said whether they have a logo.
+// Lint returns advisory notes that do not make a manifest invalid: services that have not said whether they have a logo, and services that name no
+// failover group but were adopted into one or would be left behind.
 func (m *Manifest) Lint() []string {
-	var notes []string
+	notes := m.failoverNotes()
 	for _, id := range sortedKeys(m.Services) {
 		if m.Services[id].Logo == "" {
 			notes = append(notes, fmt.Sprintf("services.%s.logo: not set (use an icon from rootiest-icons, or %q if it has none)", id, NoLogo))

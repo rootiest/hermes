@@ -300,6 +300,7 @@ func (m *Manifest) Validate() error {
 			add(where+".version_lock.image", "must not be empty")
 		}
 	}
+	m.validateFailover(add)
 	if len(p) == 0 {
 		return nil
 	}

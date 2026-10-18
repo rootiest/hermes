@@ -21,6 +21,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `devices` | Optional map of the owner's own machines (`nickname`, `tailnet`) that may read the Hermes API. Not hosts: they run no services |
 | `access` | Optional. `tag` (the ACL tag every host carries) and `owner` (the login whose devices may read the API): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
+| `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
 | `tooling_images` | Images that must never be removed even though no container or compose file names them: the restic, standby and failback helpers. Each entry is a repository (`restic-backup`, which protects every tag) or `repository:tag`, either with `path.Match` wildcards (`restic-*`). Not nothing but wildcards. Used by the maintenance tasks as a second guard (below) |
 
 ## Host
@@ -178,6 +179,28 @@ Hermes keeps its own copy of a service's `data` on each fallback, beside the bas
 | `installed_stamp` | The same stamp as the old pull left it on a `to` host, once it had installed that snapshot. Hermes compares only when the two are equal. Needs `stamp` |
 
 Only `sqlite`, `boltdb` and `files` data can be replicated in M3 (Postgres and CouchDB are not), and at least one such entry is needed.
+
+## Failover groups
+
+A failover group is a home host and its ordered backups whose services move together; the owner allows or rejects the move of the whole group
+([m4.md](m4.md)). Until the M4 cutover the bash watchers decide, and Hermes only describes the placement.
+
+| Field | Meaning |
+|---|---|
+| `home` | The host the group's services normally run on. Not standalone |
+| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted) |
+| `notes` | Free text |
+
+A service joins a group with `failover: <group>`:
+
+- A **home** service must have the group's home as its `home` and the group's backups, in the same order, as its `fallbacks` (they are where its copy is kept).
+- A **live** service (the hub) must run on every host of the group and have `standby_containers` on each backup: those are what a promotion starts.
+- `failover: none` leaves a service where it is, silently.
+- **Unset**, a service is adopted by the group with the most members whose home is its home (a tie goes to the group name that sorts first), if its
+  `fallbacks` include that group's first backup. If they do not, it has no copy there and is **uncovered**: it is not promoted. Either way
+  `hermes manifest check` prints a note, so that it gets a group or `none`. Live services and services on a standalone host are never adopted.
+
+The **decider** of a group is the witness, unless the witness is the group's home (it cannot judge its own outage); then it is the group's first backup.
 
 ## Icons
 

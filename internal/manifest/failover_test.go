@@ -1,0 +1,152 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package manifest
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fleet is today's shape: group a (home atlas, backup heracles, the witness) and group b (home heracles, backup atlas), the hub live on both.
+const fleet = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker, edge: true, promoted_marker: docker/failover/PROMOTED-REV}
+  heracles: {tailnet: 100.64.0.2, role: witness, edge: true, promoted_marker: docker/standby/PROMOTED}
+  prometheus: {tailnet: 100.64.0.3, role: worker}
+  hestia: {tailnet: 100.64.0.9, role: standalone}
+failover_groups:
+  a: {home: atlas, backups: [heracles]}
+  b: {home: heracles, backups: [atlas]}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}
+  hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}, failover: b}
+`
+
+func TestTheGroupsOfToday(t *testing.T) {
+	m := parse(t, fleet)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.GroupServices("a"); !slices.Equal(got, []string{"gitea", "memos"}) {
+		t.Errorf("group a: %v", got)
+	}
+	if got := m.GroupServices("b"); !slices.Equal(got, []string{"hub"}) {
+		t.Errorf("group b: %v", got)
+	}
+	// the witness decides, except for the group whose home it is: no host judges its own outage
+	if d := m.Decider("a"); d != "heracles" {
+		t.Errorf("decider of a: %q", d)
+	}
+	if d := m.Decider("b"); d != "atlas" {
+		t.Errorf("decider of b: %q", d)
+	}
+	if d := m.Decider("zz"); d != "" {
+		t.Errorf("an unknown group has no decider: %q", d)
+	}
+	if notes := m.Lint(); len(notes) != 0 && strings.Contains(strings.Join(notes, "\n"), "failover") {
+		t.Errorf("nothing is adopted or uncovered: %v", notes)
+	}
+}
+
+func TestAForgottenServiceIsAdopted(t *testing.T) {
+	m := parse(t, fleet+`
+  vaultwarden: {compose: docker/vw, home: atlas, fallbacks: [heracles]}
+  wakapi: {compose: docker/wakapi, home: atlas}
+  runner: {compose: docker/runner, home: atlas, failover: none}
+  immich: {compose: docker/immich, home: hestia}
+  mattermost: {compose: docker/mm, home: prometheus, fallbacks: [atlas]}
+  caddy: {compose: docker/caddy, live: [atlas, heracles]}
+`)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]Membership{
+		"vaultwarden": {Group: "a", Adopted: true},       // a copy is kept on heracles: it moves with a, and is noted
+		"wakapi":      {Uncovered: true, Candidate: "a"}, // no copy on heracles: it is not promoted, and is noted
+		"runner":      {},                                // left out on purpose, silently
+		"immich":      {},                                // a standalone host never fails over
+		"mattermost":  {},                                // no group has prometheus as its home
+		"caddy":       {},                                // live services run everywhere
+		"gitea":       {Group: "a"},                      // explicit
+	} {
+		if got := m.Membership(id); got != want {
+			t.Errorf("%s: %+v, want %+v", id, got, want)
+		}
+	}
+	if got := m.GroupServices("a"); !slices.Equal(got, []string{"gitea", "memos", "vaultwarden"}) {
+		t.Errorf("group a with the adopted service: %v", got)
+	}
+	notes := strings.Join(m.Lint(), "\n")
+	for _, want := range []string{
+		"services.vaultwarden.failover: not set, so it fails over with group a",
+		"services.wakapi.failover: not set, and it has no copy on heracles, so it would not come back if atlas failed over",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("notes lack %q:\n%s", want, notes)
+		}
+	}
+	for _, quiet := range []string{"runner", "immich", "mattermost", "caddy", "gitea"} {
+		if strings.Contains(notes, "services."+quiet+".failover") {
+			t.Errorf("%s is noted:\n%s", quiet, notes)
+		}
+	}
+}
+
+func TestAdoptionPicksTheLargestGroupThenTheFirstName(t *testing.T) {
+	y := `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: p}
+  prometheus: {tailnet: 100.64.0.3, role: worker, promoted_marker: q}
+failover_groups:
+  x: {home: atlas, backups: [prometheus]}
+  y: {home: atlas, backups: [heracles]}
+services:
+  one: {compose: docker/one, home: atlas, fallbacks: [heracles], failover: y}
+  two: {compose: docker/two, home: atlas, fallbacks: [heracles, prometheus]}
+`
+	m := parse(t, y)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Membership("two"); got != (Membership{Group: "y", Adopted: true}) {
+		t.Errorf("the group with more members: %+v", got)
+	}
+	// a tie (no members in either): the name that sorts first, x, whose backup prometheus holds a copy
+	m = parse(t, strings.Replace(y, "failover: y", "failover: none", 1))
+	if got := m.Membership("two"); got != (Membership{Group: "x", Adopted: true}) {
+		t.Errorf("a tie: %+v", got)
+	}
+}
+
+func TestFailoverProblems(t *testing.T) {
+	for name, c := range map[string]struct{ old, new, want string }{
+		"unknown group":           {"failover: a}", "failover: c}", `unknown failover group "c"`},
+		"another home":            {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: prometheus, failover: a}", "group a's home is atlas"},
+		"other fallbacks":         {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: atlas, fallbacks: [prometheus], failover: a}", "must be group a's backups"},
+		"live, not on every host": {"live: [atlas, heracles]", "live: [heracles, prometheus]", "must run on atlas"},
+		"live, no standby":        {"standby_containers: {atlas: [hub-support]}, ", "", "needs standby_containers on atlas"},
+		"unknown home":            {"a: {home: atlas,", "a: {home: zeus,", `failover_groups.a.home: unknown host "zeus"`},
+		"standalone home":         {"a: {home: atlas,", "a: {home: hestia,", "standalone and never fails over"},
+		"no backups":              {"b: {home: heracles, backups: [atlas]}", "b: {home: heracles, backups: []}", "at least one backup"},
+		"home as backup":          {"backups: [atlas]}", "backups: [heracles]}", "is the home host"},
+		"twice":                   {"backups: [atlas]}", "backups: [atlas, atlas]}", "listed twice"},
+		"standalone backup":       {"backups: [atlas]}", "backups: [hestia]}", "standalone and cannot take over"},
+		"no marker":               {"role: witness, edge: true, promoted_marker: docker/standby/PROMOTED}", "role: witness, edge: true}", "needs a promoted_marker"},
+		"a group named none":      {"b: {home: heracles", "none: {home: heracles", `not be "none"`},
+	} {
+		y := strings.Replace(fleet, c.old, c.new, 1)
+		if y == fleet {
+			t.Fatalf("%s: the edit did not apply", name)
+		}
+		err := parse(t, y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

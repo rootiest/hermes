@@ -22,10 +22,11 @@ import (
 
 // testKey is an owner key with its private half, signing as ssh-keygen -Y sign does: a plain ed25519 key, or a FIDO2 one whose token is simulated.
 type testKey struct {
-	pub   PublicKey
-	priv  ed25519.PrivateKey
-	sk    bool
-	flags byte
+	pub     PublicKey
+	priv    ed25519.PrivateKey
+	sk      bool
+	flags   byte
+	sigType string // the type the signature names, when a test wants it to lie
 }
 
 func newTestKey(t *testing.T, sk bool) *testKey {
@@ -64,18 +65,22 @@ func (k *testKey) sign(msg []byte, namespace string) []byte {
 	signed = appendString(signed, []byte("sha512"))
 	signed = appendString(signed, h[:])
 	var sig []byte
+	sigType := k.pub.Type
+	if k.sigType != "" {
+		sigType = k.sigType
+	}
 	if k.sk {
 		app := sha256.Sum256([]byte(k.pub.Application))
 		data := sha256.Sum256(signed)
 		m := append(app[:], k.flags)
 		m = binary.BigEndian.AppendUint32(m, 7)
 		m = append(m, data[:]...)
-		sig = appendString(sig, []byte(TypeSKEd25519))
+		sig = appendString(sig, []byte(sigType))
 		sig = appendString(sig, ed25519.Sign(k.priv, m))
 		sig = append(sig, k.flags)
 		sig = binary.BigEndian.AppendUint32(sig, 7)
 	} else {
-		sig = appendString(sig, []byte(TypeEd25519))
+		sig = appendString(sig, []byte(sigType))
 		sig = appendString(sig, ed25519.Sign(k.priv, signed))
 	}
 	blob := []byte(sigMagic)
@@ -287,5 +292,28 @@ func TestOnlyVersionOneSignaturesAreRead(t *testing.T) {
 	v2 := armorBegin + "\n" + base64.StdEncoding.EncodeToString(blob) + "\n" + armorEnd + "\n"
 	if _, err := VerifyManifest(manifest, SigFile(st, []byte(v2)), []PublicKey{k.pub}, t0); !errors.Is(err, ErrMalformed) {
 		t.Errorf("%v", err)
+	}
+}
+
+// the signature must name its key's own type: a valid ed25519 signature labelled as anything else is refused, for a plain key and a token alike
+func TestTheSignatureNamesItsKeysType(t *testing.T) {
+	manifest := []byte("x")
+	for _, c := range []struct {
+		sk      bool
+		sigType string
+	}{
+		{false, "ssh-rsa"},
+		{false, TypeSKEd25519},
+		{true, TypeEd25519},
+		{true, "sk-ecdsa-sha2-nistp256@openssh.com"},
+	} {
+		k := newTestKey(t, c.sk)
+		if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), []PublicKey{k.pub}, t0); err != nil {
+			t.Fatalf("sk=%v: the honest signature: %v", c.sk, err)
+		}
+		k.sigType = c.sigType
+		if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), []PublicKey{k.pub}, t0); !errors.Is(err, ErrMalformed) {
+			t.Errorf("sk=%v labelled %s: %v", c.sk, c.sigType, err)
+		}
 	}
 }

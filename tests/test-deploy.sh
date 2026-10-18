@@ -231,6 +231,47 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   check "the old manifest is back" bash -c "head -c -9 '$T/three.yaml' | cmp -s - '$T/config/manifest.yaml'"
   check "with its own signature" bash -c "\"$H\" manifest verify --owner-keys '$T/config/owner.keys' '$T/config/manifest.yaml' >/dev/null"
   rm -f "$T/config/owner.keys"
+
+  # 13. pin-on-host.sh: pins only keys the installed manifest verifies with, restarts, and puts the old keys back if Hermes does not come up
+  printf '#!/bin/sh\ncat "%s/journal" 2>/dev/null\n' "$T" > "$T/bin/journalctl"; chmod +x "$T/bin/journalctl"
+  pin() { # KEYS-FILE [DRY]: stage the keys and run pin-on-host.sh
+    local stage="$T/pin-$RANDOM"
+    mkdir -p "$stage"
+    cp "$1" "$stage/owner.keys"
+    cp "$REPO/deploy/pin-on-host.sh" "$stage/"
+    HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" JOURNALCTL="$T/bin/journalctl" \
+      TAILNET=100.64.0.1 HEALTH_WAIT=2 DRY=${2:-0} bash "$stage/pin-on-host.sh" 2>&1
+  }
+  echo t6 > "$T/health"; : > "$T/systemctl.log"
+  echo 'the manifest is signed by SHA256:x (owner) at 2026-10-18T16:00:00Z' > "$T/journal"
+  out=$(pin "$T/stranger.pub") && r=0 || r=$?
+  check "pin: keys the installed manifest was not signed with are refused" test "$r" = 1
+  check "pin: and say why" grep -q 'would not start' <<<"$out"
+  check "pin: and nothing is pinned or restarted" bash -c "[ ! -e '$T/config/owner.keys' ] && ! grep -q restart '$T/systemctl.log'"
+
+  out=$(pin "$T/owner.pub" 1) && r=0 || r=$?
+  check "pin: a dry run passes with the right key" test "$r" = 0
+  check "pin: and pins nothing" bash -c "[ ! -e '$T/config/owner.keys' ] && ! grep -q restart '$T/systemctl.log'"
+
+  cat "$T/owner.pub" "$T/stranger.pub" > "$T/both.keys"
+  out=$(pin "$T/both.keys") && r=0 || r=$?
+  check "pin: the right keys are pinned" test "$r" = 0
+  check "pin: exactly as given, mode 0644" bash -c "cmp -s '$T/both.keys' '$T/config/owner.keys' && [ \$(stat -c %a '$T/config/owner.keys') = 644 ]"
+  check "pin: Hermes is restarted" grep -q -- '--user restart hermes' "$T/systemctl.log"
+  check "pin: and the daemon's log line is shown" grep -q 'pin: hermes: the manifest is signed by' <<<"$out"
+
+  : > "$T/systemctl.log"
+  out=$(pin "$T/both.keys") && r=0 || r=$?
+  check "pin: the same keys again change nothing" bash -c "[ $r = 0 ] && ! grep -q restart '$T/systemctl.log'"
+
+  echo down > "$T/health"
+  out=$(pin "$T/owner.pub") && r=0 || r=$?
+  check "pin: when Hermes does not come up it fails" test "$r" = 1
+  check "pin: and the previous keys are back" cmp -s "$T/both.keys" "$T/config/owner.keys"
+  rm -f "$T/config/owner.keys"
+  out=$(pin "$T/owner.pub") && r=0 || r=$?
+  check "pin: and a host that pinned none pins none again" bash -c "[ $r = 1 ] && [ ! -e '$T/config/owner.keys' ]"
+  echo t6 > "$T/health"
 fi
 
 [ "$fail" = 0 ] && echo "deploy tests: all passed"

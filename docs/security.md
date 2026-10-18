@@ -78,10 +78,13 @@ None of this touches the other hosts.
 **Pin the owner keys on a host** (once; again only to change them)
 
 ```sh
-cat ~/.ssh/id_ed25519_sk_<token>.pub ~/.ssh/id_ed25519_sk_<backup>.pub | ssh <host> 'cat > ~/.config/hermes/owner.keys.new && chmod 644 ~/.config/hermes/owner.keys.new && mv ~/.config/hermes/owner.keys.new ~/.config/hermes/owner.keys'
+make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token> MANIFEST=...       # first: a signed manifest on every host (one touch)
+make pin OWNER_KEYS="~/.ssh/id_ed25519_sk_<token>.pub ~/.ssh/id_ed25519_sk_<backup>.pub" MANIFEST=...   # DRY=1 checks only; HOSTS=... for some
 ```
 
-Pin a host only after a signed manifest is installed there (`make deploy SIGN_KEY=...` first), or its daemon will not start at the next restart.
+`deploy/pin-owner-keys.sh` goes host by host, canary first, and stops at the first failure. On each host it checks that the installed manifest verifies with
+the keys (so the daemon will start), pins them (mode 0644; the file is the whole set, so dropping a key means pinning the others), restarts Hermes, waits
+for `/healthz` and shows the daemon's `the manifest is signed by` line. If Hermes does not come back it puts the previous owner keys (or none) back.
 
 **A lost or retired owner token**: remove its line from every host's `owner.keys` (by hand, as above) and deploy, signed with the other token. Add the
 replacement token's line the same way.

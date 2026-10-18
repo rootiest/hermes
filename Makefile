@@ -1,7 +1,7 @@
 # Common tasks. `make test` is what CI runs.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build test deploy clean
+.PHONY: build test deploy pin clean
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/hermes ./cmd/hermes
 
@@ -13,6 +13,10 @@ test:
 #                                  SIGN_KEY=~/.ssh/<key> signs the manifest (default $HERMES_SIGN_KEY)
 deploy:
 	deploy/deploy.sh $(if $(MANIFEST),-m $(MANIFEST)) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(DRY),-n) $(HOSTS)
+
+# make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=... as for deploy
+pin:
+	deploy/pin-owner-keys.sh $(if $(MANIFEST),-m $(MANIFEST)) $(foreach k,$(OWNER_KEYS),-k $(k)) $(if $(DRY),-n) $(HOSTS)
 
 clean:
 	rm -rf bin

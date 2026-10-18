@@ -1,0 +1,3 @@
+version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: witness}

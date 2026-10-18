@@ -1,0 +1,186 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package manifest
+
+import (
+	"fmt"
+	"slices"
+)
+
+// FailoverGroup is the unit that fails over and back (docs/m4.md): a home host and its ordered backups. Its services move together, and a person allows
+// or rejects the move of the whole group.
+type FailoverGroup struct {
+	Home    string   `yaml:"home"`
+	Backups []string `yaml:"backups"`
+	Notes   string   `yaml:"notes,omitempty"`
+}
+
+// NoFailover is Service.Failover for a service deliberately left where it is: never adopted into a group, and no notice about it.
+const NoFailover = "none"
+
+// Membership is how a service belongs to a failover group.
+type Membership struct {
+	Group string // "" when it is in none
+	// Adopted is true when the service names no group and the adoption rule put it in this one (docs/m4.md, decision 1).
+	Adopted bool
+	// Uncovered is set (with Group "") when the service names no group, would be adopted by Candidate, but has no copy on its first backup: it is not
+	// promoted.
+	Uncovered bool
+	Candidate string
+}
+
+// Decider is the host that judges a group: the witness, unless the witness is the group's home (it cannot judge its own outage); then the group's
+// first backup.
+func (m *Manifest) Decider(group string) string {
+	g, ok := m.FailoverGroups[group]
+	if !ok || len(g.Backups) == 0 {
+		return ""
+	}
+	for _, name := range sortedKeys(m.Hosts) {
+		if m.Hosts[name].Role == RoleWitness && name != g.Home {
+			return name
+		}
+	}
+	return g.Backups[0]
+}
+
+// Membership says which failover group a service is in. A service that names one is in it; one that names none is adopted by the group with the most
+// members whose home is the service's home (a tie goes to the group whose name sorts first), if its fallbacks include that group's first backup, where
+// a copy of it is kept; otherwise it is uncovered. Services on a standalone host, live services and those marked none are never adopted.
+func (m *Manifest) Membership(id string) Membership {
+	s, ok := m.Services[id]
+	if !ok || s.Failover == NoFailover {
+		return Membership{}
+	}
+	if s.Failover != "" {
+		return Membership{Group: s.Failover}
+	}
+	// a live service has no home, and no group's home is a standalone host, so neither is ever adopted
+	if s.Home == "" {
+		return Membership{}
+	}
+	members := map[string]int{}
+	for _, sid := range sortedKeys(m.Services) {
+		if g := m.Services[sid].Failover; g != "" { // no group is named none
+			members[g]++
+		}
+	}
+	best := ""
+	for _, name := range sortedKeys(m.FailoverGroups) {
+		if m.FailoverGroups[name].Home != s.Home {
+			continue
+		}
+		if best == "" || members[name] > members[best] {
+			best = name
+		}
+	}
+	if best == "" {
+		return Membership{}
+	}
+	if g := m.FailoverGroups[best]; len(g.Backups) == 0 || !slices.Contains(s.Fallbacks, g.Backups[0]) {
+		return Membership{Uncovered: true, Candidate: best}
+	}
+	return Membership{Group: best, Adopted: true}
+}
+
+// GroupServices are the services that move with a group, explicit members and adopted ones, by id.
+func (m *Manifest) GroupServices(group string) []string {
+	var ids []string
+	for _, id := range sortedKeys(m.Services) {
+		if m.Membership(id).Group == group {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// failoverNotes are the Lint notes of the adoption rule: a service that was adopted or is uncovered, so that it gets a group (or none).
+func (m *Manifest) failoverNotes() []string {
+	var notes []string
+	for _, id := range sortedKeys(m.Services) {
+		mb := m.Membership(id)
+		switch {
+		case mb.Adopted:
+			notes = append(notes, fmt.Sprintf("services.%s.failover: not set, so it fails over with group %s (the most services on %s); set failover: %s, or %s",
+				id, mb.Group, m.Services[id].Home, mb.Group, NoFailover))
+		case mb.Uncovered:
+			notes = append(notes, fmt.Sprintf("services.%s.failover: not set, and it has no copy on %s, so it would not come back if %s failed over; set failover: %s to leave it out",
+				id, m.FailoverGroups[mb.Candidate].Backups[0], m.Services[id].Home, NoFailover))
+		}
+	}
+	return notes
+}
+
+// validateFailover checks the groups and each service's membership.
+func (m *Manifest) validateFailover(add func(string, string, ...any)) {
+	for _, name := range sortedKeys(m.FailoverGroups) {
+		g := m.FailoverGroups[name]
+		where := "failover_groups." + name
+		if !nameRE.MatchString(name) || name == NoFailover {
+			add(where, "name must match %s and not be %q", nameRE, NoFailover)
+		}
+		h, ok := m.Hosts[g.Home]
+		switch {
+		case !ok:
+			add(where+".home", "unknown host %q", g.Home)
+		case h.Role == RoleStandalone:
+			add(where+".home", "%q is standalone and never fails over", g.Home)
+		}
+		if len(g.Backups) == 0 {
+			add(where+".backups", "at least one backup is required")
+		}
+		seen := map[string]bool{}
+		for _, b := range g.Backups {
+			bh, ok := m.Hosts[b]
+			switch {
+			case !ok:
+				add(where+".backups", "unknown host %q", b)
+			case b == g.Home:
+				add(where+".backups", "%q is the home host", b)
+			case seen[b]:
+				add(where+".backups", "%q is listed twice", b)
+			case bh.Role == RoleStandalone:
+				add(where+".backups", "%q is standalone and cannot take over services", b)
+			}
+			seen[b] = true
+		}
+		if len(g.Backups) > 0 && m.Hosts[g.Backups[0]].PromotedMarker == "" {
+			add(where+".backups", "the first backup %q needs a promoted_marker: it is how the group is known to be promoted", g.Backups[0])
+		}
+	}
+	for _, id := range sortedKeys(m.Services) {
+		s := m.Services[id]
+		if s.Failover == "" || s.Failover == NoFailover {
+			continue
+		}
+		where := "services." + id + ".failover"
+		g, ok := m.FailoverGroups[s.Failover]
+		if !ok {
+			add(where, "unknown failover group %q", s.Failover)
+			continue
+		}
+		hosts := append([]string{g.Home}, g.Backups...)
+		switch {
+		case s.Home != "":
+			// a home service: the group's home, and its fallbacks are the group's backups in the same order (they say where its copy is kept)
+			if s.Home != g.Home {
+				add(where, "group %s's home is %s, the service's is %s", s.Failover, g.Home, s.Home)
+			} else if !slices.Equal(s.Fallbacks, g.Backups) {
+				add(where, "the service's fallbacks %v must be group %s's backups %v", s.Fallbacks, s.Failover, g.Backups)
+			}
+		default:
+			// a live service (the hub): it runs on every host of the group, and what moves is its standby containers on the backups
+			for _, h := range hosts {
+				if !slices.Contains(s.Live, h) {
+					add(where, "a live service in group %s must run on %s", s.Failover, h)
+				}
+			}
+			for _, b := range g.Backups {
+				if len(s.StandbyContainers[b]) == 0 {
+					add(where, "a live service in group %s needs standby_containers on %s: they are what a promotion starts", s.Failover, b)
+				}
+			}
+		}
+	}
+}

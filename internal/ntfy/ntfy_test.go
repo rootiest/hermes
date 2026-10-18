@@ -128,3 +128,12 @@ func TestATransportErrorNeverCarriesTheToken(t *testing.T) {
 		t.Errorf("redacted: %v", err)
 	}
 }
+
+// A sender with no token (an unauthenticated ntfy) must not rewrite its errors: an empty token matches between every character.
+func TestATransportErrorFromASenderWithoutATokenIsLeftAlone(t *testing.T) {
+	s := &Sender{URL: "http://ntfy.test", Topic: "alerts", HTTP: &http.Client{Transport: failing{"dial failed"}}}
+	err := s.Send(context.Background(), Message{Body: "x"})
+	if err == nil || !strings.Contains(err.Error(), "dial failed") || strings.Contains(err.Error(), "<token>") {
+		t.Errorf("%v", err)
+	}
+}

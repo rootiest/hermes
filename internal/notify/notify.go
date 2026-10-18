@@ -250,6 +250,9 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 			return Receipt{}, err
 		} else if dup {
 			rec.Status, rec.SuppressedCount = state.NotifySuppressed, n
+			if m.Relay { // the asking host records its own delivery; a relay leaves no suppressed row here
+				return Receipt{Status: rec.Status, Route: routeName, SuppressedBy: id, SuppressedCount: n}, nil
+			}
 			rid, err := e.Store.RecordNotify(ctx, rec)
 			return Receipt{ID: rid, Status: rec.Status, Route: routeName, SuppressedBy: id, SuppressedCount: n}, err
 		}

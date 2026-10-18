@@ -124,12 +124,13 @@ func TestAMessageThatOutlivesItsExpiryIsDroppedAndCounted(t *testing.T) {
 
 func TestExpiryFollowsTheManifest(t *testing.T) {
 	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, &manifest.Notifications{Outbox: &manifest.NotifyOutbox{AlertAfter: "10m", ExpireAfter: "30m"}})
-	e, _ := New(Config{Manifest: r.e.Manifest, Self: "h1", Store: r.db})
-	if e.AlertAfter != 10*time.Minute || e.ExpireAfter != 30*time.Minute {
-		t.Errorf("%v %v", e.AlertAfter, e.ExpireAfter)
+	if r.e.AlertAfter != 10*time.Minute || r.e.ExpireAfter != 30*time.Minute {
+		t.Errorf("%v %v", r.e.AlertAfter, r.e.ExpireAfter)
 	}
-	if r.e.AlertAfter != time.Hour && false {
-		t.Error()
+	r.sink.Fail("*", errors.New("down"))
+	rc := r.send(Message{Body: "short-lived"})
+	if got := r.row(rc.ID); !got.Expires.Equal(t0.Add(30 * time.Minute)) {
+		t.Errorf("expires %v, want %v", got.Expires, t0.Add(30*time.Minute))
 	}
 }
 

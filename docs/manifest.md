@@ -141,7 +141,14 @@ Where a host finds its notification credentials. **No credential enters the mani
 
 ### `notifiers` and `notifications`
 
-Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, topic, endpoints, secret}`. `kind` is `ntfy` for now; `endpoints` are tried in order (the first that accepts a message wins); `secret` is the **name** of a secret in the host's secrets file, never a value (an unauthenticated notifier names none).
+Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, topic, endpoints, secret}`. `endpoints` are tried in order (the first that accepts a message wins); `secret` is the **name** of a secret in the host's secrets file, never a value (an unauthenticated notifier names none). `kind` is one of:
+
+| `kind` | `endpoints` | `topic` | `secret` is | Also |
+|---|---|---|---|---|
+| `ntfy` | `https://ntfy.example.org` | the ntfy topic | the bearer token | |
+| `mqtt` | `mqtt://host:1883` | the publish topic (no wildcards) | the broker password | `user` (needs the secret, and the secret needs it), `payload: text` (default, what the bash alerts publish) or `json` |
+| `mattermost` | the server's `https://` URL | none | the incoming-webhook id (required) | |
+
 
 `notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`), `dedupe: {window: 1h}` and `rate: {per_key: 1/10m, global: 30/h}`. The severities are `info`, `notice`, `warn` and `critical`.
 

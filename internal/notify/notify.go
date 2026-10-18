@@ -320,6 +320,10 @@ func (e *Engine) adapterFor(id string, n manifest.Notifier) Adapter {
 	switch n.Kind {
 	case manifest.NotifierNtfy:
 		return &NtfyAdapter{Topic: n.Topic, Client: e.Client}
+	case manifest.NotifierMQTT:
+		return &MQTTAdapter{Topic: n.Topic, User: n.User, Payload: n.Payload, Self: e.Self}
+	case manifest.NotifierMattermost:
+		return &MattermostAdapter{Client: e.Client}
 	}
 	return failAdapter{fmt.Errorf("the notifier kind %q is not built", n.Kind)}
 }

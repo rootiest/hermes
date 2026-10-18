@@ -57,7 +57,17 @@ func SeverityNames() []string {
 }
 
 // Notifier kinds (docs/notify.md).
-const NotifierNtfy = "ntfy"
+const (
+	NotifierNtfy       = "ntfy"
+	NotifierMQTT       = "mqtt"
+	NotifierMattermost = "mattermost"
+)
+
+// MQTT payload formats: the plain text the bash alerts publish today, or a JSON object.
+const (
+	PayloadText = "text"
+	PayloadJSON = "json"
+)
 
 // Route delivery modes: stop at the first notifier that takes the message, or send through every notifier of the route.
 const (
@@ -68,9 +78,11 @@ const (
 // Notifier is one way to reach the owner. It holds addresses and the name of a secret, never a credential value.
 type Notifier struct {
 	Kind      string   `yaml:"kind"`
-	Topic     string   `yaml:"topic,omitempty"`  // ntfy
-	Endpoints []string `yaml:"endpoints"`        // tried in order: the first that accepts the message wins (endpoint failover)
-	Secret    string   `yaml:"secret,omitempty"` // the name of the secret in the host's notify secrets file
+	Topic     string   `yaml:"topic,omitempty"`   // ntfy and mqtt
+	Endpoints []string `yaml:"endpoints"`         // tried in order: the first that accepts the message wins (endpoint failover)
+	Secret    string   `yaml:"secret,omitempty"`  // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt password, a mattermost incoming-webhook id
+	User      string   `yaml:"user,omitempty"`    // mqtt: the broker user (the password is the secret)
+	Payload   string   `yaml:"payload,omitempty"` // mqtt: "text" (default, what the bash alerts publish) or "json"
 }
 
 // Notifications is the routing and limiting policy of the notification function (docs/notify.md).
@@ -120,6 +132,36 @@ func ParseRate(s string) (int, time.Duration, error) {
 	return n, d, nil
 }
 
+// rejectMQTTFields flags the mqtt-only fields on a notifier of another kind: a typo that would be ignored silently otherwise.
+func (n Notifier) rejectMQTTFields(where string, add func(string, string, ...any), kind string) {
+	if n.User != "" {
+		add(where+".user", "belongs on an mqtt notifier, not %s", kind)
+	}
+	if n.Payload != "" {
+		add(where+".payload", "belongs on an mqtt notifier, not %s", kind)
+	}
+}
+
+// mqttEndpoint says why an endpoint is not mqtt://host:port, or "" if it is. A URL that does not parse is reported, never dereferenced.
+func mqttEndpoint(ep string) string {
+	u, err := url.Parse(ep)
+	if err != nil {
+		return "is not a URL"
+	}
+	port, perr := strconv.Atoi(u.Port())
+	switch {
+	case u.Scheme != "mqtt":
+		return "needs mqtt://host:port"
+	case u.Hostname() == "" || perr != nil || port < 1 || port > 65535:
+		return "needs a host and a port (mqtt://host:1883)"
+	case u.User != nil:
+		return "must not carry credentials (the secret is a name)"
+	case u.Path != "" || u.RawQuery != "" || u.Fragment != "":
+		return "has nothing after host:port"
+	}
+	return ""
+}
+
 // httpEndpoint says why an endpoint is not an http(s) URL without credentials, or "" if it is one. A URL that does not parse is reported, never dereferenced.
 func httpEndpoint(ep string) string {
 	u, err := url.Parse(ep)
@@ -153,6 +195,7 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		}
 		switch n.Kind {
 		case NotifierNtfy:
+			n.rejectMQTTFields(where, add, "ntfy")
 			if !ntfyTopicRE.MatchString(n.Topic) {
 				add(where+".topic", "ntfy needs a plain topic name (%s), got %q", ntfyTopicRE, n.Topic)
 			}
@@ -161,8 +204,41 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "ntfy %s, got %q", why, ep)
 				}
 			}
+		case NotifierMQTT:
+			if n.Topic == "" || strings.ContainsAny(n.Topic, " \t+#") || strings.HasPrefix(n.Topic, "/") || strings.HasSuffix(n.Topic, "/") || len(n.Topic) > 256 {
+				add(where+".topic", "mqtt needs a publish topic without wildcards or spaces, got %q", n.Topic)
+			}
+			if n.User != "" && n.Secret == "" {
+				add(where+".secret", "a broker user needs the secret that holds its password")
+			}
+			if n.User == "" && n.Secret != "" {
+				add(where+".user", "a password needs the broker user it belongs to")
+			}
+			switch n.Payload {
+			case "", PayloadText, PayloadJSON:
+			default:
+				add(where+".payload", "must be %s or %s, got %q", PayloadText, PayloadJSON, n.Payload)
+			}
+			for i, ep := range n.Endpoints {
+				if why := mqttEndpoint(ep); why != "" {
+					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "mqtt %s, got %q", why, ep)
+				}
+			}
+		case NotifierMattermost:
+			n.rejectMQTTFields(where, add, "mattermost")
+			if n.Topic != "" {
+				add(where+".topic", "mattermost posts to an incoming webhook, not a topic")
+			}
+			if n.Secret == "" {
+				add(where+".secret", "is required for mattermost: the name of the secret that holds the incoming-webhook id")
+			}
+			for i, ep := range n.Endpoints {
+				if why := httpEndpoint(ep); why != "" {
+					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "mattermost %s, got %q", why, ep)
+				}
+			}
 		default:
-			add(where+".kind", "must be %s, got %q", NotifierNtfy, n.Kind)
+			add(where+".kind", "must be %s, %s or %s, got %q", NotifierNtfy, NotifierMQTT, NotifierMattermost, n.Kind)
 		}
 	}
 	np := m.Notifications

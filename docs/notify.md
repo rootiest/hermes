@@ -271,3 +271,12 @@ Everything a button needs short of what it does when pressed: the token, how eac
 3. **Check:** `hermes notify check` (does nothing on the network), then `hermes notify check --send` publishes a quiet `info` message to every endpoint, the real MQTT topic included.
 4. **Try a message:** `hermes notify --severity notice --title "test" "hello"`, then `hermes notify log`.
 
+## Credentials per host
+
+Every host has credentials of its own for every service, so a leaked or retired host is revoked alone ([manifest.md](manifest.md) names secrets, never values, so the manifest is the same for every host).
+
+- **ntfy**: one token per host on the write-only publisher user (labelled `hermes-<host>`; `ntfy token list` shows which was used last, `ntfy token remove` revokes one).
+- **MQTT**: one broker user per host, `hermes-<host>` (the manifest says `user: hermes-{host}`), allowed to **write the alert topic and nothing else**: it cannot subscribe and cannot publish to the failover request, reply or status topics, which is what the shared `failover` user can. `deploy/mqtt/mqtt-users.py` makes the passwords and PBKDF2 hashes (the passwords stay in a mode-0600 file to be put on the hosts and deleted; only hashes and the ACL go to the broker host), and `deploy/mqtt/mqtt-apply.sh` run with `sudo` on the broker host adds them: it takes only lines of exactly that shape, refuses a user that exists, backs both files up, reloads the broker and puts the files back if it does not come up cleanly. `deploy/mqtt/selftest.sh` proves all of it against a throwaway Mosquitto in Docker (the real hash format, what the users may and may not do, every refusal and every rollback).
+- **Mattermost** (when it is set up): one incoming webhook per host (`mmctl --local webhook create-incoming` inside the container; `webhook delete` revokes one).
+- **Hermes itself**: a signing key per host is planned (public keys in the manifest roster), so the action tokens need no fleet-wide secret.
+

@@ -9,9 +9,10 @@ test:
 	./tests/run-tests.sh
 
 # make deploy                 every host in the manifest, canary first
-# make deploy HOSTS="prometheus"   just those; DRY=1 builds and checks only; MANIFEST=... overrides the manifest file
+# make deploy HOSTS="prometheus"   just those; DRY=1 builds and checks only; MANIFEST=... overrides the manifest file;
+#                                  SIGN_KEY=~/.ssh/<key> signs the manifest (default $HERMES_SIGN_KEY)
 deploy:
-	deploy/deploy.sh $(if $(MANIFEST),-m $(MANIFEST)) $(if $(DRY),-n) $(HOSTS)
+	deploy/deploy.sh $(if $(MANIFEST),-m $(MANIFEST)) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(DRY),-n) $(HOSTS)
 
 clean:
 	rm -rf bin

@@ -2,15 +2,16 @@
 # install-on-host.sh: installs a staged Hermes release on THIS host. deploy.sh copies it next to the files it installs and runs it over
 # SSH; it can also be run by hand (the break-glass path: it needs nothing from Gitea or CI).
 #
-# The directory it sits in is the stage and must hold:  hermes (the binary)  hermes.service  [manifest.yaml]  [hermes-job]
+# The directory it sits in is the stage and must hold:  hermes (the binary)  hermes.service  [manifest.yaml [manifest.yaml.sig]]  [hermes-job]
 # Environment:  VERSION  SHA256 (of the binary)  TAILNET (this host's tailnet address, for the health check)  [PORT=8421]
 #   [HEARTBEAT_PORT]  the host's heartbeat_port: when set, `/` and `/problems` on it must answer too, or the install rolls back
 #
-# Steps: verify the binary and the manifest, install both, swap the `current` symlink atomically, restart the service and wait for
+# Steps: verify the binary and the manifest (and, when this host pins owner keys in ~/.config/hermes/owner.keys, that the owner signed the manifest and
+# that it is not signed before the one in use: docs/security.md), install both, swap the `current` symlink atomically, restart the service and wait for
 # /healthz to report the new version (and the heartbeat pages to answer). If anything after the swap fails it puts the previous release (and manifest) back and exits 1.
 # Layout (no root needed):
 #   ~/.local/share/hermes/releases/<version>/hermes   ~/.local/share/hermes/current -> releases/<version>   .../previous -> the one before
-#   ~/.config/hermes/manifest.yaml (previous kept as manifest.yaml.bak)    ~/.config/systemd/user/hermes.service
+#   ~/.config/hermes/manifest.yaml and .sig (previous kept as manifest.yaml.bak, manifest.yaml.sig.bak)    ~/.config/systemd/user/hermes.service
 set -euo pipefail
 
 # With CDPATH set (Atlas exports one) a bare `cd` prints the directory too, and STAGE would be two lines.
@@ -43,6 +44,15 @@ chmod 755 "$STAGE/hermes"
 [ "$("$STAGE/hermes" version)" = "hermes $VERSION" ] || die "the binary reports a different version than $VERSION; nothing was changed"
 if [ -f "$STAGE/manifest.yaml" ]; then
   "$STAGE/hermes" manifest check "$STAGE/manifest.yaml" >/dev/null || die "the manifest is not valid; nothing was changed"
+  # The owner keys are pinned on the host once, by hand, and never come with a deploy: a deploy that could replace them could sign for itself.
+  if [ -f "$CONFIG/owner.keys" ]; then
+    [ -f "$STAGE/manifest.yaml.sig" ] || die "this host runs only a manifest its owner signed, and this one is not signed (deploy with SIGN_KEY=...); nothing was changed"
+    signed=$("$STAGE/hermes" manifest verify --owner-keys "$CONFIG/owner.keys" --current "$CONFIG/manifest.yaml.sig" "$STAGE/manifest.yaml") ||
+      die "the manifest's signature is refused; nothing was changed"
+    say "install: manifest $signed"
+  else
+    say "install: no owner keys are pinned here ($CONFIG/owner.keys), so the manifest's signature is not checked"
+  fi
 fi
 
 # ---- install ------------------------------------------------------------------------------------------------------------------
@@ -56,12 +66,16 @@ mkdir -p "$ROOT/releases/$VERSION"
 cp -f "$STAGE/hermes" "$ROOT/releases/$VERSION/hermes.new"
 mv -f "$ROOT/releases/$VERSION/hermes.new" "$ROOT/releases/$VERSION/hermes"
 
+# same_file A B: both exist and are equal, or neither exists
+same_file() { if [ -e "$1" ] || [ -e "$2" ]; then cmp -s "$1" "$2" 2>/dev/null; fi; }
+# The manifest and its signature are one: changed, backed up, installed and rolled back together.
 if [ -f "$STAGE/manifest.yaml" ]; then
   if [ -f "$CONFIG/manifest.yaml" ]; then
     had_manifest=1
-    if ! cmp -s "$STAGE/manifest.yaml" "$CONFIG/manifest.yaml"; then
+    if ! same_file "$STAGE/manifest.yaml" "$CONFIG/manifest.yaml" || ! same_file "$STAGE/manifest.yaml.sig" "$CONFIG/manifest.yaml.sig"; then
       manifest_changed=1
       cp -f "$CONFIG/manifest.yaml" "$CONFIG/manifest.yaml.bak"
+      if [ -f "$CONFIG/manifest.yaml.sig" ]; then cp -f "$CONFIG/manifest.yaml.sig" "$CONFIG/manifest.yaml.sig.bak"; else rm -f "$CONFIG/manifest.yaml.sig.bak"; fi
     fi
   else
     manifest_changed=1
@@ -69,6 +83,13 @@ if [ -f "$STAGE/manifest.yaml" ]; then
   if [ "$manifest_changed" = 1 ]; then
     cp -f "$STAGE/manifest.yaml" "$CONFIG/manifest.yaml.new"
     mv -f "$CONFIG/manifest.yaml.new" "$CONFIG/manifest.yaml"
+    # an unsigned manifest leaves no signature of another one behind
+    if [ -f "$STAGE/manifest.yaml.sig" ]; then
+      cp -f "$STAGE/manifest.yaml.sig" "$CONFIG/manifest.yaml.sig.new"
+      mv -f "$CONFIG/manifest.yaml.sig.new" "$CONFIG/manifest.yaml.sig"
+    else
+      rm -f "$CONFIG/manifest.yaml.sig"
+    fi
   fi
 fi
 
@@ -90,6 +111,7 @@ rollback() {
     ln -sfn "$prev" "$ROOT/current.new" && mv -T "$ROOT/current.new" "$ROOT/current"
     if [ "$manifest_changed" = 1 ] && [ "$had_manifest" = 1 ] && [ -f "$CONFIG/manifest.yaml.bak" ]; then
       cp -f "$CONFIG/manifest.yaml.bak" "$CONFIG/manifest.yaml"
+      if [ -f "$CONFIG/manifest.yaml.sig.bak" ]; then cp -f "$CONFIG/manifest.yaml.sig.bak" "$CONFIG/manifest.yaml.sig"; else rm -f "$CONFIG/manifest.yaml.sig"; fi
     fi
     sctl restart hermes || true
     say "install: back on $prev"
@@ -161,7 +183,7 @@ while read -r _ r; do
   [ "$n" -le "$KEEP" ] && continue
   [ "$r" = "$cur" ] || [ "$r" = "$pre" ] || rm -rf "${ROOT:?}/releases/$r"
 done < <(find "$ROOT/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
-rm -f "$STAGE/hermes" "$STAGE/hermes.service" "$STAGE/manifest.yaml" "$STAGE/hermes-job"
+rm -f "$STAGE/hermes" "$STAGE/hermes.service" "$STAGE/manifest.yaml" "$STAGE/manifest.yaml.sig" "$STAGE/hermes-job"
 
 say "install: $VERSION is running${prev:+ (was ${prev#releases/})}"
 if [ "$("$LOGINCTL" show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != yes ]; then

@@ -13,8 +13,14 @@ import (
 )
 
 func runManifest(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "sign" {
+		return runManifestSign(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "verify" {
+		return runManifestVerify(args[1:], stdout, stderr)
+	}
 	if len(args) != 2 || (args[0] != "check" && args[0] != "hosts") {
-		fmt.Fprintln(stderr, "usage: hermes manifest check <file> | hermes manifest hosts <file>")
+		fmt.Fprintln(stderr, "usage: hermes manifest check <file> | hosts <file> | sign --key <ssh key> <file> | verify [--current <sig>] <file>")
 		return 2
 	}
 	m, err := manifest.Load(args[1])

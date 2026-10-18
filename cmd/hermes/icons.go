@@ -15,7 +15,6 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/icons"
-	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -53,7 +52,7 @@ func runIcons(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	m, err := manifest.Load(*mf)
+	m, err := loadManifest(*mf)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
@@ -138,7 +137,7 @@ func runIconsHost(sub string, args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	m, err := manifest.Load(path)
+	m, err := loadManifest(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1

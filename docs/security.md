@@ -1,6 +1,6 @@
 # Security: identities, credentials, revocation
 
-Status: per-host credentials for ntfy and MQTT, host identity keys and signed writes are live on every host (2026-10-18); action tokens are signed with host keys (still switched off until M4).
+Status: per-host credentials for ntfy and MQTT, host identity keys and signed writes are live on every host (2026-10-18); action tokens are signed with host keys (still switched off until M4); the manifest is signed by the owner and checked by every host that pins owner keys.
 
 ## The rule
 
@@ -15,6 +15,7 @@ mode-0600 files that never enter git or the deploy.
 | Tailscale (WireGuard) | Every byte between hosts is encrypted and authenticated to a node; the API binds only the tailnet address | It trusts everything on a node: a container on the host network, or a stolen node key, is "that host" |
 | Tailscale identity (`whois`, tag, owner) | The API knows which manifest host or device a caller is; unknown callers get 403 | The same: it is the node, not the program |
 | **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered | It does not encrypt (WireGuard does) |
+| **Owner signature on the manifest** | A host runs and installs only a manifest the owner signed (a FIDO2 key: a touch per deploy), never one signed before the one it runs. Protects the list of hosts, addresses and keys from a compromised Gitea, CI or working copy, and from an edit on a host | Someone who has the owner's account on a host can replace the binary too |
 | **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
 | Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic) | |
 
@@ -33,6 +34,33 @@ mode-0600 files that never enter git or the deploy.
   check is on for a host the moment its key is listed. A daemon whose key the manifest does not list (or that lists keys but has no key file) says so in its
   log: the other hosts will refuse it.
 
+## The signed manifest
+
+- **Signing.** `make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>` (or `$HERMES_SIGN_KEY`) signs the manifest once per deploy with `hermes manifest sign`,
+  which runs `ssh-keygen -Y sign -n hermes-manifest`: a FIDO2 key asks for one touch and its private key never leaves the token. The signature file is
+  `manifest.yaml.sig` beside the manifest on each host:
+
+  ```
+  hermes-manifest-v1
+  sha256 <hex of the manifest's bytes>
+  signed <RFC 3339 UTC>
+  -----BEGIN SSH SIGNATURE-----
+  ...
+  ```
+
+  The SSH signature covers the first three lines. `hermes manifest sign` checks the new signature with the key's `.pub` before it writes it.
+- **Pinning.** Each host lists the owner's public keys in `~/.config/hermes/owner.keys`: one authorized_keys line each (`sk-ssh-ed25519@openssh.com` or
+  `ssh-ed25519`, no options), 1 to 4 (a token and a backup), not writable by group or others. They are **pinned by hand, once, and never come with a deploy
+  or the manifest**: something that could replace them could sign for itself.
+- **Checks.** With owner keys pinned, every command that acts on the manifest (the daemon, `hermes job`/tasks, `notify`, `replicate`, `icons`, `catalog`)
+  refuses one without a valid signature of exactly the bytes it reads: so the daemon does not start with a manifest edited on the host. The installer runs
+  `hermes manifest verify --current` before it changes anything, which also refuses a manifest **signed before the one in use** (an old manifest that
+  still lists a revoked key cannot be replayed) and one signed more than an hour in the future. A FIDO2 signature counts only if the token was touched. The
+  manifest and its signature are installed, backed up and rolled back together; an installer rollback restores the pair it replaced.
+- **Roll-out.** A host with no `owner.keys` checks nothing and says so in its log (`manifest signatures are not checked`) and in the installer's output.
+  `hermes manifest check` and `hosts` (used on the workstation to validate a candidate) never check signatures.
+- **Rolling back to an older manifest** on purpose: check it out and deploy it; the deploy signs it afresh.
+
 ## Runbooks
 
 **Revoke a host** (it is lost, leaked or retired)
@@ -46,6 +74,17 @@ mode-0600 files that never enter git or the deploy.
 4. Tailscale: remove the node in the admin console.
 
 None of this touches the other hosts.
+
+**Pin the owner keys on a host** (once; again only to change them)
+
+```sh
+cat ~/.ssh/id_ed25519_sk_<token>.pub ~/.ssh/id_ed25519_sk_<backup>.pub | ssh <host> 'cat > ~/.config/hermes/owner.keys.new && chmod 644 ~/.config/hermes/owner.keys.new && mv ~/.config/hermes/owner.keys.new ~/.config/hermes/owner.keys'
+```
+
+Pin a host only after a signed manifest is installed there (`make deploy SIGN_KEY=...` first), or its daemon will not start at the next restart.
+
+**A lost or retired owner token**: remove its line from every host's `owner.keys` (by hand, as above) and deploy, signed with the other token. Add the
+replacement token's line the same way.
 
 **Rotate a host's Hermes key**
 
@@ -66,8 +105,6 @@ None of this touches the other hosts.
 
 ## Planned
 
-- **A signed manifest**: the owner signs the manifest with a key of their own and hosts refuse one that does not verify, which protects the list of keys
-  itself. (A k-of-n vote among hosts to add or drop a key was considered and is not worth it at five hosts.)
 - **TLS on the API with pinned host certificates** from the same keys, so it is mutual and does not rely on the tailnet; and with it, perhaps, a narrow
   signed endpoint reachable when the tailnet is not.
 - ntfy behind Caddy shows a token's real last-access address only after ntfy has flushed it; Caddy forwards the client address.

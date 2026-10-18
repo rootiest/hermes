@@ -269,7 +269,7 @@ func runReplicateSync(ctx context.Context, manifestPath, host, statePath, owner,
 			return 1
 		}
 	}
-	m, err := manifest.Load(manifestPath)
+	m, err := loadManifest(manifestPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
@@ -331,7 +331,7 @@ func declaredSubjects(manifestPath, host string) []replicate.ShadowSubject {
 			return nil
 		}
 	}
-	m, err := manifest.Load(manifestPath)
+	m, err := loadManifest(manifestPath)
 	if err != nil || m.Validate() != nil {
 		return nil
 	}

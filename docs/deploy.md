@@ -20,7 +20,11 @@ make deploy                       # every host in the manifest, canary first
 make deploy HOSTS="prometheus"    # just those hosts (the first one named is the canary)
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
 make deploy MANIFEST=/path/to/manifest.yaml
+make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign the manifest for this deploy (one touch); or set $HERMES_SIGN_KEY
 ```
+
+A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)); without `SIGN_KEY` the deploy warns and ships the
+manifest unsigned, which such a host refuses before it changes anything.
 
 `deploy/deploy.sh` builds a static binary stamped with `git describe`, validates the manifest, and for each host in turn copies the binary, the
 manifest, the unit and `install-on-host.sh` into `~/.local/share/hermes/staging/<version>/` and runs the installer there over SSH. It stops at the
@@ -31,9 +35,10 @@ That is deliberate, so a deploy still works when the thing being deployed is wha
 
 `deploy/install-on-host.sh` (it can be run by hand from a staged directory too):
 
-1. Verifies the binary's SHA-256, that it reports the expected version, and that the manifest passes `hermes manifest check`. Any failure here changes nothing.
-2. Installs the release into `~/.local/share/hermes/releases/<version>/`, the manifest into `~/.config/hermes/manifest.yaml` (the previous one is kept as
-   `manifest.yaml.bak`), and the unit into `~/.config/systemd/user/hermes.service`.
+1. Verifies the binary's SHA-256, that it reports the expected version, that the manifest passes `hermes manifest check`, and (when the host pins owner keys)
+   that the owner signed it and not before the manifest in use. Any failure here changes nothing.
+2. Installs the release into `~/.local/share/hermes/releases/<version>/`, the manifest and its signature into `~/.config/hermes/manifest.yaml` and `.sig`
+   (the previous ones are kept as `manifest.yaml.bak` and `manifest.yaml.sig.bak`), and the unit into `~/.config/systemd/user/hermes.service`.
 3. Swaps the `current` symlink atomically (the previous release stays as `previous`), enables and restarts the service.
 4. Waits up to 40 seconds for `http://<tailnet address>:8421/healthz` to report the new version, then (on a host whose manifest sets `heartbeat_port`) up to 40
    seconds for `/` and `/problems` on that port to answer: `/healthz` is a different listener from the pages the status page reads.

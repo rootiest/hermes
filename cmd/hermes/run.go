@@ -22,7 +22,6 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
-	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/probe"
 )
 
@@ -64,10 +63,11 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			return fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
 		}
 	}
-	m, err := manifest.Load(o.manifest)
+	m, trusted, err := loadManifestNote(o.manifest)
 	if err != nil {
 		return err
 	}
+	log.Printf("hermes: %s", trusted)
 	if err := m.Validate(); err != nil {
 		return fmt.Errorf("%s is not valid: %w", o.manifest, err)
 	}

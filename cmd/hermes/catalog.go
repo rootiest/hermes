@@ -43,7 +43,7 @@ func scan(ctx context.Context, f *scanFlags, stderr io.Writer) (*catalog.Snapsho
 	}
 	if path != "" {
 		var err error
-		if m, err = manifest.Load(path); err != nil {
+		if m, err = loadManifest(path); err != nil {
 			return nil, nil, "", err
 		}
 		if err := m.Validate(); err != nil {

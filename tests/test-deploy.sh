@@ -167,5 +167,71 @@ check "no arguments is a usage error" test "$r" = 2
 "$J" name nodashes >/dev/null 2>&1 && r=0 || r=$?
 check "a missing -- is a usage error" test "$r" = 2
 
+# 12. signed manifests: a host that pins owner keys installs only a manifest the owner signed, never an older one, and keeps the pair together
+if command -v ssh-keygen >/dev/null 2>&1; then
+  ssh-keygen -q -t ed25519 -N '' -C owner -f "$T/owner"
+  ssh-keygen -q -t ed25519 -N '' -C stranger -f "$T/stranger"
+  H="$T/hermes-t6"
+  sign() { # manifest key [out]
+    "$H" manifest sign --key "$2" --out "${3:-$1.sig}" "$1" >/dev/null
+  }
+  # install_signed VERSION MANIFEST [SIG]: as install_release, with the signature staged too
+  install_signed() {
+    local v=$1 mf=$2 sig=${3:-$2.sig}
+    local stage="$T/stage-$v-$RANDOM"
+    mkdir -p "$stage"
+    cp "$T/hermes-$v" "$stage/hermes"
+    cp "$REPO/deploy/hermes.service" "$REPO/deploy/hermes-job" "$REPO/deploy/install-on-host.sh" "$stage/"
+    cp "$mf" "$stage/manifest.yaml"
+    [ -f "$sig" ] && cp "$sig" "$stage/manifest.yaml.sig"
+    HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
+      VERSION=$v SHA256=$(sha256sum "$T/hermes-$v" | cut -d' ' -f1) TAILNET=100.64.0.1 HEALTH_WAIT=2 \
+      bash "$stage/install-on-host.sh" 2>&1
+  }
+  echo t6 > "$T/health"; echo yes > "$T/linger"; rm -f "$T/pages"
+  out=$(install_release t6 "$T/good.yaml") && r=0 || r=$?
+  check "with no owner keys an unsigned manifest is installed, and the installer says it was not checked" grep -q 'signature is not checked' <<<"$out"
+
+  cp "$T/owner.pub" "$T/config/owner.keys"
+  printf 'version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\n  c: {tailnet: 100.64.0.3, role: worker}\n' > "$T/three.yaml"
+  out=$(install_release t6 "$T/three.yaml") && r=0 || r=$?
+  check "with owner keys an unsigned manifest is refused" test "$r" = 1
+  check "and says so" grep -q 'is not signed' <<<"$out"
+  check "and changes nothing" cmp -s "$T/good.yaml" "$T/config/manifest.yaml"
+
+  sign "$T/three.yaml" "$T/stranger" "$T/three.stranger.sig"
+  out=$(install_signed t6 "$T/three.yaml" "$T/three.stranger.sig") && r=0 || r=$?
+  check "a manifest signed by another key is refused" test "$r" = 1
+  check "and changes nothing" cmp -s "$T/good.yaml" "$T/config/manifest.yaml"
+
+  cp "$T/good.yaml" "$T/old.yaml"; sign "$T/old.yaml" "$T/owner"   # signed now, installed later: an older signature
+  sleep 1
+  sign "$T/three.yaml" "$T/owner"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "a manifest the owner signed is installed" test "$r" = 0
+  check "and says who signed it" grep -q 'install: manifest ok: signed by SHA256:.*(owner)' <<<"$out"
+  check "with its signature" cmp -s "$T/three.yaml.sig" "$T/config/manifest.yaml.sig"
+  check "and the daemon's own check passes on what was installed" env HOME="$T/fakehome" "$H" manifest verify --owner-keys "$T/config/owner.keys" "$T/config/manifest.yaml" >/dev/null
+
+  out=$(install_signed t6 "$T/old.yaml") && r=0 || r=$?
+  check "a manifest signed before the one in use is refused" test "$r" = 1
+  check "and says why" grep -q 'before the manifest in use' <<<"$out"
+  check "and changes nothing" cmp -s "$T/three.yaml" "$T/config/manifest.yaml"
+
+  printf '# edited\n' >> "$T/three.yaml"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "a manifest changed after it was signed is refused" test "$r" = 1
+
+  # a newer signed manifest whose release then fails: the manifest and its signature both go back
+  sleep 1
+  sign "$T/two.yaml" "$T/owner"
+  echo t5 > "$T/health"
+  out=$(install_signed t6 "$T/two.yaml") && r=0 || r=$?
+  check "a signed manifest with a failing release is rolled back" test "$r" = 1
+  check "the old manifest is back" bash -c "head -c -9 '$T/three.yaml' | cmp -s - '$T/config/manifest.yaml'"
+  check "with its own signature" bash -c "\"$H\" manifest verify --owner-keys '$T/config/owner.keys' '$T/config/manifest.yaml' >/dev/null"
+  rm -f "$T/config/owner.keys"
+fi
+
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

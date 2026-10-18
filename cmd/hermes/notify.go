@@ -81,7 +81,7 @@ func loadNotifyEngine(c notifyCommon, withState bool) (*notify.Engine, *state.DB
 			return nil, nil, fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
 		}
 	}
-	m, err := manifest.Load(mp)
+	m, err := loadManifest(mp)
 	if err == nil {
 		err = m.Validate()
 	}

@@ -39,8 +39,8 @@ mqtt_pass=
 if [ -r "$mqtt_opts" ]; then mqtt_pass=$(mqtt_password "$mqtt_opts"); fi
 
 say() { printf '%s %s\n' "$1" "$2"; }
-[ -n "$ntfy_token" ] && say "found" "ntfy-token (in $ntfy_env)" || say "missing" "ntfy-token ($ntfy_env has no NTFY_TOKEN)"
-[ -n "$mqtt_pass" ] && say "found" "mqtt-password (in $mqtt_opts)" || say "missing" "mqtt-password ($mqtt_opts has no -P)"
+if [ -n "$ntfy_token" ]; then say "found" "ntfy-token (in $ntfy_env)"; else say "missing" "ntfy-token ($ntfy_env has no NTFY_TOKEN)"; fi
+if [ -n "$mqtt_pass" ]; then say "found" "mqtt-password (in $mqtt_opts)"; else say "missing" "mqtt-password ($mqtt_opts has no -P)"; fi
 if [ -e "$out" ]; then say "exists" "$out"; else say "absent" "$out"; fi
 [ "$check" = 1 ] && exit 0
 

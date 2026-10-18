@@ -136,7 +136,7 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	m, err := manifest.Load(mp)
+	m, err := loadManifest(mp)
 	if err == nil {
 		err = m.Validate()
 	}

@@ -183,7 +183,12 @@ while read -r _ r; do
   [ "$n" -le "$KEEP" ] && continue
   [ "$r" = "$cur" ] || [ "$r" = "$pre" ] || rm -rf "${ROOT:?}/releases/$r"
 done < <(find "$ROOT/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn)
-rm -f "$STAGE/hermes" "$STAGE/hermes.service" "$STAGE/manifest.yaml" "$STAGE/manifest.yaml.sig" "$STAGE/hermes-job"
+rm -f "$STAGE/hermes" "$STAGE/hermes.service" "$STAGE/manifest.yaml" "$STAGE/manifest.yaml.sig" "$STAGE/hermes-job" "$STAGE/install-on-host.sh"
+# deploy.sh stages in $ROOT/staging/<version>: that goes too, and so does what earlier deploys left there (a failed one keeps its stage for a look, for an hour)
+if [ "$(dirname -- "$STAGE")" = "$ROOT/staging" ]; then
+  rmdir -- "$STAGE" 2>/dev/null || true
+  find "$ROOT/staging" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+fi
 
 say "install: $VERSION is running${prev:+ (was ${prev#releases/})}"
 if [ "$("$LOGINCTL" show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != yes ]; then

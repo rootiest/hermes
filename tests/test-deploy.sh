@@ -54,7 +54,7 @@ chmod +x "$T/bin/"*
 # install VERSION [manifest] [sha-override]: stage a release and run the installer; echoes its output, returns its status.
 install_release() {
   local v=$1 mf=${2:-$T/good.yaml} sha=${3:-}
-  local stage="$T/stage-$v-$RANDOM"
+  local stage=${STAGE_DIR:-$T/stage-$v-$RANDOM}
   mkdir -p "$stage"
   cp "$T/hermes-$v" "$stage/hermes"
   cp "$REPO/deploy/hermes.service" "$REPO/deploy/hermes-job" "$REPO/deploy/install-on-host.sh" "$stage/"
@@ -124,6 +124,18 @@ check "old releases are pruned" test "$(find "$T/root/releases" -mindepth 1 -max
 echo yes > "$T/linger"; echo t6 > "$T/health"
 out=$(CDPATH="$T:/tmp:/" install_release t6) && r=0 || r=$?
 check "the installer works with CDPATH set" test "$r" = 0
+
+# 8b. staging is tidied: this deploy's stage under $ROOT/staging goes, and so do earlier ones older than an hour; a fresh one (another deploy) stays
+mkdir -p "$T/root/staging/old1" "$T/root/staging/old2" "$T/root/staging/fresh"
+touch "$T/root/staging/old1/install-on-host.sh" "$T/root/staging/fresh/hermes"
+touch -d '2 hours ago' "$T/root/staging/old1" "$T/root/staging/old2"
+echo t1 > "$T/health"
+out=$(STAGE_DIR="$T/root/staging/t1" install_release t1) && r=0 || r=$?
+check "a release staged under staging/ installs" test "$r" = 0
+check "its stage is removed" test ! -e "$T/root/staging/t1"
+check "earlier stages over an hour old are removed" bash -c "[ ! -e '$T/root/staging/old1' ] && [ ! -e '$T/root/staging/old2' ]"
+check "a fresh stage is kept" test -e "$T/root/staging/fresh/hermes"
+rm -rf "$T/root/staging"
 
 # 9. the linger warning
 echo no > "$T/linger"; echo t6 > "$T/health"
@@ -271,6 +283,7 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   rm -f "$T/config/owner.keys"
   out=$(pin "$T/owner.pub") && r=0 || r=$?
   check "pin: and a host that pinned none pins none again" bash -c "[ $r = 1 ] && [ ! -e '$T/config/owner.keys' ]"
+  check "pin: no stage is left behind, whether it pinned, refused or failed" bash -c "! ls -d '$T'/pin-* 2>/dev/null"
   echo t6 > "$T/health"
 fi
 

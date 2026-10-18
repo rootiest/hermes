@@ -132,6 +132,10 @@ A weekly ntfy message that lists the icons that are stale, unreadable or gone up
         icon-digest: {mode: dry-run, schedule: "mon 08:00"}
 ```
 
+### `keys`
+
+The public halves of the host's Hermes identity keys, `["ed25519:<base64>"]` (at most two, while one is rotated; a key may belong to one host only). `hermes keys init` on the host makes the key and prints the line. A host with keys must sign what it asks other hosts to do ([security.md](security.md)).
+
 ### `notify`
 
 Where a host finds its notification credentials. **No credential enters the manifest.**

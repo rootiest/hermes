@@ -367,7 +367,7 @@ Each stage ends in a state where the old scripts still work and can be switched 
 | **M2** (plan: [m2.md](m2.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
 | **M3** | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
 | **M3.5** (plan: [notify.md](notify.md)) | One notification function in the binary: notifiers (ntfy, MQTT, Mattermost) and severity routes in the manifest with endpoint and channel failover, `hermes notify`, `POST /v1/notify`, a key on every host | Every existing alert goes through it; a drill with the first ntfy endpoint blocked still delivers; the M4 simulator can assert on a fake notifier |
-| **M4** | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
+| **M4** (plan: [m4.md](m4.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
 | **M5** | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
 | **M6** | Docs generated from the catalog; infra skills use the API; Iolaus retired | `rootiest-ai-private` facts reduced to narrative |
 

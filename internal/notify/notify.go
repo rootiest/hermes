@@ -109,6 +109,10 @@ type Engine struct {
 
 	drainMu sync.Mutex
 
+	// credMu guards what Reload replaces: secrets, Key and Sign. Set Key and Sign directly only before the engine runs. The notifiers never change after New.
+	credMu    sync.RWMutex
+	legacyEnv string // the ntfy_env file the one notifier was made from, whose token Reload reads again; "" when the manifest declares notifiers
+
 	notifiers map[string]manifest.Notifier
 	policy    manifest.Notifications
 	secrets   map[string]string
@@ -171,14 +175,47 @@ func New(cfg Config) (*Engine, error) {
 		}
 		e.notifiers["ntfy"] = manifest.Notifier{Kind: manifest.NotifierNtfy, Topic: s.Topic, Endpoints: []string{s.URL}, Secret: legacySecret}
 		e.secrets[legacySecret] = s.Token
+		e.legacyEnv = path
 		e.policy = manifest.Notifications{}
 	}
 	return e, nil
 }
 
+// Reload replaces the engine's credentials while it runs: the notifier secrets (s, nil for none), this host's key and what signs requests with it (nil for
+// none), and the token of the ntfy_env file of a host that has no declared notifiers, which is read again (its topic and URL are read only at start). It is
+// what a restart would load, without the restart. When the ntfy_env cannot be read nothing is replaced.
+func (e *Engine) Reload(s *Secrets, key *hostkey.Key, sign func(req *http.Request, body []byte, target string) error) error {
+	secrets := map[string]string{}
+	if s != nil {
+		for k, v := range s.Notifiers {
+			secrets[k] = v
+		}
+	}
+	e.credMu.Lock()
+	defer e.credMu.Unlock()
+	if e.legacyEnv != "" {
+		env, err := ntfy.FromEnvFile(e.legacyEnv)
+		if err != nil {
+			return err
+		}
+		secrets[legacySecret] = env.Token
+	}
+	e.Secrets, e.secrets, e.Key, e.Sign = s, secrets, key, sign
+	return nil
+}
+
+// hostKey is this host's key and what signs requests with it, as they are now.
+func (e *Engine) hostKey() (*hostkey.Key, func(req *http.Request, body []byte, target string) error) {
+	e.credMu.RLock()
+	defer e.credMu.RUnlock()
+	return e.Key, e.Sign
+}
+
 func (e *Engine) now() time.Time { return e.Now().UTC() }
 
 func (e *Engine) redact(s string) string {
+	e.credMu.RLock()
+	defer e.credMu.RUnlock()
 	for _, v := range e.secrets {
 		if len(v) >= minSecretLen {
 			s = strings.ReplaceAll(s, v, "[redacted]")
@@ -444,6 +481,8 @@ func (e *Engine) secretFor(n manifest.Notifier) (string, bool) {
 	if n.Secret == "" {
 		return "", true
 	}
+	e.credMu.RLock()
+	defer e.credMu.RUnlock()
 	v, ok := e.secrets[n.Secret]
 	return v, ok
 }

@@ -50,16 +50,19 @@ None of this touches the other hosts.
 **Rotate a host's Hermes key**
 
 1. On the host: `hermes keys init --key ~/.config/hermes/host.key.next` and add the printed key to its `keys` (two are allowed). Deploy.
-2. On the host: `mv ~/.config/hermes/host.key.next ~/.config/hermes/host.key` and restart Hermes (`systemctl --user restart hermes`).
+2. On the host: `mv ~/.config/hermes/host.key.next ~/.config/hermes/host.key` and reload Hermes (`systemctl --user reload hermes`).
 3. Remove the old key from the manifest and deploy.
 
 **Rotate a host's service credentials**
 
-- ntfy: make a new token (`ntfy token add --label hermes-<host> racknerd-monitor`), put it in the host's `notify-secrets.yaml` (`ntfy-token`), restart
+- ntfy: make a new token (`ntfy token add --label hermes-<host> racknerd-monitor`), put it in the host's `notify-secrets.yaml` (`ntfy-token`), reload
   Hermes, check with `hermes notify check --send`, then remove the old token.
 - MQTT: `deploy/mqtt/mqtt-users.py` for that host, remove the old user's lines on Hestia, `sudo bash mqtt-apply.sh`, put the password in the host's file,
-  restart Hermes, check.
-- Hermes reads its secrets file and host key when it starts, so a change needs `systemctl --user restart hermes`.
+  reload Hermes, check.
+- **Reload, not restart.** `systemctl --user reload hermes` (SIGHUP) reads the secrets file and the host key again, without dropping the API or the outbox, and
+  logs `reload: N notifier secret(s), host key <fingerprint>` (never a value). A file it cannot use (unreadable, mode not 0600, invalid YAML) is logged and
+  the credentials it had are kept. The token of an M2 `ntfy_env` is read again too; its URL and topic, the manifest and everything else still need a restart
+  (a deploy restarts anyway). `hermes notify check --send` uses the files as they are on disk, so it checks a new credential before the reload as well.
 
 ## Planned
 

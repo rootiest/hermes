@@ -100,8 +100,8 @@ func (e *Engine) askPeer(ctx context.Context, hc *http.Client, peer, endpoint st
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if e.Sign != nil {
-		if err := e.Sign(req, body, peer); err != nil {
+	if _, sign := e.hostKey(); sign != nil {
+		if err := sign(req, body, peer); err != nil {
 			return fmt.Errorf("signing: %w", err)
 		}
 	}

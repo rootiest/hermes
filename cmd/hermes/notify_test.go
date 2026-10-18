@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 )
@@ -256,4 +258,73 @@ func TestJoinProblemsSkipsNilSources(t *testing.T) {
 	if len(joinProblems(nil, nil)(t.Context())) != 0 {
 		t.Error("nothing in, nothing out")
 	}
+}
+
+func TestReloadNotifyReadsTheSecretsAndKeyAgain(t *testing.T) {
+	r := newNotifyRig(t)
+	m, err := manifest.Load(r.manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, _, closeFn := startNotify(t.Context(), m, "h1", r.home)
+	if e == nil {
+		t.Fatal("no engine")
+	}
+	defer closeFn()
+	auth := func() string {
+		t.Helper()
+		if rc, err := e.Send(t.Context(), notify.Message{Body: "x"}); err != nil || rc.Status != "delivered" {
+			t.Fatalf("%+v %v", rc, err)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.got[len(r.got)-1].Get("Authorization")
+	}
+	secrets := filepath.Join(r.home, ".config/hermes/notify-secrets.yaml")
+	os.WriteFile(secrets, []byte("notifiers:\n  ntfy-token: tk_rotated_value\n"), 0o600)
+	if got := auth(); got != "Bearer tk_the_token_value" {
+		t.Errorf("not before a reload: %q", got)
+	}
+	if _, err := hostkey.Generate(filepath.Join(r.home, ".config/hermes/host.key")); err != nil {
+		t.Fatal(err)
+	}
+	what, err := reloadNotify(e, m, "h1", r.home)
+	if err != nil || !strings.Contains(what, "1 notifier secret(s), host key ") || strings.Contains(what, "tk_") {
+		t.Fatalf("%q %v", what, err)
+	}
+	if got := auth(); got != "Bearer tk_rotated_value" || e.Key == nil {
+		t.Errorf("after a reload: %q %v", got, e.Key)
+	}
+	// a file it must not use: an error, and the engine keeps what it had
+	os.Chmod(secrets, 0o644)
+	if _, err := reloadNotify(e, m, "h1", r.home); err == nil {
+		t.Error("a secrets file others can read")
+	}
+	if got := auth(); got != "Bearer tk_rotated_value" {
+		t.Errorf("kept: %q", got)
+	}
+}
+
+func TestWatchReloadReloadsOnEachSignalUntilTheContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	hup := make(chan os.Signal)
+	calls := make(chan struct{}, 4)
+	done := make(chan struct{})
+	go func() {
+		watchReload(ctx, hup, func() (string, error) { calls <- struct{}{}; return "ok", nil })
+		close(done)
+	}()
+	hup <- syscall.SIGHUP
+	hup <- syscall.SIGHUP
+	<-calls
+	<-calls
+	cancel()
+	<-done
+	// with no engine a signal is logged, not a crash
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	done2 := make(chan struct{})
+	go func() { watchReload(ctx2, hup, nil); close(done2) }()
+	hup <- syscall.SIGHUP
+	cancel2()
+	<-done2
 }

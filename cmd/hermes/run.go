@@ -109,6 +109,15 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeTasks()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
+	// SIGHUP reads the notify secrets and host key again (it would otherwise end the process)
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	var reload func() (string, error)
+	if notifier != nil {
+		reload = func() (string, error) { return reloadNotify(notifier, m, self, home) }
+	}
+	go watchReload(ctx, hup, reload)
 
 	var auth api.Authorizer = api.NewAllowlist(m)
 	authMode := "allowlist of the manifest's host and device addresses"

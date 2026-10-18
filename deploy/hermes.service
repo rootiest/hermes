@@ -8,6 +8,8 @@ Documentation=https://git.rootiest.dev/rootiest/hermes
 Type=simple
 # `current` is a symlink to the active release, swapped atomically by the installer.
 ExecStart=%h/.local/share/hermes/current/hermes run
+# `systemctl --user reload hermes` reads the notify secrets and the host key again, without a restart
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

@@ -1,6 +1,6 @@
 # M3.5: one notification function
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest) is built; the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest) and M3.5b (MQTT and Mattermost) are built; the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
 **Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
@@ -225,7 +225,7 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 | Slice | What | State |
 |---|---|---|
 | **M3.5a** | The severity ladder, `notifiers` and `notifications` in the manifest, the engine (routes, `first`/`all`, endpoint failover, dedupe, rate limits, a send timeout, redaction), the ntfy adapter (through `internal/ntfy`), the in-memory `Sink`, the M2 `ntfy_env` as the first notifier, `hermes notify`, `hermes notify check [--send]`, `hermes notify log`, the notification log in `state.db` (schema 6) | built |
-| M3.5b | MQTT (a small MQTT 3.1.1 client) and Mattermost notifiers | planned |
+| **M3.5b** | MQTT (a small MQTT 3.1.1 client, QoS 1) and Mattermost (incoming webhook) notifiers | built |
 | M3.5c | The outbox with expiry, relay with an origin id (the sending host owns a message; a receiver never queues a relayed one), `POST /v1/notify`, the `/problems` line, the daemon's drain loop | planned |
 | M3.5d | Action tokens and their rendering for each notifier, guarded until M4 adds the routes they point at | planned |
 | after the shadow week | Moving the callers: the bash `curl` alerts become `hermes notify`, then the icon digest; the `ntfy_env` stopgap is dropped | planned |
@@ -237,4 +237,11 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 - **`check` does not claim what it did not test.** Without `--send` an endpoint is `configured` (the secret is here and the URL looks right), not `ok`; `--send` publishes a quiet `info` message to each endpoint and says `ok` or `fail`. A check is not a notification: it is not logged or deduped.
 - **The log** (`hermes notify log`, `state.db`): every message with its route, status (`delivered`, `failed`, `suppressed`, `rate-limited`), the error when there was one and each attempt. Messages are kept 14 days.
 - **A title that is not ASCII** is sent RFC 2047 encoded (ntfy decodes it) instead of being refused; tags that cannot travel in a header are dropped.
+
+### M3.5b: the other two kinds
+
+- **MQTT** publishes at QoS 1 and waits for the broker's PUBACK, over plain TCP (`mqtt://host:port`, as the brokers here run on the tailnet and as `mosquitto_pub` in the bash alerts does). The broker user is `user` in the manifest and the password is the notifier's `secret`; a CONNACK refusal says why (bad user or password, not authorised). The default **payload is the plain text the bash alerts publish today** to `rootiest/failover/alert` (the title, a colon, the body), so the Home Assistant side sees what it already sees; `payload: json` publishes `{id, severity, source, title, message, tags}` for a subscriber that wants the fields.
+- **Mattermost** posts one attachment to the incoming webhook `<endpoint>/hooks/<secret>` (the secret is the webhook id): a stripe in the severity's colour (grey, blue, amber, red), the title, the text and a footer with the source and the severity. The webhook id is in the URL a transport error carries, and the engine redacts it like any secret.
+- **`hermes notify check --send` publishes a real message** to each endpoint (an `info` one), including the real MQTT topic, so a subscriber will see "hermes notify check from <host>".
+- Buttons are not here: they come with the action tokens (M3.5d), so a Mattermost notifier needs no `receiver` or `users` yet.
 

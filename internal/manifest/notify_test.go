@@ -126,3 +126,57 @@ func TestParseRate(t *testing.T) {
 		}
 	}
 }
+
+func TestMQTTAndMattermostNotifiers(t *testing.T) {
+	good := withNotify(`notifiers:
+  mqtt: {kind: mqtt, topic: rootiest/failover/alert, endpoints: ["mqtt://100.64.0.5:1883", "mqtt://100.64.0.8:1883"], user: alerts, secret: broker-pass, payload: json}
+  anon: {kind: mqtt, topic: alerts, endpoints: ["mqtt://broker.example.org:1883"]}
+  mm: {kind: mattermost, endpoints: ["https://chat.example.org"], secret: mm-hook}
+notifications:
+  routes:
+    critical: {notifiers: [mqtt, mm], deliver: all}`)
+	if err := parse(t, good).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	mq := func(extra string) string {
+		return withNotify("notifiers:\n  n: {kind: mqtt, topic: a/b, endpoints: [\"mqtt://h:1883\"]" + extra + "}")
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"wildcard topic":          {withNotify("notifiers:\n  n: {kind: mqtt, topic: a/#, endpoints: [\"mqtt://h:1883\"]}"), "notifiers.n.topic"},
+		"topic with a space":      {withNotify("notifiers:\n  n: {kind: mqtt, topic: \"a b\", endpoints: [\"mqtt://h:1883\"]}"), "notifiers.n.topic"},
+		"no topic":                {withNotify("notifiers:\n  n: {kind: mqtt, endpoints: [\"mqtt://h:1883\"]}"), "notifiers.n.topic"},
+		"http for mqtt":           {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"http://h:1883\"]}"), "mqtt://host:port"},
+		"no port":                 {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"mqtt://h\"]}"), "a host and a port"},
+		"port out of range":       {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"mqtt://h:70000\"]}"), "a host and a port"},
+		"credentials in a URL":    {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"mqtt://u:p@h:1883\"]}"), "credentials"},
+		"a path":                  {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"mqtt://h:1883/x\"]}"), "nothing after"},
+		"user without secret":     {mq(", user: u"), "notifiers.n.secret"},
+		"secret without user":     {mq(", secret: pw"), "notifiers.n.user"},
+		"bad payload":             {mq(", payload: xml"), "notifiers.n.payload"},
+		"mattermost no secret":    {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"]}"), "notifiers.n.secret"},
+		"mattermost topic":        {withNotify("notifiers:\n  n: {kind: mattermost, topic: t, endpoints: [\"https://c\"], secret: h}"), "notifiers.n.topic"},
+		"mattermost not http":     {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"mqtt://c:1\"], secret: h}"), "http or https"},
+		"user on ntfy":            {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], user: u}"), "belongs on an mqtt notifier"},
+		"payload on mattermost":   {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"], secret: h, payload: json}"), "belongs on an mqtt notifier"},
+		"unknown kind lists them": {withNotify("notifiers:\n  n: {kind: pager, topic: t, endpoints: [\"http://x\"]}"), "ntfy, mqtt or mattermost"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+	// a malformed MQTT endpoint is reported, not dereferenced
+	for _, ep := range []string{"mqtt://[::1", "mqtt://h:bad", "%zz", "mqtt://a b:1"} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q: Validate panicked: %v", ep, r)
+				}
+			}()
+			err := parse(t, withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\""+ep+"\"]}")).Validate()
+			if err == nil || !strings.Contains(err.Error(), "notifiers.n.endpoints[0]") {
+				t.Errorf("%q: %v", ep, err)
+			}
+		}()
+	}
+}

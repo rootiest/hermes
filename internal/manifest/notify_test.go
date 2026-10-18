@@ -1,0 +1,128 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package manifest
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func withNotify(extra string) string {
+	return strings.Replace(base, "services:", extra+"\nservices:", 1)
+}
+
+func TestNotifiersAndRoutesValidate(t *testing.T) {
+	good := withNotify(`notifiers:
+  ntfy: {kind: ntfy, topic: rootiest-alerts, endpoints: ["https://ntfy.example.org", "http://100.64.0.5:8080"], secret: ntfy-token}
+  backup: {kind: ntfy, topic: status, endpoints: ["http://100.64.0.6:8080"]}
+notifications:
+  routes:
+    info: {notifiers: [backup]}
+    warn: {notifiers: [ntfy, backup]}
+    critical: {notifiers: [ntfy, backup], deliver: all}
+    maintenance: {notifiers: [ntfy]}
+  dedupe: {window: 30m}
+  rate: {per_key: "1/10m", global: "30/h"}`)
+	if err := parse(t, good).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"no endpoints":             {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: []}"), "notifiers.n.endpoints"},
+		"unknown kind":             {withNotify("notifiers:\n  n: {kind: pager, topic: t, endpoints: [\"http://x\"]}"), "notifiers.n.kind"},
+		"bad topic":                {withNotify("notifiers:\n  n: {kind: ntfy, topic: \"a b\", endpoints: [\"http://x\"]}"), "notifiers.n.topic"},
+		"credentials in a URL":     {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"https://u:p@x\"]}"), "credentials"},
+		"not http":                 {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"ftp://x\"]}"), "http or https"},
+		"no host":                  {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://\"]}"), "no host"},
+		"a secret value, not name": {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], secret: \"tk_Abc123\"}"), "notifiers.n.secret"},
+		"bad notifier id":          {withNotify("notifiers:\n  N_1: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}"), "notifiers.N_1"},
+		"route to nowhere":         {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  routes:\n    warn: {notifiers: [ghost]}"), "unknown notifier"},
+		"route twice":              {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  routes:\n    warn: {notifiers: [n, n]}"), "listed twice"},
+		"empty route":              {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  routes:\n    warn: {notifiers: []}"), "at least one notifier"},
+		"bad deliver":              {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  routes:\n    warn: {notifiers: [n], deliver: some}"), "deliver"},
+		"bad window":               {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  dedupe: {window: soon}"), "dedupe.window"},
+		"bad rate":                 {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  rate: {per_key: lots}"), "rate.per_key"},
+		"bad global rate":          {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}\nnotifications:\n  rate: {global: 0/h}"), "rate.global"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+// A malformed endpoint is a problem to report, never a crash: url.Parse returns no URL when it fails.
+func TestAMalformedEndpointIsReportedNotDereferenced(t *testing.T) {
+	for _, ep := range []string{"http://[::1", "http://x:bad port", "%zz", "http://a b"} {
+		y := withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"" + ep + "\"]}")
+		var err error
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q: Validate panicked: %v", ep, r)
+				}
+			}()
+			err = parse(t, y).Validate()
+		}()
+		if err == nil || !strings.Contains(err.Error(), "notifiers.n.endpoints[0]") {
+			t.Errorf("%q: %v", ep, err)
+		}
+	}
+}
+
+func TestStrictNotifyKeys(t *testing.T) {
+	for name, y := range map[string]string{
+		"a token on a notifier":    withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], token: abc}"),
+		"an unknown policy key":    withNotify("notifications:\n  quiet_hours: 22-7"),
+		"the old top-level policy": withNotify("notify:\n  routes: {}"),
+	} {
+		if _, err := Parse(strings.NewReader(y)); err == nil {
+			t.Errorf("%s must be refused by the strict parser", name)
+		}
+	}
+}
+
+func TestHostNotifySecrets(t *testing.T) {
+	withA := func(extra string) string {
+		return strings.Replace(base, "a: {tailnet: 100.64.0.1, role: worker, edge: true}", "a: {tailnet: 100.64.0.1, role: worker, edge: true, "+extra+"}", 1)
+	}
+	if err := parse(t, withA(`notify: {secrets: .config/hermes/notify-secrets.yaml}`)).Validate(); err != nil {
+		t.Errorf("a worker may name its secrets file: %v", err)
+	}
+	if err := parse(t, withA(`notify: {secrets: /etc/hermes/notify-secrets.yaml}`)).Validate(); err != nil {
+		t.Errorf("an absolute one: %v", err)
+	}
+	for name, y := range map[string]string{
+		"a path that escapes":   withA(`notify: {secrets: ../secrets.yaml}`),
+		"ntfy_env on a worker":  withA(`notify: {ntfy_env: docker/ntfy.env}`),
+		"an empty notify block": withA(`notify: {}`),
+	} {
+		if err := parse(t, y).Validate(); err == nil || !strings.Contains(err.Error(), "hosts.a.notify") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// the digest may use declared notifiers instead of an ntfy_env
+	y := strings.Replace(withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"]}"), "b: {tailnet: 100.64.0.2, role: witness}",
+		`b: {tailnet: 100.64.0.2, role: witness, maintenance: {icon-digest: {mode: dry-run, schedule: "mon 08:00"}}}`, 1)
+	if err := parse(t, y).Validate(); err != nil {
+		t.Errorf("the digest with declared notifiers and no ntfy_env: %v", err)
+	}
+}
+
+func TestParseRate(t *testing.T) {
+	for in, want := range map[string]struct {
+		n int
+		d time.Duration
+	}{"1/10m": {1, 10 * time.Minute}, "30/h": {30, time.Hour}, "5/m": {5, time.Minute}, " 2 / 90s ": {2, 90 * time.Second}, "1/s": {1, time.Second}} {
+		n, d, err := ParseRate(in)
+		if err != nil || n != want.n || d != want.d {
+			t.Errorf("%q: %d %v %v", in, n, d, err)
+		}
+	}
+	for _, in := range []string{"", "5", "0/h", "-1/h", "x/h", "5/", "5/never", "5/500ms", "5/9000h", "100001/h"} {
+		if _, _, err := ParseRate(in); err == nil {
+			t.Errorf("%q must be refused", in)
+		}
+	}
+}

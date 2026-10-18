@@ -134,67 +134,25 @@ A weekly ntfy message that lists the icons that are stale, unreadable or gone up
 
 ### `notify`
 
-Where a host finds its ntfy credentials, for the witness's icon digest. `ntfy_env` is a file (relative to the home directory, or an absolute clean path) in the format the bash scripts already source: `NTFY_URL`, `NTFY_TOPIC` and `NTFY_TOKEN`. **The token never enters the manifest.** The file is read when a message is sent, so a missing or broken file fails that run (and shows in `/problems`) and does not stop the daemon. This block is a stopgap that [notify.md](notify.md) replaces with its `notifiers`; allowed on the witness only.
+Where a host finds its notification credentials. **No credential enters the manifest.**
+
+- `secrets`: the mode-`0600` YAML file with the secrets this host's notifiers name (relative to the home directory, or an absolute clean path); default `~/.config/hermes/notify-secrets.yaml`. Format: `notifiers: {ntfy-token: tk_...}`.
+- `ntfy_env`: the M2 stopgap for the witness's icon digest, a file in the format the bash scripts source (`NTFY_URL`, `NTFY_TOPIC` and `NTFY_TOKEN`). When the manifest declares no `notifiers` it is read as the first ntfy notifier, with a route to it for every severity. Allowed on the witness only, and replaced by `notifiers` when the callers are moved ([notify.md](notify.md)).
+
+### `notifiers` and `notifications`
+
+Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, topic, endpoints, secret}`. `kind` is `ntfy` for now; `endpoints` are tried in order (the first that accepts a message wins); `secret` is the **name** of a secret in the host's secrets file, never a value (an unauthenticated notifier names none).
+
+`notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`), `dedupe: {window: 1h}` and `rate: {per_key: 1/10m, global: 30/h}`. The severities are `info`, `notice`, `warn` and `critical`.
 
 ```yaml
-tooling_images: [restic-backup, restic-ha, failback-rsync, standby-sqlite]
-hosts:
-  atlas:
-    maintenance:
-      prune:      {mode: dry-run, schedule: "sun 04:13", ci_image_tags: ["git.rootiest.dev/rootiest/*-ci"]}
-      ci-volumes: {mode: dry-run, schedule: "every 1h"}
-```
-
-## Service
-
-A service is one Compose project, or several joined by `group`.
-
-| Field | Meaning |
-|---|---|
-| `name`, `group`, `notes` | Display name, stack grouping, free text |
-| `compose` | Compose directory: relative to the host's home (no `..`), or a clean absolute path for a stack kept elsewhere (for example one Portainer manages). Several services may name the same relative directory when they live on different hosts: a running project is matched to the one that belongs on this host |
-| `compose_on` | Per-host override of `compose`, for a host that keeps the project elsewhere (a map of host name to path) |
-| `home` | The preferred host for a single-owner service |
-| `fallbacks` | Ordered hosts that may take over. Not the home, no duplicates, none standalone |
-| `live` | Hosts that run the service at the same time (instead of `home`; no fallbacks) |
-| `budget` | `ram_mb` and `disk_gb` a fallback must have free |
-| `logo` | The service's icon in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons), by file name without `.svg` (`rootiest-status`), or `none` if it has no logo. `hermes manifest check` notes a service that sets neither |
-| `icons` | Further icons by role, same names (`ok: icon-ok`, `warn: icon-warn`). See design.md section 5.6 |
-| `icon_targets` | Where the service shows an icon and how to look at each (below) |
-| `icons_untracked` | Why a service with a logo lists no `icon_targets` ("set from the UI, nothing serves it"). Not allowed together with `icon_targets` |
-| `criticality` | `low`, `medium` or `high` |
-| `public_ports` | Host ports the service may publish on every interface (for example 80 and 443 for Caddy). Anything else bound publicly is reported as drift |
-| `standby_containers` | Map of host name to containers there that are standby copies although the service runs live (the hub's support desk on Atlas) |
-| `paused_when_promoted` | `true` if the service is expected stopped while this host's promoted marker exists (a CI runner) |
-| `runner_db` | Gitea's SQLite database (relative to the home directory): where a running container named `gitea` exists, it is opened read-only to find CI runners Gitea has not heard from for five minutes (they appear in `/problems`) |
-| `watch` | `ignore`: never reported in `/problems` |
-| `health` | `http` (a URL) or `tcp` (`host:port`); `{host}` becomes the tailnet address of the host probed |
-| `data` | List of things to keep a standby copy of (below) |
-| `replica` | Shadow replication of `data` to the fallbacks (below, [m3.md](m3.md)) |
-| `edge` | `hostnames` (unique across services) and optional `flip` names for the per-node Caddy and SSH-shim files |
-| `version_lock` | `image` a standby must run so it matches the owner |
-
-Exactly one of `home` and `live` is required. A service whose home is a standalone host cannot have fallbacks.
-
-## Data
-
-| Field | Meaning |
-|---|---|
-| `kind` | `sqlite`, `boltdb`, `postgres`, `couchdb`, `files` or `none` (how a standby copy is kept: docs/design.md, section 7.2) |
-| `path` | Path under the host's home (required except for `none`, which must have none). With `volume`, the path **inside the volume** (empty means the whole volume, `files` only) |
-| `container` | With `volume`: the running container that has the volume mounted. Hermes reads the (root-only) volume through that container's read-only archive endpoint, so a replicated volume needs it |
-| `volume` | The data lives in this Docker **named volume** (Kutt's database and `custom/`, Portainer's data) and not under the home directory. For `sqlite`, `boltdb` and `files` |
-| `exclude` | Paths to skip (`files` only). A pattern without `*`, `?` or `[` is a path anchored at `path` that leaves out what is under it (`gitea/queues`); one with a glob character matches a file name, or the whole relative path when it has a slash (`*.tar.gz`, `memos_prod.db*`). Replication uses them on both sides, so they must mirror what the old pull leaves out |
-| `standby` | Where the old pull keeps its copy of this data on a `to` host (relative to its home), which Hermes's copy is compared with. Default: `path`, right where the standby directory mirrors the owner's; **required for a replicated volume**, which has no such path |
-| `ignore_mode` | `true` (files only): leave permission bits out of the comparison with the old pull's copy, for one made without preserving them (Kutt's `custom/` is copied with `cp -r` under a umask, which turns a `775` directory into `755`). Content, type and link targets are still compared, and Hermes's own copy keeps the modes either way |
-| `volatile` | Tables the application writes all the time (sessions, caches, logs; `sqlite` only): when a replica differs from its source only in these, the comparison says *explained*, not *mismatch* |
-| `interval` | How often the standby copy is refreshed, at least `1m`; the default depends on the kind |
-
-```yaml
-data:
-  - {path: docker/vaultwarden/vw-data/db.sqlite3, kind: sqlite}
-  - {path: data.sqlite, kind: sqlite, volume: kutt_db_data_sqlite}    # a file inside a named volume
-  - {kind: files, volume: kutt_custom}                                # a whole named volume
+notifiers:
+  ntfy:   {kind: ntfy, topic: rootiest-alerts, endpoints: ["https://ntfy.rootiest.dev", "http://100.64.0.5:8080"], secret: ntfy-token}
+notifications:
+  routes:
+    warn:     {notifiers: [ntfy]}
+    critical: {notifiers: [ntfy], deliver: all}
+  dedupe: {window: 1h}
 ```
 
 ### `replica`

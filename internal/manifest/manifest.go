@@ -44,6 +44,10 @@ type Manifest struct {
 	Devices  map[string]Device  `yaml:"devices,omitempty"`
 	Access   *Access            `yaml:"access,omitempty"`
 	Services map[string]Service `yaml:"services"`
+	// Notifiers are the ways to reach the owner (addresses and secret names only) and Notifications the routing and limits over them: the notification
+	// function of docs/notify.md.
+	Notifiers     map[string]Notifier `yaml:"notifiers,omitempty"`
+	Notifications *Notifications      `yaml:"notifications,omitempty"`
 	// ToolingImages are images that no container or compose file names but that must never be removed (the restic, standby and failback helpers):
 	// each is a repository (restic-backup, which protects every tag) or repository:tag, either with path.Match wildcards. See docs/tasks.md.
 	ToolingImages []string `yaml:"tooling_images,omitempty"`
@@ -80,13 +84,15 @@ type Host struct {
 	Checks         map[string]Check `yaml:"checks,omitempty"`          // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
 	Maintenance    *Maintenance     `yaml:"maintenance,omitempty"`     // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
 	Jobs           map[string]Job   `yaml:"jobs,omitempty"`            // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
-	Notify         *Notify          `yaml:"notify,omitempty"`          // how this host pushes a message (the witness only, for the icon digest); replaced by the notifiers of docs/notify.md
+	Notify         *Notify          `yaml:"notify,omitempty"`          // where this host finds its notification credentials (and, as a stopgap, the witness's ntfy_env for the icon digest)
 }
 
-// Notify is where a host finds its ntfy credentials. The token never enters the manifest: NtfyEnv names a file, in the same format the bash scripts source
-// (NTFY_URL, NTFY_TOPIC, NTFY_TOKEN).
+// Notify is where a host finds its notification credentials. No credential enters the manifest. Secrets names the mode-0600 YAML file with the secrets
+// the host's notifiers name (default ~/.config/hermes/notify-secrets.yaml). NtfyEnv is the M2 stopgap, a file in the format the bash scripts source
+// (NTFY_URL, NTFY_TOPIC, NTFY_TOKEN), used when the manifest declares no notifiers; the notification function replaces it.
 type Notify struct {
-	NtfyEnv string `yaml:"ntfy_env"` // relative to the home directory, or absolute
+	NtfyEnv string `yaml:"ntfy_env,omitempty"` // relative to the home directory, or absolute (the witness only)
+	Secrets string `yaml:"secrets,omitempty"`  // relative to the home directory, or absolute
 }
 
 // Job is a cron job on a host that Hermes watches without running it. The usual way to see a job is to wrap its crontab line in `hermes job run <name> --`;

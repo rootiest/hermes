@@ -1,0 +1,214 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package manifest
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Severity is one step of the ladder a notification is sent at. Rank orders the steps (a higher one is more urgent) and NtfyPriority is the ntfy priority
+// (1 min, 2 low, 3 default, 4 high, 5 urgent) the step is published with. The ladder is this table and nothing else: a step added here is accepted by
+// the CLI, the API and the manifest.
+type Severity struct {
+	Name         string
+	Rank         int
+	NtfyPriority int
+}
+
+// Severity names (docs/notify.md).
+const (
+	SeverityInfo     = "info"     // logged and published quietly (ntfy low): nothing to do, nothing to read soon
+	SeverityNotice   = "notice"   // worth reading, nothing to do soon: planned maintenance, a finished deploy, the weekly digest
+	SeverityWarn     = "warn"     // something is wrong or degrading: look today
+	SeverityCritical = "critical" // act now
+)
+
+// Severities is the ladder, lowest first.
+var Severities = []Severity{
+	{SeverityInfo, 1, 2},
+	{SeverityNotice, 2, 3},
+	{SeverityWarn, 3, 4},
+	{SeverityCritical, 4, 5},
+}
+
+// SeverityByName finds a step of the ladder.
+func SeverityByName(name string) (Severity, bool) {
+	for _, s := range Severities {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return Severity{}, false
+}
+
+// SeverityNames lists the ladder, lowest first, for messages.
+func SeverityNames() []string {
+	out := make([]string, len(Severities))
+	for i, s := range Severities {
+		out[i] = s.Name
+	}
+	return out
+}
+
+// Notifier kinds (docs/notify.md).
+const NotifierNtfy = "ntfy"
+
+// Route delivery modes: stop at the first notifier that takes the message, or send through every notifier of the route.
+const (
+	DeliverFirst = "first"
+	DeliverAll   = "all"
+)
+
+// Notifier is one way to reach the owner. It holds addresses and the name of a secret, never a credential value.
+type Notifier struct {
+	Kind      string   `yaml:"kind"`
+	Topic     string   `yaml:"topic,omitempty"`  // ntfy
+	Endpoints []string `yaml:"endpoints"`        // tried in order: the first that accepts the message wins (endpoint failover)
+	Secret    string   `yaml:"secret,omitempty"` // the name of the secret in the host's notify secrets file
+}
+
+// Notifications is the routing and limiting policy of the notification function (docs/notify.md).
+type Notifications struct {
+	Routes map[string]NotifyRoute `yaml:"routes,omitempty"`
+	Dedupe *NotifyDedupe          `yaml:"dedupe,omitempty"`
+	Rate   *NotifyRate            `yaml:"rate,omitempty"`
+}
+
+// NotifyRoute is an ordered list of notifiers (channel fallback). A route named after a severity serves that severity.
+type NotifyRoute struct {
+	Notifiers []string `yaml:"notifiers"`
+	Deliver   string   `yaml:"deliver,omitempty"` // "first" (the default below critical) or "all" (the default for critical)
+}
+
+// NotifyDedupe is how long a message with the same key and severity as an earlier one is suppressed.
+type NotifyDedupe struct {
+	Window string `yaml:"window,omitempty"` // a Go duration, default 1h (what the bash alert.sh does per kind)
+}
+
+// NotifyRate limits how many messages are sent ("1/10m", "30/h"). Critical messages are never rate limited.
+type NotifyRate struct {
+	PerKey string `yaml:"per_key,omitempty"`
+	Global string `yaml:"global,omitempty"`
+}
+
+var ntfyTopicRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// ParseRate reads a rate limit such as "1/10m" or "30/h" into a count and a window.
+func ParseRate(s string) (int, time.Duration, error) {
+	numStr, durStr, ok := strings.Cut(strings.TrimSpace(s), "/")
+	if !ok {
+		return 0, 0, fmt.Errorf("%q is not a rate (for example 1/10m or 30/h)", s)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(numStr))
+	if err != nil || n < 1 || n > 100000 {
+		return 0, 0, fmt.Errorf("%q is not a rate: the count must be at least 1", s)
+	}
+	durStr = strings.TrimSpace(durStr)
+	if durStr == "s" || durStr == "m" || durStr == "h" {
+		durStr = "1" + durStr
+	}
+	d, err := time.ParseDuration(durStr)
+	if err != nil || d < time.Second || d > 365*24*time.Hour {
+		return 0, 0, fmt.Errorf("%q is not a rate: the window must be between 1s and 8760h", s)
+	}
+	return n, d, nil
+}
+
+// httpEndpoint says why an endpoint is not an http(s) URL without credentials, or "" if it is one. A URL that does not parse is reported, never dereferenced.
+func httpEndpoint(ep string) string {
+	u, err := url.Parse(ep)
+	switch {
+	case err != nil:
+		return "is not a URL"
+	case u.Scheme != "http" && u.Scheme != "https":
+		return "needs an http or https URL"
+	case u.Host == "":
+		return "has no host"
+	case u.User != nil:
+		return "must not carry credentials (the secret is a name)"
+	case u.Fragment != "":
+		return "must not have a fragment"
+	}
+	return ""
+}
+
+func (m *Manifest) validateNotify(add func(string, string, ...any)) {
+	for _, id := range sortedKeys(m.Notifiers) {
+		n := m.Notifiers[id]
+		where := "notifiers." + id
+		if !nameRE.MatchString(id) {
+			add(where, "the id must match %s: %q", nameRE, id)
+		}
+		if len(n.Endpoints) == 0 {
+			add(where+".endpoints", "at least one endpoint is required")
+		}
+		if n.Secret != "" && !nameRE.MatchString(n.Secret) {
+			add(where+".secret", "must be the name of a secret (matching %s), never a credential: %q", nameRE, n.Secret)
+		}
+		switch n.Kind {
+		case NotifierNtfy:
+			if !ntfyTopicRE.MatchString(n.Topic) {
+				add(where+".topic", "ntfy needs a plain topic name (%s), got %q", ntfyTopicRE, n.Topic)
+			}
+			for i, ep := range n.Endpoints {
+				if why := httpEndpoint(ep); why != "" {
+					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "ntfy %s, got %q", why, ep)
+				}
+			}
+		default:
+			add(where+".kind", "must be %s, got %q", NotifierNtfy, n.Kind)
+		}
+	}
+	np := m.Notifications
+	if np == nil {
+		return
+	}
+	for _, rname := range sortedKeys(np.Routes) {
+		r := np.Routes[rname]
+		rw := "notifications.routes." + rname
+		if !nameRE.MatchString(rname) {
+			add(rw, "the name must match %s: %q", nameRE, rname)
+		}
+		if len(r.Notifiers) == 0 {
+			add(rw+".notifiers", "at least one notifier is required")
+		}
+		seen := map[string]bool{}
+		for _, nid := range r.Notifiers {
+			if _, ok := m.Notifiers[nid]; !ok {
+				add(rw+".notifiers", "unknown notifier %q", nid)
+			}
+			if seen[nid] {
+				add(rw+".notifiers", "%q is listed twice", nid)
+			}
+			seen[nid] = true
+		}
+		switch r.Deliver {
+		case "", DeliverFirst, DeliverAll:
+		default:
+			add(rw+".deliver", "must be %s or %s, got %q", DeliverFirst, DeliverAll, r.Deliver)
+		}
+	}
+	if d := np.Dedupe; d != nil && d.Window != "" {
+		if w, err := time.ParseDuration(d.Window); err != nil || w < time.Second || w > 168*time.Hour {
+			add("notifications.dedupe.window", "must be a duration between 1s and 168h, got %q", d.Window)
+		}
+	}
+	if r := np.Rate; r != nil {
+		if r.PerKey != "" {
+			if _, _, err := ParseRate(r.PerKey); err != nil {
+				add("notifications.rate.per_key", "%v", err)
+			}
+		}
+		if r.Global != "" {
+			if _, _, err := ParseRate(r.Global); err != nil {
+				add("notifications.rate.global", "%v", err)
+			}
+		}
+	}
+}

@@ -115,7 +115,11 @@ func (s *Sender) Send(ctx context.Context, m Message) error {
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return fmt.Errorf("ntfy: %s", strings.ReplaceAll(err.Error(), s.Token, "<token>")) // a transport error can carry the URL, never the header, but be sure
+		msg := err.Error()
+		if s.Token != "" { // an empty token would match between every character
+			msg = strings.ReplaceAll(msg, s.Token, "<token>") // a transport error can carry the URL, never the header, but be sure
+		}
+		return fmt.Errorf("ntfy: %s", msg)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {

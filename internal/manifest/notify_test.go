@@ -265,3 +265,32 @@ func TestAnMQTTUserCanBeNamedAfterTheHost(t *testing.T) {
 		t.Error("MQTTUser")
 	}
 }
+
+func TestHostKeys(t *testing.T) {
+	const k1 = "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+	const k2 = "ed25519:3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+	withKeys := func(a, b string) string {
+		y := strings.Replace(base, "a: {tailnet: 100.64.0.1, role: worker, edge: true}", "a: {tailnet: 100.64.0.1, role: worker, edge: true, keys: ["+a+"]}", 1)
+		return strings.Replace(y, "b: {tailnet: 100.64.0.2, role: witness}", "b: {tailnet: 100.64.0.2, role: witness, keys: ["+b+"]}", 1)
+	}
+	const k3 = "ed25519:" + "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+	if err := parse(t, withKeys(`"`+k1+`"`, `"`+k3+`"`)).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	m := parse(t, withKeys(`"`+k1+`", "`+k3+`"`, ""))
+	if err := m.Validate(); err != nil || len(m.HostPublicKeys("a")) != 2 || len(m.HostPublicKeys("b")) != 0 {
+		t.Errorf("two keys while rotating: %v %d", err, len(m.HostPublicKeys("a")))
+	}
+	for name, c := range map[string]struct{ a, b, want string }{
+		"not base64":         {`"` + k2 + `"`, "", "hosts.a.keys[0]"},
+		"another algorithm":  {`"rsa:AAAA"`, "", "ed25519:"},
+		"too short":          {`"ed25519:AAAA"`, "", "32 bytes"},
+		"two hosts, one key": {`"` + k1 + `"`, `"` + k1 + `"`, "every host has its own"},
+		"listed twice":       {`"` + k1 + `", "` + k1 + `"`, "", "listed twice"},
+		"three keys":         {`"` + k1 + `", "` + k3 + `", "ed25519:` + "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=" + `"`, "", "at most 2"},
+	} {
+		if err := parse(t, withKeys(c.a, c.b)).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

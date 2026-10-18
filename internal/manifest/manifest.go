@@ -69,13 +69,16 @@ type Device struct {
 
 // Host is one machine.
 type Host struct {
-	Nickname string   `yaml:"nickname,omitempty"` // display name (Atlas, Heracles, ...)
-	Tailnet  string   `yaml:"tailnet"`            // tailnet address Hermes and the API bind to
-	Public   string   `yaml:"public,omitempty"`   // public address, if any
-	SSH      []string `yaml:"ssh,omitempty"`      // SSH config aliases
-	Role     string   `yaml:"role"`
-	Edge     bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
-	RAMMB    int      `yaml:"ram_mb,omitempty"`
+	Nickname string `yaml:"nickname,omitempty"` // display name (Atlas, Heracles, ...)
+	Tailnet  string `yaml:"tailnet"`            // tailnet address Hermes and the API bind to
+	// Keys are the public halves of the host's Hermes identity keys ("ed25519:<base64>", docs/security.md). A host with keys must sign what it asks another
+	// host to do; two are listed while one is being rotated.
+	Keys   []string `yaml:"keys,omitempty"`
+	Public string   `yaml:"public,omitempty"` // public address, if any
+	SSH    []string `yaml:"ssh,omitempty"`    // SSH config aliases
+	Role   string   `yaml:"role"`
+	Edge   bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
+	RAMMB  int      `yaml:"ram_mb,omitempty"`
 	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
 	HeartbeatPort  int              `yaml:"heartbeat_port,omitempty"`  // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
 	PromotedMarker string           `yaml:"promoted_marker,omitempty"` // a file whose existence means this host is serving its standby copies (until the controller exists)

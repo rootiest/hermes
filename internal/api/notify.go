@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -77,15 +78,23 @@ func (s *Server) notifyPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many notifications from this host"})
 		return
 	}
-	var m notify.Message
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxNotifyBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxNotifyBody))
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "the notification is too large"})
 			return
 		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reading the request: " + err.Error()})
+		return
+	}
+	if !s.signedBy(w, r, body, id.Name) {
+		return
+	}
+	var m notify.Message
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "not a notification: " + err.Error()})
 		return
 	}
@@ -132,4 +141,24 @@ func pinSource(host, claimed string) string {
 		return host
 	}
 	return host + "/" + claimed
+}
+
+// signedBy checks a write's signature when the calling host has keys in the manifest: it must be signed, for this host, by one of the caller's keys, recently,
+// and only once. A host without keys is let through unsigned and logged once, so keys can be rolled out a host at a time.
+func (s *Server) signedBy(w http.ResponseWriter, r *http.Request, body []byte, caller string) bool {
+	if s.HostKeys == nil || !s.HostKeys(caller) {
+		s.unsignedOnce.Do(func() { log.Printf("api: %s from %s is not signed: it has no key in the manifest", r.URL.Path, caller) })
+		return true
+	}
+	if s.Signed == nil {
+		log.Printf("api: refused %s from %s: it has keys but this host cannot check signatures", r.URL.Path, caller)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
+		return false
+	}
+	if err := s.Signed.Verify(r, body, caller); err != nil {
+		log.Printf("api: refused %s from %s: %v", r.URL.Path, caller, err)
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "signature: " + err.Error()})
+		return false
+	}
+	return true
 }

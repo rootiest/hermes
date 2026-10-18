@@ -21,6 +21,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/probe"
 )
@@ -125,6 +126,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if notifier != nil { // nor a nil *Engine
 		srv.Notify = notifier
 	}
+	srv.Signed = &hostkey.Verifier{Self: self, Keys: m.HostPublicKeys}
+	srv.HostKeys = func(h string) bool { return len(m.Hosts[h].Keys) > 0 }
 	ln, err := listenRetry(ctx, addr)
 	if err != nil {
 		return err

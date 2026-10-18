@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
@@ -31,8 +33,14 @@ type Server struct {
 	Replica ReplicaSource
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
+	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
+	// unsigned (and logged), so keys can be rolled out a host at a time. Nil: no host has keys yet.
+	Signed *hostkey.Verifier
+	// HostKeys says whether the manifest lists keys for a host.
+	HostKeys func(host string) bool
 
-	notifyLimit notifyLimiter
+	notifyLimit  notifyLimiter
+	unsignedOnce sync.Once
 }
 
 // Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.

@@ -74,7 +74,7 @@ func (e *Engine) relay(ctx context.Context, m Message) (attempts []state.NotifyA
 			break
 		}
 		endpoint := "http://" + net.JoinHostPort(e.Manifest.Hosts[peer].Tailnet, strconv.Itoa(port)) + "/v1/notify"
-		err := e.askPeer(ctx, hc, endpoint, raw)
+		err := e.askPeer(ctx, hc, peer, endpoint, raw)
 		at := state.NotifyAttempt{At: e.now(), Notifier: "relay:" + peer, Endpoint: endpoint, OK: err == nil}
 		if err != nil {
 			at.Error = e.redact(err.Error())
@@ -88,7 +88,7 @@ func (e *Engine) relay(ctx context.Context, m Message) (attempts []state.NotifyA
 	return attempts, false, lastErr
 }
 
-func (e *Engine) askPeer(ctx context.Context, hc *http.Client, endpoint string, body []byte) error {
+func (e *Engine) askPeer(ctx context.Context, hc *http.Client, peer, endpoint string, body []byte) error {
 	timeout := e.RelayTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
@@ -100,6 +100,11 @@ func (e *Engine) askPeer(ctx context.Context, hc *http.Client, endpoint string, 
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if e.Sign != nil {
+		if err := e.Sign(req, body, peer); err != nil {
+			return fmt.Errorf("signing: %w", err)
+		}
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err

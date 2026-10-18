@@ -92,6 +92,8 @@ type Engine struct {
 	Adapters map[string]Adapter
 	// APIPort is the port of the other hosts' Hermes API, which relay talks to (default 8421).
 	APIPort int
+	// Sign signs a request to another host (relay) as this host, for target; nil sends it unsigned (a host with no key yet).
+	Sign func(req *http.Request, body []byte, target string) error
 	// RelayTimeout bounds the ask to one other host (default 5 s).
 	RelayTimeout time.Duration
 	// AlertAfter is how long a queued message waits before /problems says so (default 1 h), ExpireAfter how long before it is dropped (default 24 h).

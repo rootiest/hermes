@@ -110,6 +110,9 @@ func loadNotifyEngine(c notifyCommon, withState bool) (*notify.Engine, *state.DB
 		}
 	}
 	e, err := notify.New(notify.Config{Manifest: m, Self: self, Home: home, Secrets: secrets, Store: db})
+	if err == nil {
+		e.Sign = hostSigner(m, self, defaultHostKey())
+	}
 	if err != nil {
 		if db != nil {
 			db.Close()

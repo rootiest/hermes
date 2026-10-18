@@ -53,6 +53,9 @@ Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `priv
 | `icon-missing-upstream` | error | A target's source file is no longer in rootiest-icons |
 | `icon-unrecorded` | info | A `record: true` target with no deployment record |
 | `icon-untracked` | info | A service with a logo that lists no `icon_targets` and gives no `icons_untracked` reason |
+| `replica-mismatch` | warn | A fallback's copy of a service's database or tree has not matched the old pull's copy for an hour (or two schedule intervals) or more ([m3.md](m3.md#m3e-the-evidence)); not a `/problems` line |
+| `replica-gap` | warn | The comparison could not be made for that long (the owner is unreachable, a transfer does not hash right, the old copy is missing) |
+| `replica-stale` | warn | No comparison at all for three intervals and ten minutes (at least half an hour): the shadow has stopped |
 
 Codes are stable; match on them, not on the message text.
 

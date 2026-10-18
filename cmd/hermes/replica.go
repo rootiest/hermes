@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
@@ -204,26 +206,51 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 		Killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
 }
 
-// startReplicaFallback runs this host's fetching and comparing in the background until ctx ends and returns what closes it. Failing to open the state database
-// is logged and the shadow is off: nothing else depends on it.
-func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home string) func() {
+// shadowSubjects lists what the fallback compares, named as replica_runs names it (a tree's name ends in "/"), with how often.
+func shadowSubjects(f *replicate.Fallback) []replicate.ShadowSubject {
+	var out []replicate.ShadowSubject
+	for _, s := range f.Services {
+		for _, d := range s.Subjects {
+			out = append(out, replicate.ShadowSubject{Service: s.Name, Subject: d.Name, Every: s.Every})
+		}
+		for _, t := range s.Trees {
+			out = append(out, replicate.ShadowSubject{Service: s.Name, Subject: t.Name + "/", Every: s.Every})
+		}
+	}
+	return out
+}
+
+// startReplicaFallback runs this host's fetching and comparing in the background until ctx ends and returns the drift findings of the shadow (a mismatch, a
+// gap or a silence that lasts; nil when there is no shadow) and what closes it. Failing to open the state database is logged and the shadow is off: nothing
+// else depends on it.
+func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home string) (drift func() []catalog.Drift, closeFn func()) {
 	f := replicaFallbackFor(m, self, home)
 	if f == nil {
-		return func() {}
+		return nil, func() {}
 	}
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		log.Printf("hermes: replica comparisons are off: %v", err)
-		return func() {}
+		return nil, func() {}
 	}
 	f.State = db
 	sctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { f.Run(sctx); close(done) }()
+	sh := &replicate.Shadow{State: db, Subjects: shadowSubjects(f), Started: time.Now(), Logf: log.Printf}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); f.Run(sctx) }()
+	go func() { defer wg.Done(); sh.Run(sctx) }()
 	for _, s := range f.Services {
 		log.Printf("hermes: replica %s: %s, comparing %d database(s) and %d tree(s) with the old pull's copy, asking %s", s.Name, s.Mode, len(s.Subjects), len(s.Trees), s.OwnerURL)
 	}
-	return func() { cancel(); <-done; db.Close() }
+	drift = func() []catalog.Drift {
+		var out []catalog.Drift
+		for _, f := range sh.Findings() {
+			out = append(out, catalog.Drift{Severity: catalog.Severity(f.Severity), Code: f.Code, Service: f.Service, Message: f.Message})
+		}
+		return out
+	}
+	return drift, func() { cancel(); wg.Wait(); db.Close() }
 }
 
 // volumeFileFetch reads a SQLite file inside a Docker named volume through the archive endpoint of the container that has it mounted (the volume itself is

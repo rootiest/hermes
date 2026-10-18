@@ -91,12 +91,12 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	iconsDrift, iconsStatus, closeIcons := startIcons(ctx, m, self, home, o.docker)
 	defer closeIcons()
 	replicaOwner := startReplicaOwner(ctx, m, self, home, o.docker)
-	closeReplica := startReplicaFallback(ctx, m, self, home)
+	replicaDrift, closeReplica := startReplicaFallback(ctx, m, self, home)
 	defer closeReplica()
 
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
-		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: iconsDrift,
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift),
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
@@ -183,5 +183,18 @@ func listenRetry(ctx context.Context, addr string) (net.Listener, error) {
 			return nil, ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
+	}
+}
+
+// joinDrift makes one source of extra drift findings of several (a nil one is skipped).
+func joinDrift(sources ...func() []catalog.Drift) func() []catalog.Drift {
+	return func() []catalog.Drift {
+		var out []catalog.Drift
+		for _, f := range sources {
+			if f != nil {
+				out = append(out, f()...)
+			}
+		}
+		return out
 	}
 }

@@ -6,6 +6,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"os"
@@ -315,5 +316,36 @@ func TestTheOwnerReadsRootOnlyVolumesThroughTheirContainer(t *testing.T) {
 	}
 	if len(fs.Trees) != 1 || fs.Trees[0].Name != "kutt_custom" || fs.Trees[0].Standby != "/home/u/docker/kutt/standby-data/custom" || fs.Trees[0].Excludes[0] != "*.bak" || !fs.Trees[0].IgnoreMode {
 		t.Errorf("%+v", fs.Trees)
+	}
+}
+
+func TestShadowSubjectsAreNamedAsTheRunsAreRecorded(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(fallbackManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]time.Duration{}
+	for _, s := range shadowSubjects(replicaFallbackFor(m, "heracles", "/home/u")) {
+		got[s.Service+"/"+s.Subject] = s.Every
+	}
+	for key, every := range map[string]time.Duration{"tinyauth/tinyauth.db": 7 * time.Minute, "kutt/x.db": 5 * time.Minute, "filesonly/data/": 5 * time.Minute} {
+		if got[key] != every {
+			t.Errorf("%s: %v, want %v (all: %v)", key, got[key], every, got)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("a tree's name ends in a slash, as replica_runs has it: %v", got)
+	}
+}
+
+func TestJoinDriftSkipsNilSources(t *testing.T) {
+	one := func() []catalog.Drift { return []catalog.Drift{{Code: "a"}} }
+	two := func() []catalog.Drift { return []catalog.Drift{{Code: "b"}, {Code: "c"}} }
+	got := joinDrift(one, nil, two)()
+	if len(got) != 3 || got[0].Code != "a" || got[2].Code != "c" {
+		t.Errorf("%+v", got)
+	}
+	if len(joinDrift(nil, nil)()) != 0 {
+		t.Error("nothing in, nothing out")
 	}
 }

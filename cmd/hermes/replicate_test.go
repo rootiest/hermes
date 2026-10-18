@@ -191,6 +191,76 @@ func TestReplicateReport(t *testing.T) {
 	}
 }
 
+func TestReplicateReportWithAManifestListsWhatTheHostComparesAndChecksTheSchedule(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := t.TempDir()
+	mf := filepath.Join(dir, "m.yaml")
+	os.WriteFile(mf, []byte(`version: 1
+hosts:
+  h1: {tailnet: 100.64.0.1, role: worker, edge: true}
+  h2: {tailnet: 100.64.0.2, role: witness}
+services:
+  svc:
+    compose: docker/svc
+    home: h1
+    fallbacks: [h2]
+    data:
+      - {path: docker/svc/svc.db, kind: sqlite}
+      - {path: docker/svc/data, kind: files}
+    replica: {mode: dry-run, schedule: "every 1h"}
+`), 0o600)
+	sp := filepath.Join(dir, "state.db")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	// svc.db: eight days, but only a handful of the 168 comparisons an hourly schedule gives a week: the schedule was not kept.
+	for i := 0; i < 8; i++ {
+		db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "svc", Subject: "svc.db", Kind: "sqlite", Started: now.Add(-time.Duration(8-i) * 24 * time.Hour), Finished: now, Verdict: state.VerdictMatch})
+	}
+	// A subject the manifest does not declare (any more) is left out.
+	db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "gone", Subject: "gone.db", Kind: "sqlite", Started: now, Finished: now, Verdict: state.VerdictMatch})
+	db.Close()
+	var out, errb bytes.Buffer
+	if code := run([]string{"replicate", "report", "--manifest", mf, "--host", "h2", "--state", sp}, &out, &errb); code != 0 {
+		t.Fatalf("code %d err %q", code, errb.String())
+	}
+	got := out.String()
+	for _, want := range []string{"svc.db", "only 8 comparisons of the 168 the schedule gives", "data/", "not compared yet", "0 of 2 subjects ready"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "gone") {
+		t.Errorf("a subject the host does not compare is listed:\n%s", got)
+	}
+	// A host that compares nothing falls back to listing what was recorded.
+	out.Reset()
+	run([]string{"replicate", "report", "--manifest", mf, "--host", "h1", "--state", sp}, &out, &errb)
+	if !strings.Contains(out.String(), "gone.db") {
+		t.Errorf("without a fallback role the report lists the records:\n%s", out.String())
+	}
+}
+
+func TestAWaitingSubjectSaysWhenItWillBeReady(t *testing.T) {
+	sp := filepath.Join(t.TempDir(), "state.db")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "memos", Subject: "memos.db", Kind: "sqlite", Started: now.Add(-48 * time.Hour), Finished: now, Verdict: state.VerdictMatch})
+	db.Close()
+	var out, errb bytes.Buffer
+	run([]string{"replicate", "report", "--state", sp}, &out, &errb)
+	want := "ready " + now.Add(-48*time.Hour).Add(7*24*time.Hour).Local().Format("Mon 2 Jan 15:04")
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("want %q in:\n%s", want, out.String())
+	}
+}
+
 func TestReplicateSyncComparesAndCopiesATreeByHand(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

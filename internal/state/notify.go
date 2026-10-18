@@ -267,7 +267,7 @@ func (d *DB) StaleOutbox(ctx context.Context, olderThan time.Time) (OutboxStats,
 	return st, err
 }
 
-// CountExpiredSince counts messages that expired undelivered at or after since (by their creation time, which is when their clock started).
+// CountExpiredSince counts messages whose expiry fell at or after since and that were dropped undelivered.
 func (d *DB) CountExpiredSince(ctx context.Context, since time.Time) (int, error) {
 	var n int
 	err := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notify_messages WHERE status = ? AND expires >= ?`, NotifyExpired, since.Unix()).Scan(&n)

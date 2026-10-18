@@ -224,6 +224,12 @@ func TestAHostThatJustSentTheSameThingCountsAsHavingIt(t *testing.T) {
 	if rc.Status != state.NotifyDelivered || len(peers[0].r.sink.Deliveries()) != 1 {
 		t.Errorf("a suppressed duplicate at the peer is a message the owner already has: %+v", rc)
 	}
+	// the peer keeps a row saying it saw the relay and suppressed it, and of what: cheap (the sender stops at "suppressed") and the answer to "why did the
+	// owner not get that one"
+	rows, _ := peers[0].r.db.Notifications(context.Background(), 10)
+	if len(rows) != 2 || rows[0].Status != state.NotifySuppressed || rows[0].OriginID == "" || rows[1].Status != state.NotifyDelivered || rows[1].SuppressedCount != 1 {
+		t.Errorf("the peer logs the suppressed relay and counts it on the message it matched: %+v", rows)
+	}
 }
 
 func TestARelayedMessageIsSentFromHereOnlyAndNeverKept(t *testing.T) {

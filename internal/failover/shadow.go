@@ -24,8 +24,11 @@ type Shadow struct {
 	DB      *state.DB
 	// Marker says whether the bash watcher has the group promoted (the first backup's promoted marker); nil when this host cannot read it.
 	Marker func() bool
-	Now    func() time.Time
-	Logf   func(string, ...any)
+	// Plan builds the plan this host would run for a promotion or a failback and describes it (docs/m4.md, M4d, E4); nil: the decision is
+	// recorded without one. A plan that cannot be built fails the shadow's promotion or failback, as it would fail a real one.
+	Plan func(kind Kind) (string, error)
+	Now  func() time.Time
+	Logf func(string, ...any)
 
 	lastObs    string
 	lastMarker *bool
@@ -132,13 +135,22 @@ func (e *shadowEffects) Ask(a Ask) error {
 
 func (e *shadowEffects) Answers(string) []Answer { return nil }
 
-func (e *shadowEffects) Promote() error {
-	e.s.record(e.ctx, "promote", "would promote now")
-	return nil
-}
+func (e *shadowEffects) Promote() error { return e.act(KindPromote, "would promote now") }
 
-func (e *shadowEffects) Failback() error {
-	e.s.record(e.ctx, "failback", "would fail back now")
+func (e *shadowEffects) Failback() error { return e.act(KindFailback, "would fail back now") }
+
+// act records the decision with the plan that would carry it out.
+func (e *shadowEffects) act(kind Kind, what string) error {
+	if e.s.Plan == nil {
+		e.s.record(e.ctx, string(kind), what)
+		return nil
+	}
+	desc, err := e.s.Plan(kind)
+	if err != nil {
+		e.s.record(e.ctx, string(kind), fmt.Sprintf("%s, but its plan cannot be built: %v", what, err))
+		return err
+	}
+	e.s.record(e.ctx, string(kind), what+": "+desc)
 	return nil
 }
 

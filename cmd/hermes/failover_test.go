@@ -246,3 +246,29 @@ func TestFailoverPlan(t *testing.T) {
 		t.Errorf("no group: %d %s", code, msg)
 	}
 }
+
+func TestShadowPlan(t *testing.T) {
+	y := strings.Replace(receiveManifest, "a: {home: atlas, backups: [heracles], receive: {}}",
+		"a: {home: atlas, backups: [heracles], receive: {}, check: {url: \"https://git.example.dev/\", pool: f15a7c0dc359306842f7b06d06e9638c}, failback: {verify: [{url: \"https://git.example.dev/\"}]}}", 1)
+	y = strings.Replace(y, "atlas: {tailnet: 100.64.0.1, role: worker}", "atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: m2}", 1)
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := shadowPlan(m, "a", "heracles", "/home/r")(failover.KindPromote)
+	if err != nil || !strings.HasPrefix(d, "the promote plan, 3 steps: pin the atlas pool; set the promoted marker m; start docker/gitea; the point of no return is step 3") {
+		t.Errorf("promote: %q %v", d, err)
+	}
+	if d, err := shadowPlan(m, "a", "heracles", "/home/r")(failover.KindFailback); err != nil || !strings.Contains(d, "ask atlas to receive group a's data") {
+		t.Errorf("failback: %q %v", d, err)
+	}
+	if _, err := shadowPlan(m, "a", "hestia", "/home/r")(failover.KindPromote); err == nil || !strings.Contains(err.Error(), "not built") {
+		t.Errorf("a decider that is not the first backup: %v", err)
+	}
+	if _, err := shadowPlan(m, "a", "heracles", "/home/r")(failover.Kind("explode")); err == nil {
+		t.Error("an unknown kind")
+	}
+	if _, err := shadowPlan(m, "b", "atlas", "/home/r")(failover.KindPromote); err == nil {
+		t.Error("group b has no check: its plan cannot be built")
+	}
+}

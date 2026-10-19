@@ -70,8 +70,10 @@ type View struct {
 // owner does and grows by one when the owner changes. A group whose first backup has never been heard from keeps its recorded owner.
 func Derive(m *manifest.Manifest, markers map[string]state.Marker, prev map[string]state.Placement, now time.Time) []Group {
 	names := make([]string, 0, len(m.FailoverGroups))
-	for n := range m.FailoverGroups {
-		names = append(names, n)
+	for n, g := range m.FailoverGroups {
+		if !g.Drill { // a drill group's services are throwaway and its marker is its own: hosts report only their promoted_marker
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 	out := []Group{}

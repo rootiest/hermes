@@ -6,6 +6,7 @@ package manifest
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 )
@@ -22,6 +23,25 @@ type FailoverGroup struct {
 	// Promote and Failback are the first backup's part (docs/m4.md, M4d, E4): what it stops while it serves, and how a failback is checked.
 	Promote  *GroupPromote  `yaml:"promote,omitempty"`
 	Failback *GroupFailback `yaml:"failback,omitempty"`
+	// Drill marks a group that exists only to be drilled (docs/m4.md, M4d E4e): its services are throwaway, Hermes promotes and fails it back for
+	// real but only in drill mode, on simulated checks, and the shadow and the placement leave it alone. It needs its own Marker, so the bash
+	// scripts' promoted marker on the first backup is never touched, and may have no check (or a check with no pool: nothing is pinned).
+	Drill bool `yaml:"drill,omitempty"`
+	// Marker is the group's own promoted marker on the first backup (a path like a host's promoted_marker); without it the group uses its first
+	// backup's promoted_marker, which can then speak for that one group only.
+	Marker string `yaml:"marker,omitempty"`
+}
+
+// GroupMarker is the file on the first backup whose existence means the group is promoted: the group's own marker, or the first backup's.
+func (m *Manifest) GroupMarker(group string) string {
+	g, ok := m.FailoverGroups[group]
+	if !ok || len(g.Backups) == 0 {
+		return ""
+	}
+	if g.Marker != "" {
+		return g.Marker
+	}
+	return m.Hosts[g.Backups[0]].PromotedMarker
 }
 
 // GroupPromote is what the first backup does besides starting its copies.
@@ -191,12 +211,14 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 			}
 		}
 	}
-	firstOf := map[string]string{} // first backup -> the group it is first for
+	firstOf := map[string]string{}   // first backup -> the group it is first for
+	ownMarker := map[string]string{} // first backup and marker -> the group that uses it
 	for _, name := range sortedKeys(m.FailoverGroups) {
 		g := m.FailoverGroups[name]
 		where := "failover_groups." + name
-		if len(g.Backups) > 0 {
-			// a host has one promoted marker, so it can say which group is promoted only if it is the first backup of one
+		if len(g.Backups) > 0 && g.Marker == "" {
+			// a host has one promoted marker, so it can say which group is promoted only if it is the first backup of one (a group with a marker of
+			// its own does not use it)
 			if other, ok := firstOf[g.Backups[0]]; ok {
 				add(where+".backups", "%q is already the first backup of group %s: its one promoted_marker could not say which group is promoted", g.Backups[0], other)
 			}
@@ -234,7 +256,7 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 			if u, err := url.Parse(c.URL); err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" {
 				add(where+".check.url", "must be an https:// URL on the default port, got %q", c.URL)
 			}
-			if !hex32RE.MatchString(c.Pool) {
+			if !hex32RE.MatchString(c.Pool) && !(g.Drill && c.Pool == "") {
 				add(where+".check.pool", "must be a Cloudflare pool id (32 hex digits), got %q", c.Pool)
 			}
 			if m.Hosts[g.Home].Public == "" {
@@ -309,12 +331,35 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 					add(where+".failback.verify", "%s: status must be an HTTP status below 500, got %d", v.URL, v.Status)
 				}
 			}
-			if g.Check == nil {
+			if g.Check == nil && !g.Drill {
 				add(where+".failback", "needs the group's check (the pool to unpin and the home's public address)")
 			}
+			if m.Hosts[g.Home].Public == "" {
+				add(where+".failback", "the home %q has no public address to check the URLs at", g.Home)
+			}
 		}
-		if len(g.Backups) > 0 && m.Hosts[g.Backups[0]].PromotedMarker == "" {
-			add(where+".backups", "the first backup %q needs a promoted_marker: it is how the group is known to be promoted", g.Backups[0])
+		if g.Marker != "" {
+			if err := checkDirPath(g.Marker); err != nil {
+				add(where+".marker", "%v", err)
+			}
+			for _, h := range sortedKeys(m.Hosts) {
+				if pm := m.Hosts[h].PromotedMarker; pm != "" && filepath.Clean(pm) == filepath.Clean(g.Marker) {
+					add(where+".marker", "is %s's promoted_marker, which the bash scripts read: a group's own marker must be another file", h)
+				}
+			}
+		}
+		if g.Marker != "" && len(g.Backups) > 0 {
+			k := g.Backups[0] + " " + filepath.Clean(g.Marker)
+			if other, ok := ownMarker[k]; ok {
+				add(where+".marker", "is group %s's marker too: each group needs its own", other)
+			}
+			ownMarker[k] = name
+		}
+		if g.Drill && g.Marker == "" {
+			add(where+".marker", "a drill group needs a marker of its own, so a drill never touches the promoted marker the bash scripts read")
+		}
+		if len(g.Backups) > 0 && m.GroupMarker(name) == "" {
+			add(where+".backups", "the first backup %q needs a promoted_marker (or the group a marker): it is how the group is known to be promoted", g.Backups[0])
 		}
 	}
 	for _, id := range sortedKeys(m.Services) {

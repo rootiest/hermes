@@ -44,6 +44,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runJob(args[1:], stdout, stderr)
 	case "notify":
 		return runNotify(args[1:], stdout, stderr)
+	case "failover":
+		return runFailover(args[1:], stdout, stderr)
 	case "placement":
 		return runPlacement(args[1:], stdout, stderr)
 	case "keys":
@@ -73,6 +75,7 @@ Commands:
   replicate snapshot|digest|compare   a checked copy of a SQLite database, what it holds, and whether two match (docs/m3.md)
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)
   job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
+  failover status|events     the shadow decider: what it sees and would do, in dry-run (docs/m4.md, M4c)
   placement [--json]         who serves each failover group, as this host last heard it (docs/m4.md)
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
   notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)

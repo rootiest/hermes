@@ -23,6 +23,8 @@ func TestMigrationFromSchemaFiveAddsTheNotificationLog(t *testing.T) {
 	old.db.Exec(`DROP TABLE action_nonces`)
 	old.db.Exec(`DROP TABLE placement`)
 	old.db.Exec(`DROP TABLE promoted_markers`)
+	old.db.Exec(`DROP TABLE failover_shadow`)
+	old.db.Exec(`DROP TABLE failover_events`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 5`)
@@ -164,6 +166,8 @@ func TestMigrationFromSchemaSixAddsTheOutboxColumnsAndKeepsTheLog(t *testing.T) 
 	old.db.Exec(`DROP TABLE action_nonces`)
 	old.db.Exec(`DROP TABLE placement`)
 	old.db.Exec(`DROP TABLE promoted_markers`)
+	old.db.Exec(`DROP TABLE failover_shadow`)
+	old.db.Exec(`DROP TABLE failover_events`)
 	for _, col := range []string{"actions_json", "origin_id", "next_retry", "retries", "expires"} {
 		if _, err := old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN ` + col); err != nil {
 			t.Fatal(err)

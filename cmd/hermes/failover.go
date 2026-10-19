@@ -1,0 +1,286 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// shadowGroups are the groups this host decides and can check (docs/m4.md, M4c), by name.
+func shadowGroups(m *manifest.Manifest, self string) []string {
+	var out []string
+	for name, g := range m.FailoverGroups {
+		if g.Check != nil && m.Cloudflare != nil && m.Decider(name) == self {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// tokenFile reads the host's Cloudflare token afresh each time, so that a new one is used without a restart.
+func tokenFile(m *manifest.Manifest, home string) func() (string, error) {
+	p := m.Cloudflare.Token
+	if p == "" {
+		p = manifest.DefaultCloudflareToken
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(home, p)
+	}
+	return func() (string, error) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+}
+
+// policyConfig names the group for the policy's messages: the hosts' nicknames, and what moves.
+func policyConfig(m *manifest.Manifest, name string) failover.Config {
+	g := m.FailoverGroups[name]
+	nick := func(h string) string {
+		if n := m.Hosts[h].Nickname; n != "" {
+			return n
+		}
+		return h
+	}
+	return failover.Config{Group: name, Home: nick(g.Home), Backup: nick(g.Backups[0]), What: strings.Join(m.GroupServices(name), ", ")}
+}
+
+// startShadow runs the shadow decider of every group this host decides. It only records; nothing it does reaches another host or Cloudflare
+// beyond the three reads of the checks.
+func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) func() {
+	groups := shadowGroups(m, self)
+	if len(groups) == 0 {
+		return func() {}
+	}
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		log.Printf("shadow: %v; the shadow decider is off", err)
+		return func() {}
+	}
+	token := tokenFile(m, home)
+	if _, err := token(); err != nil {
+		log.Printf("shadow: no Cloudflare token (%v): the pool check will read as unknown", err)
+	}
+	for _, name := range groups {
+		g := m.FailoverGroups[name]
+		p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet,
+			Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: token}
+		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf}
+		if b := g.Backups[0]; b == self {
+			marker := m.Hosts[b].PromotedMarker
+			if !filepath.IsAbs(marker) {
+				marker = filepath.Join(home, marker)
+			}
+			s.Marker = func() bool { _, err := os.Stat(marker); return err == nil }
+		}
+		log.Printf("shadow: deciding group %s in dry-run (checks %s at %s, tailnet %s, pool %s); nothing is sent or done", name, g.Check.URL,
+			m.Hosts[g.Home].Public, m.Hosts[g.Home].Tailnet, g.Check.Pool)
+		go s.Run(ctx)
+	}
+	return func() { db.Close() }
+}
+
+const failoverUsage = `Usage: hermes failover check <group>          make the three checks of a group's home now and print them (read-only)
+       hermes failover status [--json]        the shadow decider's state of each group this host decides
+       hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
+
+The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
+nothing.
+`
+
+func runFailover(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, failoverUsage)
+		return 2
+	}
+	sub, args := args[0], args[1:]
+	fs := flag.NewFlagSet("failover "+sub, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	statePath := fs.String("state", defaultStatePath(), "state database")
+	var group *string
+	var n *int
+	var since *time.Duration
+	var asJSON *bool
+	switch sub {
+	case "check":
+		return failoverCheck(args, stdout, stderr)
+	case "status":
+		asJSON = fs.Bool("json", false, "print the states as JSON")
+	case "events":
+		group = fs.String("g", "", "only this group")
+		n = fs.Int("n", 50, "at most this many (the newest)")
+		since = fs.Duration("since", 7*24*time.Hour, "how far back")
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, failoverUsage)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "hermes failover: unknown subcommand %q\n\n%s", sub, failoverUsage)
+		return 2
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if _, err := os.Stat(*statePath); err != nil {
+		fmt.Fprintf(stderr, "hermes: no state database at %s\n", *statePath)
+		return 1
+	}
+	db, err := state.Open(*statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if sub == "events" {
+		evs, err := db.FailoverEvents(ctx, *group, time.Now().Add(-*since), *n)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "TIME\tGROUP\tKIND\tDETAIL")
+		for _, e := range evs {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.At.Format("2006-01-02 15:04 UTC"), e.Group, e.Kind, e.Detail)
+		}
+		tw.Flush()
+		return 0
+	}
+	return failoverStatus(ctx, db, *asJSON, stdout, stderr)
+}
+
+// shadowStatus is one group's line of `hermes failover status`.
+type shadowStatus struct {
+	Group   string          `json:"group"`
+	Updated time.Time       `json:"updated"`
+	State   json.RawMessage `json:"state"`
+}
+
+func failoverStatus(ctx context.Context, db *state.DB, asJSON bool, stdout, stderr io.Writer) int {
+	evs, err := db.FailoverEvents(ctx, "", time.Time{}, 0)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	seen := map[string]bool{}
+	lastChecks := map[string]string{}
+	for _, e := range evs {
+		seen[e.Group] = true
+		if e.Kind == "checks" {
+			lastChecks[e.Group] = e.Detail
+		}
+	}
+	var groups []string
+	for g := range seen {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	var out []shadowStatus
+	for _, g := range groups {
+		raw, updated, err := db.LoadShadow(ctx, g)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		if raw != nil {
+			out = append(out, shadowStatus{Group: g, Updated: updated, State: raw})
+		}
+	}
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return 0
+	}
+	if len(out) == 0 {
+		fmt.Fprintln(stderr, "hermes: this host runs no shadow decider (it decides no group with a check)")
+		return 1
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "GROUP\tWOULD BE\tSINCE\tOPEN REQUEST\tCHECKS\tLAST RUN")
+	for _, s := range out {
+		var st failover.State
+		if err := json.Unmarshal(s.State, &st); err != nil {
+			fmt.Fprintf(stderr, "hermes: group %s: %v\n", s.Group, err)
+			return 1
+		}
+		where, since, req := "at home", "-", "-"
+		if st.Promoted {
+			where = "promoted"
+			if !st.UpSince.IsZero() {
+				since = "home healthy since " + st.UpSince.Format("15:04")
+			}
+		} else if !st.DownSince.IsZero() {
+			since = "home down since " + st.DownSince.Format("15:04")
+		}
+		for _, r := range []*failover.Request{st.Promote, st.Failback} {
+			if r != nil {
+				req = fmt.Sprintf("%s since %s", r.ID, r.At.Format("15:04"))
+				if r.Rejected {
+					req += " (held)"
+				}
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Group, where, since, req, lastChecks[s.Group], s.Updated.Format("2006-01-02 15:04 UTC"))
+	}
+	tw.Flush()
+	return 0
+}
+
+// failoverCheck is `hermes failover check <group>`: the three checks once, as `watch-*.sh --check` prints them.
+func failoverCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("failover check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	manifestPath := fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
+	rest, err := parseInterspersed(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(rest) != 1 {
+		fmt.Fprint(stderr, failoverUsage)
+		return 2
+	}
+	mp := *manifestPath
+	if mp == "" {
+		if mp = defaultManifestPath(); mp == "" {
+			fmt.Fprintf(stderr, "hermes: no manifest found (looked in %v); use --manifest\n", manifestSearch())
+			return 1
+		}
+	}
+	m, err := loadManifest(mp)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	g, ok := m.FailoverGroups[rest[0]]
+	if !ok || g.Check == nil || m.Cloudflare == nil {
+		fmt.Fprintf(stderr, "hermes: group %q has no check in the manifest\n", rest[0])
+		return 1
+	}
+	home, _ := os.UserHomeDir()
+	p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet,
+		Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: tokenFile(m, home)}
+	fmt.Fprintf(stdout, "group %s, home %s: %s\n", rest[0], g.Home, p.Observe(context.Background()))
+	return 0
+}

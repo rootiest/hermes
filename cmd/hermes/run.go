@@ -111,6 +111,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeNotify()
 	placementStatus, closePlacement := startPlacement(ctx, m, self, home)
 	defer closePlacement()
+	closeShadow := startShadow(ctx, m, self, home)
+	defer closeShadow()
 	// SIGHUP reads the notify secrets and host key again (it would otherwise end the process)
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)

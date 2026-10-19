@@ -211,6 +211,21 @@ var migrations = []string{
 		present INTEGER NOT NULL,
 		seen    INTEGER NOT NULL
 	);`,
+	// 10: the shadow decider (docs/m4.md, M4c): the policy's state per group, kept across restarts, and the log of what it saw and would have done,
+	// which `hermes failover report` compares with the bash watchers'.
+	`CREATE TABLE failover_shadow (
+		grp     TEXT    PRIMARY KEY,
+		state   TEXT    NOT NULL,
+		updated INTEGER NOT NULL
+	);
+	CREATE TABLE failover_events (
+		id     INTEGER PRIMARY KEY,
+		grp    TEXT    NOT NULL,
+		at     INTEGER NOT NULL,
+		kind   TEXT    NOT NULL,
+		detail TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX failover_events_by_grp ON failover_events (grp, at);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

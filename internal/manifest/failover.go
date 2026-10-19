@@ -5,16 +5,35 @@ package manifest
 
 import (
 	"fmt"
+	"net/url"
+	"regexp"
 	"slices"
 )
 
 // FailoverGroup is the unit that fails over and back (docs/m4.md): a home host and its ordered backups. Its services move together, and a person allows
 // or rejects the move of the whole group.
 type FailoverGroup struct {
-	Home    string   `yaml:"home"`
-	Backups []string `yaml:"backups"`
-	Notes   string   `yaml:"notes,omitempty"`
+	Home    string      `yaml:"home"`
+	Backups []string    `yaml:"backups"`
+	Notes   string      `yaml:"notes,omitempty"`
+	Check   *GroupCheck `yaml:"check,omitempty"` // how the decider tells that the home is down; without it the group is not judged
 }
+
+// GroupCheck is what the decider probes (the three checks of docs/m4.md): URL over HTTPS at the home's public address (any HTTP answer, a 5xx too,
+// means alive), the home's tailnet address with tailscale ping, and the home's Cloudflare load balancer Pool.
+type GroupCheck struct {
+	URL  string `yaml:"url"`
+	Pool string `yaml:"pool"` // the pool's id
+}
+
+// Cloudflare is the account of the load balancer, and where each decider keeps its token (read-only for the checks).
+type Cloudflare struct {
+	Account string `yaml:"account"`
+	Token   string `yaml:"token,omitempty"` // a file, relative to the home directory; default .config/hermes/cloudflare-token
+}
+
+// DefaultCloudflareToken is where a host keeps its Cloudflare token unless the manifest says otherwise.
+const DefaultCloudflareToken = ".config/hermes/cloudflare-token"
 
 // NoFailover is Service.Failover for a service deliberately left where it is: never adopted into a group, and no notice about it.
 const NoFailover = "none"
@@ -112,8 +131,20 @@ func (m *Manifest) failoverNotes() []string {
 	return notes
 }
 
+var hex32RE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // validateFailover checks the groups and each service's membership.
 func (m *Manifest) validateFailover(add func(string, string, ...any)) {
+	if c := m.Cloudflare; c != nil {
+		if !hex32RE.MatchString(c.Account) {
+			add("cloudflare.account", "must be a Cloudflare account id (32 hex digits), got %q", c.Account)
+		}
+		if c.Token != "" {
+			if err := checkDirPath(c.Token); err != nil {
+				add("cloudflare.token", "%v", err)
+			}
+		}
+	}
 	firstOf := map[string]string{} // first backup -> the group it is first for
 	for _, name := range sortedKeys(m.FailoverGroups) {
 		g := m.FailoverGroups[name]
@@ -152,6 +183,20 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 				add(where+".backups", "%q is standalone and cannot take over services", b)
 			}
 			seen[b] = true
+		}
+		if c := g.Check; c != nil {
+			if u, err := url.Parse(c.URL); err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" {
+				add(where+".check.url", "must be an https:// URL on the default port, got %q", c.URL)
+			}
+			if !hex32RE.MatchString(c.Pool) {
+				add(where+".check.pool", "must be a Cloudflare pool id (32 hex digits), got %q", c.Pool)
+			}
+			if m.Hosts[g.Home].Public == "" {
+				add(where+".check", "the home %q has no public address to probe", g.Home)
+			}
+			if m.Cloudflare == nil {
+				add(where+".check", "needs the top-level cloudflare block (the account of the pool)")
+			}
 		}
 		if len(g.Backups) > 0 && m.Hosts[g.Backups[0]].PromotedMarker == "" {
 			add(where+".backups", "the first backup %q needs a promoted_marker: it is how the group is known to be promoted", g.Backups[0])

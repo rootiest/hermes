@@ -1,0 +1,154 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package failover
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Probes are the decider's three checks of a home, as the bash watchers make them (watch-fwd.sh, watch-rev.sh).
+type Probes struct {
+	// URL is fetched over HTTPS from the home's Public address (curl --resolve): any HTTP answer, a 5xx too, means the home is alive.
+	URL    string
+	Public string
+	// Tailnet is pinged with `tailscale ping -c 2 --timeout 5s`.
+	Tailnet string
+	// Pool is the home's Cloudflare load balancer pool, read with Token.
+	Account, Pool string
+	Token         func() (string, error)
+
+	HTTPTimeout time.Duration // default 10s, as curl -m 10
+	Ping        func(ctx context.Context, addr string) error
+	Client      *http.Client // for the Cloudflare API
+	APIBase     string       // default https://api.cloudflare.com/client/v4
+
+	insecure bool // tests: accept the test server's certificate
+}
+
+// Observe makes the three checks at once.
+func (p *Probes) Observe(ctx context.Context) Obs {
+	var o Obs
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); o.HTTP = p.http(ctx) }()
+	go func() { defer wg.Done(); o.Tailscale = p.ping(ctx) }()
+	go func() { defer wg.Done(); o.Pool = p.pool(ctx) }()
+	wg.Wait()
+	return o
+}
+
+func (p *Probes) http(ctx context.Context) Check { return p.httpOn(ctx, "443") }
+
+func (p *Probes) httpOn(ctx context.Context, port string) Check {
+	u, err := url.Parse(p.URL)
+	if err != nil {
+		return Down
+	}
+	timeout := p.HTTPTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	tr := &http.Transport{
+		// curl --resolve <host>:443:<public>: the name stays (TLS, Host), the address is the home's
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, net.JoinHostPort(p.Public, port))
+		},
+		TLSClientConfig:   &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: p.insecure},
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL, nil)
+	if err != nil {
+		return Down
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return Down // no answer at all (curl's 000), a TLS failure included
+	}
+	resp.Body.Close()
+	return Up
+}
+
+func (p *Probes) ping(ctx context.Context) Check {
+	ping := p.Ping
+	if ping == nil {
+		ping = TailscalePing
+	}
+	if ping(ctx, p.Tailnet) != nil {
+		return Down
+	}
+	return Up
+}
+
+// TailscalePing is `tailscale ping -c 2 --timeout 5s <addr>`.
+func TailscalePing(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "tailscale", "ping", "-c", "2", "--timeout", "5s", addr).Run()
+}
+
+// pool reads the pool as watch-*.sh does: "true false" (enabled, unhealthy) is down, a disabled pool means a human is in charge, anything that
+// cannot be read is unknown, and everything else is healthy.
+func (p *Probes) pool(ctx context.Context) Pool {
+	tok, err := p.Token()
+	if err != nil || tok == "" {
+		return PoolUnknown
+	}
+	base := p.APIBase
+	if base == "" {
+		base = "https://api.cloudflare.com/client/v4"
+	}
+	c := p.Client
+	if c == nil {
+		c = &http.Client{Timeout: 15 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/accounts/%s/load_balancers/pools/%s", base, p.Account, p.Pool), nil)
+	if err != nil {
+		return PoolUnknown
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := c.Do(req)
+	if err != nil {
+		return PoolUnknown
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Success bool `json:"success"`
+		Result  struct {
+			Enabled *bool `json:"enabled"`
+			Healthy *bool `json:"healthy"`
+		} `json:"result"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&v) != nil || !v.Success || v.Result.Enabled == nil {
+		return PoolUnknown
+	}
+	switch {
+	case !*v.Result.Enabled:
+		return PoolDisabled
+	case v.Result.Healthy != nil && !*v.Result.Healthy:
+		return PoolUnhealthy
+	}
+	return PoolHealthy
+}
+
+func (p Pool) String() string {
+	return [...]string{"healthy", "unhealthy", "unknown", "disabled"}[p]
+}
+
+// String is the checks in the bash watchers' words.
+func (o Obs) String() string {
+	return strings.Join([]string{"http=" + o.HTTP.String(), "tailscale=" + o.Tailscale.String(), "pool=" + o.Pool.String()}, " ")
+}

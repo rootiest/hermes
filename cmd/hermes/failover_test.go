@@ -1,0 +1,94 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+const shadowManifest = `
+version: 1
+hosts:
+  atlas: {nickname: Atlas, tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: m-rev}
+  heracles: {nickname: Heracles, tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: m}
+cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}
+failover_groups:
+  a: {home: atlas, backups: [heracles], check: {url: https://git.example.dev/, pool: f15a7c0dc359306842f7b06d06e9638c}}
+  b: {home: heracles, backups: [atlas]}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}
+`
+
+func TestWhichGroupsAHostShadows(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(shadowManifest))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shadowGroups(m, "heracles"); len(got) != 1 || got[0] != "a" {
+		t.Errorf("heracles decides a, which has a check: %v", got)
+	}
+	if got := shadowGroups(m, "atlas"); len(got) != 0 {
+		t.Errorf("atlas decides b, which has none: %v", got)
+	}
+	if c := policyConfig(m, "a"); c.Home != "Atlas" || c.Backup != "Heracles" || c.What != "gitea, memos" {
+		t.Errorf("names: %+v", c)
+	}
+	home := t.TempDir()
+	tok := tokenFile(m, home)
+	if _, err := tok(); err == nil {
+		t.Error("no token file yet")
+	}
+	os.MkdirAll(filepath.Join(home, ".config/hermes"), 0o700)
+	os.WriteFile(filepath.Join(home, manifest.DefaultCloudflareToken), []byte("secret\n"), 0o600)
+	if v, err := tok(); err != nil || v != "secret" {
+		t.Errorf("token read afresh and trimmed: %q %v", v, err)
+	}
+}
+
+func TestFailoverStatusAndEvents(t *testing.T) {
+	sp := filepath.Join(t.TempDir(), "state.db")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Minute)
+	st, _ := json.Marshal(failover.State{DownSince: at, Promote: &failover.Request{ID: "ab12cd34", At: at.Add(3 * time.Minute)}})
+	db.SaveShadow(ctx, "a", st, at.Add(5*time.Minute))
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "a", At: at, Kind: "checks", Detail: "http=down tailscale=down pool=unhealthy"})
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "a", At: at.Add(3 * time.Minute), Kind: "ask", Detail: "would ask: promote (request ab12cd34, 3 min)"})
+	db.Close()
+	var out, errb bytes.Buffer
+	if code := run([]string{"failover", "status", "--state", sp}, &out, &errb); code != 0 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	for _, want := range []string{"home down since", "ab12cd34 since", "http=down tailscale=down pool=unhealthy", "at home"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	out.Reset()
+	if code := run([]string{"failover", "events", "--state", sp, "-g", "a"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "would ask: promote") {
+		t.Errorf("events: %d %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"failover", "status", "--json", "--state", sp}, &out, &errb); code != 0 || !strings.Contains(out.String(), `"group": "a"`) {
+		t.Errorf("json: %d %s", code, out.String())
+	}
+}

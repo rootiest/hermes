@@ -92,3 +92,40 @@ func TestFailoverStatusAndEvents(t *testing.T) {
 		t.Errorf("json: %d %s", code, out.String())
 	}
 }
+
+func TestFailoverReport(t *testing.T) {
+	dir := t.TempDir()
+	sp, lp := filepath.Join(dir, "state.db"), filepath.Join(dir, "rev.log")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t0 := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Minute)
+	ev := func(m int, kind, detail string) {
+		db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "a", At: t0.Add(time.Duration(m)*time.Minute + 14*time.Second), Kind: kind, Detail: detail})
+	}
+	ev(0, "checks", "http=up tailscale=up pool=healthy")
+	ev(10, "log", "Atlas down by all 3 checks; asking after 3 min")
+	ev(13, "log", "asked the owner (promote request 1a2b3c4d); automatic in 30 min without an answer")
+	ev(14, "log", "Atlas recovered before promotion (http=up tailscale=up cloudflare=up)")
+	db.Close()
+	line := func(m int, msg string) string {
+		return t0.Add(time.Duration(m)*time.Minute+time.Second).Format(time.RFC3339) + " " + msg + "\n"
+	}
+	old := t0.Add(-48*time.Hour).Format(time.RFC3339) + " Atlas down by all 3 checks; asking after 3 min\n" // before the shadow began: not compared
+	log := old + line(10, "Atlas down by all 3 checks; asking after 3 min") + line(13, "asked the owner (promote request 92e9db12); automatic in 30 min without an answer") +
+		line(14, "Atlas recovered before promotion (http=up tailscale=up cloudflare=up)")
+	os.WriteFile(lp, []byte(log), 0o644)
+	var out, errb bytes.Buffer
+	if code := run([]string{"failover", "report", "--state", sp, "--bash-log", lp}, &out, &errb); code != 0 || !strings.Contains(out.String(), "group a: agree") ||
+		!strings.Contains(out.String(), "3 decisions matched, 0 only in the bash log, 0 only in the shadow") {
+		t.Errorf("agree: %d %s %s", code, out.String(), errb.String())
+	}
+	os.WriteFile(lp, []byte(log+line(30, "Atlas down by all 3 checks; asking after 3 min")), 0o644)
+	out.Reset()
+	if code := run([]string{"failover", "report", "--state", sp, "--bash-log", lp}, &out, &errb); code != 1 || !strings.Contains(out.String(), "DISAGREE") ||
+		!strings.Contains(out.String(), "bash only") {
+		t.Errorf("disagree: %d %s", code, out.String())
+	}
+}

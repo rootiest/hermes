@@ -31,6 +31,22 @@ manifest, the unit and `install-on-host.sh` into `~/.local/share/hermes/staging/
 first host that fails, so a broken release never leaves the canary. It needs the workstation and SSH and **nothing else: not Gitea, not CI**.
 That is deliberate, so a deploy still works when the thing being deployed is what broke.
 
+## A host left behind
+
+Every deploy signs the manifest afresh, so the signing time orders deploys. Each host reports when the manifest it runs was signed
+(`manifest_signed` in its snapshot's host facts, beside `hermes_version`) and, every five minutes, compares it with the hosts it can reach. When one
+of them runs a manifest signed later, and still does half an hour on (a deploy goes host by host and retries the hosts it missed, up to 15 minutes
+apart, so a few minutes is a deploy under way), the host that is behind says so on its own `/problems`, which the hub alerts on like any other
+problem:
+
+```
+hermes behind the fleet since 2026-10-19 16:00 UTC: it runs 2ee7eba with the manifest signed 2026-10-19 15:57 UTC, atlas runs 4f1c2d0 with the manifest signed 2026-10-20 09:12 UTC; deploy it again (make deploy HOSTS=hestia)
+```
+
+Only the host that is behind reports it, so it is one alert, and it is raised even when only the workstation lost touch with that host. A host
+down, or cut off from every peer, raises none (its other alerts do). A peer that did not answer is not believed. A deploy to some hosts only
+(`HOSTS=...`) leaves the others behind too, and they say so after half an hour: deploy them as well.
+
 ## What the installer does on a host
 
 `deploy/install-on-host.sh` (it can be run by hand from a staged directory too):

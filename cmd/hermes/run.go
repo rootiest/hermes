@@ -69,6 +69,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		return err
 	}
 	log.Printf("hermes: %s", trusted)
+	signed := manifestSignedAt(o.manifest)
 	if err := m.Validate(); err != nil {
 		return fmt.Errorf("%s is not valid: %w", o.manifest, err)
 	}
@@ -102,7 +103,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
-			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Memory: true, Units: m.Hosts[self].Units})
+			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Signed: signed, Memory: true, Units: m.Hosts[self].Units})
 		},
 	}
 	go w.Run(ctx)
@@ -149,6 +150,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
 	}
+	// a host the last deploy did not reach says so on /problems once it has been behind a peer for half an hour
+	behind := &behindWatch{self: self, version: version, signed: signed, collect: srv.Fleet.Collect, now: time.Now}
+	go behind.run(ctx, 5*time.Minute)
 	srv.Signed = &hostkey.Verifier{Self: self, Keys: m.HostPublicKeys}
 	srv.HostKeys = func(h string) bool { return len(m.Hosts[h].Keys) > 0 }
 	ln, err := listenRetry(ctx, addr)
@@ -176,7 +180,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 		backups := probe.NewBackups(reports)
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems)}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems)}
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

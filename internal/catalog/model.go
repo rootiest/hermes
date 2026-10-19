@@ -39,6 +39,9 @@ type HostFacts struct {
 	DockerVersion string     `json:"docker_version,omitempty"`
 	NonlocalBind  *bool      `json:"ip_nonlocal_bind,omitempty"` // lets a container bind a tailnet address before Tailscale is up
 	Hermes        string     `json:"hermes_version"`
+	// ManifestSigned is when the manifest this host runs was signed (its .sig), which orders deploys: a host whose peers run a manifest signed later
+	// was left behind by one. Absent when it is not signed.
+	ManifestSigned *time.Time `json:"manifest_signed,omitempty"`
 }
 
 // Service is a Compose project (or a lone container), with the manifest's view of it when there is one.

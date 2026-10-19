@@ -39,7 +39,7 @@ type Server struct {
 	Lend ReplicaSource
 	// Receive runs this host's receive of a failback when it is a group's home (docs/m4.md, M4d E3c); nil: it receives nothing.
 	Receive Receiver
-	// Act checks and runs the tokens of notification buttons (POST /v1/act, GET /v1/act/confirm); nil: no button leads here.
+	// Act checks and runs the tokens of notification buttons (POST /v1/act, GET /v1/act/confirm, POST /v1/act/mattermost); nil: no button leads here.
 	Act Actor
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/failover/receive", s.receivePost)
 	mux.HandleFunc("POST /v1/act", s.actPost)
 	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)
+	mux.HandleFunc("POST /v1/act/mattermost", s.actMattermost)
 	mux.HandleFunc("GET /v1/failover/receive/{group}/{ref}", s.receiveGet)
 	return mux
 }

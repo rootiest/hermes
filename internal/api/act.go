@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 )
@@ -126,4 +127,55 @@ func (s *Server) actPost(w http.ResponseWriter, r *http.Request) {
 func actPage(title, text string) string {
 	return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>" +
 		html.EscapeString(title) + "</title></head><body><h2>" + html.EscapeString(title) + "</h2><p>" + html.EscapeString(text) + "</p></body></html>"
+}
+
+// maxMattermostBody bounds a Mattermost press: its context carries the post (title and text) besides the token.
+const maxMattermostBody = 64 << 10
+
+// mattermostPress is what the Mattermost server POSTs when a button is pressed: who pressed, and the context the button was posted with.
+type mattermostPress struct {
+	UserID  string            `json:"user_id"`
+	Context map[string]string `json:"context"`
+}
+
+// actMattermost handles POST /v1/act/mattermost: a Mattermost button pressed (docs/notify.md, Mattermost). The Mattermost server makes the call, so the
+// caller is the host it runs on, which the identity check knows as a host; it is let through only for a user the manifest lists for a Mattermost server on
+// that host (manifest.Notifier.Users), and the token is checked and used like any other. Mattermost shows the answer: a refusal only to who pressed
+// (ephemeral), a press done as the post replaced by one without its buttons that says who answered.
+func (s *Server) actMattermost(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	if s.Act == nil || id.Kind != "host" {
+		log.Printf("api: refused %s for %s %q", r.URL.Path, id.Kind, id.Name)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
+		return
+	}
+	var req mattermostPress
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMattermostBody)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reading the request: " + err.Error()})
+		return
+	}
+	name, ok := s.Manifest.MattermostPresser(id.Name, req.UserID)
+	if !ok {
+		log.Printf("api: refused a Mattermost press from %s by user %q: not a Mattermost server of the manifest, or a user it does not list", id.Name, req.UserID)
+		writeJSON(w, http.StatusOK, map[string]string{"ephemeral_text": "You are not allowed to answer this."})
+		return
+	}
+	done, err := s.Act.Act(r, req.Context["token"], name)
+	if err != nil {
+		log.Printf("api: a Mattermost press by %s refused: %v", name, err)
+		writeJSON(w, http.StatusOK, map[string]string{"ephemeral_text": "Not done: " + err.Error()})
+		return
+	}
+	log.Printf("api: %s pressed in Mattermost: %s", name, done)
+	c := req.Context
+	text := strings.TrimSpace(c["text"] + "\n\n**" + done + "** by " + name + " at " + time.Now().UTC().Format("15:04") + " UTC")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"update": map[string]any{"message": "", "props": map[string]any{"attachments": []map[string]string{
+			{"fallback": done, "color": c["color"], "title": c["title"], "text": text, "footer": c["footer"]},
+		}}},
+		"ephemeral_text": done,
+	})
 }

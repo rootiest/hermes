@@ -238,7 +238,7 @@ func TestMattermostRendersEachActionAsAnInteractiveButton(t *testing.T) {
 	}))
 	defer srv.Close()
 	acts := []RenderedAction{{Action: Action{Label: "Take over"}, Token: "pay.sig", BaseURL: "http://100.64.0.7:8421/"}, {Action: Action{Label: "Keep"}, Token: "p2.s2", BaseURL: "http://h:1"}}
-	if err := (&MattermostAdapter{}).Send(context.Background(), srv.URL, "hookid1234567", Message{Severity: "warn", Title: "t", Body: "x", Rendered: acts}); err != nil {
+	if err := (&MattermostAdapter{Buttons: true}).Send(context.Background(), srv.URL, "hookid1234567", Message{Severity: "warn", Title: "t", Body: "x", Rendered: acts}); err != nil {
 		t.Fatal(err)
 	}
 	a := body.Attachments[0].Actions

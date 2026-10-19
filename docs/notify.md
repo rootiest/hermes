@@ -141,10 +141,10 @@ Every rendering carries the same signed token: `{op, target, args, issued_by, ex
 ### Mattermost: who may press, and which Hermes receives it
 
 - **The private channel is the gate.** Notifications that carry actions go to a private Mattermost channel (a `responders` channel). Only its members can see the post and therefore press its buttons; membership is managed in Mattermost. Mattermost system administrators can add themselves to a private channel, which is accepted.
-- **An optional user allowlist** (`users` on the notifier) adds a second check. The callback carries the pressing user's `user_id`, so the check is a comparison against a list in the manifest, with no Mattermost API call and no token. A press from anyone else is refused with an ephemeral "not allowed". Mattermost groups are not used: the callback carries no group, so Hermes would need an API token and a lookup on every press, and the channel already is the group.
-- **The receiver** is the Hermes on the Mattermost host (Prometheus). Mattermost has no failover, so the Hermes beside it is the logical, always-reachable choice; if Mattermost is down, nobody can press anyway. The notifier's `receiver` names the host, and the integration URL is derived from the manifest (its tailnet address and API port).
-- **A separate route with its own authentication.** The press arrives from Mattermost's Docker network, not from a tailnet peer, so the Tailscale identity check cannot identify it and would refuse it (fails closed, correctly). The button route (`POST /v1/act/mattermost`, built in M4 with the other actions) therefore authenticates by the **token plus the user allowlist** and by nothing else, and no other route accepts that. Every other write route keeps the identity check.
-- **The reply** updates the post (Mattermost's `update` response): the buttons are replaced by "Adopted on Atlas by <user>, <time>", so a second press cannot happen and the channel shows who answered. (Not yet tried; see Open questions.)
+- **The user allowlist** (`users` on the notifier, Mattermost user id: name) is the second check. The callback carries the pressing user's `user_id`, so the check is a comparison against the manifest, with no Mattermost API call and no token; the name is what is recorded as who answered. A press from anyone else is refused with an ephemeral "not allowed". A notifier without `users` (and `server`) shows no buttons, only links to the confirmation page. Mattermost groups are not used: the callback carries no group, so Hermes would need an API token and a lookup on every press, and the channel already is the group.
+- **Which Hermes receives it** (changed when built, 2026-10-19): the button calls its **target** directly, at `POST /v1/act/mattermost` on the host that runs the operation (the decider, for an approval), not a receiver that forwards. The call leaves the Mattermost container through its host's tailnet address, so the target's identity check sees the Mattermost host, and the route lets through only that host, the one the notifier names as its `server`: no other host and no device can press there. Forwarding through the Hermes beside Mattermost would have needed a third route for a host to press on a person's behalf, for no gain: Mattermost down means nobody can press anyway. One case does not work: a target on the Mattermost host itself, since the container reaches its own host over the Docker bridge, not the tailnet (Prometheus decides no group today).
+- **A separate route with its own authentication.** `POST /v1/act/mattermost` takes a press from the Mattermost host for a listed user, with a token checked like any other (signature, expiry, target, single use). `/v1/act` keeps refusing every host, and every other write route keeps its own check.
+- **The reply** updates the post (Mattermost's `update` response): the post is replaced by the same message without its buttons and with what was done, who answered and when ("**Allow recorded for group a's promote request r3** by rootiest at 21:05 UTC"), so the channel shows who answered and a second press cannot happen there. The button's `context` carries the post (title, text, colour, footer) besides the token, since Mattermost's callback does not. A refusal (expired, already used, not allowed) is an ephemeral message to who pressed and leaves the post as it was.
 
 ### Mattermost buttons: what was tried
 
@@ -160,12 +160,13 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 
 ### Setup for a Mattermost notifier (once, on the Mattermost host)
 
-1. A private channel for notifications with actions, and an incoming webhook for it (System Console or Integrations). The webhook id is the notifier's secret.
-2. Set `AllowedUntrustedInternalConnections` to the receiver host's tailnet address (System Console, applies at once; editing `config.json` needs a restart).
-3. Open the firewall for Mattermost's Docker network to reach the Hermes API port on that address (for ufw: allow `from <the network's subnet> to any port <API port> proto tcp`).
-4. Set `SiteURL` (it is empty on Prometheus today; integration features rely on it).
-5. Optionally list the allowed Mattermost user ids under `users`.
-6. `hermes notify check` on the receiver should report the notifier reachable; a test message with a button should show the button, and pressing it should be answered by Hermes.
+1. A private channel for notifications with actions, and an incoming webhook for it (System Console or Integrations). The webhook id is the notifier's secret, on every host that sends.
+2. Set `AllowedUntrustedInternalConnections` to the tailnet addresses of the hosts a button can target (the deciders), space separated (System Console, applies at once; editing `config.json` needs a restart).
+3. Set `SiteURL` (integration features rely on it).
+4. In the manifest, `server:` the host Mattermost runs on and `users:` the Mattermost user ids that may press, each with the name to record.
+5. `hermes notify check` on a sending host should report the notifier reachable; `hermes failover ask --drill <group>` on a decider shows the buttons, and a press should replace the post with the answer.
+
+(The firewall rule from the first try is only needed for a target on the Mattermost host itself, which does not work anyway, see above.)
 
 ## Migration
 
@@ -212,7 +213,7 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 
 - The rate numbers above (placeholders; there are no limits unless the manifest sets them).
 - Outbox retention and how long a message may sit undelivered before the `/problems` line.
-- Whether Hermes's reply can update the post and remove the buttons as planned (not tried; it needs the M4 route), and whether Mattermost checks channel access at press time (believed, to be confirmed in the build).
+- Whether Mattermost checks channel access at press time (believed; the user allowlist holds either way).
 - The default `ttl`. (The key is the host key, generated and rotated as [security.md](security.md) says.)
 - Quiet hours or a mute switch, and whether they belong here or stay out of scope.
 

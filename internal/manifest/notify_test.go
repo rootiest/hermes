@@ -294,3 +294,47 @@ func TestHostKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestMattermostButtonsNeedTheirServerAndWhoMayPress(t *testing.T) {
+	const uid, uid2 = "abcdefghijklmnopqrstuvwxyz", "0123456789abcdefghijklmnop"
+	mm := func(extra string) string {
+		return withNotify("notifiers:\n  mm: {kind: mattermost, endpoints: [\"https://c\"], secret: h" + extra + "}")
+	}
+	m := parse(t, mm(", server: b, users: {"+uid+": rootiest}"))
+	if err := m.Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	if !m.Notifiers["mm"].MattermostButtons() || parse(t, mm("")).Notifiers["mm"].MattermostButtons() {
+		t.Error("buttons with a server and users; links without")
+	}
+	for name, n := range map[string]Notifier{
+		"users, no server": {Kind: NotifierMattermost, Users: map[string]string{uid: "r"}},
+		"server, no users": {Kind: NotifierMattermost, Server: "b"},
+		"not mattermost":   {Kind: NotifierNtfy, Server: "b", Users: map[string]string{uid: "r"}},
+	} {
+		if n.MattermostButtons() {
+			t.Errorf("%s: no buttons", name)
+		}
+	}
+	if name, ok := m.MattermostPresser("b", uid); !ok || name != "rootiest" {
+		t.Errorf("a listed user pressing on the Mattermost host: %q %v", name, ok)
+	}
+	for who, c := range map[string][2]string{"another host": {"a", uid}, "an unlisted user": {"b", uid2}, "no user": {"b", ""}} {
+		if _, ok := m.MattermostPresser(c[0], c[1]); ok {
+			t.Errorf("%s may not press", who)
+		}
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"server not a host":    {mm(", server: zz, users: {" + uid + ": r}"), "notifiers.mm.server"},
+		"users without server": {mm(", users: {" + uid + ": r}"), "need both server"},
+		"server without users": {mm(", server: b"), "need both server"},
+		"not a user id":        {mm(", server: b, users: {rootiest: r}"), "not a Mattermost user id"},
+		"a user without name":  {mm(", server: b, users: {" + uid + ": \"\"}"), "needs a name"},
+		"server on ntfy":       {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], server: b}"), "belong on a mattermost notifier"},
+		"users on mqtt":        {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"mqtt://h:1\"], users: {" + uid + ": r}}"), "belong on a mattermost notifier"},
+	} {
+		if err := parse(t, c.y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+}

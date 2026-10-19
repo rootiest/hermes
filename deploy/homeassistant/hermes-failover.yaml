@@ -7,7 +7,10 @@
 # signature, expiry, target, single use, and Home Assistant's tailnet device as who pressed). The event failover.status replaces the request's
 # notification (data.tag) with its outcome. Anything else is an alert.
 
-# configuration.yaml (YAML only: rest_command has no config flow). The url is checked by the automation before the call.
+# configuration.yaml (YAML only: rest_command has no config flow). The url is checked by the automation before the call. The press goes through
+# the hestia-ha relay (ha-tailnet/ here, ~/docks/ha-tailnet on Hestia): this Home Assistant runs on Hestia with host networking, so a direct call
+# would come from Hestia, a host, and a host never presses. hestia-ha is its own tailnet node (tag:server only), a device to Hermes. The relay
+# key is generated on Hestia (relay-key.conf for nginx, mode 0600) and is in HA's secrets.yaml as hermes_relay_key.
 rest_command:
   hermes_act:
     url: "{{ url }}"
@@ -15,9 +18,12 @@ rest_command:
     content_type: application/json
     payload: '{"token": {{ token | tojson }}}'
     timeout: 20
+    headers:
+      X-Relay-Key: !secret hermes_relay_key
 
 # The automation (id hermes_notifications), applied 2026-10-19. It replaced rootiest_monitor_alert, which read the same topic for a JSON shape
-# nothing publishes (and called a notify service that no longer exists). The phone's service is named here, not templated, so HA validates it.
+# nothing publishes (and called a notify service that no longer exists). The phone's service is named here, not templated, so HA validates it. Its name follows the
+# companion app's device name (the app re-registered as "Chris's Pixel" on 2026-10-19): if the phone is renamed or re-registered, update it here and in HA.
 automation:
   id: hermes_notifications
   alias: "Hermes: notifications"
@@ -46,7 +52,7 @@ automation:
                 prefix: "HERMES_{{ context.id }}"
                 buttons: >-
                   {% set ns = namespace(l=[]) %}{% for a in m.actions %}{% set ns.l = ns.l + [{'action': prefix ~ '_' ~ loop.index0, 'title': a.label}] %}{% endfor %}{{ ns.l }}
-            - action: notify.mobile_app_chris_s_pixel_9_pro
+            - action: notify.mobile_app_chris_s_pixel
               data:
                 title: "{{ m.title }}"
                 message: "{{ m.message }}"
@@ -82,11 +88,12 @@ automation:
               note: "Only a tailnet Hermes API: the payload names the url, so a wrong one is never called."
             - action: rest_command.hermes_act
               data:
-                url: "{{ a.url }}"
+                url: "http://127.0.0.1:8431/{{ a.url | regex_findall_index('^http://(100\\.[0-9]+\\.[0-9]+\\.[0-9]+):') }}/v1/act"
                 token: "{{ a.token }}"
               response_variable: resp
               continue_on_error: true
-            - action: notify.mobile_app_chris_s_pixel_9_pro
+              note: "Through the hestia-ha relay (~/docks/ha-tailnet on Hestia), so the press comes from Home Assistant's own tailnet device, not from Hestia."
+            - action: notify.mobile_app_chris_s_pixel
               data:
                 title: "{{ a.label }}: {{ 'done' if resp is defined and resp.status == 200 else 'not done' }}"
                 message: >-
@@ -99,7 +106,7 @@ automation:
                   timeout: 600
         - conditions: "{{ m.type == 'event' and m.event == 'failover.status' and m.data.tag is defined }}"
           sequence:
-            - action: notify.mobile_app_chris_s_pixel_9_pro
+            - action: notify.mobile_app_chris_s_pixel
               data:
                 title: "{{ m.title }}"
                 message: "{{ m.message }}"
@@ -111,7 +118,7 @@ automation:
                   timeout: 600
         - conditions: "{{ m.type == 'alert' }}"
           sequence:
-            - action: notify.mobile_app_chris_s_pixel_9_pro
+            - action: notify.mobile_app_chris_s_pixel
               data:
                 title: "{{ m.title if m.title else m.source }}"
                 message: "{{ m.message }}"

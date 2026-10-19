@@ -287,5 +287,87 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   echo t6 > "$T/health"
 fi
 
+# ---- deploy.sh: three hosts in sandbox home directories, reached through fake ssh and scp -------------------------------------------------
+# A host's directory holds: down (how many more connections fail), refuse (how many more installs fail: a restart that fails), slow (the
+# health check takes 2 s). The installs run detached, as on the hosts.
+D=$T/deploy
+mkdir -p "$D/bin"
+cat > "$D/fleet.yaml" <<'EOF'
+version: 1
+hosts:
+  h1: {tailnet: 100.64.0.1, role: witness, ssh: [a1]}
+  h2: {tailnet: 100.64.0.2, role: worker, ssh: [a2]}
+  h3: {tailnet: 100.64.0.3, role: worker, ssh: [a3]}
+EOF
+cat > "$D/bin/ssh" <<EOF
+#!/usr/bin/env bash
+while [ "\${1:-}" = -o ]; do shift 2; done
+h=$D/hosts/\$1; shift
+mkdir -p "\$h"
+if [ "\$1" = mkdir ] && [ -f "\$h/down" ]; then n=\$(cat "\$h/down"); if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$h/down"; exit 255; fi; fi
+cd "\$h" && HOME=\$h SYSTEMCTL=$D/bin/systemctl CURL=$D/bin/curl LOGINCTL=$D/bin/loginctl HEALTH_WAIT=4 "\$@"
+EOF
+cat > "$D/bin/scp" <<EOF
+#!/usr/bin/env bash
+args=(); while [ \$# -gt 0 ]; do case \$1 in -q) shift ;; -o) shift 2 ;; *) args+=("\$1"); shift ;; esac; done
+dst=\${args[-1]}; unset 'args[-1]'
+h=$D/hosts/\${dst%%:*}; p=\${dst#*:}
+case \$p in */) cp "\${args[@]}" "\$h/\$p" ;; *) cp "\${args[0]}" "\$h/\$p" ;; esac
+EOF
+cat > "$D/bin/systemctl" <<EOF
+#!/bin/sh
+echo "\$*" >> "\$HOME/systemctl.log"
+if [ "\$2" = restart ] && [ -f "\$HOME/refuse" ]; then n=\$(cat "\$HOME/refuse"); if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$HOME/refuse"; exit 1; fi; fi
+exit 0
+EOF
+cat > "$D/bin/curl" <<EOF
+#!/bin/sh
+case "\$*" in *:8098/*) exit 0 ;; esac
+[ -f "\$HOME/slow" ] && sleep 2
+printf '{"ok": true, "version": "%s"}\n' "\$("\$HOME/.local/share/hermes/current/hermes" version | cut -d' ' -f2)"
+EOF
+printf '#!/bin/sh\necho yes\n' > "$D/bin/loginctl"
+chmod +x "$D/bin/"*
+deploy() {
+  DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY='' \
+    bash deploy/deploy.sh -m "$D/fleet.yaml" "$@" 2>&1
+}
+hv() { "$D/hosts/$1/.local/share/hermes/current/hermes" version 2>/dev/null | cut -d' ' -f2; }
+restarts() { grep -c -- '--user restart hermes' "$D/hosts/$1/systemctl.log" 2>/dev/null || echo 0; }
+rounds_of() { grep -o "== $1 (round [0-9]*)" <<<"$2" | tr '\n' ' '; }
+all_have() { for a in "$@"; do [ "$(hv "$a")" = "$V" ] || return 1; done; }
+
+out=$(deploy) && r=0 || r=$?
+V=$(bin/hermes version | cut -d' ' -f2)
+check "deploy: every host is installed in one round" test "$r $(all_have a1 a2 a3 && echo yes) $(grep -c 'round 2' <<<"$out")" = "0 yes 0"
+check "deploy: and the install ran detached, its log shown" grep -q '   install: ' <<<"$out"
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1" "$D/hosts/a3"
+echo 1 > "$D/hosts/a1/down"; echo 2 > "$D/hosts/a3/down"
+out=$(deploy) && r=0 || r=$?
+check "deploy: hosts that cannot be reached are tried again until they are" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
+check "deploy: only the failed ones: h1 twice, h2 once, h3 three times" \
+  test "$(rounds_of h1 "$out")|$(rounds_of h2 "$out")|$(rounds_of h3 "$out")" = \
+  "== h1 (round 1) == h1 (round 2) |== h2 (round 1) |== h3 (round 1) == h3 (round 2) == h3 (round 3) "
+check "deploy: in order: round 2 tries h1 before h3" test "$(grep -o '== h[13] (round 2)' <<<"$out" | tr '\n' ' ')" = "== h1 (round 2) == h3 (round 2) "
+check "deploy: and says who is left between rounds" grep -q 'not deployed yet: h1 h3;' <<<"$out"
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1"
+echo 1 > "$D/hosts/a1/refuse"
+out=$(deploy) && r=0 || r=$?
+check "deploy: a refusal before any host took the release stops the deploy" test "$r $(grep -c 'no host has taken it yet' <<<"$out")" = "1 1"
+check "deploy: and the other hosts are not touched" test ! -e "$D/hosts/a2/.local" -a ! -e "$D/hosts/a3/.local"
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a2"
+echo 1 > "$D/hosts/a2/refuse"
+out=$(deploy) && r=0 || r=$?
+check "deploy: once a host has it, a refusal is tried again" test "$r $(all_have a1 a2 a3 && echo yes)|$(rounds_of h2 "$out")" = "0 yes|== h2 (round 1) == h2 (round 2) "
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1"
+touch "$D/hosts/a1/slow"
+out=$(PMAX=1 deploy h1) && r=0 || r=$?
+check "deploy: an install that outlasts a round is followed, not started again" \
+  test "$r $(all_have a1 && echo yes) $(restarts a1) $(grep -q 'has not finished' <<<"$out" && echo followed)" = "0 yes 1 followed"
+
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

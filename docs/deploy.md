@@ -16,7 +16,7 @@ command (`ACTION NEEDED`) when it is missing; `deploy.sh` repeats it at the end.
 From a clean checkout of `hermes` with `rootiest-infra` next to it:
 
 ```sh
-make deploy                       # every host in the manifest, canary first
+make deploy                       # every host in the manifest, canary first, until every host has it
 make deploy HOSTS="prometheus"    # just those hosts (the first one named is the canary)
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
 make deploy MANIFEST=/path/to/manifest.yaml
@@ -26,10 +26,23 @@ make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign the manifest for this
 A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)); without `SIGN_KEY` the deploy warns and ships the
 manifest unsigned, which such a host refuses before it changes anything.
 
-`deploy/deploy.sh` builds a static binary stamped with `git describe`, validates the manifest, and for each host in turn copies the binary, the
-manifest, the unit and `install-on-host.sh` into `~/.local/share/hermes/staging/<version>/` and runs the installer there over SSH. It stops at the
-first host that fails, so a broken release never leaves the canary. It needs the workstation and SSH and **nothing else: not Gitea, not CI**.
-That is deliberate, so a deploy still works when the thing being deployed is what broke.
+`deploy/deploy.sh` builds a static binary stamped with `git describe`, validates the manifest, signs it (once, before any host: a signing that
+fails stops the deploy with nothing changed), and for each host in turn copies the binary, the manifest, the unit, `install-on-host.sh` and
+`run-install.sh` into `~/.local/share/hermes/staging/<version>-<run>/` and starts the installer there. It needs the workstation and SSH and
+**nothing else: not Gitea, not CI**. That is deliberate, so a deploy still works when the thing being deployed is what broke.
+
+**The install runs detached from SSH** (`run-install.sh`: its own session under `nohup setsid`, one install at a time per host under a lock), so a
+dropped connection or a closed terminal cannot stop it between swapping `current` and its health check or roll-back. It records its output and exit
+status in the stage, and `deploy.sh` follows it there.
+
+**The deploy keeps going until every host has the release.** A host it cannot reach, whose install does not finish within five minutes, or whose
+install fails, is tried again in the next round, the hosts left in their order, after a wait of 60 seconds that grows by half each round up to 15
+minutes; an install still running is followed, not started again. Between rounds it says which hosts are left. It ends when every host is done, when
+it is interrupted (Ctrl-C: it says which hosts were not deployed; running the same command again, with a new touch, finishes them), or when a host
+**refuses** the release (rolled back after a failed check, or its manifest refused) before any host has taken it: that is a bad build or manifest,
+the canary's verdict, and trying again would only restart Hermes everywhere every round. Once one host has taken the release, a refusal elsewhere is
+tried again like any other failure. Running the same command again is always safe: it signs afresh (a host refuses only a signature older than the
+one it has) and a host that already runs the release installs it again unchanged.
 
 ## What the installer does on a host
 

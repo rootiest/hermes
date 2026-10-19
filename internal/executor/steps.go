@@ -1,0 +1,325 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package executor
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The steps a plan is made of (docs/m4.md, M4d, E2), each the Go form of a line of the bash scripts (rootiest-hub deploy/failover, deploy/standby).
+// Every one is safe to run twice, and the ones that change something can be undone.
+
+// Compose runs docker compose in a service's directory.
+type Compose interface {
+	Up(ctx context.Context, dir string, services ...string) error
+	Stop(ctx context.Context, dir string, services ...string) error
+}
+
+// Pools switches a Cloudflare load balancer pool on and off (off is the "pin": traffic cannot go back to that host).
+type Pools interface {
+	SetEnabled(ctx context.Context, pool string, enabled bool) error
+}
+
+// Steps makes steps for one host.
+type Steps struct {
+	Home    string // the promoted marker and the compose directories are relative to it
+	Compose Compose
+	Pools   Pools
+	// Health is a container's health status (healthy, starting, unhealthy, or "" with none).
+	Health func(ctx context.Context, container string) (string, error)
+	// HTTP fetches a URL at a fixed address (curl --resolve) and returns the status; 0 with an error when nothing answered.
+	HTTP  func(ctx context.Context, rawURL, addr string) (int, error)
+	Sleep func(ctx context.Context, d time.Duration) error
+}
+
+func (s *Steps) path(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(s.Home, p)
+}
+
+func (s *Steps) sleep(ctx context.Context, d time.Duration) error {
+	if s.Sleep != nil {
+		return s.Sleep(ctx, d)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// Pin disables the pool (promote-rev.sh, watch-fwd.sh's do_promote: first, so a recovering home cannot take traffic back); undone by enabling it.
+func (s *Steps) Pin(pool, name string) Step {
+	return Step{Name: "pin the " + name + " pool",
+		Do:   func(ctx context.Context) error { return s.Pools.SetEnabled(ctx, pool, false) },
+		Undo: func(ctx context.Context) error { return s.Pools.SetEnabled(ctx, pool, true) }}
+}
+
+// Unpin enables the pool again, three times five seconds apart as failback-*.sh; undone by disabling it.
+func (s *Steps) Unpin(pool, name string) Step {
+	return Step{Name: "unpin the " + name + " pool",
+		Do: func(ctx context.Context) error {
+			var err error
+			for i := 0; i < 3; i++ {
+				if err = s.Pools.SetEnabled(ctx, pool, true); err == nil {
+					return nil
+				}
+				if i < 2 {
+					if serr := s.sleep(ctx, 5*time.Second); serr != nil {
+						return serr
+					}
+				}
+			}
+			return err
+		},
+		Undo: func(ctx context.Context) error { return s.Pools.SetEnabled(ctx, pool, false) }}
+}
+
+// SetMarker creates the promoted marker (the boot guards, the pulls and the heartbeats read it); undone by removing it.
+func (s *Steps) SetMarker(marker string) Step {
+	p := s.path(marker)
+	return Step{Name: "set the promoted marker " + marker,
+		Do:   func(context.Context) error { return touch(p) },
+		Undo: func(context.Context) error { return removeIfThere(p) }}
+}
+
+// ClearMarker removes the promoted marker; undone by creating it.
+func (s *Steps) ClearMarker(marker string) Step {
+	p := s.path(marker)
+	return Step{Name: "clear the promoted marker " + marker,
+		Do:   func(context.Context) error { return removeIfThere(p) },
+		Undo: func(context.Context) error { return touch(p) }}
+}
+
+func touch(p string) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+func removeIfThere(p string) error {
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func label(dir string, services []string) string {
+	if len(services) == 0 {
+		return dir
+	}
+	return dir + " (" + strings.Join(services, ", ") + ")"
+}
+
+// Start is `docker compose up -d [services]` in dir; undone by stopping them.
+func (s *Steps) Start(dir string, services ...string) Step {
+	d := s.path(dir)
+	return Step{Name: "start " + label(dir, services),
+		Do:   func(ctx context.Context) error { return s.Compose.Up(ctx, d, services...) },
+		Undo: func(ctx context.Context) error { return s.Compose.Stop(ctx, d, services...) }}
+}
+
+// Stop is `docker compose stop [services]` in dir (the CI runner, the copies a failback moves); undone by starting them.
+func (s *Steps) Stop(dir string, services ...string) Step {
+	d := s.path(dir)
+	return Step{Name: "stop " + label(dir, services),
+		Do:   func(ctx context.Context) error { return s.Compose.Stop(ctx, d, services...) },
+		Undo: func(ctx context.Context) error { return s.Compose.Up(ctx, d, services...) }}
+}
+
+// WaitHealthy waits for a container's health check to say healthy (failback-recv-*.sh: pocket-id before the rest, hub-support): tries times,
+// every apart.
+func (s *Steps) WaitHealthy(container string, tries int, every time.Duration) Step {
+	return Step{Name: "wait for " + container + " to be healthy", Do: func(ctx context.Context) error {
+		last := ""
+		for i := 0; i < tries; i++ {
+			st, err := s.Health(ctx, container)
+			if err == nil && st == "healthy" {
+				return nil
+			}
+			last = st
+			if err != nil {
+				last = err.Error()
+			}
+			if i < tries-1 {
+				if err := s.sleep(ctx, every); err != nil {
+					return err
+				}
+			}
+		}
+		return fmt.Errorf("%s is not healthy after %d tries (%s)", container, tries, last)
+	}}
+}
+
+// WaitHTTP waits for rawURL, fetched at addr, to answer with a status ok accepts (failback-fwd.sh: git, auth and vault on Atlas answer below 500;
+// failback-rev.sh: the desk's /healthz answers 200): tries times, every apart.
+func (s *Steps) WaitHTTP(rawURL, addr string, ok func(int) bool, tries int, every time.Duration) Step {
+	return Step{Name: "wait for " + rawURL + " to answer at " + addr, Do: func(ctx context.Context) error {
+		code := 0
+		var err error
+		for i := 0; i < tries; i++ {
+			if code, err = s.HTTP(ctx, rawURL, addr); err == nil && ok(code) {
+				return nil
+			}
+			if i < tries-1 {
+				if serr := s.sleep(ctx, every); serr != nil {
+					return serr
+				}
+			}
+		}
+		return fmt.Errorf("%s at %s answered %d after %d tries (%v)", rawURL, addr, code, tries, err)
+	}}
+}
+
+// Below500 accepts any answer under 500 (a redirect to a login page is alive).
+func Below500(code int) bool { return code > 0 && code < 500 }
+
+// Is200 accepts 200 only.
+func Is200(code int) bool { return code == http.StatusOK }
+
+// DockerCompose runs the docker compose CLI, as the scripts do.
+type DockerCompose struct{}
+
+func (DockerCompose) run(ctx context.Context, dir string, args ...string) error {
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"compose"}, args...)...)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("docker compose %s in %s: %w: %s", strings.Join(args, " "), dir, err, strings.TrimSpace(lastLines(out.String(), 5)))
+	}
+	return nil
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Up is docker compose up -d.
+func (c DockerCompose) Up(ctx context.Context, dir string, services ...string) error {
+	return c.run(ctx, dir, append([]string{"up", "-d"}, services...)...)
+}
+
+// Stop is docker compose stop.
+func (c DockerCompose) Stop(ctx context.Context, dir string, services ...string) error {
+	return c.run(ctx, dir, append([]string{"stop"}, services...)...)
+}
+
+// DockerHealth is `docker inspect -f '{{.State.Health.Status}}' <container>`.
+func DockerHealth(ctx context.Context, container string) (string, error) {
+	out, err := exec.CommandContext(ctx, "docker", "inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{end}}", container).Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+// HTTPAt fetches rawURL with the connection made to addr:443, the name kept for TLS and Host (curl --resolve); redirects are not followed.
+func HTTPAt(ctx context.Context, rawURL, addr string) (int, error) {
+	return httpAt(ctx, rawURL, addr, "443", false)
+}
+
+func httpAt(ctx context.Context, rawURL, addr, port string, insecure bool) (int, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return 0, err
+	}
+	d := &net.Dialer{Timeout: 8 * time.Second}
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return d.DialContext(ctx, network, net.JoinHostPort(addr, port))
+	}, TLSClientConfig: &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: insecure}, DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	resp.Body.Close()
+	return resp.StatusCode, nil
+}
+
+// CloudflarePools switches pools through the Cloudflare API with the decider's token (it needs Load Balancing: Monitors and Pools: Edit).
+type CloudflarePools struct {
+	Account string
+	Token   func() (string, error)
+	Client  *http.Client
+	APIBase string // default https://api.cloudflare.com/client/v4
+}
+
+// SetEnabled is PATCH .../pools/<pool> {"enabled": ...}, as lib-rev.sh's pin_pool and unpin_pool.
+func (c CloudflarePools) SetEnabled(ctx context.Context, pool string, enabled bool) error {
+	tok, err := c.Token()
+	if err != nil {
+		return fmt.Errorf("cloudflare token: %w", err)
+	}
+	base := c.APIBase
+	if base == "" {
+		base = "https://api.cloudflare.com/client/v4"
+	}
+	client := c.Client
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second}
+	}
+	body, _ := json.Marshal(map[string]bool{"enabled": enabled})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, fmt.Sprintf("%s/accounts/%s/load_balancers/pools/%s", base, c.Account, pool), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Success bool `json:"success"`
+		Errors  []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+		Result struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return fmt.Errorf("cloudflare answered %s with no readable body", resp.Status)
+	}
+	if !v.Success {
+		var msgs []string
+		for _, e := range v.Errors {
+			msgs = append(msgs, e.Message)
+		}
+		return fmt.Errorf("cloudflare refused (%s): %s", resp.Status, strings.Join(msgs, "; "))
+	}
+	if v.Result.Enabled != nil && *v.Result.Enabled != enabled {
+		return fmt.Errorf("cloudflare says the pool is enabled=%v, not %v", *v.Result.Enabled, enabled)
+	}
+	return nil
+}

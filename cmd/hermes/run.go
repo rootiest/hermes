@@ -140,7 +140,10 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if notifier != nil { // nor a nil *Engine
 		srv.Notify = notifier
 	}
-	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
+	srv.Reach = failover.TailscalePing               // the second opinion other hosts may ask for (docs/m4.md, M4d)
+	if lender := newLender(m, self); lender != nil { // a nil *Lender in the interface would not be nil
+		srv.Lend = lender
+	}
 	srv.Signed = &hostkey.Verifier{Self: self, Keys: m.HostPublicKeys}
 	srv.HostKeys = func(h string) bool { return len(m.Hosts[h].Keys) > 0 }
 	ln, err := listenRetry(ctx, addr)

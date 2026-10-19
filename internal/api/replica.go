@@ -48,12 +48,12 @@ func (s *Server) replicaStatus(w http.ResponseWriter, r *http.Request) {
 
 // fallbackOnly identifies the caller and lets it through only when it is a host the manifest names as one of the service's fallbacks. Everyone else, a device
 // included, and every service this host does not snapshot, gets the same refusal, so the answer reveals nothing.
-func (s *Server) fallbackOnly(w http.ResponseWriter, r *http.Request, service string) bool {
+func (s *Server) fallbackOnly(w http.ResponseWriter, r *http.Request, src ReplicaSource, service string) bool {
 	id, ok := s.caller(w, r)
 	if !ok {
 		return false
 	}
-	if s.Replica == nil || id.Kind != "host" || !s.Replica.Allowed(service, id.Name) {
+	if src == nil || id.Kind != "host" || !src.Allowed(service, id.Name) {
 		log.Printf("api: refused %s for %s %q", r.URL.Path, id.Kind, id.Name)
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
 		return false
@@ -61,13 +61,34 @@ func (s *Server) fallbackOnly(w http.ResponseWriter, r *http.Request, service st
 	return true
 }
 
+// replicaSource is the source a route serves: this host's replicas, or what it lends during a failback. A nil source refuses everything.
+type replicaSource func(*Server) ReplicaSource
+
+func ownReplicas(s *Server) ReplicaSource {
+	if s.Replica == nil {
+		return nil
+	}
+	return s.Replica
+}
+
+func lent(s *Server) ReplicaSource {
+	if s.Lend == nil {
+		return nil
+	}
+	return s.Lend
+}
+
 // replicaIndex answers with the newest generation of a service: what was snapshotted together, and when.
-func (s *Server) replicaIndex(w http.ResponseWriter, r *http.Request) {
+func (s *Server) replicaIndex(from replicaSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.serveIndex(w, r, from(s)) }
+}
+
+func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request, src ReplicaSource) {
 	service := r.PathValue("service")
-	if !s.fallbackOnly(w, r, service) {
+	if !s.fallbackOnly(w, r, src, service) {
 		return
 	}
-	idx := s.Replica.Current(service)
+	idx := src.Current(service)
 	if idx == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no snapshot yet"})
 		return
@@ -76,12 +97,16 @@ func (s *Server) replicaIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // replicaFile streams one snapshot. Range requests are honoured, so a large copy can be resumed.
-func (s *Server) replicaFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) replicaFile(from replicaSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.serveFile(w, r, from(s)) }
+}
+
+func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, src ReplicaSource) {
 	service, gen, name := r.PathValue("service"), r.PathValue("gen"), r.PathValue("name")
-	if !s.fallbackOnly(w, r, service) {
+	if !s.fallbackOnly(w, r, src, service) {
 		return
 	}
-	f, sn, err := s.Replica.Open(service, gen, name)
+	f, sn, err := src.Open(service, gen, name)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such snapshot"})
 		return
@@ -99,12 +124,16 @@ func (s *Server) replicaFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // replicaTree describes a service's directory tree as it is now: every file with its size and hash. It can take a moment for a big tree the first time.
-func (s *Server) replicaTree(w http.ResponseWriter, r *http.Request) {
+func (s *Server) replicaTree(from replicaSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.serveTree(w, r, from(s)) }
+}
+
+func (s *Server) serveTree(w http.ResponseWriter, r *http.Request, src ReplicaSource) {
 	service, name := r.PathValue("service"), r.PathValue("name")
-	if !s.fallbackOnly(w, r, service) {
+	if !s.fallbackOnly(w, r, src, service) {
 		return
 	}
-	m, err := s.Replica.Tree(r.Context(), service, name)
+	m, err := src.Tree(r.Context(), service, name)
 	if err != nil {
 		if errors.Is(err, replicate.ErrNoSuchTree) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such tree"})
@@ -118,12 +147,16 @@ func (s *Server) replicaTree(w http.ResponseWriter, r *http.Request) {
 }
 
 // replicaTreeFile streams one file of a tree, named by the path query parameter. Only a file in the manifest the owner last served can be fetched.
-func (s *Server) replicaTreeFile(w http.ResponseWriter, r *http.Request) {
+func (s *Server) replicaTreeFile(from replicaSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.serveTreeFile(w, r, from(s)) }
+}
+
+func (s *Server) serveTreeFile(w http.ResponseWriter, r *http.Request, src ReplicaSource) {
 	service, name := r.PathValue("service"), r.PathValue("name")
-	if !s.fallbackOnly(w, r, service) {
+	if !s.fallbackOnly(w, r, src, service) {
 		return
 	}
-	f, e, err := s.Replica.OpenTreeFile(service, name, r.URL.Query().Get("path"))
+	f, e, err := src.OpenTreeFile(service, name, r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such file"})
 		return

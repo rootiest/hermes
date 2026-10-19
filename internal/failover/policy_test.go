@@ -1,0 +1,269 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package failover
+
+// What test-failover-rev.sh does not cover: the watchers' own rules (the blind decider, a disabled pool), answers that do not count, the state the
+// executor is told about, and the one place Hermes departs from core.sh on purpose.
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestABlindDeciderSaysSoOnceAnHour(t *testing.T) {
+	w := newWorld(t)
+	blind := func() int { return strings.Count(strings.Join(w.notes, "|"), "Backup watcher is blind") }
+	for i := 0; i < 9; i++ {
+		w.check(Up, Up, PoolUnknown)
+		w.min(1)
+	}
+	expect(t, "not before 10 runs", blind(), 0)
+	w.check(Up, Up, PoolUnknown)
+	expect(t, "at 10 runs", blind(), 1)
+	for i := 0; i < 59; i++ {
+		w.min(1)
+		w.check(Up, Up, PoolUnknown)
+	}
+	expect(t, "not again within the hour", blind(), 1)
+	w.min(1)
+	w.check(Up, Up, PoolUnknown)
+	expect(t, "again after an hour", blind(), 2)
+	w.check(Up, Up, PoolHealthy)
+	expect(t, "a pool that can be read resets the count", w.s.CFFails, 0)
+}
+
+func TestADisabledPoolMeansAHumanIsInCharge(t *testing.T) {
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	w.check(Down, Down, PoolDisabled)
+	expect(t, "the request is dropped", w.promoteCleared(), true)
+	for i := 0; i < 40; i++ {
+		w.min(1)
+		w.check(Down, Down, PoolDisabled)
+	}
+	expect(t, "nothing is asked or done", w.sent(), 1)
+	expect(t, "nothing promoted", w.promotes, 0)
+}
+
+// As core.sh: a Cloudflare check that cannot be made is not "down", so it ends an outage in progress and cancels its request.
+func TestAnUnreadablePoolEndsAnOutage(t *testing.T) {
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	w.check(Down, Down, PoolUnknown)
+	expect(t, "cancelled", w.said(StatusCancelled), true)
+	expect(t, "cleared", w.promoteCleared(), true)
+}
+
+func TestAnswersThatDoNotCount(t *testing.T) {
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	id := w.s.Promote.ID
+	only := func(as ...Answer) { w.ntfy.reply = ""; w.extra = as }
+	only(Answer{ID: "other", Verb: Allow, At: w.now}, Answer{ID: id, Verb: Allow, At: w.now.Add(-2 * time.Second)}, Answer{ID: id, Verb: "maybe", At: w.now})
+	w.min(1)
+	w.down()
+	expect(t, "another request's, an earlier one's and a strange verb do not promote", w.promotes, 0)
+	only(Answer{ID: id, Verb: Allow, At: w.now.Add(-time.Second - 60*time.Second)})
+	w.min(1)
+	w.down()
+	expect(t, "an answer from a second before the request counts (core.sh's since=at-1)", w.promotes, 1)
+
+	w = newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	id = w.s.Promote.ID
+	only(Answer{ID: id, Verb: Allow, At: w.now}, Answer{ID: id, Verb: Reject, At: w.now})
+	w.min(1)
+	w.down()
+	expect(t, "a tie goes to reject", w.promotes, 0)
+	expect(t, "and holds", w.s.Promote.Rejected, true)
+}
+
+func TestTheExecutorIsToldTheOutcome(t *testing.T) {
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	w.ntfy.reply = Allow
+	w.min(1)
+	w.s = Step(w.cfg(), w.s, Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}, w.now, w)
+	expect(t, "promoted", w.s.Promoted, true)
+	expect(t, "promote state cleared", w.promoteCleared(), true)
+	w.ntfy.reply = ""
+	w.s = Step(w.cfg(), w.s, Obs{HTTP: Up, Tailscale: Up, Pool: PoolUnknown}, w.now, w)
+	expect(t, "promoted, Cloudflare is not read", w.s.CFFails, 0)
+	w.min(5)
+	w.s = Step(w.cfg(), w.s, Obs{HTTP: Up, Tailscale: Up}, w.now, w)
+	w.ntfy.reply = Allow
+	w.min(1)
+	w.s = Step(w.cfg(), w.s, Obs{HTTP: Up, Tailscale: Up}, w.now, w)
+	expect(t, "failed back", w.s.Promoted, false)
+	expect(t, "failback state cleared", w.failbackCleared(), true)
+	expect(t, "said so", w.said(StatusFailbackDone), true)
+}
+
+// As core.sh: a promotion that fails leaves the request standing, so the next run tries again.
+func TestAFailedPromotionIsTriedAgainNextRun(t *testing.T) {
+	w := newWorld(t)
+	w.promoteErr = errors.New("pin failed")
+	w.down()
+	w.min(3)
+	w.down()
+	w.ntfy.reply = Allow
+	w.min(1)
+	w.down()
+	w.promoteErr = nil
+	w.min(1)
+	w.down()
+	expect(t, "tried again and done", w.promotes, 2)
+	expect(t, "promoted", w.s.Promoted, true)
+}
+
+// Where Hermes departs from core.sh: there, after a failback that failed, the Allow that started it is still the newest answer to the same id, so the
+// next run tries again (every minute), against the script's own comment. Here that answer is ignored, and it waits for the next reminder.
+func TestAFailedFailbackIgnoresTheAnswerThatStartedIt(t *testing.T) {
+	w := newWorld(t)
+	w.fbErr = errors.New("rsync failed")
+	w.homeUp()
+	w.min(5)
+	w.homeUp()
+	w.min(1)
+	w.ntfy.reply, w.ntfy.ts = Allow, w.now // tapped once, and the answer stays on the topic
+	w.homeUp()
+	expect(t, "attempted", w.failbacks, 1)
+	for i := 0; i < 59; i++ {
+		w.min(1)
+		w.homeUp()
+	}
+	expect(t, "not again before the reminder", w.failbacks, 1)
+	w.ntfy.reply = ""
+	w.min(1)
+	w.homeUp()
+	expect(t, "the reminder goes out", w.lastHeld, true)
+	w.fbErr = nil
+	w.ntfy.reply, w.ntfy.ts = Allow, time.Time{}
+	w.min(1)
+	w.homeUp()
+	expect(t, "an Allow to the reminder fails back", w.failbacks, 2)
+	expect(t, "done", w.s.Promoted, false)
+}
+
+func TestTimingsAndText(t *testing.T) {
+	w := newWorld(t)
+	var asked []Ask
+	rec := &recorder{world: w, asks: &asked}
+	c := Config{Group: "B", Home: "Heracles", Backup: "Atlas", What: "the support desk", Request: time.Minute, Approve: 2 * time.Minute}
+	s := State{}
+	for i := 0; i < 4; i++ {
+		s = Step(c, s, Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}, w.now, rec)
+		w.min(1)
+	}
+	expect(t, "asked after 1 min (custom timings, as drill.env sets them)", len(asked) > 0, true)
+	expect(t, "promoted after 2 more", w.promotes, 1)
+	a := asked[0]
+	expect(t, "title", a.Title, "Heracles is down: allow failover?")
+	expect(t, "body", a.Body, "Heracles has been unreachable for 1 min (all 3 checks agree). Atlas will pin DNS and take over the support desk "+
+		"automatically in 2 min unless you answer. Request id1.")
+	if d := (Config{}).withDefaults(); d.Request != 3*time.Minute || d.Approve != 30*time.Minute || d.Remind != time.Hour || d.Failback != 5*time.Minute || d.Resend != 5*time.Minute {
+		t.Errorf("defaults: %+v", d)
+	}
+	fb := (&machine{c: c.withDefaults()}).request(KindFailback, "x", 5, false)
+	expect(t, "failback title", fb.Title, "Heracles is back: move the support desk home?")
+	held := (&machine{c: c.withDefaults()}).request(KindPromote, "y", 70, true)
+	expect(t, "held body", held.Body, "Still waiting on this decision after 70 min; held at your request. It will not act on its own. Allow it now? Request y.")
+}
+
+type recorder struct {
+	*world
+	asks *[]Ask
+}
+
+func (r *recorder) Ask(a Ask) error { *r.asks = append(*r.asks, a); return nil }
+
+func TestChannelsWithNone(t *testing.T) {
+	if err := (Channels{}).Ask(Ask{}); err == nil {
+		t.Error("no channel cannot deliver")
+	}
+}
+
+func TestMoreThanTheGoldenTests(t *testing.T) {
+	// a disabled pool is not a recovery: nothing is said about it
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	w.check(Down, Down, PoolDisabled)
+	expect(t, "disabled: no cancelled status", w.said(StatusCancelled), false)
+	expect(t, "disabled: no recovered note", w.noted("recovered"), false)
+
+	// promoted, the home is up only when both checks say so
+	w = newWorld(t)
+	for _, o := range []Obs{{HTTP: Up, Tailscale: Down}, {HTTP: Down, Tailscale: Up}} {
+		w.run(true, o)
+		w.min(10)
+		w.run(true, o)
+	}
+	expect(t, "one check up is not the home back", w.sent(), 0)
+	expect(t, "no healthy clock", w.s.UpSince.IsZero(), true)
+
+	// a request stands when the timing it was made under grows (a new manifest)
+	w = newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	c := w.cfg()
+	c.Request = time.Hour
+	w.min(30)
+	w.s = Step(c, w.s, Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}, w.now, w)
+	expect(t, "the open request still times out", w.promotes, 1)
+	w = newWorld(t)
+	w.homeUp()
+	w.min(5)
+	w.homeUp()
+	c = w.cfg()
+	c.Failback = time.Hour
+	w.min(30)
+	w.s.Promoted = true
+	w.s = Step(c, w.s, Obs{HTTP: Up, Tailscale: Up}, w.now, w)
+	expect(t, "the open failback request still times out", w.failbacks, 1)
+
+	// held once, said once
+	w = newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	first := w.lastID
+	w.ntfy.reply = Reject
+	for i := 0; i < 10; i++ {
+		w.min(1)
+		w.down()
+	}
+	expect(t, "held is said once", strings.Count(strings.Join(w.notes, "|"), "promote held"), 1)
+	expect(t, "and told once", strings.Count(strings.Join(w.statuses, "|"), StatusHeld), 1)
+	w.ntfy.reply = ""
+	w.min(60)
+	w.down()
+	expect(t, "the reminder has fresh buttons (a new id)", w.lastID != first && w.lastID != "", true)
+	expect(t, "and the answers to it are what counts", w.s.Promote.ID, w.lastID)
+
+	// an answer that is not allow or reject does not hide one that is
+	w = newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	id := w.s.Promote.ID
+	w.extra = []Answer{{ID: id, Verb: Allow, At: w.now}, {ID: id, Verb: "maybe", At: w.now.Add(time.Second)}}
+	w.min(1)
+	w.down()
+	expect(t, "allow under a newer strange verb", w.promotes, 1)
+}

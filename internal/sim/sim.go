@@ -16,6 +16,7 @@ import (
 	"sort"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 )
 
@@ -123,8 +124,11 @@ type World struct {
 	Unreplicated map[string]int
 	KeptAside    map[string]int // the home's copy a failback set aside, by its newest write
 
-	// CrashIn crashes the decider after this many executor steps of its next promotion or failback (0: no crash).
-	CrashIn int
+	// CrashIn crashes the decider before the CrashIn-th step its executor runs next (0: no crash); FailIn fails the decider's FailIn-th step once,
+	// HomeFailIn the home's receive's (plans.go).
+	CrashIn, FailIn, HomeFailIn int
+
+	plans *plans
 
 	Trace      []string
 	Notes      []string
@@ -169,6 +173,7 @@ func New(c Config) *World {
 		w.Hosts[c.Home].Copies[s] = &Copy{Running: true}
 		w.Hosts[c.Backup].Copies[s] = &Copy{}
 	}
+	w.setupPlans()
 	return w
 }
 
@@ -240,6 +245,10 @@ func (w *World) fence() {
 	}
 	home := w.Hosts[w.c.Home]
 	if !home.Up || !w.tailnet(w.c.Home, w.c.Backup) || !w.Marker {
+		return
+	}
+	// a home whose receive of this promotion's data is done holds the group again: the backup's marker is about to go (docs/m4.md, E4c)
+	if w.plans.receivedEpoch == w.Epoch {
 		return
 	}
 	for _, s := range w.c.Services {
@@ -367,7 +376,12 @@ var errCrashed = errors.New("the decider crashed")
 func (w *World) decide() {
 	d := w.Hosts[w.c.Decider]
 	if !d.Up {
+		w.plans.deciderDown = true
 		return
+	}
+	if w.plans.deciderDown {
+		w.plans.deciderDown = false
+		w.restarted()
 	}
 	// The decider's own saved state says whether it promoted, not the marker: a promotion that died after setting the marker but before starting the
 	// services is then still to be finished (docs/m4.md, rule 5: every action is a plan first, recorded).
@@ -377,23 +391,6 @@ func (w *World) decide() {
 		return
 	}
 	w.state = next
-}
-
-// step is one executor step; it crashes the decider when CrashIn runs out.
-func (w *World) step(what string, do func() error) error {
-	if w.CrashIn > 0 {
-		w.CrashIn--
-		if w.CrashIn == 0 {
-			w.Hosts[w.c.Decider].Up = false
-			w.logf("CRASH: the decider dies before %s", what)
-			return errCrashed
-		}
-	}
-	if err := do(); err != nil {
-		return fmt.Errorf("%s: %w", what, err)
-	}
-	w.logf("%s", what)
-	return nil
 }
 
 // effects is the world as the policy acts on it.
@@ -435,110 +432,24 @@ func (e *effects) Notify(n failover.Note) {
 func (e *effects) Status(id, st string) { e.w().logf("status %s %s", id, st) }
 func (e *effects) Log(s string)         { e.w().logf("policy: %s", s) }
 
-// Promote is the model of the promote scripts: check the room, pin the pool, set the marker (a new epoch), start every copy. Every step can be
-// repeated, so a promotion that died half-way is finished by the next.
+// Promote is the real promotion plan (plans.go), after the checks of a human decision and of blindness.
 func (e *effects) Promote() error {
 	w := e.w()
 	w.checkHumanDecided(failover.KindPromote)
 	w.checkNotBlind()
-	b := w.Hosts[w.c.Backup]
-	if !b.Up || !w.tailnet(w.c.Decider, w.c.Backup) && w.c.Decider != w.c.Backup {
-		return errors.New("the backup cannot be reached")
-	}
-	need := 0
-	for _, s := range w.c.Services {
-		if !b.Copies[s].Running {
-			need++
-		}
-	}
-	if need > b.Capacity {
-		return fmt.Errorf("the backup has room for %d of %d services", b.Capacity, need)
-	}
-	if err := w.step("pin the pool to the backup", func() error {
-		if !w.Hosts[w.c.Decider].Internet || w.CFDown {
-			return errors.New("Cloudflare unreachable")
-		}
-		w.Pinned = true
-		return nil
-	}); err != nil {
+	if err := w.runPlan(failback.KindPromote); err != nil {
 		return err
-	}
-	if err := w.step("set the promoted marker", func() error {
-		if !w.Marker {
-			w.Marker = true
-			w.Epoch++
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	for _, s := range w.c.Services {
-		if err := w.step("start "+s+" on the backup", func() error {
-			if !b.Copies[s].Running {
-				if hc := w.Hosts[w.c.Home].Copies[s]; w.latest[s] == hc.Version && hc.Writes > b.Copies[s].Writes {
-					n := hc.Writes - b.Copies[s].Writes
-					// the home took writes after the backup's last pull: they stay on the home's disk
-					w.Unreplicated[s] += n
-					w.latest[s] = b.Copies[s].Version
-					w.logf("%s: %d writes on %s never reached the backup; they stay on its disk", s, n, w.c.Home)
-				}
-				w.promotedFrom[s] = b.Copies[s].Version
-				b.Copies[s].Running = true
-				b.Capacity--
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
 	}
 	w.Promotions++
 	w.lastAction = w.Now
 	return nil
 }
 
-// Failback is the model of the failback scripts: stop the backup's copies, move their data home, start them there, unpin, clear the marker (a new
-// epoch). It refuses before stopping anything when the home cannot take the data (invariant 3).
+// Failback is the real failback plan, the home's receive with it.
 func (e *effects) Failback() error {
 	w := e.w()
 	w.checkHumanDecided(failover.KindFailback)
-	home, b := w.Hosts[w.c.Home], w.Hosts[w.c.Backup]
-	if !home.Up || !w.tailnet(w.c.Backup, w.c.Home) {
-		return errors.New("the home cannot be reached")
-	}
-	for _, s := range w.c.Services {
-		if err := w.step("stop "+s+" on the backup", func() error {
-			if b.Copies[s].Running {
-				b.Copies[s].Running = false
-				b.Capacity++
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := w.step("move "+s+"'s data home", func() error {
-			if hv := home.Copies[s].Version; hv > w.promotedFrom[s] && hv != b.Copies[s].Version {
-				w.KeptAside[s] = hv // the scripts back up the home's copies before they pull the backup's data
-				w.logf("%s: the home's copy (to write %d) is kept aside", s, hv)
-			}
-			home.Copies[s].Version, home.Copies[s].Writes = b.Copies[s].Version, b.Copies[s].Writes
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := w.step("start "+s+" at home", func() error { home.Copies[s].Running = true; return nil }); err != nil {
-			return err
-		}
-	}
-	if err := w.step("unpin the pool", func() error {
-		if !w.Hosts[w.c.Decider].Internet || w.CFDown {
-			return errors.New("Cloudflare unreachable")
-		}
-		w.Pinned = false
-		return nil
-	}); err != nil {
-		return err
-	}
-	if err := w.step("clear the promoted marker", func() error { w.Marker = false; w.Epoch++; return nil }); err != nil {
+	if err := w.runPlan(failback.KindFailback); err != nil {
 		return err
 	}
 	w.Failbacks++

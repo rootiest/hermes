@@ -18,8 +18,8 @@ import (
 // KindReceive is the home's plan in a failback.
 const KindReceive = "receive"
 
-// refRE is what a backup's request may be called by: its own plan's id (a-failback-20261019T120000-ab12cd).
-var refRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,79}$`)
+// refRE is what a backup's request may be called by: its own plan's id, as the executor names it (a-failback-20261019T120000-ab12cd).
+var refRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,79}$`)
 
 // ReceiveID is the receive plan's id for a backup's request: the same request is always the same plan, so asking again resumes it or reports
 // its end.

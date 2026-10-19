@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -32,6 +33,9 @@ type Step struct {
 	Undo func(context.Context) error
 	// Commit marks the point of no return: once it has succeeded, a later failure undoes nothing.
 	Commit bool
+	// Redo marks a step whose effect does not survive a restart of the host that runs the plan (the lending window lives in memory): a resumed
+	// plan runs it again before it goes on. It must be safe to run twice, as every step is.
+	Redo bool
 }
 
 // Plan is a promotion or a failback of one group.
@@ -63,6 +67,9 @@ type Runner struct {
 	Logf       func(string, ...any)
 }
 
+// pastNoReturn ends the error of a plan that failed past its point of no return; Continue and a named plan asked again carry such a plan on.
+const pastNoReturn = "past the point of no return, nothing is undone"
+
 // planKey carries the running plan's id in its steps' context.
 type planKey struct{}
 
@@ -85,9 +92,12 @@ func NoReturn(err error) error { return noReturn{err} }
 
 // Errors the runner returns before it runs anything.
 var (
-	ErrKillSwitch = errors.New("the kill switch is on (tasks.off): no plan runs")
-	ErrBusy       = errors.New("another plan of this group is running")
-	ErrChanged    = errors.New("the plan to resume has other steps than the recorded one")
+	// ErrNeedsPerson is Continue's answer while the group's last plan of a kind failed short of its point of no return (an undo failed): what
+	// the hosts hold is not known, and no new plan of that kind starts until a person has looked.
+	ErrNeedsPerson = errors.New("the last plan failed and was not undone: a person has to look")
+	ErrKillSwitch  = errors.New("the kill switch is on (tasks.off): no plan runs")
+	ErrBusy        = errors.New("another plan of this group is running")
+	ErrChanged     = errors.New("the plan to resume has other steps than the recorded one")
 )
 
 func (r *Runner) now() time.Time {
@@ -140,6 +150,13 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			fresh = true
 		case rec.Group != p.Group || rec.Kind != p.Kind:
 			return Result{}, fmt.Errorf("plan %s is a %s of group %s", p.ID, rec.Kind, rec.Group)
+		case rec.Status == state.PlanFailed && strings.HasSuffix(rec.Error, pastNoReturn) && rec.Kind == p.Kind && slices.Equal(rec.Steps, p.Names()):
+			// asked again: it only goes forward, from the step that failed
+			if err := r.DB.UpdatePlan(ctx, rec.ID, rec.Done, state.PlanRunning, "", r.now()); err != nil {
+				return Result{}, err
+			}
+			r.logf("plan %s: failed past its point of no return; carrying it on from step %d", rec.ID, rec.Done+1)
+			running = rec
 		case rec.Status != state.PlanRunning:
 			var end error
 			if rec.Error != "" {
@@ -173,6 +190,23 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 		committed = committed || s.Commit
 	}
 	ctx = context.WithValue(ctx, planKey{}, p.ID)
+	for i, s := range p.Steps[:start] {
+		if !s.Redo {
+			continue
+		}
+		if err := s.Do(ctx); err != nil {
+			err = fmt.Errorf("redoing step %d (%s) on resuming: %w", i+1, s.Name, err)
+			r.logf("plan %s: %v", p.ID, err)
+			if committed {
+				return r.end(ctx, p, start, state.PlanFailed, fmt.Errorf("%w; "+pastNoReturn, err))
+			}
+			if uerr := r.undo(ctx, p, start); uerr != nil {
+				return r.end(ctx, p, start, state.PlanFailed, errors.Join(err, uerr))
+			}
+			return r.end(ctx, p, 0, state.PlanUndone, err)
+		}
+		r.logf("plan %s: redid step %d: %s", p.ID, i+1, s.Name)
+	}
 	for i := start; i < len(p.Steps); i++ {
 		s := p.Steps[i]
 		if err := s.Do(ctx); err != nil {
@@ -181,7 +215,10 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			err = fmt.Errorf("step %d (%s): %w", i+1, s.Name, err)
 			r.logf("plan %s: %v", p.ID, err)
 			if committed {
-				return r.end(ctx, p, i, state.PlanFailed, fmt.Errorf("%w; past the point of no return, nothing is undone", err))
+				if !strings.HasSuffix(err.Error(), pastNoReturn) { // a NoReturn from a plan elsewhere says so already
+					err = fmt.Errorf("%w; "+pastNoReturn, err)
+				}
+				return r.end(ctx, p, i, state.PlanFailed, err)
 			}
 			if uerr := r.undo(ctx, p, i); uerr != nil {
 				return r.end(ctx, p, i, state.PlanFailed, errors.Join(err, uerr))
@@ -196,6 +233,47 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 		r.logf("plan %s: step %d of %d done: %s", p.ID, i+1, len(p.Steps), s.Name)
 	}
 	return r.end(ctx, p, len(p.Steps), state.PlanDone, nil)
+}
+
+// Continue is how the decider carries out a decision of the policy (docs/m4.md, E4c): a plan of the group a crash left running is resumed; when
+// the group's last plan of this kind failed past its point of no return, it is carried on from the step that failed, never started again (the
+// simulator showed a failback started afresh after the home served moves stale data over it); when that plan failed short of it (an undo
+// failed), ErrNeedsPerson; otherwise the plan is new. p is built afresh each time; its ID is ignored.
+func (r *Runner) Continue(ctx context.Context, p Plan) (Result, error) {
+	p.ID, p.Named = "", false
+	running, err := r.DB.RunningPlan(ctx, p.Group)
+	if err != nil {
+		return Result{}, err
+	}
+	if running != nil {
+		p.ID = running.ID
+		return r.Run(ctx, p)
+	}
+	recent, err := r.DB.Plans(ctx, p.Group, 20)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, last := range recent {
+		if last.Kind != p.Kind {
+			continue
+		}
+		if last.Status != state.PlanFailed {
+			break
+		}
+		if !slices.Equal(last.Steps, p.Names()) {
+			return Result{}, fmt.Errorf("%w: the failed plan %s has other steps than this one", ErrNeedsPerson, last.ID)
+		}
+		if !strings.HasSuffix(last.Error, pastNoReturn) {
+			return Result{}, fmt.Errorf("%w (%s: %s)", ErrNeedsPerson, last.ID, last.Error)
+		}
+		if err := r.DB.UpdatePlan(ctx, last.ID, last.Done, state.PlanRunning, "", r.now()); err != nil {
+			return Result{}, err
+		}
+		r.logf("plan %s: failed past its point of no return; carrying it on from step %d", last.ID, last.Done+1)
+		p.ID = last.ID
+		return r.Run(ctx, p)
+	}
+	return r.Run(ctx, p)
 }
 
 func stepName(p Plan, i int) string {

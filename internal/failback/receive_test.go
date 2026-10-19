@@ -60,7 +60,21 @@ func TestReceiveID(t *testing.T) {
 	if id, err := ReceiveID("a", "a-failback-20261019t120000-ab12cd"); err != nil || id != "a-receive-a-failback-20261019t120000-ab12cd" {
 		t.Errorf("%s %v", id, err)
 	}
-	for _, bad := range []string{"", "A", "../x", "a b", "-x", strings.Repeat("a", 81)} {
+	// the executor's own ids: what a backup's plan is really called
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := (&executor.Runner{DB: db}).Run(context.Background(), executor.Plan{Group: "a", Kind: KindFailback,
+		Steps: []executor.Step{{Name: "s", Do: func(context.Context) error { return nil }}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReceiveID("a", res.ID); err != nil {
+		t.Errorf("a real plan id %q: %v", res.ID, err)
+	}
+	for _, bad := range []string{"", "../x", "a b", "-x", "a_b", strings.Repeat("a", 81)} {
 		if _, err := ReceiveID("a", bad); err == nil {
 			t.Errorf("%q", bad)
 		}

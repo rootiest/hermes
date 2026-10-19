@@ -162,8 +162,14 @@ type State struct {
 	BlindAt   time.Time // when the decider last said it is blind
 }
 
-// Step is one run of the watcher.
+// Step is one run of the watcher. The state it is given is not changed: a run that dies half-way leaves the caller's copy as it was.
 func Step(c Config, s State, o Obs, now time.Time, fx Effects) State {
+	for _, r := range []**Request{&s.Promote, &s.Failback} {
+		if *r != nil {
+			cp := **r
+			*r = &cp
+		}
+	}
 	m := &machine{c: c.withDefaults(), s: s, now: now, fx: fx}
 	m.step(o)
 	return m.s

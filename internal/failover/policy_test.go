@@ -267,3 +267,22 @@ func TestMoreThanTheGoldenTests(t *testing.T) {
 	w.down()
 	expect(t, "allow under a newer strange verb", w.promotes, 1)
 }
+
+func TestStepLeavesTheStateItIsGivenAlone(t *testing.T) {
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	w.homeUp() // a failback request too
+	w.min(5)
+	w.homeUp()
+	before := w.s
+	p, f := *before.Promote, *before.Failback
+	w.ntfy.reply = Reject
+	w.min(1)
+	_ = Step(w.cfg(), before, Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}, w.now, w)
+	before.Promoted = true
+	_ = Step(w.cfg(), before, Obs{HTTP: Up, Tailscale: Up}, w.now, w)
+	expect(t, "the promote request is unchanged", *before.Promote, p)
+	expect(t, "the failback request is unchanged", *before.Failback, f)
+}

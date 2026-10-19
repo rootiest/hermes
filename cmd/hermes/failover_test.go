@@ -167,3 +167,43 @@ func TestProbesAskTheOtherHostsAsWitnesses(t *testing.T) {
 		}
 	}
 }
+
+func TestFailoverInstallRoot(t *testing.T) {
+	home := t.TempDir()
+	w := func(rel, s string) {
+		p := filepath.Join(home, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(s), 0o644)
+	}
+	rd := func(rel string) string { b, _ := os.ReadFile(filepath.Join(home, rel)); return string(b) }
+	w("docker/t/t.db", "old")
+	w("s/t.db", "new")
+	spec, _ := json.Marshal(map[string]any{"group": "a", "entries": []map[string]any{{"path": "docker/t/t.db", "staged": "s/t.db", "aside": "o/t.db", "rejected": "r/t.db", "ref": "o/t.db"}}})
+	os.WriteFile(filepath.Join(home, "spec.json"), spec, 0o600)
+	run := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := runFailover(append([]string{"install-root"}, args...), &out, &errb)
+		return code, errb.String()
+	}
+	if code, _ := run("--home", home); code != 2 {
+		t.Errorf("no spec: %d", code)
+	}
+	if code, _ := run("--home", home, "--spec", "x", "--restore", "--clear"); code != 2 {
+		t.Errorf("restore and clear: %d", code)
+	}
+	if code, msg := run("--home", home, "--spec", filepath.Join(home, "none.json")); code != 1 || msg == "" {
+		t.Errorf("an unreadable spec: %d %s", code, msg)
+	}
+	if code, msg := run("--home", home, "--spec", filepath.Join(home, "spec.json")); code != 0 || rd("docker/t/t.db") != "new" || rd("o/t.db") != "old" {
+		t.Fatalf("install: %d %s", code, msg)
+	}
+	if code, msg := run("--home", home, "--spec", filepath.Join(home, "spec.json"), "--restore"); code != 0 || rd("docker/t/t.db") != "old" || rd("r/t.db") != "new" {
+		t.Fatalf("restore: %d %s", code, msg)
+	}
+	if code, msg := run("--home", home, "--spec", filepath.Join(home, "spec.json"), "--clear"); code != 0 || rd("r/t.db") != "" {
+		t.Fatalf("clear: %d %s", code, msg)
+	}
+	if code, msg := run("--home", home, "--spec", filepath.Join(home, "spec.json")); code != 1 || !strings.Contains(msg, "nothing is staged") {
+		t.Errorf("nothing staged: %d %s", code, msg)
+	}
+}

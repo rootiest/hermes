@@ -6,17 +6,24 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -52,6 +59,52 @@ func tokenFile(m *manifest.Manifest, home string) func() (string, error) {
 	}
 }
 
+// peerBase is another host's API (a variable for the tests).
+var peerBase = func(h manifest.Host) string {
+	return "http://" + net.JoinHostPort(h.Tailnet, strconv.Itoa(api.DefaultPort))
+}
+
+// probesFor are a group's three checks as its decider (self) makes them, with the other hosts as witnesses for the second opinion.
+func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
+	g := m.FailoverGroups[name]
+	p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet,
+		Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: tokenFile(m, home)}
+	for h := range m.Hosts {
+		if h != g.Home && h != self {
+			p.Witnesses = append(p.Witnesses, h)
+		}
+	}
+	sort.Strings(p.Witnesses)
+	client := &http.Client{Timeout: 10 * time.Second}
+	p.AskWitness = func(ctx context.Context, w string) (bool, error) {
+		u := peerBase(m.Hosts[w]) + "/v1/reach?target=" + url.QueryEscape(g.Home)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("answered %s", resp.Status)
+		}
+		var v struct {
+			Host, Target string
+			Reachable    bool
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+			return false, err
+		}
+		if v.Host != w || v.Target != g.Home {
+			return false, fmt.Errorf("answered for %s about %s", v.Host, v.Target)
+		}
+		return v.Reachable, nil
+	}
+	return p
+}
+
 // policyConfig names the group for the policy's messages: the hosts' nicknames, and what moves.
 func policyConfig(m *manifest.Manifest, name string) failover.Config {
 	g := m.FailoverGroups[name]
@@ -82,8 +135,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 	}
 	for _, name := range groups {
 		g := m.FailoverGroups[name]
-		p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet,
-			Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: token}
+		p := probesFor(m, name, self, home)
 		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf}
 		if b := g.Backups[0]; b == self {
 			marker := m.Hosts[b].PromotedMarker
@@ -92,14 +144,14 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 			}
 			s.Marker = func() bool { _, err := os.Stat(marker); return err == nil }
 		}
-		log.Printf("shadow: deciding group %s in dry-run (checks %s at %s, tailnet %s, pool %s); nothing is sent or done", name, g.Check.URL,
-			m.Hosts[g.Home].Public, m.Hosts[g.Home].Tailnet, g.Check.Pool)
+		log.Printf("shadow: deciding group %s in dry-run (checks %s at %s, tailnet %s with %v as witnesses, pool %s); nothing is sent or done",
+			name, g.Check.URL, m.Hosts[g.Home].Public, m.Hosts[g.Home].Tailnet, p.Witnesses, g.Check.Pool)
 		go s.Run(ctx)
 	}
 	return func() { db.Close() }
 }
 
-const failoverUsage = `Usage: hermes failover check <group>          make the three checks of a group's home now and print them (read-only)
+const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>   the three checks of a group's home now (read-only; --second-opinion asks the witnesses)
        hermes failover status [--json]        the shadow decider's state of each group this host decides
        hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
@@ -253,6 +305,7 @@ func failoverCheck(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("failover check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	manifestPath := fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
+	force := fs.Bool("second-opinion", false, "treat this host's own ping as failed, to ask the witnesses (read-only)")
 	rest, err := parseInterspersed(fs, args)
 	if err != nil {
 		return 2
@@ -282,8 +335,11 @@ func failoverCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	home, _ := os.UserHomeDir()
-	p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet,
-		Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: tokenFile(m, home)}
+	self := catalog.Self(m)
+	p := probesFor(m, rest[0], self, home)
+	if *force {
+		p.Ping = func(context.Context, string) error { return errors.New("forced to fail (--second-opinion)") }
+	}
 	fmt.Fprintf(stdout, "group %s, home %s: %s\n", rest[0], g.Home, p.Observe(context.Background()))
 	return 0
 }

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -30,8 +31,12 @@ type Probes struct {
 
 	HTTPTimeout time.Duration // default 10s, as curl -m 10
 	Ping        func(ctx context.Context, addr string) error
-	Client      *http.Client // for the Cloudflare API
-	APIBase     string       // default https://api.cloudflare.com/client/v4
+	// Witnesses are asked, when this host's own ping fails, whether they reach the home (the second opinion, docs/m4.md M4d); one that does makes
+	// the tailscale check up. A witness that does not answer gives no opinion.
+	Witnesses  []string
+	AskWitness func(ctx context.Context, witness string) (bool, error)
+	Client     *http.Client // for the Cloudflare API
+	APIBase    string       // default https://api.cloudflare.com/client/v4
 
 	insecure bool // tests: accept the test server's certificate
 }
@@ -42,7 +47,12 @@ func (p *Probes) Observe(ctx context.Context) Obs {
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() { defer wg.Done(); o.HTTP = p.http(ctx) }()
-	go func() { defer wg.Done(); o.Tailscale = p.ping(ctx) }()
+	go func() {
+		defer wg.Done()
+		if o.Tailscale = p.ping(ctx); o.Tailscale == Down && len(p.Witnesses) > 0 && p.AskWitness != nil {
+			o.Tailscale, o.Opinion = p.secondOpinion(ctx)
+		}
+	}()
 	go func() { defer wg.Done(); o.Pool = p.pool(ctx) }()
 	wg.Wait()
 	return o
@@ -80,6 +90,53 @@ func (p *Probes) httpOn(ctx context.Context, port string) Check {
 	}
 	resp.Body.Close()
 	return Up
+}
+
+// secondOpinion asks every witness at once (10 s each) whether it reaches the home.
+func (p *Probes) secondOpinion(ctx context.Context) (Check, string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	type answer struct {
+		w   string
+		yes bool
+		err error
+	}
+	ch := make(chan answer, len(p.Witnesses))
+	for _, w := range p.Witnesses {
+		go func() { yes, err := p.AskWitness(ctx, w); ch <- answer{w, yes, err} }()
+	}
+	var reach, not, silent []string
+	for range p.Witnesses {
+		a := <-ch
+		switch {
+		case a.err != nil:
+			silent = append(silent, a.w)
+		case a.yes:
+			reach = append(reach, a.w)
+		default:
+			not = append(not, a.w)
+		}
+	}
+	sort.Strings(reach)
+	sort.Strings(not)
+	sort.Strings(silent)
+	verb := func(names []string, one, many string) string {
+		if len(names) == 1 {
+			return names[0] + one
+		}
+		return strings.Join(names, ",") + many
+	}
+	if len(reach) > 0 {
+		return Up, verb(reach, " reaches it", " reach it")
+	}
+	var parts []string
+	if len(not) > 0 {
+		parts = append(parts, verb(not, " does not reach it", " do not reach it"))
+	}
+	if len(silent) > 0 {
+		parts = append(parts, strings.Join(silent, ",")+" did not answer")
+	}
+	return Down, strings.Join(parts, "; ")
 }
 
 func (p *Probes) ping(ctx context.Context) Check {
@@ -150,5 +207,9 @@ func (p Pool) String() string {
 
 // String is the checks in the bash watchers' words.
 func (o Obs) String() string {
-	return strings.Join([]string{"http=" + o.HTTP.String(), "tailscale=" + o.Tailscale.String(), "pool=" + o.Pool.String()}, " ")
+	s := strings.Join([]string{"http=" + o.HTTP.String(), "tailscale=" + o.Tailscale.String(), "pool=" + o.Pool.String()}, " ")
+	if o.Opinion != "" {
+		s += " (second opinion: " + o.Opinion + ")"
+	}
+	return s
 }

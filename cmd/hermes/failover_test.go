@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,5 +129,41 @@ func TestFailoverReport(t *testing.T) {
 	if code := run([]string{"failover", "report", "--state", sp, "--bash-log", lp}, &out, &errb); code != 1 || !strings.Contains(out.String(), "DISAGREE") ||
 		!strings.Contains(out.String(), "bash only") {
 		t.Errorf("disagree: %d %s", code, out.String())
+	}
+}
+
+func TestProbesAskTheOtherHostsAsWitnesses(t *testing.T) {
+	y := strings.Replace(shadowManifest, "cloudflare:", "  hestia: {tailnet: 100.64.0.9, role: standalone}\n  prometheus: {tailnet: 100.64.0.3, role: worker}\ncloudflare:", 1)
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := probesFor(m, "a", "heracles", t.TempDir())
+	if strings.Join(p.Witnesses, ",") != "hestia,prometheus" {
+		t.Errorf("every host but the home and the decider: %v", p.Witnesses)
+	}
+	answer := `{"host": "hestia", "target": "atlas", "reachable": true}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/reach" || r.URL.Query().Get("target") != "atlas" {
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
+		w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	old := peerBase
+	peerBase = func(manifest.Host) string { return srv.URL }
+	defer func() { peerBase = old }()
+	if yes, err := p.AskWitness(context.Background(), "hestia"); err != nil || !yes {
+		t.Errorf("hestia reaches atlas: %v %v", yes, err)
+	}
+	for _, bad := range []string{`{"host": "iolaus", "target": "atlas", "reachable": true}`, `{"host": "hestia", "target": "heracles", "reachable": true}`, `nope`} {
+		answer = bad
+		if _, err := p.AskWitness(context.Background(), "hestia"); err == nil {
+			t.Errorf("%s: an answer for another host or target, or none, is no opinion", bad)
+		}
 	}
 }

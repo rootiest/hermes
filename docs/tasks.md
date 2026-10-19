@@ -132,6 +132,10 @@ The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...)
 
 `hermes job list` shows what has been seen (last run, exit code, last success, count).
 
+**Pauses.** A wrapped job can be paused while something else has its data (a failback moving it, [m4.md](m4.md) M4d): `hermes job run` then does
+not run the command, says so on stderr and exits 0. A pause is a file in `~/.local/share/hermes/paused-jobs/<name>` holding the time it ends, so a
+pause nobody lifts ends by itself; one that cannot be read pauses nothing.
+
 **What the status page sees.** For each watched job, at most one line in `/problems`, computed on every request and shown in every state (also with a stale scan or Docker down), which the hub turns into a row and an ntfy push like any other:
 
 | Line | When |

@@ -68,6 +68,11 @@ func jobRun(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes job run: want exactly one job name (lowercase letters, digits and -), then -- and a command\n\n%s", jobUsage)
 		return 2
 	}
+	if until, paused := jobs.Paused(jobs.PauseDir(dataDir()), fs.Arg(0), time.Now()); paused {
+		// another part of Hermes has the job's data (a failback): not run, and not a failure
+		fmt.Fprintf(stderr, "hermes job %s: paused until %s; not run\n", fs.Arg(0), until.Format(time.RFC3339))
+		return 0
+	}
 	var rec jobs.Recorder
 	if db, err := state.Open(*statePath); err != nil {
 		fmt.Fprintf(stderr, "hermes job %s: not recording (the command still runs): %v\n", fs.Arg(0), err)

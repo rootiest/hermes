@@ -44,6 +44,7 @@ type Steps struct {
 	// HTTP fetches a URL at a fixed address (curl --resolve) and returns the status; 0 with an error when nothing answered.
 	HTTP  func(ctx context.Context, rawURL, addr string) (int, error)
 	Sleep func(ctx context.Context, d time.Duration) error
+	Root  Root // the helper container, for data only root can read or write
 }
 
 func (s *Steps) path(p string) string {

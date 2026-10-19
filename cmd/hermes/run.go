@@ -145,10 +145,13 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if notifier != nil { // nor a nil *Engine
 		srv.Notify = notifier
 	}
-	srv.Reach = failover.TailscalePing               // the second opinion other hosts may ask for (docs/m4.md, M4d)
-	if lender := newLender(m, self); lender != nil { // a nil *Lender in the interface would not be nil
+	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
+	lender := newLender(m, self)
+	if lender != nil { // a nil *Lender in the interface would not be nil
 		srv.Lend = lender
 	}
+	closeDrills := startDrills(ctx, m, self, home, notifier, lender)
+	defer closeDrills()
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
 	}

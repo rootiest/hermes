@@ -1,0 +1,145 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+)
+
+const drillManifest = `version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+  heracles: {tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}
+failover_groups:
+  a: {home: atlas, backups: [heracles], check: {url: "https://git.example.dev/", pool: f15a7c0dc359306842f7b06d06e9638c}}
+  d:
+    home: atlas
+    backups: [heracles]
+    drill: true
+    marker: docker/failover/PROMOTED-DRILL
+    receive: {}
+    failback: {verify: [{url: "https://drill.example.dev/", status: 200}]}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  drill: {compose: docker/drill, home: atlas, fallbacks: [heracles], failover: d}
+`
+
+func drillFiles(t *testing.T) (manifestPath, home string) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	manifestPath = filepath.Join(home, "manifest.yaml")
+	if err := os.WriteFile(manifestPath, []byte(drillManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return manifestPath, home
+}
+
+func drillCmd(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := failoverDrill(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestOnlyTheDeciderThatIsTheFirstBackupRunsADrillGroup(t *testing.T) {
+	mp, _ := drillFiles(t)
+	m, err := loadManifest(mp)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := drillGroups(m, "heracles"); len(got) != 1 || got[0] != "d" {
+		t.Errorf("heracles decides d and runs its plans: %v", got)
+	}
+	if got := drillGroups(m, "atlas"); len(got) != 0 {
+		t.Errorf("atlas is d's home: %v", got)
+	}
+	// heracles decides (it is the witness) a drill group whose first backup is another host: the plans run on the first backup, so not here
+	m.Hosts["iolaus"] = manifest.Host{Tailnet: "100.64.0.3", Role: manifest.RoleWorker}
+	d2 := m.FailoverGroups["d"]
+	d2.Backups = []string{"iolaus"}
+	m.FailoverGroups["d2"] = d2
+	if got := drillGroups(m, "heracles"); len(got) != 1 || got[0] != "d" || m.Decider("d2") != "heracles" {
+		t.Errorf("only d: %v (d2 decided by %s)", got, m.Decider("d2"))
+	}
+	// the plans it runs are the real ones, built with this host's lending window and key
+	plans := drillPlans{m: m, group: "d", self: "heracles", home: "/h", lender: &replicate.Lender{}}
+	b := plans.backup()
+	if b.Steps.HTTP == nil || b.Steps.Compose == nil || b.Steps.Health == nil || b.Steps.Root == nil || b.Lender == nil || b.Asker == nil {
+		t.Fatalf("real steps: %+v", b)
+	}
+	if p, err := failback.PromotePlan(b); err != nil || len(p.Steps) != 2 || p.Steps[0].Name != "set the promoted marker docker/failover/PROMOTED-DRILL" {
+		t.Errorf("promote: %v %v", p.Names(), err)
+	}
+	if p, err := failback.FailbackPlan(b); err != nil || !strings.Contains(strings.Join(p.Names(), "\n"), "ask atlas to receive group d's data") {
+		t.Errorf("failback: %v %v", p.Names(), err)
+	}
+}
+
+func TestDrillModeIsTurnedOnAndOffOnTheDecider(t *testing.T) {
+	mp, home := drillFiles(t)
+	file := failover.DrillPath(filepath.Join(home, ".local", "share", "hermes"), "d")
+	if file != failover.DrillPath(dataDir(), "d") {
+		t.Fatalf("the runner and the command use the same file: %s %s", file, failover.DrillPath(dataDir(), "d"))
+	}
+	if code, _, e := drillCmd(t, "--manifest", mp, "--host", "heracles", "home", "d"); code != 1 || !strings.Contains(e, "start it first") {
+		t.Errorf("home before start: %d %s", code, e)
+	}
+	code, out, e := drillCmd(t, "--manifest", mp, "--host", "heracles", "start", "d")
+	if code != 0 || !strings.Contains(out, "drill mode on for group d") {
+		t.Fatalf("%d %s %s", code, out, e)
+	}
+	d, on, err := failover.ReadDrill(file)
+	if !on || err != nil || d.Home != failover.DrillDown || d.Until.Sub(time.Now()) < 59*time.Minute || d.Until.Sub(time.Now()) > failover.DrillFor {
+		t.Fatalf("down for an hour: %+v %v %v", d, on, err)
+	}
+	if code, out, _ := drillCmd(t, "--manifest", mp, "--host", "heracles", "home", "d"); code != 0 || !strings.Contains(out, "healthy again") {
+		t.Fatalf("%d %s", code, out)
+	}
+	d2, _, _ := failover.ReadDrill(file)
+	if d2.Home != failover.DrillUp || !d2.Until.Equal(d.Until) {
+		t.Errorf("up, same end: %+v", d2)
+	}
+	if code, _, _ := drillCmd(t, "--manifest", mp, "--host", "heracles", "end", "d"); code != 0 {
+		t.Fatal(code)
+	}
+	if _, on, _ := failover.ReadDrill(file); on {
+		t.Error("ended")
+	}
+	if code, _, _ := drillCmd(t, "--manifest", mp, "--host", "heracles", "end", "d"); code != 0 {
+		t.Error("ending twice is fine")
+	}
+	for name, args := range map[string][]string{
+		"a real group":    {"--host", "heracles", "start", "a"},
+		"not the decider": {"--host", "atlas", "start", "d"},
+		"unknown group":   {"--host", "heracles", "start", "zz"},
+		"unknown verb":    {"--host", "heracles", "go", "d"},
+		"too long":        {"--host", "heracles", "--for", "3h", "start", "d"},
+		"no group":        {"--host", "heracles", "start"},
+	} {
+		if code, _, _ := drillCmd(t, append([]string{"--manifest", mp}, args...)...); code == 0 {
+			t.Errorf("%s: refused", name)
+		}
+	}
+	if _, on, _ := failover.ReadDrill(file); on {
+		t.Error("nothing refused wrote drill mode")
+	}
+	if _, _, e := drillCmd(t, "--manifest", mp, "--host", "heracles", "start", "a"); !strings.Contains(e, "not a drill group") {
+		t.Errorf("says why: %s", e)
+	}
+}

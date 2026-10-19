@@ -167,6 +167,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover status [--json]        the shadow decider's state of each group this host decides
        hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
+       hermes failover drill [--for 60m] start|home|end <group>   drill mode for a drill group, on its decider: its home seen as down, then
+                                       healthy again; the real requests and plans follow (docs/m4.md, M4d E4e). It ends on its own after an hour.
 
 The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.
@@ -196,6 +198,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverPlan(args, stdout, stderr)
 	case "ask":
 		return failoverAsk(args, stdout, stderr)
+	case "drill":
+		return failoverDrill(args, stdout, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":

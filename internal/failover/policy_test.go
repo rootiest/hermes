@@ -286,3 +286,11 @@ func TestStepLeavesTheStateItIsGivenAlone(t *testing.T) {
 	expect(t, "the promote request is unchanged", *before.Promote, p)
 	expect(t, "the failback request is unchanged", *before.Failback, f)
 }
+
+func TestSelfFenceComesBeforeTheEarliestPromotion(t *testing.T) {
+	for req, want := range map[time.Duration]time.Duration{0: 2 * time.Minute, 3 * time.Minute: 2 * time.Minute, 10 * time.Minute: 9 * time.Minute, time.Minute: 0, 30 * time.Second: 0} {
+		if got := SelfFenceAfter(Config{Request: req}); got != want {
+			t.Errorf("request %v: %v, want %v", req, got, want)
+		}
+	}
+}

@@ -46,7 +46,9 @@ Non-goals
 Hermes is the thing that must keep working during an outage, so these are rules the code enforces and the tests prove.
 
 1. **Fail static.** If Hermes crashes, hangs or loses contact, services keep running and nothing is stopped automatically. A missing
-   heartbeat raises an alert; it never triggers an action.
+   heartbeat raises an alert; it never triggers a failover. The one exception is the **self-fence** (m4.md, M4d): a home that sees neither the
+   internet nor its decider for longer than the time before its group could first be promoted stops its own copies of that group, because the
+   rest of the fleet may be about to move them; it starts them again only when it can tell the group has not moved.
 2. **Never two writers.** A service is started on a host only when the placement record names that host with the current epoch, and a host
    that learns of a higher epoch naming another owner stops its copy.
 3. **Never stop the last good copy.** An action that would leave a service with no running owner and no verified copy is refused.

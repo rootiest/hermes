@@ -86,6 +86,7 @@ func TestTheHomeLosingOnlyTheInternetIsNotDown(t *testing.T) {
 	w.Run(120, at(5, func(w *World) { w.Hosts["atlas"].Internet = false }))
 	clean(t, w)
 	traced(t, w, w.Promotions == 0, "the tailnet still reaches it")
+	traced(t, w, !hasLine(w, "self-fence"), "and it still sees its decider: it does not stop its copies")
 }
 
 func TestPartitionThenHealIsFenced(t *testing.T) {
@@ -95,15 +96,16 @@ func TestPartitionThenHealIsFenced(t *testing.T) {
 	w.Run(80, at(5, isolate), at(60, heal))
 	clean(t, w)
 	traced(t, w, w.Promotions == 1, "promoted while atlas was cut off")
-	traced(t, w, hasLine(w, "060 fence: atlas stops its copy of gitea"), "atlas stops its copies the minute it can see the backup, before any write")
-	traced(t, w, !w.Hosts["atlas"].Copies["gitea"].Running && w.Serving("gitea") == "heracles", "and stays stopped until failback")
+	traced(t, w, hasLine(w, "007 self-fence: atlas has seen neither the internet nor its decider for 2m0s"), "atlas stops its own copies before the promotion")
+	traced(t, w, !hasLine(w, "starts its copies"), "and at the heal it sees the group moved: it stays stopped")
+	traced(t, w, !w.Hosts["atlas"].Copies["gitea"].Running && w.Serving("gitea") == "heracles", "until failback")
 }
 
 // The check of "never two writers" works: without fencing the same heal gives two.
 func TestWithoutFencingTheHealGivesTwoWriters(t *testing.T) {
 	isolate := func(w *World) { w.Hosts["atlas"].Internet = false; w.Cut("atlas", "heracles"); w.Cut("atlas", Client) }
 	heal := func(w *World) { w.Hosts["atlas"].Internet = true; w.Heal("atlas", "heracles"); w.Heal("atlas", Client) }
-	w := groupA(func(c *Config) { c.TailnetClient = true; c.NoFencing = true })
+	w := groupA(func(c *Config) { c.TailnetClient = true; c.NoFencing = true; c.NoSelfFence = true })
 	w.Run(80, at(5, isolate), at(60, heal))
 	traced(t, w, violated(w, "never two writers"), "two writers must be caught")
 }
@@ -165,16 +167,63 @@ func TestTheDeciderDiesMidFailback(t *testing.T) {
 	traced(t, w, w.Hosts["atlas"].Copies["gitea"].Version == w.Latest("gitea"), "nothing lost")
 }
 
-// A gap the simulator finds in today's design (and the bash scripts'): the home cut from the internet and from the backup, but still reachable by
-// the owner's device over the tailnet. All three checks agree it is down, so the backup is promoted, while the device keeps writing to the home's
-// copy: two writers, and the failback overwrites the home's writes. Kept as a test that expects the violation until fencing covers it (a home that
-// cannot see its decider or the internet stopping its own copies).
-func TestKnownGapASplitTailnetGivesTwoWriters(t *testing.T) {
-	split := func(w *World) { w.Hosts["atlas"].Internet = false; w.Cut("atlas", "heracles") }
-	heal := func(w *World) { w.Hosts["atlas"].Internet = true; w.Heal("atlas", "heracles") }
-	w := groupA(func(c *Config) { c.TailnetClient = true; c.Owner = Always(failover.Allow, time.Minute) })
-	w.Run(120, at(5, split), at(30, heal))
-	traced(t, w, violated(w, "never two writers"), "the known gap is still there (if this fails, it was closed: turn this into a clean test)")
+// The split tailnet (docs/m4.md, M4d): the home cut from the internet and from its backup, but still reached over the tailnet by the owner's
+// device. Without the second opinion and the self-fence it gives two writers.
+func split(w *World) { w.Hosts["atlas"].Internet = false; w.Cut("atlas", "heracles") }
+
+func TestASplitTailnetWithoutTheNewFencesGivesTwoWriters(t *testing.T) {
+	w := groupA(func(c *Config) {
+		c.TailnetClient = true
+		c.NoSelfFence = true
+		c.Owner = Always(failover.Allow, time.Minute)
+	})
+	w.Run(120, at(5, split))
+	traced(t, w, violated(w, "never two writers"), "the gap as it is in the bash design")
+}
+
+func TestASplitTailnetIsCaughtByTheSecondOpinion(t *testing.T) {
+	w := groupA(func(c *Config) {
+		c.TailnetClient, c.NoSelfFence, c.Witnesses = true, true, []string{"hestia", "iolaus", "prometheus"}
+		c.Owner = Always(failover.Allow, time.Minute)
+	})
+	w.Run(120, at(5, split))
+	clean(t, w)
+	traced(t, w, w.Promotions == 0 && countLines(w, "ask ") == 0, "hestia still reaches atlas: it is not down")
+}
+
+func TestASplitTailnetIsCaughtByTheSelfFence(t *testing.T) {
+	// the witnesses are cut off from atlas too: only the owner's device reaches it, and Allow comes at the earliest
+	w := groupA(func(c *Config) {
+		c.TailnetClient, c.Witnesses = true, []string{"hestia"}
+		c.Owner = Always(failover.Allow, 0)
+	})
+	w.Run(120, at(5, split), at(5, func(w *World) { w.Cut("atlas", "hestia") }), at(60, func(w *World) {
+		w.Hosts["atlas"].Internet = true
+		w.Heal("atlas", "heracles")
+	}))
+	clean(t, w)
+	traced(t, w, hasLine(w, "007 self-fence") && w.Promotions == 1 && hasLine(w, "009 start gitea on the backup"), "atlas stops at 7, the backup starts at 9")
+	// the device's writes at 5 and 6 never reached the backup (the link was cut): they stay on atlas's disk, and failback keeps them aside
+	traced(t, w, w.Unreplicated["gitea"] == 2, "two writes were on atlas only")
+	traced(t, w, w.Failbacks == 1 && w.KeptAside["gitea"] > 0, "failback kept atlas's copy aside before moving the backup's data home")
+}
+
+func TestABlipOfTheWholeNetworkRestartsTheHome(t *testing.T) {
+	cutAll := func(w *World) { w.Hosts["atlas"].Internet = false; w.Cut("atlas", "heracles"); w.Cut("atlas", Client) }
+	back := func(w *World) { w.Hosts["atlas"].Internet = true; w.Heal("atlas", "heracles"); w.Heal("atlas", Client) }
+	w := groupA(func(c *Config) { c.Owner = Always(failover.Reject, time.Minute) })
+	w.Run(30, at(5, cutAll), at(12, func(w *World) { w.Heal("atlas", "heracles"); w.Heal("atlas", Client) }), at(20, back))
+	clean(t, w)
+	traced(t, w, hasLine(w, "007 self-fence") && hasLine(w, "012 self-fence: atlas is back"), "stopped at 7, started again at 12 (its decider says the group did not move; the internet is still out)")
+	traced(t, w, w.Promotions == 0 && w.Serving("gitea") == "atlas", "rejected: it never moved, and atlas serves again")
+}
+
+func TestTheHomeLosingTheInternetAndALostDeciderStopsOnlyTheHome(t *testing.T) {
+	w := groupA(nil)
+	w.Run(40, at(5, crash("heracles")), at(6, func(w *World) { w.Hosts["atlas"].Internet = false }), at(30, func(w *World) { w.Hosts["atlas"].Internet = true }))
+	clean(t, w)
+	traced(t, w, hasLine(w, "008 self-fence") && hasLine(w, "030 self-fence: atlas is back"), "no internet and no decider: stopped; the internet back and the pool not pinned: started")
+	traced(t, w, w.Promotions == 0, "nobody promoted (the decider is down)")
 }
 
 func TestTheSimulatorIsDeterministic(t *testing.T) {
@@ -237,4 +286,23 @@ func TestTheChecksOfTheData(t *testing.T) {
 	w.Hosts["atlas"].Copies["gitea"].Version = 1 // the serving copy is stale; the backup still has the newest
 	w.Run(4)
 	traced(t, w, violated(w, "never lose the last good copy"), "a write on stale data is caught")
+}
+
+func TestAHomeBackOnTheInternetStaysStoppedWhenThePoolIsPinned(t *testing.T) {
+	w := groupA(func(c *Config) { c.TailnetClient = true; c.Owner = Always(failover.Allow, time.Minute) })
+	// split; promoted at 9; atlas's internet returns at 30 but the tailnet to heracles stays cut
+	w.Run(60, at(5, split), at(30, func(w *World) { w.Hosts["atlas"].Internet = true }))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1 && w.Pinned, "promoted")
+	traced(t, w, !hasLine(w, "atlas is back") && !w.Hosts["atlas"].Copies["gitea"].Running, "Cloudflare says the group moved: atlas stays stopped")
+}
+
+func TestAWitnessTheDeciderCannotReachIsNoOpinion(t *testing.T) {
+	w := groupA(func(c *Config) {
+		c.Witnesses = []string{"hestia"}
+		c.Owner = Always(failover.Allow, time.Minute)
+	})
+	w.Run(30, at(1, func(w *World) { w.Cut("hestia", "heracles") }), at(5, split))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1, "hestia still reaches atlas, but heracles cannot ask it: atlas counts as down")
 }

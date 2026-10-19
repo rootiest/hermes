@@ -424,3 +424,16 @@ func (cs Channels) Answers(id string) []Answer {
 	}
 	return out
 }
+
+// SelfFenceMargin is how much earlier than the earliest promotion an isolated home stops its own copies (docs/m4.md, M4d).
+const SelfFenceMargin = time.Minute
+
+// SelfFenceAfter is how long a home may see neither the internet nor its decider before it stops its own copies of the group. It is derived from
+// the request delay, so that it always comes first: the backup cannot be promoted before the home has been down Request, and the home has stopped
+// SelfFenceMargin before that (never less than zero).
+func SelfFenceAfter(c Config) time.Duration {
+	if d := c.withDefaults().Request - SelfFenceMargin; d > 0 {
+		return d
+	}
+	return 0
+}

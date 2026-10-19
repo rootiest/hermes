@@ -35,6 +35,7 @@ type Host struct {
 type Copy struct {
 	Running bool
 	Version int
+	Writes  int // how many of the service's writes it holds
 }
 
 // Answer is the owner's reply to a request: Verb after After. A nil answer is silence.
@@ -64,6 +65,9 @@ type Config struct {
 	BackupCapacity        int  // default: room for every service
 	TailnetClient         bool // the owner's device writes to the home over the tailnet each minute it can reach it
 	NoFencing             bool // turn the agents' fencing off (to prove the invariant check catches what fencing prevents)
+	// Witnesses are the other hosts the decider asks to ping the home before it counts it down (the second opinion, docs/m4.md M4d).
+	Witnesses   []string
+	NoSelfFence bool // turn the home's self-fencing off
 }
 
 // Event is something the scenario does at a minute.
@@ -110,6 +114,15 @@ type World struct {
 
 	lastAction time.Time // the last completed promotion or failback: requests before it are spent
 
+	isolatedSince time.Time      // the home has seen neither the internet nor its decider since
+	selfFenced    bool           // the home stopped its copies because it was isolated
+	fencedEpoch   int64          // the epoch it saw when it did
+	promotedFrom  map[string]int // the backup's newest write when it was promoted, per service
+	// Unreplicated counts, per service, the writes the home took after the backup's last pull and before the promotion: the price of asynchronous
+	// copies. They are not lost: they stay on the home's disk and a failback keeps that copy aside before it moves the backup's data home.
+	Unreplicated map[string]int
+	KeptAside    map[string]int // the home's copy a failback set aside, by its newest write
+
 	// CrashIn crashes the decider after this many executor steps of its next promotion or failback (0: no crash).
 	CrashIn int
 
@@ -145,7 +158,8 @@ func New(c Config) *World {
 	}
 	w := &World{c: c, Now: c.Start, Hosts: map[string]*Host{}, cut: map[[2]string]bool{}, asked: map[string]askRecord{},
 		answers: map[string][]failover.Answer{}, latest: map[string]int{}, Epoch: 1}
-	for _, h := range []string{c.Home, c.Backup, c.Decider} {
+	w.promotedFrom, w.Unreplicated, w.KeptAside = map[string]int{}, map[string]int{}, map[string]int{}
+	for _, h := range append([]string{c.Home, c.Backup, c.Decider}, c.Witnesses...) {
 		if w.Hosts[h] == nil {
 			w.Hosts[h] = &Host{Up: true, Internet: true, Copies: map[string]*Copy{}}
 		}
@@ -220,6 +234,7 @@ func (w *World) deliver() {
 // fence is each agent's boot guard, done continuously (docs/m4.md): the home stops its copies when it can see that the backup holds the group.
 // It never starts anything, and a home that cannot see the backup changes nothing (fail static).
 func (w *World) fence() {
+	w.selfFence()
 	if w.c.NoFencing {
 		return
 	}
@@ -233,6 +248,42 @@ func (w *World) fence() {
 			w.logf("fence: %s stops its copy of %s (the backup holds the group, epoch %d)", w.c.Home, s, w.Epoch)
 		}
 	}
+}
+
+// selfFence is the home's agent stopping its own copies when it has seen neither the internet nor its decider for failover.SelfFenceAfter: the
+// backup may be promoted soon after, and a copy someone can still reach (over the tailnet) must not take writes then. It starts them again only when
+// it can tell that the group has not moved: from its decider (the same epoch, no marker), or, when the decider cannot be reached, from Cloudflare
+// (the pool is not pinned, and pinning is the first step of a promotion). Otherwise the ordinary fencing keeps them stopped.
+func (w *World) selfFence() {
+	home := w.Hosts[w.c.Home]
+	if w.c.NoSelfFence || !home.Up {
+		w.isolatedSince = time.Time{}
+		return
+	}
+	sees := w.tailnet(w.c.Home, w.c.Decider)
+	if home.Internet || sees {
+		w.isolatedSince = time.Time{}
+		unmoved := (sees && !w.Marker && w.Epoch == w.fencedEpoch) || (home.Internet && !w.CFDown && !w.Pinned)
+		if w.selfFenced && unmoved {
+			w.selfFenced = false
+			for _, s := range w.c.Services {
+				home.Copies[s].Running = true
+			}
+			w.logf("self-fence: %s is back and the group has not moved: it starts its copies", w.c.Home)
+		}
+		return
+	}
+	if w.isolatedSince.IsZero() {
+		w.isolatedSince = w.Now
+	}
+	if w.selfFenced || w.Now.Sub(w.isolatedSince) < failover.SelfFenceAfter(w.c.Policy) {
+		return
+	}
+	w.selfFenced, w.fencedEpoch = true, w.Epoch
+	for _, s := range w.c.Services {
+		home.Copies[s].Running = false
+	}
+	w.logf("self-fence: %s has seen neither the internet nor its decider for %s: it stops its copies", w.c.Home, w.Now.Sub(w.isolatedSince))
 }
 
 // serving is the copy the public reaches through Cloudflare, if any.
@@ -258,6 +309,7 @@ func (w *World) write(host, s string) {
 	}
 	w.version++
 	w.Hosts[host].Copies[s].Version = w.version
+	w.Hosts[host].Copies[s].Writes++
 	w.latest[s] = w.version
 	if w.writers[s] == nil {
 		w.writers[s] = map[string]bool{}
@@ -277,7 +329,7 @@ func (w *World) traffic() {
 		// the standby pulls the home's copy while it is not serving it (the old pulls; replicas later)
 		home, b := w.Hosts[w.c.Home].Copies[s], w.Hosts[w.c.Backup].Copies[s]
 		if !w.Marker && !b.Running && w.Hosts[w.c.Home].Up && w.tailnet(w.c.Home, w.c.Backup) {
-			b.Version = home.Version
+			b.Version, b.Writes = home.Version, home.Writes
 		}
 	}
 }
@@ -291,6 +343,12 @@ func (w *World) observe() failover.Obs {
 	}
 	if w.c.Decider == w.c.Home || w.tailnet(w.c.Decider, w.c.Home) {
 		o.Tailscale = failover.Up
+	}
+	// the second opinion: a witness the decider can reach that still reaches the home means it is not down
+	for _, x := range w.c.Witnesses {
+		if w.tailnet(w.c.Decider, x) && w.tailnet(x, w.c.Home) {
+			o.Tailscale = failover.Up
+		}
 	}
 	switch {
 	case !d.Internet || w.CFDown:
@@ -417,6 +475,14 @@ func (e *effects) Promote() error {
 	for _, s := range w.c.Services {
 		if err := w.step("start "+s+" on the backup", func() error {
 			if !b.Copies[s].Running {
+				if hc := w.Hosts[w.c.Home].Copies[s]; w.latest[s] == hc.Version && hc.Writes > b.Copies[s].Writes {
+					n := hc.Writes - b.Copies[s].Writes
+					// the home took writes after the backup's last pull: they stay on the home's disk
+					w.Unreplicated[s] += n
+					w.latest[s] = b.Copies[s].Version
+					w.logf("%s: %d writes on %s never reached the backup; they stay on its disk", s, n, w.c.Home)
+				}
+				w.promotedFrom[s] = b.Copies[s].Version
 				b.Copies[s].Running = true
 				b.Capacity--
 			}
@@ -450,7 +516,11 @@ func (e *effects) Failback() error {
 			return err
 		}
 		if err := w.step("move "+s+"'s data home", func() error {
-			home.Copies[s].Version = b.Copies[s].Version
+			if hv := home.Copies[s].Version; hv > w.promotedFrom[s] && hv != b.Copies[s].Version {
+				w.KeptAside[s] = hv // the scripts back up the home's copies before they pull the backup's data
+				w.logf("%s: the home's copy (to write %d) is kept aside", s, hv)
+			}
+			home.Copies[s].Version, home.Copies[s].Writes = b.Copies[s].Version, b.Copies[s].Writes
 			return nil
 		}); err != nil {
 			return err

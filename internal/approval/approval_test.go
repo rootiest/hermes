@@ -145,3 +145,34 @@ func TestTheChannelAsksWithTwoButtonsAndHearsTheAnswers(t *testing.T) {
 		t.Error("no expiry given: the manifest's ttl")
 	}
 }
+
+func TestStatusGoesToItsRouteAsAnEventNamingTheRequestsNotification(t *testing.T) {
+	_, db := setup(t)
+	var sent []notify.Message
+	c := Channel{Notify: func(_ context.Context, m notify.Message) (notify.Receipt, error) {
+		sent = append(sent, m)
+		return notify.Receipt{Status: state.NotifyDelivered}, nil
+	}, DB: db, Group: "a", Self: "heracles"}
+	if err := c.Status("r3", "held"); err != nil {
+		t.Fatal(err)
+	}
+	m := sent[0]
+	if m.Route != StatusRoute || m.Event != StatusEvent || !m.NoDedupe || m.Source != "heracles/failover" || m.Key != "failover/a/r3/held" || len(m.Actions) != 0 {
+		t.Fatalf("%+v", m)
+	}
+	if d := m.Data; d["group"] != "a" || d["request"] != "r3" || d["state"] != "held" || d["tag"] != "failover/a/r3" || len(d) != 4 {
+		t.Errorf("the tag is the request's key, which its notification is shown under: %+v", d)
+	}
+	if m.Title == "" || m.Body == "" {
+		t.Errorf("a notifier that sends text has something to say: %+v", m)
+	}
+	if err := c.Status("bad id", "held"); err == nil || len(sent) != 1 {
+		t.Error("a request id that is not one")
+	}
+	c.Notify = func(context.Context, notify.Message) (notify.Receipt, error) {
+		return notify.Receipt{}, errors.New("unknown route")
+	}
+	if err := c.Status("r3", "held"); err == nil {
+		t.Error("the engine's refusal is returned")
+	}
+}

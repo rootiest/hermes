@@ -40,6 +40,7 @@ func TestFailoverAnswers(t *testing.T) {
 func TestUpgradeFrom11AddsAnswers(t *testing.T) {
 	old, p := open(t)
 	old.db.Exec(`DROP TABLE failover_answers`)
+	old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN event_json`)
 	old.db.Exec(`PRAGMA user_version = 11`)
 	old.Close()
 	d, err := Open(p)
@@ -49,5 +50,34 @@ func TestUpgradeFrom11AddsAnswers(t *testing.T) {
 	defer d.Close()
 	if err := d.RecordFailoverAnswer(context.Background(), FailoverAnswer{Group: "a", Request: "r", Verb: "allow", At: time.Now()}); err != nil {
 		t.Errorf("the table is there after the upgrade: %v", err)
+	}
+}
+
+func TestUpgradeFrom12KeepsAQueuedMessagesEvent(t *testing.T) {
+	old, p := open(t)
+	ctx := context.Background()
+	if _, err := old.RecordNotify(ctx, NotifyMessage{Created: time.Now(), Severity: "info", Body: "before", Status: NotifyDelivered}); err != nil {
+		t.Fatal(err)
+	}
+	old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN event_json`)
+	old.db.Exec(`PRAGMA user_version = 12`)
+	old.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	id, err := d.RecordNotify(ctx, NotifyMessage{Created: time.Now(), Severity: "info", Body: "after", Status: NotifyQueued, NextRetry: time.Now(), Expires: time.Now().Add(time.Hour), EventJSON: `{"event":"e"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.Notifications(ctx, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	for _, r := range rows {
+		if want := map[bool]string{true: `{"event":"e"}`, false: ""}[r.ID == id]; r.EventJSON != want {
+			t.Errorf("%d: %q", r.ID, r.EventJSON)
+		}
 	}
 }

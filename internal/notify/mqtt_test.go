@@ -343,3 +343,40 @@ func TestTheBrokerUserIsNamedAfterTheHostThatSends(t *testing.T) {
 		t.Errorf("each host connects as its own user: %+v", b.connects)
 	}
 }
+
+func TestMQTTJSONSaysWhetherItIsARequestAnEventOrAnAlert(t *testing.T) {
+	b := newBroker(t)
+	a := &MQTTAdapter{Topic: "t", Payload: manifest.PayloadJSON}
+	for _, m := range []Message{
+		{Severity: "info", Body: "an alert"},
+		{Severity: "info", Body: "a status", Event: "failover.status", Data: map[string]string{"state": "held", "tag": "failover/a/r1"}},
+		{Severity: "critical", Key: "failover/a/r1", Body: "a request", Rendered: []RenderedAction{{Label: "Allow", Op: "failover.answer", Target: "heracles",
+			BaseURL: "http://100.64.0.2:8443/", Token: "tok", Confirm: "http://100.64.0.2:8443/v1/act/confirm?token=tok"}}},
+	} {
+		if err := a.Send(context.Background(), b.endpoint(), "", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []mqttJSON
+	for _, p := range b.pubs {
+		var d mqttJSON
+		if err := json.Unmarshal(p.payload, &d); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, d)
+	}
+	if got[0].Type != MQTTAlert || got[0].Event != "" || got[0].Actions != nil {
+		t.Errorf("alert: %+v", got[0])
+	}
+	if got[1].Type != MQTTEvent || got[1].Event != "failover.status" || got[1].Data["state"] != "held" || got[1].Data["tag"] != "failover/a/r1" {
+		t.Errorf("event: %+v", got[1])
+	}
+	if r := got[2]; r.Type != MQTTRequest || r.ID != "failover/a/r1" || len(r.Actions) != 1 || r.Actions[0].URL != "http://100.64.0.2:8443/v1/act" || r.Actions[0].Token != "tok" {
+		t.Errorf("request: %+v", r)
+	}
+	// plain text has no type: the title and body, as before
+	(&MQTTAdapter{Topic: "t"}).Send(context.Background(), b.endpoint(), "", Message{Severity: "info", Title: "T", Body: "a status", Event: "failover.status"})
+	if p := string(b.pubs[len(b.pubs)-1].payload); p != "T: a status" {
+		t.Errorf("%q", p)
+	}
+}

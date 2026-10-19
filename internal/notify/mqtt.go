@@ -78,14 +78,24 @@ func (a *MQTTAdapter) Send(ctx context.Context, endpoint, secret string, m Messa
 	return nil
 }
 
+// The types of the JSON payload: a request carries buttons, an event reports something for a machine to act on, and an alert is for a person to read.
+const (
+	MQTTRequest = "request"
+	MQTTEvent   = "event"
+	MQTTAlert   = "alert"
+)
+
 type mqttJSON struct {
-	ID       string       `json:"id,omitempty"`
-	Severity string       `json:"severity"`
-	Source   string       `json:"source"`
-	Title    string       `json:"title,omitempty"`
-	Message  string       `json:"message"`
-	Tags     []string     `json:"tags,omitempty"`
-	Actions  []mqttAction `json:"actions,omitempty"`
+	Type     string            `json:"type"`
+	ID       string            `json:"id,omitempty"`
+	Severity string            `json:"severity"`
+	Source   string            `json:"source"`
+	Title    string            `json:"title,omitempty"`
+	Message  string            `json:"message"`
+	Tags     []string          `json:"tags,omitempty"`
+	Actions  []mqttAction      `json:"actions,omitempty"`
+	Event    string            `json:"event,omitempty"`
+	Data     map[string]string `json:"data,omitempty"`
 }
 
 // mqttAction is a button in the JSON payload: what to run, where, and the token and link that authorise it.
@@ -100,12 +110,18 @@ type mqttAction struct {
 }
 
 // payload is the message as the broker's subscribers get it: by default the plain text the bash alerts publish to rootiest/failover/alert (the title, a
-// colon, the body), or a JSON object with the severity and source.
+// colon, the body), or a JSON object with its type (request, event or alert), the severity and source, and the buttons or the event's fields.
 func (a *MQTTAdapter) payload(m Message) ([]byte, error) {
 	var b []byte
 	if a.Payload == manifest.PayloadJSON {
 		var err error
-		doc := mqttJSON{ID: m.Key, Severity: m.Severity, Source: m.Source, Title: m.Title, Message: m.Body, Tags: m.Tags}
+		doc := mqttJSON{Type: MQTTAlert, ID: m.Key, Severity: m.Severity, Source: m.Source, Title: m.Title, Message: m.Body, Tags: m.Tags, Event: m.Event, Data: m.Data}
+		switch {
+		case m.Event != "":
+			doc.Type = MQTTEvent
+		case len(m.Rendered) > 0:
+			doc.Type = MQTTRequest
+		}
 		for _, r := range m.Rendered {
 			doc.Actions = append(doc.Actions, mqttAction{Label: r.Label, Op: r.Op, Target: r.Target, Args: r.Args, URL: strings.TrimRight(r.BaseURL, "/") + "/v1/act", Token: r.Token, Confirm: r.Confirm})
 		}

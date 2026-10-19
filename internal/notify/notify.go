@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -58,6 +59,11 @@ type Message struct {
 	// Actions are buttons the message carries. They are refused until M4 adds the routes a press goes to (Engine.ActionsEnabled), and only for the
 	// operations the manifest lists.
 	Actions []Action `json:"actions,omitempty"`
+	// Event names what the message reports for a machine to act on (docs/notify.md, events), such as failover.status, which Home Assistant uses to replace
+	// a request's notification with its outcome; Data is its fields. A notifier that sends JSON carries both; the others send the title and body. An
+	// event carries no actions.
+	Event string            `json:"event,omitempty"`
+	Data  map[string]string `json:"data,omitempty"`
 	// Rendered is Actions with their signed tokens, made by the engine just before the notifiers get the message: never read from a caller.
 	Rendered []RenderedAction `json:"-"`
 	// ID is what the first host called the message. A relay carries it, so the host that receives it recognises a message it has already taken; a host that
@@ -245,7 +251,48 @@ func (e *Engine) normalize(m Message) (Message, manifest.Severity, error) {
 	if err := e.checkActions(m.Actions); err != nil {
 		return m, sev, err
 	}
+	if err := checkEvent(m); err != nil {
+		return m, sev, err
+	}
 	return m, sev, nil
+}
+
+var eventRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$`)
+
+const (
+	maxEvent     = 64
+	maxEventData = 16
+	maxDataValue = 256
+)
+
+// checkEvent bounds an event: a dotted lower-case name, a few short fields, and no actions (a message is a request, an alert or an event).
+func checkEvent(m Message) error {
+	if m.Event == "" {
+		if len(m.Data) > 0 {
+			return errors.New("data needs an event")
+		}
+		return nil
+	}
+	switch {
+	case len(m.Event) > maxEvent || !eventRE.MatchString(m.Event):
+		return fmt.Errorf("not an event name: %q (lower-case words joined by dots)", m.Event)
+	case len(m.Actions) > 0:
+		return errors.New("an event carries no actions")
+	case len(m.Data) > maxEventData:
+		return fmt.Errorf("an event carries at most %d fields", maxEventData)
+	}
+	for k, v := range m.Data {
+		if k == "" || len(k) > maxEvent || len(v) > maxDataValue {
+			return fmt.Errorf("event field %q: names of 1 to %d bytes, values of at most %d", k, maxEvent, maxDataValue)
+		}
+	}
+	return nil
+}
+
+// storedEvent is how the outbox keeps an event.
+type storedEvent struct {
+	Event string            `json:"event"`
+	Data  map[string]string `json:"data,omitempty"`
 }
 
 // Send delivers a message by the manifest's routes and logs what happened. An error is returned only when the message is not valid or the log cannot be
@@ -272,6 +319,10 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 	if len(m.Actions) > 0 {
 		b, _ := json.Marshal(m.Actions)
 		rec.ActionsJSON = string(b)
+	}
+	if m.Event != "" {
+		b, _ := json.Marshal(storedEvent{Event: m.Event, Data: m.Data})
+		rec.EventJSON = string(b)
 	}
 
 	if e.Store != nil {

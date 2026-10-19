@@ -85,11 +85,14 @@ attempt() {
   local h=$1 alias tailnet hbport stage st out
   IFS=$'\t' read -r _ alias tailnet _ hbport < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
   stage=".local/share/hermes/staging/$VERSION-$RUN"
-  # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, bash).
-  st=$("$SSH" "${SSH_OPTS[@]}" "$alias" bash "$stage/run-install.sh" status 2>/dev/null) || st=none
+  # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env bash). `env bash`, not `bash`: fish may
+  # shadow bash with a function (fish-config's, which on some hosts loses bash's exit status), and env runs the real one. Nothing here trusts a
+  # remote exit status anyway: only what run-install.sh prints (done <status>, running) counts, anything else is "not started".
+  st=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" status 2>/dev/null) || true
   case $st in
     "done 0" | running) ;;
-    "done "*) st=$("$SSH" "${SSH_OPTS[@]}" "$alias" bash "$stage/run-install.sh" again) || return 2 ;; # refused last round: install it again
+    "done "*) st=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" again 2>/dev/null) || true ;; # refused last round: again
+    *) st=none ;;
   esac
   if [ "$st" = none ]; then
     "$SSH" "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage" || return 2
@@ -99,20 +102,25 @@ attempt() {
       "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
       { [ -z "$SIG" ] || "$SCP" -q "${SSH_OPTS[@]}" "$SIG" "${alias}:$stage/manifest.yaml.sig"; } &&
       "$SCP" -q "${SSH_OPTS[@]}" "${files[@]:2}" "${alias}:$stage/" || return 2
-    st=$("$SSH" "${SSH_OPTS[@]}" "$alias" bash "$stage/run-install.sh" start) || return 2
+    st=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" start 2>/dev/null) || true
   fi
+  case $st in
+    running | "done "*) ;;
+    *) echo "   $h: the install could not be started (${st:-no answer})"; return 2 ;;
+  esac
   local waited=0
   while [ "$st" = running ] && [ "$waited" -lt "$POLL_MAX" ]; do
     sleep "$POLL"
     waited=$((waited + POLL))
-    st=$("$SSH" "${SSH_OPTS[@]}" "$alias" bash "$stage/run-install.sh" status 2>/dev/null) || st=unreachable
-    [ "$st" = unreachable ] && st=running # the install goes on without us; keep looking until POLL_MAX
+    st=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" status 2>/dev/null) || true
+    case $st in "done "*) ;; *) st=running ;; esac # unreachable, or no answer: the install goes on without us; keep looking until POLL_MAX
   done
   case $st in
     "done "*) ;;
     *) echo "   $h: the install has not finished (${st}); it is looked at again next round"; return 2 ;;
   esac
-  out=$("$SSH" "${SSH_OPTS[@]}" "$alias" bash "$stage/run-install.sh" log 2>/dev/null) || out="(its log could not be read)"
+  out=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" log 2>/dev/null) || true
+  [ -n "$out" ] || out="(its log could not be read)"
   if [ "$st" = "done 0" ]; then
     printf '%s\n' "$out" | sed 's/^/   /'
     if printf '%s\n' "$out" | grep -q '^ACTION NEEDED'; then linger_notes+=("$h"); fi

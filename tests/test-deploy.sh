@@ -288,7 +288,7 @@ if command -v ssh-keygen >/dev/null 2>&1; then
 fi
 
 # ---- deploy.sh: three hosts in sandbox home directories, reached through fake ssh and scp -------------------------------------------------
-# A host's directory holds: down (how many more connections fail), refuse (how many more installs fail: a restart that fails), slow (the
+# A host's directory holds: masks (every remote command exits 0, whatever it did), down (how many more connections fail), refuse (how many more installs fail: a restart that fails), slow (the
 # health check takes 2 s). The installs run detached, as on the hosts.
 D=$T/deploy
 mkdir -p "$D/bin"
@@ -306,6 +306,9 @@ h=$D/hosts/\$1; shift
 mkdir -p "\$h"
 if [ "\$1" = mkdir ] && [ -f "\$h/down" ]; then n=\$(cat "\$h/down"); if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$h/down"; exit 255; fi; fi
 cd "\$h" && HOME=\$h SYSTEMCTL=$D/bin/systemctl CURL=$D/bin/curl LOGINCTL=$D/bin/loginctl HEALTH_WAIT=4 "\$@"
+rc=\$?
+[ -f "\$h/masks" ] && exit 0 # a login shell that loses the remote command's exit status (Atlas's fish-config bash function did)
+exit \$rc
 EOF
 cat > "$D/bin/scp" <<EOF
 #!/usr/bin/env bash
@@ -330,7 +333,7 @@ printf '#!/bin/sh\necho yes\n' > "$D/bin/loginctl"
 chmod +x "$D/bin/"*
 deploy() {
   DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY='' \
-    bash deploy/deploy.sh -m "$D/fleet.yaml" "$@" 2>&1
+    timeout 120 bash deploy/deploy.sh -m "$D/fleet.yaml" "$@" 2>&1 # a deploy that never ends fails the test instead of hanging it
 }
 hv() { "$D/hosts/$1/.local/share/hermes/current/hermes" version 2>/dev/null | cut -d' ' -f2; }
 restarts() { grep -c -- '--user restart hermes' "$D/hosts/$1/systemctl.log" 2>/dev/null || echo 0; }
@@ -368,6 +371,12 @@ touch "$D/hosts/a1/slow"
 out=$(PMAX=1 deploy h1) && r=0 || r=$?
 check "deploy: an install that outlasts a round is followed, not started again" \
   test "$r $(all_have a1 && echo yes) $(restarts a1) $(grep -q 'has not finished' <<<"$out" && echo followed)" = "0 yes 1 followed"
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1" "$D/hosts/a2"
+touch "$D/hosts/a1/masks" "$D/hosts/a2/masks"; echo 1 > "$D/hosts/a2/refuse"
+out=$(deploy) && r=0 || r=$?
+check "deploy: a host whose shell loses exit statuses is deployed all the same" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
+check "deploy: and its failed install is seen as one, and tried again" test "$(rounds_of h2 "$out")" = "== h2 (round 1) == h2 (round 2) "
 
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

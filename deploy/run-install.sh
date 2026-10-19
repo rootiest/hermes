@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# run-install.sh: runs install-on-host.sh on THIS host detached from the SSH session that started it, so a dropped connection cannot stop an
+# install halfway (after the `current` swap and before its health check or roll-back). deploy.sh copies it into the stage with install.env.
+#
+#   run-install.sh start    start the install in the background unless it has run or is running; prints the status
+#   run-install.sh again    start it again after it finished with a failure (a later round of the deploy)
+#   run-install.sh status   done <exit status> | running | none (never started, or it died without finishing: start it again)
+#   run-install.sh log      the install's output
+#
+# The install itself runs under a lock (one install on the host at a time) and records its output (install.log) and exit status (install.rc).
+set -euo pipefail
+unset CDPATH
+STAGE=$(cd -- "$(dirname -- "$0")" && pwd)
+ROOT=${HERMES_ROOT:-$HOME/.local/share/hermes}
+LOCK=$ROOT/install.lock
+
+status() {
+  if [ -f "$STAGE/install.rc" ]; then
+    echo "done $(cat "$STAGE/install.rc")"
+  elif [ -f "$STAGE/install.pid" ] && kill -0 "$(cat "$STAGE/install.pid")" 2>/dev/null; then
+    echo running
+  else
+    echo none
+  fi
+}
+
+case ${1:-} in
+  start)
+    mkdir -p "$ROOT"
+    if [ "$(status)" = none ]; then
+      rm -f "$STAGE/install.log"
+      # its own session, so the end of this SSH session sends it nothing; nohup and setsid exec, so $! is the install's pid
+      nohup setsid bash "$STAGE/run-install.sh" run </dev/null >/dev/null 2>&1 &
+      echo $! >"$STAGE/install.pid"
+    fi
+    status
+    ;;
+  again)
+    case $(status) in
+      running) ;;
+      *) rm -f "$STAGE/install.rc" "$STAGE/install.pid" ;;
+    esac
+    exec bash "$STAGE/run-install.sh" start
+    ;;
+  run)
+    set -a
+    # shellcheck disable=SC1091  # written by deploy.sh
+    . "$STAGE/install.env"
+    set +a
+    rc=0
+    exec 9>"$LOCK"
+    flock 9
+    bash "$STAGE/install-on-host.sh" >"$STAGE/install.log" 2>&1 || rc=$?
+    echo "$rc" >"$STAGE/install.rc.tmp"
+    mv -f "$STAGE/install.rc.tmp" "$STAGE/install.rc"
+    ;;
+  status) status ;;
+  log) cat "$STAGE/install.log" 2>/dev/null || true ;;
+  *)
+    echo "usage: run-install.sh start|status|log" >&2
+    exit 2
+    ;;
+esac

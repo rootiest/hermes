@@ -46,6 +46,8 @@ type Manifest struct {
 	Services map[string]Service `yaml:"services"`
 	// FailoverGroups are the units that fail over and back together (docs/m4.md); a service joins one with Service.Failover.
 	FailoverGroups map[string]FailoverGroup `yaml:"failover_groups,omitempty"`
+	// Cloudflare is the account whose load balancer pools the failover checks read (docs/m4.md, M4c).
+	Cloudflare *Cloudflare `yaml:"cloudflare,omitempty"`
 	// Notifiers are the ways to reach the owner (addresses and secret names only) and Notifications the routing and limits over them: the notification
 	// function of docs/notify.md.
 	Notifiers     map[string]Notifier `yaml:"notifiers,omitempty"`

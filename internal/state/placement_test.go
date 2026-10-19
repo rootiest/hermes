@@ -44,6 +44,8 @@ func TestUpgradeFrom8AddsPlacement(t *testing.T) {
 	old, p := open(t)
 	old.db.Exec(`DROP TABLE placement`)
 	old.db.Exec(`DROP TABLE promoted_markers`)
+	old.db.Exec(`DROP TABLE failover_shadow`)
+	old.db.Exec(`DROP TABLE failover_events`)
 	old.db.Exec(`PRAGMA user_version = 8`)
 	old.Close()
 	d, err := Open(p)

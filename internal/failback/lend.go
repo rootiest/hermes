@@ -79,7 +79,8 @@ func Lend(l *replicate.Lender, m *manifest.Manifest, group, homeHost, homeDir st
 			}
 			return l.Lend(ctx, homeHost, svcs, ttl)
 		},
-		Undo: func(context.Context) error { l.Close(); return nil }}
+		Undo: func(context.Context) error { l.Close(); return nil },
+		Redo: true} // the window lives in this process: a plan resumed after a restart opens it again
 }
 
 // EndLend closes the window (once the home serves the data).

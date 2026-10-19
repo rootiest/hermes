@@ -171,9 +171,9 @@ stop docker/pocket-id
 stop docker/portainer
 hand docker/portainer/standby-data to Hermes's user
 lend group a's standby copies to atlas
-ask atlas to receive group a's data, and wait
+ask atlas to receive group a's data, and wait <
 wait for https://git.example.dev/ to answer at 192.0.2.1
-wait for https://auth.example.dev/ to answer at 192.0.2.1 <
+wait for https://auth.example.dev/ to answer at 192.0.2.1
 close the lending window
 unpin the atlas pool
 clear the promoted marker docker/standby/PROMOTED
@@ -189,11 +189,16 @@ start docker/act-runner`
 	if p.Steps[len(p.Steps)-1].Undo != nil {
 		t.Error("the runner's start is not undone")
 	}
+	for _, s := range p.Steps {
+		if s.Redo != strings.HasPrefix(s.Name, "lend ") {
+			t.Errorf("%s: redo %v (only the lending window is lost by a restart)", s.Name, s.Redo)
+		}
+	}
 	p, _ = FailbackPlan(Backup{M: m, Group: "b", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
 	want = `stop docker/hub (hub-support)
 lend group b's standby copies to heracles
-ask heracles to receive group b's data, and wait
-wait for https://desk.example.dev/healthz to answer at 192.0.2.2 <
+ask heracles to receive group b's data, and wait <
+wait for https://desk.example.dev/healthz to answer at 192.0.2.2
 close the lending window
 unpin the heracles pool
 clear the promoted marker docker/failover/PROMOTED-REV`
@@ -214,12 +219,16 @@ func TestTheFailbackVerifiesWhatTheManifestSays(t *testing.T) {
 		}}
 	verify := func(group, self string) executor.Step {
 		p, _ := FailbackPlan(Backup{M: m, Group: group, Self: self, HomeDir: "/h", Steps: st, HTTPTries: 1})
+		var last executor.Step
 		for _, s := range p.Steps {
-			if s.Commit {
-				return s
+			if strings.HasPrefix(s.Name, "wait for https://") {
+				last = s
 			}
 		}
-		t.Fatal("no commit")
+		if last.Do != nil {
+			return last
+		}
+		t.Fatal("no check")
 		return executor.Step{}
 	}
 	if err := verify("a", "heracles").Do(context.Background()); err != nil || asked[0] != "https://auth.example.dev/ @192.0.2.1" {

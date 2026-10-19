@@ -289,16 +289,132 @@ func TestAStepKnowsItsPlanAndCanEndItWithoutUndoing(t *testing.T) {
 	p := Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop the copies", true),
 		{Name: "ask the home", Do: func(ctx context.Context) error {
 			seen = PlanID(ctx)
-			return NoReturn(errors.New("the home failed after it served"))
+			return NoReturn(errors.New("the home failed after it served: step 7: no room; " + pastNoReturn))
 		}}}}
 	res, err := r.Run(context.Background(), p)
 	if err != nil || seen != res.ID || seen == "" {
 		t.Fatalf("the plan's id in the step: %q %+v %v", seen, res, err)
 	}
-	if res.Status != state.PlanFailed || strings.Join(w.did, ",") != "stop the copies" || !strings.Contains(res.Err.Error(), "point of no return") {
+	if res.Status != state.PlanFailed || strings.Join(w.did, ",") != "stop the copies" || strings.Count(res.Err.Error(), "point of no return") != 1 {
 		t.Errorf("nothing undone, a person looks: %+v %v", res, w.did)
 	}
 	if PlanID(context.Background()) != "" {
 		t.Error("outside a plan")
+	}
+}
+
+func TestAResumedPlanRedoesWhatARestartLost(t *testing.T) {
+	r, db := runner(t)
+	w := &world{fail: map[string]error{}}
+	open := w.step("open the window", true)
+	open.Redo = true
+	p := Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop the copies", true), open, w.step("ask the home", false)}}
+	db.CreatePlan(context.Background(), state.Plan{ID: "p1", Group: "a", Kind: "failback", Steps: p.Names(), Created: time.Now()})
+	db.UpdatePlan(context.Background(), "p1", 2, state.PlanRunning, "", time.Now())
+	p.ID = "p1"
+	if res, err := r.Run(context.Background(), p); err != nil || res.Status != state.PlanDone || strings.Join(w.did, ",") != "open the window,ask the home" {
+		t.Errorf("the window is opened again, the stop is not: %+v %v %v", res, err, w.did)
+	}
+	// a redo that fails is a failure where the plan resumed: what was done is undone
+	db.CreatePlan(context.Background(), state.Plan{ID: "p2", Group: "a", Kind: "failback", Steps: p.Names(), Created: time.Now()})
+	db.UpdatePlan(context.Background(), "p2", 2, state.PlanRunning, "", time.Now())
+	w.did, w.fail["open the window"], p.ID = nil, errors.New("no room"), "p2"
+	res, err := r.Run(context.Background(), p)
+	if err != nil || res.Status != state.PlanUndone || strings.Join(w.did, ",") != "undo open the window,undo stop the copies" || !strings.Contains(res.Err.Error(), "redoing step 2") {
+		t.Errorf("a failed redo: %+v %v %v", res, err, w.did)
+	}
+}
+
+func TestContinueOnlyGoesForwardPastThePointOfNoReturn(t *testing.T) {
+	ctx := context.Background()
+	r, _ := runner(t)
+	w := &world{fail: map[string]error{"unpin": errors.New("Cloudflare down")}}
+	commit := w.step("ask the home", true)
+	commit.Commit = true
+	plan := func() Plan {
+		return Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop the copies", true), commit, w.step("unpin", false), w.step("clear the marker", false)}}
+	}
+	res, err := r.Continue(ctx, plan())
+	if err != nil || res.Status != state.PlanFailed {
+		t.Fatalf("failed past the commit: %+v %v", res, err)
+	}
+	// the next decision carries it on from the step that failed: never stops the copies or asks the home again
+	delete(w.fail, "unpin")
+	w.did = nil
+	res2, err := r.Continue(ctx, plan())
+	if err != nil || res2.Status != state.PlanDone || res2.ID != res.ID || strings.Join(w.did, ",") != "unpin,clear the marker" {
+		t.Errorf("carried on: %+v %v %v", res2, err, w.did)
+	}
+	// a plan with other steps than the one that failed is not carried on: the record stays as it is
+	w.fail["unpin"] = errors.New("Cloudflare down")
+	failed, _ := r.Continue(ctx, plan())
+	other := Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop the copies", true)}}
+	if _, err := r.Continue(ctx, other); !errors.Is(err, ErrNeedsPerson) {
+		t.Errorf("other steps: %v", err)
+	}
+	if rec, _ := r.DB.GetPlan(ctx, failed.ID); rec == nil || rec.Status != state.PlanFailed {
+		t.Errorf("the failed record is left as it was: %+v", rec)
+	}
+	delete(w.fail, "unpin")
+	r.Continue(ctx, plan())
+	// then a new one
+	w.did = nil
+	if res3, err := r.Continue(ctx, plan()); err != nil || res3.ID == res.ID || res3.Status != state.PlanDone || len(w.did) != 4 {
+		t.Errorf("a new plan after one that ended: %+v %v %v", res3, err, w.did)
+	}
+}
+
+func TestContinueWaitsForAPersonAfterAFailedUndo(t *testing.T) {
+	ctx := context.Background()
+	r, _ := runner(t)
+	w := &world{fail: map[string]error{"start": errors.New("no room"), "undo pin": errors.New("Cloudflare down")}}
+	plan := func() Plan {
+		return Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("pin", true), w.step("start", true)}}
+	}
+	if res, err := r.Continue(ctx, plan()); err != nil || res.Status != state.PlanFailed {
+		t.Fatalf("an undo failed: %+v %v", res, err)
+	}
+	if _, err := r.Continue(ctx, plan()); !errors.Is(err, ErrNeedsPerson) {
+		t.Errorf("no new promotion until a person looks: %v", err)
+	}
+	// another kind is not held back by it
+	fb := Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop", false)}}
+	if res, err := r.Continue(ctx, fb); err != nil || res.Status != state.PlanDone {
+		t.Errorf("a failback: %+v %v", res, err)
+	}
+	// nor a plan with other steps than the failed one
+	other := Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("pin", true)}}
+	if _, err := r.Continue(ctx, other); !errors.Is(err, ErrNeedsPerson) {
+		t.Errorf("other steps: %v", err)
+	}
+}
+
+func TestContinueResumesARunningPlan(t *testing.T) {
+	ctx := context.Background()
+	r, db := runner(t)
+	w := &world{}
+	p := Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("pin", true), w.step("start", true)}}
+	db.CreatePlan(ctx, state.Plan{ID: "crashed", Group: "a", Kind: "promote", Steps: p.Names(), Created: time.Now()})
+	db.UpdatePlan(ctx, "crashed", 1, state.PlanRunning, "", time.Now())
+	p.ID = "ignored"
+	if res, err := r.Continue(ctx, p); err != nil || res.ID != "crashed" || strings.Join(w.did, ",") != "start" {
+		t.Errorf("%+v %v %v", res, err, w.did)
+	}
+}
+
+func TestANamedPlanAskedAgainCarriesOnPastItsPointOfNoReturn(t *testing.T) {
+	ctx := context.Background()
+	r, _ := runner(t)
+	w := &world{fail: map[string]error{"start the rest": errors.New("no room")}}
+	first := w.step("start pocket-id", true)
+	first.Commit = true
+	p := Plan{ID: "a-receive-x", Named: true, Group: "a", Kind: "receive", Steps: []Step{first, w.step("start the rest", true)}}
+	if res, _ := r.Run(ctx, p); res.Status != state.PlanFailed || !strings.HasSuffix(res.Err.Error(), pastNoReturn) {
+		t.Fatalf("%+v", res)
+	}
+	delete(w.fail, "start the rest")
+	w.did = nil
+	if res, err := r.Run(ctx, p); err != nil || res.Status != state.PlanDone || strings.Join(w.did, ",") != "start the rest" {
+		t.Errorf("asked again, it goes on from the step that failed: %+v %v %v", res, err, w.did)
 	}
 }

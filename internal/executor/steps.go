@@ -45,6 +45,16 @@ type Steps struct {
 	HTTP  func(ctx context.Context, rawURL, addr string) (int, error)
 	Sleep func(ctx context.Context, d time.Duration) error
 	Root  Root // the helper container, for data only root can read or write
+	// Room says whether this host can run these services as well as what it runs (design.md 7.3); nil: no check is configured, and a promotion
+	// has no room step (what counts as room, budgets or measured use, is not decided).
+	Room func(ctx context.Context, services []string) error
+}
+
+// CheckRoom is a promotion's first step when a room check is configured: before anything is pinned or started, the backup must have room for
+// the group's services. Nothing to undo.
+func (s *Steps) CheckRoom(services []string) Step {
+	return Step{Name: fmt.Sprintf("check this host has room for %d services", len(services)),
+		Do: func(ctx context.Context) error { return s.Room(ctx, services) }}
 }
 
 func (s *Steps) path(p string) string {

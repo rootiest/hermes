@@ -284,7 +284,11 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	if err != nil {
 		return executor.Plan{}, err
 	}
-	steps := []executor.Step{b.Steps.Pin(g.Check.Pool, g.Home), b.Steps.SetMarker(b.M.Hosts[b.Self].PromotedMarker)}
+	var steps []executor.Step
+	if b.Steps.Room != nil {
+		steps = append(steps, b.Steps.CheckRoom(b.M.GroupServices(b.Group)))
+	}
+	steps = append(steps, b.Steps.Pin(g.Check.Pool, g.Home), b.Steps.SetMarker(b.M.Hosts[b.Self].PromotedMarker))
 	if g.Promote != nil {
 		for _, id := range g.Promote.Stop {
 			steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
@@ -295,9 +299,10 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 }
 
 // FailbackPlan is the first backup's failback (failback-fwd.sh, failback-rev.sh): stop the copies here (their data is now at rest; undone by
-// starting them), hand root-only standby files to Hermes's user, lend the copies to the home, ask it to receive and wait, check that the home
-// answers at its public address (the point of no return: before it, any failure starts the copies here again), close the window, unpin the
-// home's pool, clear the marker, start the CI runner again.
+// starting them), hand root-only standby files to Hermes's user, lend the copies to the home, ask it to receive and wait (its receive done is the
+// point of no return: before it, any failure starts the copies here again), check that the home answers at its public address, close the window,
+// unpin the home's pool, clear the marker, start the CI runner again. The bash scripts started the copies here again when that check failed after
+// the home had taken the data: the simulator showed it can leave two writers, or none.
 func FailbackPlan(b Backup) (executor.Plan, error) {
 	b = b.defaults()
 	g, err := b.group()
@@ -338,18 +343,19 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 	if readable = outer; len(readable) > 0 {
 		steps = append(steps, MakeReadable(b.Steps.Root, b.HomeDir, readable, b.UID, b.GID))
 	}
-	steps = append(steps, Lend(b.Lender, b.M, b.Group, g.Home, b.HomeDir, b.LendFor),
-		AskReceive(b.Asker, g.Home, b.Group, b.ReceiveWait, b.PollEvery, b.Steps.Sleep))
+	// The home's receive done is the point of no return: the home has passed its own (its copies serve), so starting the copies here again
+	// after it could make two writers. A home that then does not answer at its public address is a person's to look at, not undone.
+	ask := AskReceive(b.Asker, g.Home, b.Group, b.ReceiveWait, b.PollEvery, b.Steps.Sleep)
+	ask.Commit = true
+	steps = append(steps, Lend(b.Lender, b.M, b.Group, g.Home, b.HomeDir, b.LendFor), ask)
 	public := b.M.Hosts[g.Home].Public
-	for i, v := range g.Failback.Verify {
+	for _, v := range g.Failback.Verify {
 		ok := executor.Below500
 		if v.Status != 0 {
 			want := v.Status
 			ok = func(code int) bool { return code == want }
 		}
-		st := b.Steps.WaitHTTP(v.URL, public, ok, b.HTTPTries, b.HTTPEvery)
-		st.Commit = i == len(g.Failback.Verify)-1
-		steps = append(steps, st)
+		steps = append(steps, b.Steps.WaitHTTP(v.URL, public, ok, b.HTTPTries, b.HTTPEvery))
 	}
 	steps = append(steps, EndLend(b.Lender), b.Steps.Unpin(g.Check.Pool, g.Home), b.Steps.ClearMarker(b.M.Hosts[b.Self].PromotedMarker))
 	if g.Promote != nil {

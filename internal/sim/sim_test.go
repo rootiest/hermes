@@ -7,6 +7,7 @@ package sim
 // every minute; each also checks what it is about.
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,6 +17,18 @@ import (
 )
 
 var services = []string{"gitea", "vaultwarden"}
+
+// TestMain keeps every world's files in one directory, removed at the end.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "hermes-sim-")
+	if err != nil {
+		panic(err)
+	}
+	TempRoot = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 func groupA(mod func(*Config)) *World {
 	c := Config{Home: "atlas", Backup: "heracles", Services: services, Policy: failover.Config{Group: "a", Home: "Atlas", Backup: "Heracles", What: "Gitea"}}
@@ -149,20 +162,20 @@ func TestBothDownThenTheBackupReturns(t *testing.T) {
 
 func TestTheDeciderDiesMidPromotion(t *testing.T) {
 	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
-	w.CrashIn = 3 // pin, marker, then dies before starting the first service
+	w.CrashIn = 4 // room, pin, marker, then dies before starting the first service
 	w.Run(30, at(5, crash("atlas")), at(15, restore("heracles")))
 	clean(t, w)
-	traced(t, w, hasLine(w, "CRASH: the decider dies before start gitea"), "it died half-way")
+	traced(t, w, hasLine(w, "CRASH: the decider dies before start docker/gitea"), "it died half-way")
 	traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Epoch == 2, "back at 15, it finishes the promotion (one epoch, not two)")
 }
 
 func TestTheDeciderDiesMidFailback(t *testing.T) {
 	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
 	w.Run(18, at(5, crash("atlas")), at(15, restore("atlas")))
-	w.CrashIn = 3 // stop gitea, move its data, then dies before starting it at home
+	w.CrashIn = 4 // stops its two copies, opens the lending window, then dies before asking atlas: a restart loses the window, which is opened again
 	w.Run(60, at(40, restore("heracles")))
 	clean(t, w)
-	traced(t, w, hasLine(w, "CRASH: the decider dies before start gitea at home"), "it died half-way")
+	traced(t, w, hasLine(w, "CRASH: the decider dies before ask atlas to receive group a's data"), "it died half-way")
 	traced(t, w, w.Failbacks == 1 && w.Serving("gitea") == "atlas", "back at 40, it finishes the failback")
 	traced(t, w, w.Hosts["atlas"].Copies["gitea"].Version == w.Latest("gitea"), "nothing lost")
 }

@@ -214,3 +214,37 @@ func TestGroupReceive(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupPromoteAndFailback(t *testing.T) {
+	const pool = "f15a7c0dc359306842f7b06d06e9638c"
+	good := strings.Replace(fleet, "atlas: {tailnet: 100.64.0.1,", "atlas: {tailnet: 100.64.0.1, public: 192.0.2.1,", 1) +
+		"  runner: {compose: docker/act-runner, home: heracles, failover: none}\n"
+	good = strings.Replace(good, "services:\n", "cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}\nservices:\n", 1)
+	good = strings.Replace(good, "a: {home: atlas, backups: [heracles]}", "a: {home: atlas, backups: [heracles], check: {url: https://git.example.dev/, pool: "+pool+"}, "+
+		"promote: {stop: [runner]}, failback: {readable: [memos], verify: [{url: https://git.example.dev/}, {url: https://desk.example.dev/healthz, status: 200}]}}", 1)
+	m := parse(t, good)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	g := m.FailoverGroups["a"]
+	if g.Promote.Stop[0] != "runner" || g.Failback.Readable[0] != "memos" || g.Failback.Verify[1] != (Verify{URL: "https://desk.example.dev/healthz", Status: 200}) {
+		t.Errorf("parsed: %+v %+v", g.Promote, g.Failback)
+	}
+	for name, c := range map[string]struct{ old, new, want string }{
+		"stop, unknown":       {"stop: [runner]", "stop: [nope]", `promote.stop: unknown service "nope"`},
+		"stop, not on backup": {"stop: [runner]", "stop: [gitea]", `"gitea" does not run on the first backup heracles`},
+		"readable, elsewhere": {"readable: [memos]", "readable: [hub]", `failback.readable: "hub" is not a service of group a`},
+		"verify, none":        {"verify: [{url: https://git.example.dev/}, {url: https://desk.example.dev/healthz, status: 200}]", "verify: []", "at least one URL"},
+		"verify, http":        {"{url: https://git.example.dev/}, {url", "{url: http://git.example.dev/}, {url", "failback.verify: must be an https:// URL"},
+		"verify, a 5xx":       {"status: 200", "status: 503", "status must be an HTTP status below 500"},
+		"failback, no check":  {"check: {url: https://git.example.dev/, pool: " + pool + "}, ", "", "needs the group's check"},
+	} {
+		y := strings.Replace(good, c.old, c.new, 1)
+		if y == good {
+			t.Fatalf("%s: the edit did not apply", name)
+		}
+		if err := parse(t, y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

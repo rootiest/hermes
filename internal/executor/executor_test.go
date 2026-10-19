@@ -281,3 +281,24 @@ func TestANamedPlanIsTheSamePlanEveryTimeItIsAsked(t *testing.T) {
 		t.Errorf("a named plan without its name: %v", err)
 	}
 }
+
+func TestAStepKnowsItsPlanAndCanEndItWithoutUndoing(t *testing.T) {
+	r, _ := runner(t)
+	w := &world{}
+	var seen string
+	p := Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop the copies", true),
+		{Name: "ask the home", Do: func(ctx context.Context) error {
+			seen = PlanID(ctx)
+			return NoReturn(errors.New("the home failed after it served"))
+		}}}}
+	res, err := r.Run(context.Background(), p)
+	if err != nil || seen != res.ID || seen == "" {
+		t.Fatalf("the plan's id in the step: %q %+v %v", seen, res, err)
+	}
+	if res.Status != state.PlanFailed || strings.Join(w.did, ",") != "stop the copies" || !strings.Contains(res.Err.Error(), "point of no return") {
+		t.Errorf("nothing undone, a person looks: %+v %v", res, w.did)
+	}
+	if PlanID(context.Background()) != "" {
+		t.Error("outside a plan")
+	}
+}

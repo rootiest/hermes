@@ -25,6 +25,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -183,6 +184,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverReport(args, stdout, stderr)
 	case "install-root":
 		return failoverInstallRoot(args, stderr)
+	case "plan":
+		return failoverPlan(args, stdout, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":
@@ -490,5 +493,89 @@ func failoverInstallRoot(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+// failoverPlan prints a group's plan as this host would run it (docs/m4.md, M4d, E4): its steps in order, the point of no return marked. It
+// builds the plan and runs nothing.
+func failoverPlan(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("failover plan", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	manifestPath := fs.String("manifest", "", "the manifest (default: this host's)")
+	host := fs.String("host", "", "build the plan as this host would (default: this host); a receive is built as the group's home")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 2 {
+		fmt.Fprintln(stderr, "usage: hermes failover plan [--manifest FILE] [--host NAME] <group> promote|failback|receive")
+		return 2
+	}
+	group, kind := fs.Arg(0), fs.Arg(1)
+	path := *manifestPath
+	if path == "" {
+		path = defaultManifestPath()
+	}
+	m, err := loadManifest(path)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	g, ok := m.FailoverGroups[group]
+	if !ok {
+		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
+		return 1
+	}
+	self := *host
+	if self == "" {
+		switch kind {
+		case failback.KindReceive:
+			self = g.Home
+		default:
+			if len(g.Backups) > 0 {
+				self = g.Backups[0]
+			}
+		}
+	}
+	home := "/home/" + "<user>"
+	if h, err := os.UserHomeDir(); err == nil {
+		home = h
+	}
+	steps := &executor.Steps{Home: home}
+	var p executor.Plan
+	switch kind {
+	case failback.KindPromote:
+		p, err = failback.PromotePlan(failback.Backup{M: m, Group: group, Self: self, HomeDir: home, Steps: steps})
+	case failback.KindFailback:
+		p, err = failback.FailbackPlan(failback.Backup{M: m, Group: group, Self: self, HomeDir: home, Steps: steps})
+	case failback.KindReceive:
+		if g.Home != self {
+			err = fmt.Errorf("%s is not group %s's home", self, group)
+			break
+		}
+		p, err = failback.ReceivePlan(failback.Receive{M: m, Group: group, HomeDir: home, Steps: steps, Stager: &replicate.Stager{}}, group+"-receive-<the backup's plan>")
+	default:
+		fmt.Fprintf(stderr, "hermes failover plan: %q is not promote, failback or receive\n", kind)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "group %s %s, on %s (%d steps):\n", group, kind, self, len(p.Steps))
+	for i, st := range p.Steps {
+		mark := ""
+		if st.Commit {
+			mark = "   <- the point of no return"
+		}
+		undo := " "
+		if st.Undo != nil {
+			undo = "↺"
+		}
+		fmt.Fprintf(stdout, "%3d %s %s%s\n", i+1, undo, st.Name, mark)
+	}
+	fmt.Fprintln(stdout, "↺: undone, newest first, when a later step fails before the point of no return")
 	return 0
 }

@@ -63,6 +63,26 @@ type Runner struct {
 	Logf       func(string, ...any)
 }
 
+// planKey carries the running plan's id in its steps' context.
+type planKey struct{}
+
+// PlanID is the id of the plan a step runs in ("" outside a plan): the backup's failback names its receive request after it.
+func PlanID(ctx context.Context) string {
+	id, _ := ctx.Value(planKey{}).(string)
+	return id
+}
+
+// noReturn marks a step's error as past the point of no return.
+type noReturn struct{ err error }
+
+func (n noReturn) Error() string { return n.err.Error() }
+func (n noReturn) Unwrap() error { return n.err }
+
+// NoReturn makes a step's error end the plan without undoing anything, as a failure after a Commit step does: for a step that learns the point
+// of no return was passed elsewhere (the home's receive failed after the home began to serve: starting the backup's copies again would make two
+// writers).
+func NoReturn(err error) error { return noReturn{err} }
+
 // Errors the runner returns before it runs anything.
 var (
 	ErrKillSwitch = errors.New("the kill switch is on (tasks.off): no plan runs")
@@ -152,9 +172,12 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 	for _, s := range p.Steps[:start] {
 		committed = committed || s.Commit
 	}
+	ctx = context.WithValue(ctx, planKey{}, p.ID)
 	for i := start; i < len(p.Steps); i++ {
 		s := p.Steps[i]
 		if err := s.Do(ctx); err != nil {
+			var nr noReturn
+			committed = committed || errors.As(err, &nr)
 			err = fmt.Errorf("step %d (%s): %w", i+1, s.Name, err)
 			r.logf("plan %s: %v", p.ID, err)
 			if committed {

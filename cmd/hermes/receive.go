@@ -1,0 +1,170 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// receiver runs this host's receive plans (docs/m4.md, M4d, E3c): a backup of a group this host is the home of asks, with a signed request, and
+// the plan runs in the background; the backup asks again for its status, which also resumes a plan a restart interrupted.
+type receiver struct {
+	ctx     context.Context
+	m       *manifest.Manifest
+	self    string
+	home    string
+	dataDir string
+	bin     string
+	db      *state.DB
+	runner  *executor.Runner
+	steps   *executor.Steps
+	client  *http.Client
+	logf    func(string, ...any)
+	// build is failback.ReceivePlan unless a test sets it
+	build func(failback.Receive, string) (executor.Plan, error)
+
+	mu      sync.Mutex
+	active  map[string]bool   // plans running in this process
+	refused map[string]string // plans that could not start, and why
+}
+
+// startReceiver returns the receiver of a host that is the home of a group with a receive block, or nil.
+func startReceiver(ctx context.Context, m *manifest.Manifest, self, home string) (*receiver, func()) {
+	homeOf := false
+	for _, g := range m.FailoverGroups {
+		homeOf = homeOf || (g.Home == self && g.Receive != nil)
+	}
+	if !homeOf {
+		return nil, func() {}
+	}
+	bin, err := os.Executable()
+	if err == nil {
+		bin, err = filepath.EvalSymlinks(bin)
+	}
+	if err != nil {
+		log.Printf("hermes: receive: cannot find this binary (%v): this host cannot receive a failback", err)
+		return nil, func() {}
+	}
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		log.Printf("hermes: receive: %v: this host cannot receive a failback", err)
+		return nil, func() {}
+	}
+	killed := func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }
+	r := &receiver{ctx: ctx, m: m, self: self, home: home, dataDir: dataDir(), bin: bin, db: db, logf: log.Printf,
+		runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf},
+		steps:  &executor.Steps{Home: home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}},
+		client: &http.Client{Timeout: 10 * time.Minute}}
+	return r, func() { db.Close() }
+}
+
+// allowed checks that this host is group's home and caller one of its backups, and gives the plan's id.
+func (r *receiver) allowed(group, caller, ref string) (string, error) {
+	g, ok := r.m.FailoverGroups[group]
+	if !ok || g.Home != r.self || g.Receive == nil || !slices.Contains(g.Backups, caller) {
+		return "", fmt.Errorf("%w: %s is not a backup of a group %s receives", api.ErrNotAllowed, caller, r.self)
+	}
+	return failback.ReceiveID(group, ref)
+}
+
+func (r *receiver) plan(group, caller, id string) (executor.Plan, error) {
+	build := r.build
+	if build == nil {
+		build = failback.ReceivePlan
+	}
+	return build(failback.Receive{M: r.m, Group: group, HomeDir: r.home, DataDir: r.dataDir, Bin: r.bin, Steps: r.steps,
+		Stager: &replicate.Stager{From: "http://" + net.JoinHostPort(r.m.Hosts[caller].Tailnet, strconv.Itoa(api.DefaultPort)),
+			Dir: failback.StageDir(r.home, group), Client: r.client, Logf: r.logf}}, id)
+}
+
+// Receive starts the plan, or resumes it when it is recorded as running and not running here (a restart interrupted it).
+func (r *receiver) Receive(group, caller, ref string) (api.ReceiveStatus, error) {
+	id, err := r.allowed(group, caller, ref)
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	r.mu.Lock()
+	if r.active == nil {
+		r.active, r.refused = map[string]bool{}, map[string]string{}
+	}
+	start := !r.active[id]
+	if start {
+		r.active[id] = true
+		delete(r.refused, id)
+	}
+	r.mu.Unlock()
+	if start {
+		p, err := r.plan(group, caller, id)
+		if err != nil {
+			r.mu.Lock()
+			delete(r.active, id)
+			r.mu.Unlock()
+			return api.ReceiveStatus{}, err
+		}
+		r.logf("hermes: receive: %s asks for group %s's data (%s)", caller, group, id)
+		go func() {
+			res, err := r.runner.Run(r.ctx, p)
+			r.mu.Lock()
+			delete(r.active, id)
+			if err != nil {
+				r.refused[id] = err.Error()
+			}
+			r.mu.Unlock()
+			switch {
+			case err != nil:
+				r.logf("hermes: receive %s did not start: %v", id, err)
+			case res.Err != nil:
+				r.logf("hermes: receive %s: %s: %v", id, res.Status, res.Err)
+			default:
+				r.logf("hermes: receive %s: %s", id, res.Status)
+			}
+		}()
+	}
+	return r.status(id)
+}
+
+// Status reports the plan.
+func (r *receiver) Status(group, caller, ref string) (api.ReceiveStatus, error) {
+	id, err := r.allowed(group, caller, ref)
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	return r.status(id)
+}
+
+func (r *receiver) status(id string) (api.ReceiveStatus, error) {
+	r.mu.Lock()
+	why, refused := r.refused[id]
+	running := r.active[id]
+	r.mu.Unlock()
+	rec, err := r.db.GetPlan(context.Background(), id)
+	switch {
+	case err != nil:
+		return api.ReceiveStatus{}, err
+	case rec != nil:
+		return api.ReceiveStatus{Plan: id, Status: rec.Status, Done: rec.Done, Steps: len(rec.Steps), Error: rec.Error}, nil
+	case refused:
+		return api.ReceiveStatus{Plan: id, Status: "refused", Error: why}, nil
+	case running:
+		return api.ReceiveStatus{Plan: id, Status: "starting"}, nil
+	}
+	return api.ReceiveStatus{Plan: id, Status: "unknown"}, nil
+}

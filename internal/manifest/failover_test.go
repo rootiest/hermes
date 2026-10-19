@@ -182,3 +182,35 @@ func TestGroupChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupReceive(t *testing.T) {
+	good := strings.Replace(fleet, "atlas: {tailnet: 100.64.0.1,", "atlas: {jobs: {standby-snapshot: {max_age: 30m}}, tailnet: 100.64.0.1,", 1)
+	good = strings.Replace(good, "a: {home: atlas, backups: [heracles]}",
+		"a: {home: atlas, backups: [heracles], receive: {pause_jobs: [standby-snapshot], start_first: [{service: memos, healthy: memos-app}], containers: {gitea: [server]}, no_archive: [gitea]}}", 1)
+	m := parse(t, good)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	r := m.FailoverGroups["a"].Receive
+	if r == nil || r.PauseJobs[0] != "standby-snapshot" || r.StartFirst[0] != (StartFirst{Service: "memos", Healthy: "memos-app"}) || r.Containers["gitea"][0] != "server" || r.NoArchive[0] != "gitea" {
+		t.Errorf("parsed: %+v", r)
+	}
+	for name, c := range map[string]struct{ old, new, want string }{
+		"another host's job":     {"pause_jobs: [standby-snapshot]", "pause_jobs: [pull-rev]", `"pull-rev" is not a job of the home atlas`},
+		"first, another group's": {"service: memos,", "service: hub,", `start_first: "hub" is not a service of group a`},
+		"first, twice":           {"start_first: [{service: memos, healthy: memos-app}]", "start_first: [{service: memos, healthy: m}, {service: memos, healthy: m}]", `"memos" is listed twice`},
+		"first, no container":    {"healthy: memos-app", "healthy: ''", "healthy must name a container"},
+		"containers, unknown":    {"containers: {gitea: [server]}", "containers: {nope: [server]}", `containers: "nope" is not a service of group a`},
+		"containers, empty":      {"containers: {gitea: [server]}", "containers: {gitea: []}", "name at least one compose service"},
+		"containers, bad name":   {"containers: {gitea: [server]}", "containers: {gitea: [Server]}", `"Server" is not a compose service name`},
+		"no_archive, unknown":    {"no_archive: [gitea]", "no_archive: [hub]", `no_archive: "hub" is not a service of group a`},
+	} {
+		y := strings.Replace(good, c.old, c.new, 1)
+		if y == good {
+			t.Fatalf("%s: the edit did not apply", name)
+		}
+		if err := parse(t, y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}

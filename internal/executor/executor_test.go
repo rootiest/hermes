@@ -238,3 +238,46 @@ func TestResumingAnotherIDIsRefused(t *testing.T) {
 		t.Errorf("%v %v", err, w.did)
 	}
 }
+
+func TestANamedPlanIsTheSamePlanEveryTimeItIsAsked(t *testing.T) {
+	r, db := runner(t)
+	w := &world{fail: map[string]error{"start gitea": errors.New("crash")}}
+	p := promote(w)
+	p.ID, p.Named, p.Kind = "a-receive-x1", true, "receive"
+	// a crash mid-way is simulated by recording the plan as running after its third step
+	res, err := r.Run(context.Background(), p)
+	if err != nil || res.ID != "a-receive-x1" || res.Status != state.PlanUndone {
+		t.Fatalf("created under its name: %+v %v", res, err)
+	}
+	// asked again once it has ended: its end, nothing run
+	w.did = nil
+	res, err = r.Run(context.Background(), p)
+	if err != nil || res.Status != state.PlanUndone || res.Err == nil || !strings.Contains(res.Err.Error(), "crash") || len(w.did) != 0 {
+		t.Errorf("an ended plan: %+v %v %v", res, err, w.did)
+	}
+	// a running one is resumed
+	db.CreatePlan(context.Background(), state.Plan{ID: "a-receive-x2", Group: "a", Kind: "receive", Steps: p.Names(), Created: time.Now()})
+	db.UpdatePlan(context.Background(), "a-receive-x2", 4, state.PlanRunning, "", time.Now())
+	delete(w.fail, "start gitea")
+	w.did = nil
+	p.ID = "a-receive-x2"
+	if res, err := r.Run(context.Background(), p); err != nil || res.Status != state.PlanDone || strings.Join(w.did, ",") != "start gitea" {
+		t.Errorf("resumed: %+v %v %v", res, err, w.did)
+	}
+	// another name while one runs: busy
+	db.CreatePlan(context.Background(), state.Plan{ID: "a-receive-x3", Group: "a", Kind: "receive", Steps: p.Names(), Created: time.Now()})
+	p.ID = "a-receive-x4"
+	if _, err := r.Run(context.Background(), p); !errors.Is(err, ErrBusy) {
+		t.Errorf("busy: %v", err)
+	}
+	// a name that is another kind's
+	p.ID, p.Kind = "a-receive-x1", "promote"
+	if _, err := r.Run(context.Background(), p); err == nil {
+		t.Error("another kind under the name")
+	}
+	r2, _ := runner(t)
+	p.ID, p.Kind = "", "receive"
+	if _, err := r2.Run(context.Background(), p); err == nil || !strings.Contains(err.Error(), "needs its id") {
+		t.Errorf("a named plan without its name: %v", err)
+	}
+}

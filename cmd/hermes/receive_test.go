@@ -1,0 +1,134 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+const receiveManifest = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: m}
+  hestia: {tailnet: 100.64.0.9, role: worker}
+failover_groups:
+  a: {home: atlas, backups: [heracles], receive: {}}
+  b: {home: heracles, backups: [atlas], receive: {}}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+`
+
+func testReceiver(t *testing.T, self string, gate chan struct{}) (*receiver, *[]string) {
+	t.Helper()
+	m, err := manifest.Parse(strings.NewReader(receiveManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	var froms []string
+	r := &receiver{ctx: context.Background(), m: m, self: self, home: "/home/r", db: db, runner: &executor.Runner{DB: db}, logf: t.Logf,
+		build: func(rc failback.Receive, id string) (executor.Plan, error) {
+			froms = append(froms, rc.Stager.From)
+			return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{
+				{Name: "wait", Do: func(context.Context) error { <-gate; return nil }}}}, nil
+		}}
+	return r, &froms
+}
+
+func waitFor(t *testing.T, f func() bool) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if f() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out")
+}
+
+func TestTheReceiverRunsTheBackupsRequest(t *testing.T) {
+	gate := make(chan struct{})
+	r, froms := testReceiver(t, "atlas", gate)
+	st, err := r.Receive("a", "heracles", "a-failback-1")
+	if err != nil || st.Plan != "a-receive-a-failback-1" || (st.Status != "starting" && st.Status != state.PlanRunning) {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if len(*froms) != 1 || (*froms)[0] != "http://100.64.0.2:8421" {
+		t.Errorf("staged from the backup's API: %v", *froms)
+	}
+	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "a-failback-1"); return st.Status == state.PlanRunning })
+	// asked again while it runs: the same plan, not a second one
+	if _, err := r.Receive("a", "heracles", "a-failback-1"); err != nil || len(*froms) != 1 {
+		t.Errorf("again: %v %v", err, *froms)
+	}
+	close(gate)
+	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "a-failback-1"); return st.Status == state.PlanDone })
+	st, _ = r.Status("a", "heracles", "a-failback-1")
+	if st.Done != 1 || st.Steps != 1 {
+		t.Errorf("%+v", st)
+	}
+	if st, _ := r.Status("a", "heracles", "never-asked"); st.Status != "unknown" {
+		t.Errorf("%+v", st)
+	}
+}
+
+func TestTheReceiverRefusesAllButTheGroupsBackup(t *testing.T) {
+	r, froms := testReceiver(t, "atlas", make(chan struct{}))
+	for _, c := range []struct{ group, caller, ref string }{
+		{"a", "hestia", "x"}, // not a backup
+		{"a", "atlas", "x"},  // the home itself
+		{"b", "atlas", "x"},  // a group this host is not the home of
+		{"nope", "heracles", "x"},
+	} {
+		if _, err := r.Receive(c.group, c.caller, c.ref); !errors.Is(err, api.ErrNotAllowed) {
+			t.Errorf("%+v: %v", c, err)
+		}
+		if _, err := r.Status(c.group, c.caller, c.ref); !errors.Is(err, api.ErrNotAllowed) {
+			t.Errorf("status %+v: %v", c, err)
+		}
+	}
+	if _, err := r.Receive("a", "heracles", "../x"); err == nil || errors.Is(err, api.ErrNotAllowed) {
+		t.Errorf("a bad ref: %v", err)
+	}
+	if len(*froms) != 0 {
+		t.Error("nothing was built")
+	}
+}
+
+func TestAReceiveThatCannotStartSaysWhy(t *testing.T) {
+	r, _ := testReceiver(t, "atlas", make(chan struct{}))
+	r.runner.KillSwitch = func() bool { return true }
+	if _, err := r.Receive("a", "heracles", "x1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "x1"); return st.Status == "refused" })
+	if st, _ := r.Status("a", "heracles", "x1"); !strings.Contains(st.Error, "kill switch") {
+		t.Errorf("%+v", st)
+	}
+	// once the switch is off, asking again starts it
+	r.runner.KillSwitch = nil
+	r.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+		return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{{Name: "s", Do: func(context.Context) error { return nil }}}}, nil
+	}
+	if _, err := r.Receive("a", "heracles", "x1"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "x1"); return st.Status == state.PlanDone })
+}

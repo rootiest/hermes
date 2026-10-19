@@ -140,7 +140,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 	for _, name := range groups {
 		g := m.FailoverGroups[name]
 		p := probesFor(m, name, self, home)
-		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf}
+		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf, Plan: shadowPlan(m, name, self, home)}
 		if b := g.Backups[0]; b == self {
 			marker := m.Hosts[b].PromotedMarker
 			if !filepath.IsAbs(marker) {
@@ -150,6 +150,14 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 		}
 		log.Printf("shadow: deciding group %s in dry-run (checks %s at %s, tailnet %s with %v as witnesses, pool %s); nothing is sent or done",
 			name, g.Check.URL, m.Hosts[g.Home].Public, m.Hosts[g.Home].Tailnet, p.Witnesses, g.Check.Pool)
+		// the plans are built now as well as when the policy decides: a manifest they cannot be built from shows at the deploy, not in an outage
+		for _, k := range []failover.Kind{failover.KindPromote, failover.KindFailback} {
+			if d, err := s.Plan(k); err != nil {
+				log.Printf("shadow: group %s: its %s plan cannot be built: %v", name, k, err)
+			} else {
+				log.Printf("shadow: group %s: %s", name, d)
+			}
+		}
 		go s.Run(ctx)
 	}
 	return func() { db.Close() }
@@ -578,4 +586,31 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, "↺: undone, newest first, when a later step fails before the point of no return")
 	return 0
+}
+
+// shadowPlan builds the plan the decider would run for a group's promotion or failback, from the manifest it runs, and describes it for the
+// shadow's record. The plans run on the group's first backup: a decider that is not it would have to ask it, which is not built (both groups'
+// deciders are their first backups).
+func shadowPlan(m *manifest.Manifest, group, self, home string) func(failover.Kind) (string, error) {
+	return func(kind failover.Kind) (string, error) {
+		g := m.FailoverGroups[group]
+		if len(g.Backups) == 0 || g.Backups[0] != self {
+			return "", fmt.Errorf("the plans run on the first backup, and %s is not it: asking another host to run them is not built", self)
+		}
+		b := failback.Backup{M: m, Group: group, Self: self, HomeDir: home, Steps: &executor.Steps{Home: home}}
+		var p executor.Plan
+		var err error
+		switch kind {
+		case failover.KindPromote:
+			p, err = failback.PromotePlan(b)
+		case failover.KindFailback:
+			p, err = failback.FailbackPlan(b)
+		default:
+			return "", fmt.Errorf("no plan for %q", kind)
+		}
+		if err != nil {
+			return "", err
+		}
+		return failback.Describe(p), nil
+	}
 }

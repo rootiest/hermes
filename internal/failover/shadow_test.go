@@ -5,6 +5,7 @@ package failover
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -81,5 +82,65 @@ func TestTheShadowRecordsAndNeverActs(t *testing.T) {
 	}
 	if len(logs) == 0 {
 		t.Error("it says what it would do in the journal")
+	}
+}
+
+func TestTheShadowRecordsThePlanItWouldRun(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Date(2026, 10, 19, 1, 0, 0, 0, time.UTC)
+	broken := true
+	var asked []Kind
+	s := &Shadow{Group: "a", Config: Config{Home: "Atlas", Backup: "Heracles", What: "Gitea"}, DB: db,
+		Observe: func(context.Context) Obs { return Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy} }, Now: func() time.Time { return now },
+		Plan: func(k Kind) (string, error) {
+			asked = append(asked, k)
+			if broken {
+				return "", errors.New("group a has no check")
+			}
+			return "the promote plan, 2 steps: pin; start", nil
+		}}
+	for i := 0; i < 36; i++ {
+		if err := s.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+	}
+	events, _ := db.FailoverEvents(ctx, "a", time.Time{}, 0)
+	var got []string
+	for _, e := range events {
+		if e.Kind == "promote" {
+			got = append(got, e.Detail)
+		}
+	}
+	if len(got) == 0 || got[0] != "would promote now, but its plan cannot be built: group a has no check" || len(asked) == 0 || asked[0] != KindPromote {
+		t.Fatalf("a plan that cannot be built: %q %v", got, asked)
+	}
+	raw, _, _ := db.LoadShadow(ctx, "a")
+	if strings.Contains(string(raw), `"Promoted":true`) {
+		t.Error("it fails the promotion, as it would fail a real one")
+	}
+	broken = false
+	now = now.Add(time.Minute)
+	if err := s.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	events, _ = db.FailoverEvents(ctx, "a", time.Time{}, 0)
+	last := events[len(events)-1]
+	for _, e := range events {
+		if e.Kind == "promote" {
+			last = e
+		}
+	}
+	if last.Detail != "would promote now: the promote plan, 2 steps: pin; start" {
+		t.Errorf("then it promotes, with its plan: %q", last.Detail)
+	}
+	raw, _, _ = db.LoadShadow(ctx, "a")
+	if !strings.Contains(string(raw), `"Promoted":true`) {
+		t.Errorf("promoted: %s", raw)
 	}
 }

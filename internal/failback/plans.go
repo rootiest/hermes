@@ -361,3 +361,16 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 	}
 	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps}, nil
 }
+
+// Describe is a plan in one line, for a record: how many steps, each by name, and where the point of no return is.
+func Describe(p executor.Plan) string {
+	names := p.Names()
+	commit := ""
+	for i, s := range p.Steps {
+		if s.Commit {
+			commit = fmt.Sprintf("; the point of no return is step %d", i+1)
+			break
+		}
+	}
+	return fmt.Sprintf("the %s plan, %d steps: %s%s", p.Kind, len(names), strings.Join(names, "; "), commit)
+}

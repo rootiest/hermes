@@ -207,3 +207,42 @@ func TestFailoverInstallRoot(t *testing.T) {
 		t.Errorf("nothing staged: %d %s", code, msg)
 	}
 }
+
+func TestFailoverPlan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manifest.yaml")
+	y := strings.Replace(receiveManifest, "a: {home: atlas, backups: [heracles], receive: {}}",
+		"a: {home: atlas, backups: [heracles], receive: {}, check: {url: \"https://git.example.dev/\", pool: f15a7c0dc359306842f7b06d06e9638c}, failback: {verify: [{url: \"https://git.example.dev/\"}]}}", 1)
+	y = strings.Replace(y, "atlas: {tailnet: 100.64.0.1, role: worker}", "atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: m2}", 1)
+	y += "cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}\n"
+	os.WriteFile(path, []byte(y), 0o600)
+	run := func(args ...string) (int, string, string) {
+		var out, errb bytes.Buffer
+		code := runFailover(append([]string{"plan", "--manifest", path}, args...), &out, &errb)
+		return code, out.String(), errb.String()
+	}
+	code, out, msg := run("a", "promote")
+	if code != 0 || !strings.Contains(out, "group a promote, on heracles") || !strings.Contains(out, "pin the atlas pool") || !strings.Contains(out, "<- the point of no return") {
+		t.Errorf("promote: %d %s %s", code, out, msg)
+	}
+	if code, out, _ := run("a", "failback"); code != 0 || !strings.Contains(out, "ask atlas to receive group a's data") {
+		t.Errorf("failback: %d %s", code, out)
+	}
+	if code, out, _ := run("a", "receive"); code != 0 || !strings.Contains(out, "on atlas") || !strings.Contains(out, "install group a's staged data") {
+		t.Errorf("receive: %d %s", code, out)
+	}
+	if code, _, msg := run("--host", "hestia", "a", "promote"); code != 1 || !strings.Contains(msg, "first backup") {
+		t.Errorf("another host: %d %s", code, msg)
+	}
+	if code, _, msg := run("--host", "heracles", "a", "receive"); code != 1 || !strings.Contains(msg, "not group a's home") {
+		t.Errorf("a receive elsewhere: %d %s", code, msg)
+	}
+	if code, _, _ := run("a", "explode"); code != 2 {
+		t.Errorf("an unknown kind: %d", code)
+	}
+	if code, _, _ := run("a"); code != 2 {
+		t.Errorf("no kind: %d", code)
+	}
+	if code, _, msg := run("z", "promote"); code != 1 || !strings.Contains(msg, "no failover group") {
+		t.Errorf("no group: %d %s", code, msg)
+	}
+}

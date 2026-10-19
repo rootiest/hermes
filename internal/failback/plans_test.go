@@ -1,0 +1,411 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package failback
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+const plansFleet = `
+version: 1
+hosts:
+  atlas:
+    tailnet: 100.64.0.1
+    public: 192.0.2.1
+    role: worker
+    promoted_marker: docker/failover/PROMOTED-REV
+    jobs: {standby-snapshot: {max_age: 30m}}
+  heracles:
+    tailnet: 100.64.0.2
+    public: 192.0.2.2
+    role: witness
+    promoted_marker: docker/standby/PROMOTED
+    jobs: {snapshot-rev: {max_age: 30m}}
+cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}
+failover_groups:
+  a:
+    home: atlas
+    backups: [heracles]
+    check: {url: "https://git.example.dev/", pool: f15a7c0dc359306842f7b06d06e9638c}
+    receive: {pause_jobs: [standby-snapshot], start_first: [{service: pocket-id, healthy: pocket-id}]}
+    promote: {stop: [runner]}
+    failback:
+      readable: [portainer]
+      verify: [{url: "https://git.example.dev/"}, {url: "https://auth.example.dev/"}]
+  b:
+    home: heracles
+    backups: [atlas]
+    check: {url: "https://desk.example.dev/healthz", pool: c5b93953785a240c953572b533e77c92}
+    receive: {start_first: [{service: hub, healthy: hub-support}], containers: {hub: [hub-support]}}
+    failback: {verify: [{url: "https://desk.example.dev/healthz", status: 200}]}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  pocket-id: {compose: docker/pocket-id, home: atlas, fallbacks: [heracles], failover: a}
+  portainer:
+    compose: docker/portainer
+    home: atlas
+    fallbacks: [heracles]
+    failover: a
+    data:
+      - {path: docker/portainer/data/portainer.db, kind: boltdb, standby: docker/portainer/standby-data/portainer.db}
+      - {path: docker/portainer/data, kind: files, exclude: [portainer.db], standby: docker/portainer/standby-data}
+  runner: {compose: docker/act-runner, home: heracles, failover: none}
+  hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}, failover: b}
+`
+
+func names(p executor.Plan) string {
+	var out []string
+	for _, s := range p.Steps {
+		n := s.Name
+		if s.Commit {
+			n += " <"
+		}
+		out = append(out, n)
+	}
+	return strings.Join(out, "\n")
+}
+
+func TestThePromotePlans(t *testing.T) {
+	m := load(t, plansFleet)
+	p, err := PromotePlan(Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `pin the atlas pool
+set the promoted marker docker/standby/PROMOTED
+stop docker/act-runner
+start docker/pocket-id
+wait for pocket-id to be healthy <
+start docker/gitea
+start docker/portainer`
+	if got := names(p); got != want || p.Kind != KindPromote || p.Group != "a" {
+		t.Errorf("group a:\n%s", got)
+	}
+	for _, s := range p.Steps[:4] {
+		if s.Undo == nil {
+			t.Errorf("%s is undone if the promotion fails before it serves", s.Name)
+		}
+	}
+	p, _ = PromotePlan(Backup{M: m, Group: "b", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if got := names(p); got != "pin the heracles pool\nset the promoted marker docker/failover/PROMOTED-REV\nstart docker/hub (hub-support)\nwait for hub-support to be healthy <" {
+		t.Errorf("group b: the hub's standby container only:\n%s", got)
+	}
+	// without start_first, the first start is the point of no return
+	g := m.FailoverGroups["b"]
+	r := *g.Receive
+	r.StartFirst = nil
+	g.Receive = &r
+	m.FailoverGroups["b"] = g
+	p, _ = PromotePlan(Backup{M: m, Group: "b", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if got := names(p); !strings.HasSuffix(got, "start docker/hub (hub-support) <") {
+		t.Errorf("no start_first:\n%s", got)
+	}
+}
+
+func TestPlansRefuseWhatTheyCannotDo(t *testing.T) {
+	m := load(t, plansFleet)
+	st := &executor.Steps{}
+	for name, b := range map[string]Backup{
+		"not the first backup": {M: m, Group: "a", Self: "atlas", Steps: st},
+		"no such group":        {M: m, Group: "z", Self: "atlas", Steps: st},
+	} {
+		if _, err := PromotePlan(b); err == nil {
+			t.Errorf("promote, %s", name)
+		}
+		if _, err := FailbackPlan(b); err == nil {
+			t.Errorf("failback, %s", name)
+		}
+	}
+	nocheck := load(t, plansFleet)
+	g := nocheck.FailoverGroups["a"]
+	g.Check = nil
+	nocheck.FailoverGroups["a"] = g
+	if _, err := PromotePlan(Backup{M: nocheck, Group: "a", Self: "heracles", Steps: st}); err == nil || !strings.Contains(err.Error(), "no pool") {
+		t.Errorf("no check: %v", err)
+	}
+	nomarker := load(t, plansFleet)
+	h := nomarker.Hosts["heracles"]
+	h.PromotedMarker = ""
+	nomarker.Hosts["heracles"] = h
+	if _, err := PromotePlan(Backup{M: nomarker, Group: "a", Self: "heracles", Steps: st}); err == nil || !strings.Contains(err.Error(), "promoted_marker") {
+		t.Errorf("no marker: %v", err)
+	}
+	nofb := load(t, plansFleet)
+	g = nofb.FailoverGroups["a"]
+	g.Failback = nil
+	nofb.FailoverGroups["a"] = g
+	if _, err := FailbackPlan(Backup{M: nofb, Group: "a", Self: "heracles", Steps: st}); err == nil || !strings.Contains(err.Error(), "no failback block") {
+		t.Errorf("no failback block: %v", err)
+	}
+	norecv := load(t, plansFleet)
+	g = norecv.FailoverGroups["a"]
+	g.Receive = nil
+	norecv.FailoverGroups["a"] = g
+	if _, err := FailbackPlan(Backup{M: norecv, Group: "a", Self: "heracles", Steps: st}); err == nil || !strings.Contains(err.Error(), "no receive block") {
+		t.Errorf("no receive block: %v", err)
+	}
+}
+
+func TestTheFailbackPlans(t *testing.T) {
+	m := load(t, plansFleet)
+	p, err := FailbackPlan(Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `stop docker/gitea
+stop docker/pocket-id
+stop docker/portainer
+hand docker/portainer/standby-data to Hermes's user
+lend group a's standby copies to atlas
+ask atlas to receive group a's data, and wait
+wait for https://git.example.dev/ to answer at 192.0.2.1
+wait for https://auth.example.dev/ to answer at 192.0.2.1 <
+close the lending window
+unpin the atlas pool
+clear the promoted marker docker/standby/PROMOTED
+start docker/act-runner`
+	if got := names(p); got != want || p.Kind != KindFailback {
+		t.Errorf("group a:\n%s", got)
+	}
+	for _, s := range p.Steps[:3] {
+		if s.Undo == nil {
+			t.Errorf("%s: undone by starting the copies here again", s.Name)
+		}
+	}
+	if p.Steps[len(p.Steps)-1].Undo != nil {
+		t.Error("the runner's start is not undone")
+	}
+	p, _ = FailbackPlan(Backup{M: m, Group: "b", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	want = `stop docker/hub (hub-support)
+lend group b's standby copies to heracles
+ask heracles to receive group b's data, and wait
+wait for https://desk.example.dev/healthz to answer at 192.0.2.2 <
+close the lending window
+unpin the heracles pool
+clear the promoted marker docker/failover/PROMOTED-REV`
+	if got := names(p); got != want {
+		t.Errorf("group b:\n%s", got)
+	}
+}
+
+// The verify step accepts what the manifest says: below 500, or exactly the status.
+func TestTheFailbackVerifiesWhatTheManifestSays(t *testing.T) {
+	m := load(t, plansFleet)
+	answer := 302
+	var asked []string
+	st := &executor.Steps{Home: "/h", Sleep: func(context.Context, time.Duration) error { return nil },
+		HTTP: func(_ context.Context, u, addr string) (int, error) {
+			asked = append(asked, u+" @"+addr)
+			return answer, nil
+		}}
+	verify := func(group, self string) executor.Step {
+		p, _ := FailbackPlan(Backup{M: m, Group: group, Self: self, HomeDir: "/h", Steps: st, HTTPTries: 1})
+		for _, s := range p.Steps {
+			if s.Commit {
+				return s
+			}
+		}
+		t.Fatal("no commit")
+		return executor.Step{}
+	}
+	if err := verify("a", "heracles").Do(context.Background()); err != nil || asked[0] != "https://auth.example.dev/ @192.0.2.1" {
+		t.Errorf("a redirect is alive: %v %v", err, asked)
+	}
+	if err := verify("b", "atlas").Do(context.Background()); err == nil {
+		t.Error("the desk must answer 200, not 302")
+	}
+	answer = 200
+	if err := verify("b", "atlas").Do(context.Background()); err != nil {
+		t.Errorf("200: %v", err)
+	}
+}
+
+type fakeAsker struct {
+	answers []api.ReceiveStatus // in order, the last repeated
+	errs    []error
+	calls   []string
+}
+
+func (f *fakeAsker) next(kind string) (api.ReceiveStatus, error) {
+	i := len(f.calls)
+	f.calls = append(f.calls, kind)
+	var err error
+	if i < len(f.errs) {
+		err = f.errs[i]
+	}
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	if i >= len(f.answers) {
+		i = len(f.answers) - 1
+	}
+	return f.answers[i], nil
+}
+
+func (f *fakeAsker) Receive(_ context.Context, home, group, ref string) (api.ReceiveStatus, error) {
+	return f.next("post " + home + " " + group + " " + ref)
+}
+
+func (f *fakeAsker) Status(context.Context, string, string, string) (api.ReceiveStatus, error) {
+	return f.next("get")
+}
+
+// runAsk runs the step inside a plan after a step that can be undone, and says how the plan ended and whether that step was undone.
+func runAsk(t *testing.T, a *fakeAsker, wait time.Duration) (executor.Result, bool, string) {
+	t.Helper()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	undone := false
+	ask := AskReceive(a, "atlas", "a", wait, time.Second, func(context.Context, time.Duration) error { return nil })
+	p := executor.Plan{Group: "a", Kind: KindFailback, Steps: []executor.Step{
+		{Name: "stop the copies", Do: func(context.Context) error { return nil }, Undo: func(context.Context) error { undone = true; return nil }}, ask}}
+	res, err := (&executor.Runner{DB: db}).Run(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res, undone, res.ID
+}
+
+func TestAskingTheHomeToReceive(t *testing.T) {
+	st := func(s string) api.ReceiveStatus { return api.ReceiveStatus{Status: s, Error: "why"} }
+	down := errors.New("connection refused")
+
+	a := &fakeAsker{answers: []api.ReceiveStatus{st("starting"), st("running"), st("done")}}
+	res, undone, id := runAsk(t, a, time.Minute)
+	if res.Status != state.PlanDone || undone || len(a.calls) != 3 || a.calls[0] != "post atlas a "+id || a.calls[1] != "get" {
+		t.Errorf("done: %+v %v %v", res, undone, a.calls)
+	}
+
+	for _, s := range []string{"undone", "refused"} {
+		a = &fakeAsker{answers: []api.ReceiveStatus{st(s)}}
+		if res, undone, _ := runAsk(t, a, time.Minute); res.Status != state.PlanUndone || !undone {
+			t.Errorf("%s: the copies start here again: %+v %v", s, res, undone)
+		}
+	}
+
+	a = &fakeAsker{answers: []api.ReceiveStatus{st("running"), st("failed")}}
+	if res, undone, _ := runAsk(t, a, time.Minute); res.Status != state.PlanFailed || undone {
+		t.Errorf("failed after the home served: nothing undone: %+v %v", res, undone)
+	}
+
+	a = &fakeAsker{answers: []api.ReceiveStatus{st("running"), st("unknown"), st("done")}}
+	if res, _, _ := runAsk(t, a, time.Minute); res.Status != state.PlanDone || !strings.HasPrefix(a.calls[2], "post ") {
+		t.Errorf("a home that lost the request is asked again: %+v %v", res, a.calls)
+	}
+
+	a = &fakeAsker{errs: []error{down, down, down, down}, answers: []api.ReceiveStatus{st("done")}}
+	if res, undone, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanUndone || !undone || !strings.Contains(res.Err.Error(), "never answered") {
+		t.Errorf("a home that never answered has not the request: %+v %v", res, undone)
+	}
+
+	a = &fakeAsker{errs: []error{nil, down, down, down, down}, answers: []api.ReceiveStatus{st("running")}}
+	if res, undone, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanFailed || undone || !strings.Contains(res.Err.Error(), "may be serving") {
+		t.Errorf("a home that answered and went silent may be serving: %+v %v", res, undone)
+	}
+
+	a = &fakeAsker{answers: []api.ReceiveStatus{st("running")}}
+	if res, undone, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanFailed || undone {
+		t.Errorf("still running at the end of the wait: %+v %v", res, undone)
+	}
+
+	if err := AskReceive(a, "atlas", "a", time.Second, time.Second, nil).Do(context.Background()); err == nil || !strings.Contains(err.Error(), "not in a plan") {
+		t.Error("outside a plan there is no name for the request")
+	}
+}
+
+func TestMakeReadable(t *testing.T) {
+	r := &fakeRoot{}
+	if err := MakeReadable(r, "/home/r", []string{"docker/portainer/standby-data", "it's"}, 1000, 1001).Do(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.script, "for p in '/h/docker/portainer/standby-data' '/h/it'\\''s'; do") || !strings.Contains(r.script, "chown -R 1000:1001") ||
+		len(r.mounts) != 1 || r.mounts[0].Host != "/home/r" || r.mounts[0].ReadOnly {
+		t.Errorf("%s %+v", r.script, r.mounts)
+	}
+	for _, bad := range []string{"", "/etc", "a/../../etc", ".."} {
+		if err := MakeReadable(r, "/home/r", []string{bad}, 1, 1).Do(context.Background()); err == nil {
+			t.Errorf("%q", bad)
+		}
+	}
+}
+
+// The backup's signed request reaches the home's API and is answered.
+func TestTheHTTPAskerSignsForTheHome(t *testing.T) {
+	k, err := hostkey.Generate(filepath.Join(t.TempDir(), "host.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := hostkey.ParsePublic(k.Public())
+	recv := &stubReceiver{}
+	srv := httptest.NewServer((&api.Server{Auth: host{"heracles"}, Receive: recv,
+		Signed:   &hostkey.Verifier{Self: "atlas", Keys: func(h string) []ed25519.PublicKey { return map[string][]ed25519.PublicKey{"heracles": {pub}}[h] }},
+		HostKeys: func(h string) bool { return h == "heracles" }}).Handler())
+	defer srv.Close()
+	a := HTTPAsker{URL: func(string) string { return srv.URL },
+		Sign: func(req *http.Request, body []byte, target string) error {
+			return k.SignRequest(req, body, "heracles", target, time.Now())
+		}}
+	st, err := a.Receive(context.Background(), "atlas", "a", "a-failback-1")
+	if err != nil || st.Plan != "a-receive-a-failback-1" || recv.asked != "a heracles a-failback-1" {
+		t.Fatalf("%+v %v %q", st, err, recv.asked)
+	}
+	if st, err := a.Status(context.Background(), "atlas", "a", "a-failback-1"); err != nil || st.Status != "running" {
+		t.Errorf("%+v %v", st, err)
+	}
+	// signed for another host: refused, and said so
+	a.Sign = func(req *http.Request, body []byte, target string) error {
+		return k.SignRequest(req, body, "heracles", "hestia", time.Now())
+	}
+	if _, err := a.Receive(context.Background(), "atlas", "a", "a-failback-2"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("signed for another host: %v", err)
+	}
+}
+
+type stubReceiver struct{ asked string }
+
+func (s *stubReceiver) Receive(group, caller, ref string) (api.ReceiveStatus, error) {
+	s.asked = group + " " + caller + " " + ref
+	return api.ReceiveStatus{Plan: group + "-receive-" + ref, Status: "starting"}, nil
+}
+
+func (s *stubReceiver) Status(group, caller, ref string) (api.ReceiveStatus, error) {
+	return api.ReceiveStatus{Plan: group + "-receive-" + ref, Status: "running"}, nil
+}
+
+func TestOnlyTheFirstHealthyCopyIsThePointOfNoReturn(t *testing.T) {
+	m := load(t, strings.Replace(plansFleet, "start_first: [{service: pocket-id, healthy: pocket-id}]",
+		"start_first: [{service: pocket-id, healthy: pocket-id}, {service: gitea, healthy: gitea}]", 1))
+	p, err := PromotePlan(Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, s := range p.Steps {
+		if s.Commit {
+			n++
+			if s.Name != "wait for pocket-id to be healthy" {
+				t.Errorf("commit at %s", s.Name)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d points of no return", n)
+	}
+}

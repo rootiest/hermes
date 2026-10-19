@@ -1,0 +1,363 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package failback
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+)
+
+// Plan kinds of the first backup.
+const (
+	KindPromote  = "promote"
+	KindFailback = "failback"
+)
+
+// Asker asks a group's home to receive its data, and how the receive stands (docs/api.md, /v1/failover/receive).
+type Asker interface {
+	Receive(ctx context.Context, home, group, ref string) (api.ReceiveStatus, error)
+	Status(ctx context.Context, home, group, ref string) (api.ReceiveStatus, error)
+}
+
+// HTTPAsker is the Asker over the hosts' API, the request signed with this host's key.
+type HTTPAsker struct {
+	URL    func(host string) string // the host's API, http://<tailnet>:<port>
+	Sign   func(req *http.Request, body []byte, target string) error
+	Client *http.Client
+}
+
+func (a HTTPAsker) do(req *http.Request) (api.ReceiveStatus, error) {
+	client := a.Client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return api.ReceiveStatus{}, fmt.Errorf("the home answered %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	var st api.ReceiveStatus
+	if err := json.Unmarshal(b, &st); err != nil {
+		return api.ReceiveStatus{}, fmt.Errorf("the home's answer: %w", err)
+	}
+	return st, nil
+}
+
+// Receive is the signed POST.
+func (a HTTPAsker) Receive(ctx context.Context, home, group, ref string) (api.ReceiveStatus, error) {
+	body, _ := json.Marshal(map[string]string{"group": group, "ref": ref})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.URL(home)+"/v1/failover/receive", bytes.NewReader(body))
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := a.Sign(req, body, home); err != nil {
+		return api.ReceiveStatus{}, fmt.Errorf("signing the request: %w", err)
+	}
+	return a.do(req)
+}
+
+// Status is the GET.
+func (a HTTPAsker) Status(ctx context.Context, home, group, ref string) (api.ReceiveStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL(home)+"/v1/failover/receive/"+url.PathEscape(group)+"/"+url.PathEscape(ref), nil)
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	return a.do(req)
+}
+
+// TailnetURL is a host's API on its tailnet address.
+func TailnetURL(m *manifest.Manifest) func(string) string {
+	return func(h string) string {
+		return "http://" + net.JoinHostPort(m.Hosts[h].Tailnet, strconv.Itoa(api.DefaultPort))
+	}
+}
+
+// AskReceive asks the home to receive the group's data, named after this plan, and waits for its receive to end (failback-*.sh's ssh to the
+// forced-command key). Done passes; undone or refused (the home put its data back, or never began) fails, and this plan is undone: the backup's
+// copies start again. A receive that failed after the home began to serve ends this plan without undoing it (two writers otherwise), and so
+// does a home that stops answering after it has answered once, since it may be serving; a home that never answered is taken not to have the
+// request, and this plan is undone.
+func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep func(context.Context, time.Duration) error) executor.Step {
+	return executor.Step{Name: fmt.Sprintf("ask %s to receive group %s's data, and wait", home, group), Do: func(ctx context.Context) error {
+		if sleep == nil {
+			sleep = func(ctx context.Context, d time.Duration) error {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(d):
+					return nil
+				}
+			}
+		}
+		ref := executor.PlanID(ctx)
+		if ref == "" {
+			return errors.New("not in a plan: the request is named after it")
+		}
+		heard, asked := false, false
+		var last error
+		for waited := time.Duration(0); ; waited += every {
+			var st api.ReceiveStatus
+			var err error
+			if asked {
+				st, err = a.Status(ctx, home, group, ref)
+			} else {
+				st, err = a.Receive(ctx, home, group, ref)
+			}
+			if err == nil {
+				heard = true
+				switch st.Status {
+				case "done":
+					return nil
+				case "undone", "refused":
+					return fmt.Errorf("%s's receive %s: %s", home, st.Status, st.Error)
+				case "failed":
+					return executor.NoReturn(fmt.Errorf("%s's receive failed after it began to serve: %s", home, st.Error))
+				case "unknown":
+					asked = false // it has no record of the request: asking again is the same plan
+				default:
+					asked = true
+				}
+			} else {
+				last = err
+			}
+			if waited >= wait {
+				if !heard {
+					return fmt.Errorf("%s never answered (%v): it cannot have the request", home, last)
+				}
+				return executor.NoReturn(fmt.Errorf("%s's receive did not end within %s (last: %v): it may be serving", home, wait, last))
+			}
+			if err := sleep(ctx, every); err != nil {
+				return err
+			}
+		}
+	}}
+}
+
+// MakeReadable hands standby copies a root process wrote 0600 (Portainer's) to Hermes's user before they are lent, in the helper container
+// (failback-fwd.sh's chown). Nothing to undo: the next pull writes them again.
+func MakeReadable(root executor.Root, homeDir string, paths []string, uid, gid int) executor.Step {
+	return executor.Step{Name: "hand " + strings.Join(paths, ", ") + " to Hermes's user", Do: func(ctx context.Context) error {
+		var q []string
+		for _, p := range paths {
+			if p == "" || strings.HasPrefix(p, "/") || strings.Contains("/"+p+"/", "/../") {
+				return fmt.Errorf("not a path under the home directory: %q", p)
+			}
+			q = append(q, shQuote("/h/"+p))
+		}
+		script := fmt.Sprintf("set -e; for p in %s; do [ -e \"$p\" ] && chown -R %d:%d \"$p\"; done; true", strings.Join(q, " "), uid, gid)
+		return root.Run(ctx, []executor.Mount{{Host: homeDir, Container: "/h"}}, script)
+	}}
+}
+
+// Backup is what the first backup's plans are built from.
+type Backup struct {
+	M       *manifest.Manifest
+	Group   string
+	Self    string // the first backup
+	HomeDir string
+	Steps   *executor.Steps
+	Lender  *replicate.Lender
+	Asker   Asker
+	UID     int // Hermes's user, for MakeReadable
+	GID     int
+	// waits (defaults: 20 tries 3 s apart for a container's health, 12 tries 5 s apart for a URL, 2 h for the lending window, 1 h for the
+	// home's receive, polled every 10 s)
+	HealthTries int
+	HealthEvery time.Duration
+	HTTPTries   int
+	HTTPEvery   time.Duration
+	LendFor     time.Duration
+	ReceiveWait time.Duration
+	PollEvery   time.Duration
+}
+
+func (b Backup) defaults() Backup {
+	if b.HealthTries <= 0 {
+		b.HealthTries = 20
+	}
+	if b.HealthEvery <= 0 {
+		b.HealthEvery = 3 * time.Second
+	}
+	if b.HTTPTries <= 0 {
+		b.HTTPTries = 12
+	}
+	if b.HTTPEvery <= 0 {
+		b.HTTPEvery = 5 * time.Second
+	}
+	if b.LendFor <= 0 {
+		b.LendFor = 2 * time.Hour
+	}
+	if b.ReceiveWait <= 0 {
+		b.ReceiveWait = time.Hour
+	}
+	if b.PollEvery <= 0 {
+		b.PollEvery = 10 * time.Second
+	}
+	return b
+}
+
+// copyOn is where a service of the group runs its copy on the backup: its compose directory there and, for a live service (the hub), only its
+// standby containers.
+func (b Backup) copyOn(id string) (string, []string) {
+	s := b.M.Services[id]
+	if s.Home == "" {
+		return s.ComposeDir(b.Self), s.StandbyContainers[b.Self]
+	}
+	return s.ComposeDir(b.Self), nil
+}
+
+func (b Backup) group() (manifest.FailoverGroup, error) {
+	g, ok := b.M.FailoverGroups[b.Group]
+	switch {
+	case !ok:
+		return g, fmt.Errorf("no failover group %q", b.Group)
+	case len(g.Backups) == 0 || g.Backups[0] != b.Self:
+		return g, fmt.Errorf("%s is not group %s's first backup", b.Self, b.Group)
+	case g.Check == nil:
+		return g, fmt.Errorf("group %s has no check: no pool to pin", b.Group)
+	case b.M.Hosts[b.Self].PromotedMarker == "":
+		return g, fmt.Errorf("%s has no promoted_marker", b.Self)
+	}
+	return g, nil
+}
+
+// startCopies starts the group's copies here, the start_first ones first, each waited for until healthy; the first wait (or, with none, the
+// first start) is the point of no return: from then on the copies serve.
+func (b Backup) startCopies(g manifest.FailoverGroup) []executor.Step {
+	var first []manifest.StartFirst
+	if g.Receive != nil {
+		first = g.Receive.StartFirst
+	}
+	var steps []executor.Step
+	started := map[string]bool{}
+	for i, f := range first {
+		started[f.Service] = true
+		dir, cs := b.copyOn(f.Service)
+		steps = append(steps, b.Steps.Start(dir, cs...))
+		w := b.Steps.WaitHealthy(f.Healthy, b.HealthTries, b.HealthEvery)
+		w.Commit = i == 0
+		steps = append(steps, w)
+	}
+	committed := len(first) > 0
+	for _, id := range b.M.GroupServices(b.Group) {
+		if started[id] {
+			continue
+		}
+		dir, cs := b.copyOn(id)
+		st := b.Steps.Start(dir, cs...)
+		if !committed {
+			st.Commit, committed = true, true
+		}
+		steps = append(steps, st)
+	}
+	return steps
+}
+
+// PromotePlan is the first backup's promotion (promote.sh, promote-rev.sh): pin the home's pool first (a recovering home cannot take traffic back
+// before its data is brought up to date), set the promoted marker (the pulls stop overwriting the copies), stop what must not run while it
+// serves (the CI runner), start the copies. Once the first copy is healthy it serves: the point of no return.
+func PromotePlan(b Backup) (executor.Plan, error) {
+	b = b.defaults()
+	g, err := b.group()
+	if err != nil {
+		return executor.Plan{}, err
+	}
+	steps := []executor.Step{b.Steps.Pin(g.Check.Pool, g.Home), b.Steps.SetMarker(b.M.Hosts[b.Self].PromotedMarker)}
+	if g.Promote != nil {
+		for _, id := range g.Promote.Stop {
+			steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
+		}
+	}
+	steps = append(steps, b.startCopies(g)...)
+	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps}, nil
+}
+
+// FailbackPlan is the first backup's failback (failback-fwd.sh, failback-rev.sh): stop the copies here (their data is now at rest; undone by
+// starting them), hand root-only standby files to Hermes's user, lend the copies to the home, ask it to receive and wait, check that the home
+// answers at its public address (the point of no return: before it, any failure starts the copies here again), close the window, unpin the
+// home's pool, clear the marker, start the CI runner again.
+func FailbackPlan(b Backup) (executor.Plan, error) {
+	b = b.defaults()
+	g, err := b.group()
+	if err != nil {
+		return executor.Plan{}, err
+	}
+	if g.Failback == nil || len(g.Failback.Verify) == 0 {
+		return executor.Plan{}, fmt.Errorf("group %s has no failback block: nothing says how the home is checked", b.Group)
+	}
+	if g.Receive == nil {
+		return executor.Plan{}, fmt.Errorf("group %s has no receive block: its home cannot receive", b.Group)
+	}
+	var steps []executor.Step
+	for _, id := range b.M.GroupServices(b.Group) {
+		dir, cs := b.copyOn(id)
+		steps = append(steps, b.Steps.Stop(dir, cs...))
+	}
+	var readable []string
+	for _, id := range g.Failback.Readable {
+		for _, d := range b.M.Services[id].Data {
+			if p := BackupPath(d); !slices.Contains(readable, p) {
+				readable = append(readable, p)
+			}
+		}
+	}
+	var outer []string // a path inside another is handed over with it
+	for _, p := range readable {
+		inside := false
+		for _, o := range readable {
+			if _, in := under(o, p); in {
+				inside = true
+			}
+		}
+		if !inside {
+			outer = append(outer, p)
+		}
+	}
+	if readable = outer; len(readable) > 0 {
+		steps = append(steps, MakeReadable(b.Steps.Root, b.HomeDir, readable, b.UID, b.GID))
+	}
+	steps = append(steps, Lend(b.Lender, b.M, b.Group, g.Home, b.HomeDir, b.LendFor),
+		AskReceive(b.Asker, g.Home, b.Group, b.ReceiveWait, b.PollEvery, b.Steps.Sleep))
+	public := b.M.Hosts[g.Home].Public
+	for i, v := range g.Failback.Verify {
+		ok := executor.Below500
+		if v.Status != 0 {
+			want := v.Status
+			ok = func(code int) bool { return code == want }
+		}
+		st := b.Steps.WaitHTTP(v.URL, public, ok, b.HTTPTries, b.HTTPEvery)
+		st.Commit = i == len(g.Failback.Verify)-1
+		steps = append(steps, st)
+	}
+	steps = append(steps, EndLend(b.Lender), b.Steps.Unpin(g.Check.Pool, g.Home), b.Steps.ClearMarker(b.M.Hosts[b.Self].PromotedMarker))
+	if g.Promote != nil {
+		for _, id := range g.Promote.Stop {
+			st := b.Steps.Start(b.M.Services[id].ComposeDir(b.Self))
+			st.Undo = nil
+			steps = append(steps, st)
+		}
+	}
+	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps}, nil
+}

@@ -19,6 +19,31 @@ type FailoverGroup struct {
 	Check   *GroupCheck `yaml:"check,omitempty"` // how the decider tells that the home is down; without it the group is not judged
 	// Receive is how the home takes its data back in a failback (docs/m4.md, M4d, E3c); without it the group cannot fail back through Hermes.
 	Receive *GroupReceive `yaml:"receive,omitempty"`
+	// Promote and Failback are the first backup's part (docs/m4.md, M4d, E4): what it stops while it serves, and how a failback is checked.
+	Promote  *GroupPromote  `yaml:"promote,omitempty"`
+	Failback *GroupFailback `yaml:"failback,omitempty"`
+}
+
+// GroupPromote is what the first backup does besides starting its copies.
+type GroupPromote struct {
+	// Stop are the backup's own services stopped while it serves the group, and started again by the failback (Heracles's CI runner: it must
+	// not compete with the promoted services for memory, or take jobs from the promoted Gitea).
+	Stop []string `yaml:"stop,omitempty"`
+}
+
+// GroupFailback is what a failback needs that the data entries do not say.
+type GroupFailback struct {
+	// Readable are services whose standby copies a root process writes 0600 (Portainer's): they are handed to Hermes's user before they are
+	// lent, as failback-fwd.sh does.
+	Readable []string `yaml:"readable,omitempty"`
+	// Verify are the URLs that must answer at the home's public address before the failback passes its point of no return.
+	Verify []Verify `yaml:"verify"`
+}
+
+// Verify is one URL a failback checks; Status 0 accepts any answer below 500 (a redirect to a login page is alive), else exactly that status.
+type Verify struct {
+	URL    string `yaml:"url"`
+	Status int    `yaml:"status,omitempty"`
 }
 
 // GroupReceive is the home's part of a failback that the data entries do not say.
@@ -254,6 +279,38 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 						add(where+".receive.containers", "%s: %q is not a compose service name", id, c)
 					}
 				}
+			}
+		}
+		if p := g.Promote; p != nil {
+			for _, id := range p.Stop {
+				svc, ok := m.Services[id]
+				switch {
+				case !ok:
+					add(where+".promote.stop", "unknown service %q", id)
+				case len(g.Backups) > 0 && svc.Home != g.Backups[0]:
+					add(where+".promote.stop", "%q does not run on the first backup %s", id, g.Backups[0])
+				}
+			}
+		}
+		if f := g.Failback; f != nil {
+			for _, id := range f.Readable {
+				if m.Membership(id).Group != name {
+					add(where+".failback.readable", "%q is not a service of group %s", id, name)
+				}
+			}
+			if len(f.Verify) == 0 {
+				add(where+".failback.verify", "at least one URL must be checked before the failback passes its point of no return")
+			}
+			for _, v := range f.Verify {
+				if u, err := url.Parse(v.URL); err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" {
+					add(where+".failback.verify", "must be an https:// URL on the default port, got %q", v.URL)
+				}
+				if v.Status != 0 && (v.Status < 100 || v.Status > 499) {
+					add(where+".failback.verify", "%s: status must be an HTTP status below 500, got %d", v.URL, v.Status)
+				}
+			}
+			if g.Check == nil {
+				add(where+".failback", "needs the group's check (the pool to unpin and the home's public address)")
 			}
 		}
 		if len(g.Backups) > 0 && m.Hosts[g.Backups[0]].PromotedMarker == "" {

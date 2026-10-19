@@ -4,10 +4,12 @@
 package main
 
 import (
+	"git.rootiest.dev/rootiest/hermes/internal/jobs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestJobRunRecordsAndListShows(t *testing.T) {
@@ -69,5 +71,22 @@ func TestJobRunPassesThroughArgumentsAfterTheSeparator(t *testing.T) {
 	// Flags after -- belong to the command, even ones that look like ours.
 	if code, _, errs := hermes(t, []string{"job", "run", "--state", st, "a-job", "--", "sh", "-c", `[ "$1" = "--state" ] && [ "$2" = "x" ]`, "sh", "--state", "x"}); code != 0 {
 		t.Errorf("%d %q", code, errs)
+	}
+}
+
+func TestAPausedJobDoesNotRun(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	st := filepath.Join(home, "state.db")
+	marker := filepath.Join(home, "ran")
+	if err := jobs.Pause(jobs.PauseDir(dataDir()), "standby-snapshot", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := hermes(t, []string{"job", "run", "--state", st, "standby-snapshot", "--", "sh", "-c", "touch " + marker + "; exit 3"})
+	if _, err := os.Stat(marker); code != 0 || err == nil || !strings.Contains(errs, "paused until") {
+		t.Errorf("paused: exit %d, ran %v, %q", code, err == nil, errs)
+	}
+	if code, _, _ := hermes(t, []string{"job", "run", "--state", st, "standby-pull", "--", "sh", "-c", "exit 3"}); code != 3 {
+		t.Errorf("another job runs: %d", code)
 	}
 }

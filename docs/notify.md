@@ -256,6 +256,10 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 
 ### M3.5d: actions, switched off until M4
 
+*Switched on in M4d E4d (2026-10-19):* the daemon serves `POST /v1/act` and `GET /v1/act/confirm` ([api.md](api.md)) and turns `ActionsEnabled`
+on; a notification still carries only the operations `notifications.actions.ops` lists, and the first is `failover.answer` (docs/m4.md, the
+approval buttons). The Mattermost route (`POST /v1/act/mattermost`) is not built yet.
+
 Everything a button needs short of what it does when pressed: the token, how each notifier shows it, how a press is verified. A message with `actions` is **refused** (`Engine.ActionsEnabled` is false) until M4 serves `POST /v1/act`, `POST /v1/act/mattermost` and `GET /v1/act/confirm`, because a button that leads nowhere is worse than none. There is no `--action` flag on the CLI for the same reason.
 
 - **Only listed operations.** `notifications.actions.ops` names the operations a notification may carry a button for, and `ttl` how long a button stays valid (default 1 h, at most 168 h). Every host can issue buttons and post to `/v1/notify`, so without this list a compromised host could put a button for anything in front of the owner. A message carries at most 3 actions (what ntfy shows), with a label of at most 40 characters and at most 8 short arguments; a `target` must be a host of the manifest and defaults to the host that sent the message. `expires_in` is in **seconds** (a Go duration would be nanoseconds on the wire) and at most the ttl.

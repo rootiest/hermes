@@ -240,6 +240,17 @@ var migrations = []string{
 		updated  INTEGER NOT NULL
 	);
 	CREATE INDEX failover_plans_by_grp ON failover_plans (grp, created DESC);`,
+	// 12: the owner's answers to failover requests (docs/m4.md, M4d E4d): a press of a signed Allow or Reject button, on the decider.
+	`CREATE TABLE failover_answers (
+		id       INTEGER PRIMARY KEY,
+		grp      TEXT    NOT NULL,
+		request  TEXT    NOT NULL,
+		verb     TEXT    NOT NULL,
+		at       INTEGER NOT NULL,
+		by       TEXT    NOT NULL DEFAULT '',
+		channel  TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX failover_answers_by_request ON failover_answers (grp, request, at);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

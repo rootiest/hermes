@@ -39,6 +39,8 @@ type Server struct {
 	Lend ReplicaSource
 	// Receive runs this host's receive of a failback when it is a group's home (docs/m4.md, M4d E3c); nil: it receives nothing.
 	Receive Receiver
+	// Act checks and runs the tokens of notification buttons (POST /v1/act, GET /v1/act/confirm); nil: no button leads here.
+	Act Actor
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
@@ -79,6 +81,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}/file", s.replicaTreeFile(lent))
 	mux.HandleFunc("POST /v1/notify", s.notifyPost)
 	mux.HandleFunc("POST /v1/failover/receive", s.receivePost)
+	mux.HandleFunc("POST /v1/act", s.actPost)
+	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)
 	mux.HandleFunc("GET /v1/failover/receive/{group}/{ref}", s.receiveGet)
 	return mux
 }

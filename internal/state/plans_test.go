@@ -53,6 +53,7 @@ func TestPlans(t *testing.T) {
 func TestUpgradeFrom10AddsPlans(t *testing.T) {
 	old, p := open(t)
 	old.db.Exec(`DROP TABLE failover_plans`)
+	old.db.Exec(`DROP TABLE IF EXISTS failover_answers`)
 	old.db.Exec(`PRAGMA user_version = 10`)
 	old.Close()
 	d, err := Open(p)

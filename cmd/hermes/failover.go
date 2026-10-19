@@ -25,6 +25,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
@@ -180,6 +181,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverCheck(args, stdout, stderr)
 	case "report":
 		return failoverReport(args, stdout, stderr)
+	case "install-root":
+		return failoverInstallRoot(args, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":
@@ -451,4 +454,41 @@ func newLender(m *manifest.Manifest, self string) *replicate.Lender {
 		}
 	}
 	return nil
+}
+
+// failoverInstallRoot carries out a failback's install spec (docs/m4.md, M4d, E3c). It is what the receive plan runs as root in the helper
+// container, not a command for a person: the plan writes the spec, mounts the home directory and this binary, and runs it.
+func failoverInstallRoot(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("failover install-root", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	home := fs.String("home", "", "the home directory, as mounted")
+	specPath := fs.String("spec", "", "the install spec")
+	restore := fs.Bool("restore", false, "undo the install")
+	clear := fs.Bool("clear", false, "remove what an earlier failback set aside")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *home == "" || *specPath == "" || (*restore && *clear) {
+		fmt.Fprintln(stderr, "hermes failover install-root: --home and --spec, and at most one of --restore and --clear")
+		return 2
+	}
+	spec, err := failback.ReadInstallSpec(*specPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	in := &failback.Installer{Home: *home}
+	switch {
+	case *restore:
+		err = in.Restore(spec)
+	case *clear:
+		err = in.Clear(spec)
+	default:
+		err = in.Install(spec)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	return 0
 }

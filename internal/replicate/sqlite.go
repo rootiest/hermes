@@ -35,6 +35,23 @@ func openRO(path string, wait time.Duration) (*sql.DB, error) {
 	return db, nil
 }
 
+// quickCheck runs PRAGMA quick_check on a database file.
+func quickCheck(ctx context.Context, path string, wait time.Duration) error {
+	db, err := openRO(path, wait)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var verdict string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&verdict); err != nil {
+		return fmt.Errorf("checking it: %w", err)
+	}
+	if verdict != "ok" {
+		return fmt.Errorf("it fails quick_check: %s", verdict)
+	}
+	return nil
+}
+
 // Info describes a snapshot that was written.
 type Info struct {
 	Bytes  int64
@@ -59,18 +76,8 @@ func SnapshotSQLite(ctx context.Context, src, dst string, wait time.Duration) (I
 	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
 		return fail(fmt.Errorf("snapshot of %s: %w", src, err))
 	}
-	chk, err := openRO(tmp, wait)
-	if err != nil {
-		return fail(err)
-	}
-	var verdict string
-	err = chk.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&verdict)
-	chk.Close()
-	if err != nil {
-		return fail(fmt.Errorf("checking the snapshot of %s: %w", src, err))
-	}
-	if verdict != "ok" {
-		return fail(fmt.Errorf("the snapshot of %s fails quick_check: %s", src, verdict))
+	if err := quickCheck(ctx, tmp, wait); err != nil {
+		return fail(fmt.Errorf("the snapshot of %s: %w", src, err))
 	}
 	f, err := os.Open(tmp)
 	if err != nil {

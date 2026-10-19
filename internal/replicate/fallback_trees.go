@@ -63,7 +63,7 @@ func (f *Fallback) maxManifest() int64 {
 // fetchManifest asks the owner for a tree's manifest and checks every entry before anything is done with it.
 func (f *Fallback) fetchManifest(ctx context.Context, s FallbackService, tree string) (*Manifest, error) {
 	var tm TreeManifest
-	if _, err := f.getJSON(ctx, fmt.Sprintf("%s/v1/replica/%s/tree/%s", s.OwnerURL, url.PathEscape(s.Name), url.PathEscape(tree)), &tm, f.maxManifest()); err != nil {
+	if _, err := f.getJSON(ctx, fmt.Sprintf("%s/%s/tree/%s", f.base(s), url.PathEscape(s.Name), url.PathEscape(tree)), &tm, f.maxManifest()); err != nil {
 		return nil, err
 	}
 	if tm.Manifest == nil {
@@ -95,7 +95,7 @@ func (f *Fallback) fetchManifest(ctx context.Context, s FallbackService, tree st
 // fetchTreeFile downloads one file of a tree into dst (a temporary name in the replica) and checks it against its manifest entry. changed is true when the
 // file is no longer what the manifest said (it was written meanwhile): not an error, the next round gets it.
 func (f *Fallback) fetchTreeFile(ctx context.Context, s FallbackService, tree string, e Entry, dst string) (changed bool, err error) {
-	u := fmt.Sprintf("%s/v1/replica/%s/tree/%s/file?path=%s", s.OwnerURL, url.PathEscape(s.Name), url.PathEscape(tree), url.QueryEscape(e.Path))
+	u := fmt.Sprintf("%s/%s/tree/%s/file?path=%s", f.base(s), url.PathEscape(s.Name), url.PathEscape(tree), url.QueryEscape(e.Path))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return false, err

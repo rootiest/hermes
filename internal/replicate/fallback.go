@@ -63,6 +63,15 @@ type Fallback struct {
 	waiting    map[string]waitState // what a service is waiting for, since when, and whether that was logged
 	compared   map[string]time.Time // when a service was last compared
 	treeCaches map[string]*treeCaches
+
+	api string // the owner's API path, "/v1/replica" unless set (a failback stages from "/v1/lend")
+}
+
+func (f *Fallback) base(s FallbackService) string {
+	if f.api != "" {
+		return s.OwnerURL + f.api
+	}
+	return s.OwnerURL + "/v1/replica"
 }
 
 func (f *Fallback) now() time.Time {
@@ -209,7 +218,7 @@ func (f *Fallback) getJSON(ctx context.Context, u string, v any, limit int64) (i
 func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	started := f.now()
 	var idx Index
-	if _, err := f.getJSON(ctx, s.OwnerURL+"/v1/replica/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
+	if _, err := f.getJSON(ctx, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
 		for _, sub := range s.Subjects {
 			f.fetchError(s, sub.Name, started, fmt.Errorf("asking the owner for the index: %w", err))
 		}
@@ -283,7 +292,7 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 
 // fetch downloads one snapshot to a temporary file in dir, checks its size and hash against the index and the header, and returns the file's path.
 func (f *Fallback) fetch(ctx context.Context, s FallbackService, gen string, sn Snapshot, dir string) (string, error) {
-	u := fmt.Sprintf("%s/v1/replica/%s/%s/%s", s.OwnerURL, url.PathEscape(s.Name), url.PathEscape(gen), url.PathEscape(sn.Name))
+	u := fmt.Sprintf("%s/%s/%s/%s", f.base(s), url.PathEscape(s.Name), url.PathEscape(gen), url.PathEscape(sn.Name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err

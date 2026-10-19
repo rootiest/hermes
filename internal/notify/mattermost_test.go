@@ -117,3 +117,52 @@ func TestOneRouteCanCarryAllThreeKinds(t *testing.T) {
 		t.Errorf("channel fallback from ntfy to mqtt: %+v", rc)
 	}
 }
+
+func TestMattermostShowsButtonsOrLinksToTheConfirmationPage(t *testing.T) {
+	var body mmPayload
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = mmPayload{}
+		json.Unmarshal(b, &body)
+	}))
+	defer srv.Close()
+	m := Message{Severity: "critical", Source: "heracles/failover", Title: "Atlas down", Body: "allow?", Rendered: []RenderedAction{
+		{Label: "Allow", BaseURL: "http://100.64.0.2:8421/", Token: "T1", Confirm: "http://100.64.0.2:8421/v1/act/confirm?token=T1"},
+		{Label: "Reject", BaseURL: "http://100.64.0.2:8421", Token: "T2", Confirm: "http://100.64.0.2:8421/v1/act/confirm?token=T2"},
+	}}
+	if err := (&MattermostAdapter{Buttons: true}).Send(context.Background(), srv.URL, "hookid", m); err != nil {
+		t.Fatal(err)
+	}
+	at := body.Attachments[0]
+	if len(at.Actions) != 2 || at.Text != "allow?" {
+		t.Fatalf("%+v", at)
+	}
+	for i, tok := range []string{"T1", "T2"} {
+		a := at.Actions[i]
+		c := a.Integration.Context
+		if a.Name != m.Rendered[i].Label || a.Integration.URL != "http://100.64.0.2:8421/v1/act/mattermost" || c["token"] != tok ||
+			c["title"] != "Atlas down" || c["text"] != "allow?" || c["color"] != "#dc2626" || c["footer"] != "heracles/failover · critical" {
+			t.Errorf("button %d carries its token and the post, for the answer to replace it: %+v", i, a)
+		}
+	}
+	if err := (&MattermostAdapter{}).Send(context.Background(), srv.URL, "hookid", m); err != nil {
+		t.Fatal(err)
+	}
+	at = body.Attachments[0]
+	want := "allow?\n\n[Allow](http://100.64.0.2:8421/v1/act/confirm?token=T1) · [Reject](http://100.64.0.2:8421/v1/act/confirm?token=T2)"
+	if len(at.Actions) != 0 || at.Text != want {
+		t.Errorf("without a server and users, links to the page that asks first: %q %+v", at.Text, at.Actions)
+	}
+}
+
+func TestTheEngineGivesMattermostButtonsOnlyWhereTheNotifierAllowsThem(t *testing.T) {
+	e := &Engine{}
+	plain := manifest.Notifier{Kind: manifest.NotifierMattermost}
+	full := manifest.Notifier{Kind: manifest.NotifierMattermost, Server: "b", Users: map[string]string{"abcdefghijklmnopqrstuvwxyz": "r"}}
+	if a, ok := e.adapterFor("mm", plain).(*MattermostAdapter); !ok || a.Buttons {
+		t.Errorf("no server and users, links: %+v", a)
+	}
+	if a, ok := e.adapterFor("mm", full).(*MattermostAdapter); !ok || !a.Buttons {
+		t.Errorf("buttons: %+v", a)
+	}
+}

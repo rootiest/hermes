@@ -20,6 +20,9 @@ import (
 // <endpoint>/hooks/<id> is built here and never stored.
 type MattermostAdapter struct {
 	Client *http.Client
+	// Buttons shows actions as interactive buttons (the notifier names the host its server runs on and who may press, manifest.Notifier.MattermostButtons);
+	// without it each action is a markdown link to its confirmation page.
+	Buttons bool
 }
 
 // mattermostColors is the stripe of the message by severity.
@@ -74,9 +77,19 @@ func (a *MattermostAdapter) Send(ctx context.Context, endpoint, secret string, m
 		fallback = m.Title
 	}
 	att := mmAttachment{Fallback: fallback, Color: mattermostColors[m.Severity], Title: m.Title, Text: m.Body, Footer: footer(m)}
-	for i, a := range m.Rendered {
-		att.Actions = append(att.Actions, mmAction{ID: fmt.Sprintf("act%d", i+1), Name: a.Label,
-			Integration: mmIntegration{URL: strings.TrimRight(a.BaseURL, "/") + "/v1/act/mattermost", Context: map[string]string{"token": a.Token}}})
+	var links []string
+	for i, r := range m.Rendered {
+		if !a.Buttons {
+			links = append(links, "["+r.Label+"]("+r.Confirm+")")
+			continue
+		}
+		// the context comes back with the press: the token, and the post as it was, so the answer can replace it without its buttons
+		att.Actions = append(att.Actions, mmAction{ID: fmt.Sprintf("act%d", i+1), Name: r.Label,
+			Integration: mmIntegration{URL: strings.TrimRight(r.BaseURL, "/") + "/v1/act/mattermost", Context: map[string]string{
+				"token": r.Token, "title": att.Title, "text": att.Text, "color": att.Color, "footer": att.Footer}}})
+	}
+	if len(links) > 0 {
+		att.Text = strings.TrimSpace(att.Text + "\n\n" + strings.Join(links, " · "))
 	}
 	raw, err := json.Marshal(mmPayload{Attachments: []mmAttachment{att}})
 	if err != nil {

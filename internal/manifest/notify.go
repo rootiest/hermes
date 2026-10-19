@@ -86,7 +86,35 @@ type Notifier struct {
 	Secret    string   `yaml:"secret,omitempty"`  // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt password, a mattermost incoming-webhook id
 	User      string   `yaml:"user,omitempty"`    // mqtt: the broker user (the password is the secret); "{host}" is this host's name, so "hermes-{host}" is a user of its own on every host
 	Payload   string   `yaml:"payload,omitempty"` // mqtt: "text" (default, what the bash alerts publish) or "json"
+	// Server is the host the Mattermost server runs on (mattermost): a button's press is made by that server, so POST /v1/act/mattermost takes presses
+	// from this host only. Users are the Mattermost user ids that may press (id: name, the name recorded as who answered). A mattermost notifier with
+	// neither shows a link to the confirmation page instead of buttons.
+	Server string            `yaml:"server,omitempty"`
+	Users  map[string]string `yaml:"users,omitempty"`
 }
+
+// MattermostButtons says whether the notifier shows buttons: it names the host its server runs on and who may press.
+func (n Notifier) MattermostButtons() bool {
+	return n.Kind == NotifierMattermost && n.Server != "" && len(n.Users) > 0
+}
+
+// MattermostPresser is who pressed a Mattermost button: the name of the user the request names, when a mattermost notifier whose server runs on host
+// lists that user. It is false for anyone else, and for a press that did not come from a Mattermost host.
+func (m *Manifest) MattermostPresser(host, userID string) (string, bool) {
+	for _, id := range sortedKeys(m.Notifiers) {
+		n := m.Notifiers[id]
+		if !n.MattermostButtons() || n.Server != host {
+			continue
+		}
+		if name, ok := n.Users[userID]; ok {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// mattermostUserRE is a Mattermost id: 26 lower-case letters and digits.
+var mattermostUserRE = regexp.MustCompile(`^[a-z0-9]{26}$`)
 
 // Notifications is the routing and limiting policy of the notification function (docs/notify.md).
 type Notifications struct {
@@ -217,6 +245,9 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		if n.Secret != "" && !nameRE.MatchString(n.Secret) {
 			add(where+".secret", "must be the name of a secret (matching %s), never a credential: %q", nameRE, n.Secret)
 		}
+		if n.Kind != NotifierMattermost && (n.Server != "" || len(n.Users) > 0) {
+			add(where, "server and users belong on a mattermost notifier, not %s", n.Kind)
+		}
 		switch n.Kind {
 		case NotifierNtfy:
 			n.rejectMQTTFields(where, add, "ntfy")
@@ -262,6 +293,22 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 			for i, ep := range n.Endpoints {
 				if why := httpEndpoint(ep); why != "" {
 					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "mattermost %s, got %q", why, ep)
+				}
+			}
+			if n.Server != "" {
+				if _, ok := m.Hosts[n.Server]; !ok {
+					add(where+".server", "must be a host of the manifest (the one Mattermost runs on), got %q", n.Server)
+				}
+			}
+			if (n.Server == "") != (len(n.Users) == 0) {
+				add(where, "buttons need both server (the host Mattermost runs on) and users (who may press)")
+			}
+			for _, uid := range sortedKeys(n.Users) {
+				if !mattermostUserRE.MatchString(uid) {
+					add(where+".users", "%q is not a Mattermost user id (26 lower-case letters and digits)", uid)
+				}
+				if strings.TrimSpace(n.Users[uid]) == "" {
+					add(where+".users."+uid, "needs a name: it is recorded as who answered")
 				}
 			}
 		default:

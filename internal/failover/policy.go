@@ -60,6 +60,9 @@ type Answer struct {
 type Obs struct {
 	HTTP, Tailscale Check
 	Pool            Pool
+	// Opinion is what the witnesses said when the decider's own ping failed (the second opinion; empty when none was asked). The policy does not
+	// read it: a witness that reaches the home has already made Tailscale Up.
+	Opinion string
 }
 
 // Kind is what a request asks about.

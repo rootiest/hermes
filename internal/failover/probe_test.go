@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -83,5 +84,35 @@ func TestObserveMakesTheThreeChecks(t *testing.T) {
 	o := p.Observe(context.Background())
 	if o.HTTP != Down || o.Tailscale != Up || o.Pool != PoolUnknown || o.String() != "http=down tailscale=up pool=unknown" {
 		t.Errorf("%+v %s", o, o)
+	}
+}
+
+func TestTheSecondOpinion(t *testing.T) {
+	answers := map[string]any{}
+	var asked atomic.Int32
+	p := &Probes{URL: "https://example.invalid/", Public: "192.0.2.1", HTTPTimeout: 50 * time.Millisecond, Tailnet: "100.64.0.1",
+		Ping:      func(context.Context, string) error { return errors.New("no reply") },
+		Token:     func() (string, error) { return "", errors.New("none") },
+		Witnesses: []string{"iolaus", "hestia", "prometheus"},
+		AskWitness: func(_ context.Context, w string) (bool, error) {
+			asked.Add(1)
+			if err, ok := answers[w].(error); ok {
+				return false, err
+			}
+			return answers[w] == true, nil
+		}}
+	ctx := context.Background()
+	answers = map[string]any{"hestia": true, "iolaus": false, "prometheus": errors.New("timeout")}
+	if o := p.Observe(ctx); o.Tailscale != Up || o.String() != "http=down tailscale=up pool=unknown (second opinion: hestia reaches it)" {
+		t.Errorf("a witness reaches it: %s", o)
+	}
+	answers = map[string]any{"hestia": false, "iolaus": false, "prometheus": errors.New("timeout")}
+	if o := p.Observe(ctx); o.Tailscale != Down || o.Opinion != "hestia,iolaus do not reach it; prometheus did not answer" {
+		t.Errorf("none does: %s", o)
+	}
+	asked.Store(0)
+	p.Ping = func(context.Context, string) error { return nil }
+	if o := p.Observe(ctx); o.Tailscale != Up || o.Opinion != "" || asked.Load() != 0 {
+		t.Errorf("its own ping works: nobody is asked: %s, %d asked", o, asked.Load())
 	}
 }

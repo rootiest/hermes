@@ -27,6 +27,8 @@ type Server struct {
 	Version  string
 	// Tasks reports the maintenance tasks (docs/tasks.md); nil on a host that has none.
 	Tasks func(context.Context) (any, error)
+	// Reach pings a host for GET /v1/reach, the second opinion (docs/m4.md, M4d); nil: this host gives none.
+	Reach Reacher
 	// Placement reports who serves each failover group (docs/m4.md, M4a); nil on a host whose manifest has no groups.
 	Placement func(context.Context) (any, error)
 	// Icons reports the host's icon targets and what is wrong with them (docs/m2.md, M2e); nil if the host does not track icons.
@@ -42,6 +44,7 @@ type Server struct {
 	HostKeys func(host string) bool
 
 	notifyLimit  notifyLimiter
+	reachMu      reachCacheMap
 	unsignedOnce sync.Once
 }
 
@@ -59,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/tasks", s.authed(s.tasks))
 	mux.HandleFunc("GET /v1/icons", s.authed(s.icons))
 	mux.HandleFunc("GET /v1/placement", s.authed(s.placement))
+	mux.HandleFunc("GET /v1/reach", s.reach)
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
 	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex)
 	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile)

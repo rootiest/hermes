@@ -109,6 +109,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeTasks()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
+	placementStatus, closePlacement := startPlacement(ctx, m, self, home)
+	defer closePlacement()
 	// SIGHUP reads the notify secrets and host key again (it would otherwise end the process)
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -127,7 +129,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv := &api.Server{
 		Self: self, Manifest: m, Watcher: w, Version: version, Auth: auth,
-		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest}, Tasks: tasksStatus, Icons: iconsStatus,
+		Fleet: &api.Fleet{Self: self, Manifest: m, Local: w.Latest}, Tasks: tasksStatus, Icons: iconsStatus, Placement: placementStatus,
 	}
 	if replicaOwner != nil { // a nil *Owner in the interface would not be nil
 		srv.Replica = replicaOwner

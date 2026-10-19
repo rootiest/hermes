@@ -197,6 +197,20 @@ var migrations = []string{
 		used_at INTEGER NOT NULL,
 		expires INTEGER NOT NULL
 	);`,
+	// 9: placement (docs/m4.md, M4a): who serves each failover group, with an epoch that grows whenever the owner changes, and the promoted markers last
+	// heard from each host, so that a host that stops answering is remembered as it was (fail static).
+	`CREATE TABLE placement (
+		grp    TEXT    PRIMARY KEY,
+		owner  TEXT    NOT NULL,
+		epoch  INTEGER NOT NULL,
+		since  INTEGER NOT NULL,
+		reason TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE TABLE promoted_markers (
+		host    TEXT    PRIMARY KEY,
+		present INTEGER NOT NULL,
+		seen    INTEGER NOT NULL
+	);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

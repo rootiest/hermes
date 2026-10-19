@@ -139,6 +139,7 @@ func TestFailoverProblems(t *testing.T) {
 		"standalone backup":       {"backups: [atlas]}", "backups: [hestia]}", "standalone and cannot take over"},
 		"no marker":               {"role: witness, edge: true, promoted_marker: docker/standby/PROMOTED}", "role: witness, edge: true}", "needs a promoted_marker"},
 		"a group named none":      {"b: {home: heracles", "none: {home: heracles", `not be "none"`},
+		"one marker, two groups":  {"b: {home: heracles, backups: [atlas]}", "b: {home: heracles, backups: [atlas]}\n  c: {home: prometheus, backups: [heracles]}", "already the first backup of group a"},
 	} {
 		y := strings.Replace(fleet, c.old, c.new, 1)
 		if y == fleet {

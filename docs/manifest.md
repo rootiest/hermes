@@ -188,7 +188,7 @@ A failover group is a home host and its ordered backups whose services move toge
 | Field | Meaning |
 |---|---|
 | `home` | The host the group's services normally run on. Not standalone |
-| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted) |
+| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted |
 | `notes` | Free text |
 
 A service joins a group with `failover: <group>`:
@@ -201,6 +201,8 @@ A service joins a group with `failover: <group>`:
   `hermes manifest check` prints a note, so that it gets a group or `none`. Live services and services on a standalone host are never adopted.
 
 The **decider** of a group is the witness, unless the witness is the group's home (it cannot judge its own outage); then it is the group's first backup.
+
+`hermes placement` (and `GET /v1/placement`, [api.md](api.md)) shows who serves each group now, its decider and members.
 
 ## Icons
 

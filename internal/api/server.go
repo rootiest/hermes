@@ -27,6 +27,8 @@ type Server struct {
 	Version  string
 	// Tasks reports the maintenance tasks (docs/tasks.md); nil on a host that has none.
 	Tasks func(context.Context) (any, error)
+	// Placement reports who serves each failover group (docs/m4.md, M4a); nil on a host whose manifest has no groups.
+	Placement func(context.Context) (any, error)
 	// Icons reports the host's icon targets and what is wrong with them (docs/m2.md, M2e); nil if the host does not track icons.
 	Icons func() any
 	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/m3.md); nil on a host that has none.
@@ -56,6 +58,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/events", s.authed(s.events))
 	mux.HandleFunc("GET /v1/tasks", s.authed(s.tasks))
 	mux.HandleFunc("GET /v1/icons", s.authed(s.icons))
+	mux.HandleFunc("GET /v1/placement", s.authed(s.placement))
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
 	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex)
 	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile)
@@ -110,6 +113,20 @@ func (s *Server) tasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := s.Tasks(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// placement answers with the failover groups and their owners; a host with none answers an empty list.
+func (s *Server) placement(w http.ResponseWriter, r *http.Request) {
+	if s.Placement == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"host": s.Self, "groups": []any{}, "uncovered": []any{}})
+		return
+	}
+	v, err := s.Placement(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

@@ -208,6 +208,8 @@ func TestMigrationFromTheFirstSchemaKeepsRuns(t *testing.T) {
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`DROP TABLE action_nonces`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE placement`)
+	old.db.Exec(`DROP TABLE promoted_markers`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 1`)
@@ -278,6 +280,8 @@ func TestMigrationFromSchemaTwoKeepsGuardAndRuns(t *testing.T) {
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`DROP TABLE action_nonces`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE placement`)
+	old.db.Exec(`DROP TABLE promoted_markers`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 2`)
@@ -310,6 +314,8 @@ func TestMigrationFromSchemaThreeAddsTheIconTablesAndKeepsJobs(t *testing.T) {
 	old.db.Exec(`DROP TABLE icon_upstream`)
 	old.db.Exec(`DROP TABLE icon_records`)
 	old.db.Exec(`DROP TABLE action_nonces`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE placement`)
+	old.db.Exec(`DROP TABLE promoted_markers`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 3`)
@@ -392,6 +398,8 @@ func TestMigrationFromSchemaFourAddsTheReplicaTablesAndKeepsIconRecords(t *testi
 	old.db.Exec(`DROP TABLE replica_diffs`)
 	old.db.Exec(`DROP TABLE replica_runs`)
 	old.db.Exec(`DROP TABLE action_nonces`) // a later migration's tables are not in the database being simulated
+	old.db.Exec(`DROP TABLE placement`)
+	old.db.Exec(`DROP TABLE promoted_markers`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
 	old.db.Exec(`PRAGMA user_version = 4`)

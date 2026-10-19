@@ -222,7 +222,11 @@ func sameWith(a, b Entry, ignoreMode bool) bool {
 
 // PlanCopy plans the copy from a replica (have) to its source (want): a second run after the plan was applied is empty. Both manifests must have been made with
 // the same excludes and with hashes.
-func PlanCopy(have, want *Manifest) CopyPlan {
+func PlanCopy(have, want *Manifest) CopyPlan { return PlanCopyWith(have, want, false) }
+
+// PlanCopyWith is PlanCopy, optionally keeping what have holds where only the permission bits differ (a failback stages a tree whose standby copy
+// does not keep them: the home's own files and modes are kept, and only what changed is fetched).
+func PlanCopyWith(have, want *Manifest, ignoreMode bool) CopyPlan {
 	h := make(map[string]Entry, len(have.Entries))
 	for _, e := range have.Entries {
 		h[e.Path] = e
@@ -233,7 +237,7 @@ func PlanCopy(have, want *Manifest) CopyPlan {
 		seen[w.Path] = true
 		old, ok := h[w.Path]
 		switch {
-		case ok && same(old, w):
+		case ok && sameWith(old, w, ignoreMode):
 		case w.Type == "dir":
 			p.Mkdir = append(p.Mkdir, w)
 		default:

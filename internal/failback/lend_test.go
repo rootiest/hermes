@@ -75,3 +75,40 @@ func TestLentServices(t *testing.T) {
 		t.Errorf("a volume: %v", err)
 	}
 }
+
+func TestStagedServicesNameWhatIsLent(t *testing.T) {
+	m := load(t, strings.Replace(fleet, "kind: files, exclude: [gitea/gitea.db*, gitea/queues]}", "kind: files, exclude: [gitea/gitea.db*, gitea/queues], ignore_mode: true}", 1))
+	lent, _ := LentServices(m, "a", "/backup")
+	staged, err := StagedServices(m, "a", "/home/r")
+	if err != nil || len(staged) != len(lent) {
+		t.Fatalf("%+v %v", staged, err)
+	}
+	for i := range lent {
+		if staged[i].Name != lent[i].Name || len(staged[i].Subjects) != len(lent[i].Subjects) || len(staged[i].Trees) != len(lent[i].Trees) {
+			t.Fatalf("%d: %+v and %+v", i, staged[i], lent[i])
+		}
+		for j := range lent[i].Subjects {
+			if staged[i].Subjects[j].Name != lent[i].Subjects[j].Name || staged[i].Subjects[j].SQLite == lent[i].Subjects[j].Plain {
+				t.Errorf("%s: %+v and %+v", lent[i].Name, staged[i].Subjects[j], lent[i].Subjects[j])
+			}
+		}
+		for j := range lent[i].Trees {
+			if staged[i].Trees[j].Name != lent[i].Trees[j].Name || strings.Join(staged[i].Trees[j].Excludes, ",") != strings.Join(lent[i].Trees[j].Excludes, ",") {
+				t.Errorf("%s: %+v and %+v", lent[i].Name, staged[i].Trees[j], lent[i].Trees[j])
+			}
+		}
+	}
+	g, p := staged[0], staged[1]
+	if g.Trees[0].Home != "/home/r/docker/gitea/data" || !g.Trees[0].IgnoreMode || !g.Subjects[0].SQLite {
+		t.Errorf("gitea: %+v", g)
+	}
+	if p.Trees[0].Home != "/home/r/docker/portainer/data" || p.Trees[0].IgnoreMode || p.Subjects[0].SQLite {
+		t.Errorf("portainer: the home's own path, not the standby's: %+v", p)
+	}
+	if _, err := StagedServices(load(t, strings.Replace(fleet, "{path: docker/gitea/data/gitea/gitea.db, kind: sqlite}", "{path: gitea.db, kind: sqlite, volume: gitea_data}", 1)), "a", "/h"); err == nil || !strings.Contains(err.Error(), "folders only") {
+		t.Errorf("a volume: %v", err)
+	}
+	if d := StageDir("/home/r", "a"); d != "/home/r/.hermes-failback/a/stage" {
+		t.Errorf("stage dir %s", d)
+	}
+}

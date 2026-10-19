@@ -8,6 +8,7 @@ package failback
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -84,4 +85,59 @@ func Lend(l *replicate.Lender, m *manifest.Manifest, group, homeHost, homeDir st
 // EndLend closes the window (once the home serves the data).
 func EndLend(l *replicate.Lender) executor.Step {
 	return executor.Step{Name: "close the lending window", Do: func(context.Context) error { l.Close(); return nil }}
+}
+
+// StageDir is the home's staging folder for a group: under its home directory, on the filesystem of the data it replaces, so that the staged
+// trees start as hard links and are installed by renames.
+func StageDir(homeDir, group string) string {
+	return filepath.Join(homeDir, ".hermes-failback", group, "stage")
+}
+
+// StagedServices are a group's services as the home receives them: what LentServices lends, named alike, each tree seeded from the home's own.
+func StagedServices(m *manifest.Manifest, group, homeDir string) ([]replicate.StagedService, error) {
+	var out []replicate.StagedService
+	for _, id := range m.GroupServices(group) {
+		s := replicate.StagedService{Name: id}
+		for i, d := range m.Services[id].Data {
+			if d.Volume != "" {
+				return nil, fmt.Errorf("services.%s.data[%d] is in the volume %s: a failback moves folders only", id, i, d.Volume)
+			}
+			if d.Path == "" {
+				return nil, fmt.Errorf("services.%s.data[%d] has no path", id, i)
+			}
+			switch d.Kind {
+			case "files":
+				home := d.Path
+				if !filepath.IsAbs(home) {
+					home = filepath.Join(homeDir, home)
+				}
+				s.Trees = append(s.Trees, replicate.StagedTree{Name: DataName(i, d), Home: home, Excludes: d.Exclude, IgnoreMode: d.IgnoreMode})
+			default:
+				s.Subjects = append(s.Subjects, replicate.StagedSubject{Name: DataName(i, d), SQLite: d.Kind == "sqlite"})
+			}
+		}
+		if len(s.Subjects)+len(s.Trees) > 0 {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// Stage fetches the backup's lent copies of a group into the staging folder (the home's receive plan, with its copies stopped and its data
+// backed up); undone by removing the staging folder, which holds Hermes's own files and links only.
+func Stage(st *replicate.Stager, m *manifest.Manifest, group, homeDir string) executor.Step {
+	return executor.Step{Name: fmt.Sprintf("stage group %s's data from its backup", group),
+		Do: func(ctx context.Context) error {
+			svcs, err := StagedServices(m, group, homeDir)
+			if err != nil {
+				return err
+			}
+			for _, s := range svcs {
+				if _, err := st.Stage(ctx, s); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Undo: func(context.Context) error { return os.RemoveAll(st.Dir) }}
 }

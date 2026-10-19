@@ -114,9 +114,17 @@ func (m *Manifest) failoverNotes() []string {
 
 // validateFailover checks the groups and each service's membership.
 func (m *Manifest) validateFailover(add func(string, string, ...any)) {
+	firstOf := map[string]string{} // first backup -> the group it is first for
 	for _, name := range sortedKeys(m.FailoverGroups) {
 		g := m.FailoverGroups[name]
 		where := "failover_groups." + name
+		if len(g.Backups) > 0 {
+			// a host has one promoted marker, so it can say which group is promoted only if it is the first backup of one
+			if other, ok := firstOf[g.Backups[0]]; ok {
+				add(where+".backups", "%q is already the first backup of group %s: its one promoted_marker could not say which group is promoted", g.Backups[0], other)
+			}
+			firstOf[g.Backups[0]] = name
+		}
 		if !nameRE.MatchString(name) || name == NoFailover {
 			add(where, "name must match %s and not be %q", nameRE, NoFailover)
 		}

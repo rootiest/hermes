@@ -100,7 +100,7 @@ func TestAllowlist(t *testing.T) {
 
 func TestUnknownCallersAreRefusedEverywhereButHealthz(t *testing.T) {
 	s := newServer(t, denyAll{}, true)
-	for _, p := range []string{"/v1/host", "/v1/services", "/v1/services/svc", "/v1/drift", "/v1/snapshot", "/v1/fleet", "/v1/events", "/v1/tasks"} {
+	for _, p := range []string{"/v1/host", "/v1/services", "/v1/services/svc", "/v1/drift", "/v1/snapshot", "/v1/fleet", "/v1/events", "/v1/tasks", "/v1/placement"} {
 		if rec := get(t, s, p); rec.Code != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", p, rec.Code)
 		}
@@ -283,5 +283,23 @@ func TestIconsEndpoint(t *testing.T) {
 	s2 := newServer(t, denyAll{}, true)
 	if rec = get(t, s2, "/v1/icons"); rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
 		t.Errorf("icons need the same identity as the rest of the API: %d", rec.Code)
+	}
+}
+
+func TestPlacementEndpoint(t *testing.T) {
+	s := newServer(t, allowAll{}, true)
+	rec := get(t, s, "/v1/placement")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"groups": []`) {
+		t.Errorf("a host with no groups answers an empty list: %d %s", rec.Code, rec.Body.String())
+	}
+	s.Placement = func(context.Context) (any, error) {
+		return map[string]any{"groups": []map[string]string{{"name": "a", "owner": "heracles"}}}, nil
+	}
+	if rec = get(t, s, "/v1/placement"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"owner": "heracles"`) {
+		t.Errorf("placement: %d %s", rec.Code, rec.Body.String())
+	}
+	s.Placement = func(context.Context) (any, error) { return nil, errors.New("state database locked") }
+	if rec = get(t, s, "/v1/placement"); rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "state database locked") {
+		t.Errorf("an error: %d %s", rec.Code, rec.Body.String())
 	}
 }

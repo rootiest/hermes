@@ -1,0 +1,190 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/placement"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// placementInterval is how often the daemon asks the marker hosts.
+const placementInterval = 30 * time.Second
+
+// startPlacement keeps this host's placement (docs/m4.md, M4a) when the manifest has failover groups. status serves GET /v1/placement; it is nil
+// otherwise.
+func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string) (status func(context.Context) (any, error), closeFn func()) {
+	if len(m.FailoverGroups) == 0 {
+		return nil, func() {}
+	}
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		log.Printf("placement: %v; GET /v1/placement is off", err)
+		return nil, func() {}
+	}
+	k := &placement.Keeper{Self: self, Manifest: m, Home: home, DB: db, Peer: httpPeer(m, &http.Client{Timeout: 5 * time.Second}), Logf: log.Printf}
+	go k.Run(ctx, placementInterval)
+	return func(ctx context.Context) (any, error) { return k.View(ctx) }, func() { db.Close() }
+}
+
+// httpPeer asks a host's API for its placement and reads its marker from the answer.
+func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, host string) (bool, error) {
+		url := "http://" + net.JoinHostPort(m.Hosts[host].Tailnet, strconv.Itoa(api.DefaultPort)) + "/v1/placement"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return false, err
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("answered %s", resp.Status)
+		}
+		var v placement.View
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+			return false, fmt.Errorf("unreadable placement: %w", err)
+		}
+		if v.Host != host || v.Marker == nil {
+			return false, fmt.Errorf("its answer says nothing of its promoted marker (host %q)", v.Host)
+		}
+		return v.Marker.Present, nil
+	}
+}
+
+const placementUsage = `Usage: hermes placement [--json] [--manifest file] [--host name] [--state file]
+
+Who serves each failover group, as this host last heard it (docs/m4.md): a group is served by its home unless its first backup has its
+promoted marker. Read-only.
+`
+
+func runPlacement(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("placement", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, placementUsage) }
+	manifestPath := fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
+	host := fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
+	statePath := fs.String("state", defaultStatePath(), "state database")
+	asJSON := fs.Bool("json", false, "print the view as JSON (what GET /v1/placement answers)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	mp := *manifestPath
+	if mp == "" {
+		if mp = defaultManifestPath(); mp == "" {
+			fmt.Fprintf(stderr, "hermes: no manifest found (looked in %v); use --manifest\n", manifestSearch())
+			return 1
+		}
+	}
+	m, err := loadManifest(mp)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	self := *host
+	if self == "" {
+		if self = catalog.Self(m); self == "" {
+			fmt.Fprintln(stderr, "hermes: this host's tailnet address is not in the manifest; use --host")
+			return 1
+		}
+	}
+	if _, ok := m.Hosts[self]; !ok {
+		fmt.Fprintf(stderr, "hermes: host %q is not in the manifest\n", self)
+		return 1
+	}
+	if len(m.FailoverGroups) == 0 {
+		fmt.Fprintln(stderr, "hermes: the manifest has no failover_groups")
+		return 1
+	}
+	if _, err := os.Stat(*statePath); err != nil {
+		fmt.Fprintf(stderr, "hermes: no state database at %s: the daemon has not recorded a placement yet\n", *statePath)
+		return 1
+	}
+	db, err := state.Open(*statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	home, _ := os.UserHomeDir()
+	v, err := (&placement.Keeper{Self: self, Manifest: m, Home: home, DB: db}).View(context.Background())
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(v)
+		return 0
+	}
+	printPlacement(stdout, v)
+	return 0
+}
+
+func printPlacement(w io.Writer, v *placement.View) {
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "GROUP\tSERVED BY\tHOME\tBACKUPS\tDECIDER\tEPOCH\tSINCE\tWHY")
+	for _, g := range v.Groups {
+		owner, since := g.Owner, "-"
+		switch {
+		case owner == "":
+			owner = "unknown"
+		case g.Promoted:
+			owner += " (promoted)"
+		}
+		if !g.Since.IsZero() {
+			since = g.Since.Format("2006-01-02 15:04 UTC")
+		}
+		why := g.Reason
+		if g.Stale && !g.Heard.IsZero() {
+			why += fmt.Sprintf(" (last heard %s ago)", v.TakenAt.Sub(g.Heard).Round(time.Second))
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", g.Name, owner, g.Home, strings.Join(g.Backups, ", "), g.Decider, g.Epoch, since, why)
+	}
+	tw.Flush()
+	fmt.Fprintln(w)
+	for _, g := range v.Groups {
+		var ids, adopted []string
+		for _, s := range g.Services {
+			if s.Adopted {
+				adopted = append(adopted, s.ID)
+			} else {
+				ids = append(ids, s.ID)
+			}
+		}
+		line := fmt.Sprintf("%s: %s", g.Name, strings.Join(ids, ", "))
+		if len(ids) == 0 {
+			line = g.Name + ": (no services named)"
+		}
+		if len(adopted) > 0 {
+			line += fmt.Sprintf("; adopted: %s", strings.Join(adopted, ", "))
+		}
+		fmt.Fprintln(w, line)
+	}
+	for _, u := range v.Uncovered {
+		fmt.Fprintf(w, "uncovered: %s (it would join group %s, but has no copy on its first backup)\n", u.ID, u.Candidate)
+	}
+}

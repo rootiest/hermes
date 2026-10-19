@@ -141,7 +141,7 @@ func TestPlansRefuseWhatTheyCannotDo(t *testing.T) {
 	h := nomarker.Hosts["heracles"]
 	h.PromotedMarker = ""
 	nomarker.Hosts["heracles"] = h
-	if _, err := PromotePlan(Backup{M: nomarker, Group: "a", Self: "heracles", Steps: st}); err == nil || !strings.Contains(err.Error(), "promoted_marker") {
+	if _, err := PromotePlan(Backup{M: nomarker, Group: "a", Self: "heracles", Steps: st}); err == nil || !strings.Contains(err.Error(), "no promoted marker") {
 		t.Errorf("no marker: %v", err)
 	}
 	nofb := load(t, plansFleet)
@@ -471,5 +471,46 @@ func TestRoomOnTheBackup(t *testing.T) {
 	}
 	if err := RoomCheck(load(t, plansFleet), "a", "heracles")(context.Background(), nil); err == nil {
 		t.Error("the check refuses what it cannot judge")
+	}
+}
+
+// drillFleet adds a drill group to the fleet: the same first backup as group a, a marker of its own and no pool.
+var drillFleet = strings.Replace(plansFleet, "services:\n", `  d:
+    home: atlas
+    backups: [heracles]
+    drill: true
+    marker: docker/failover/PROMOTED-DRILL
+    receive: {}
+    failback: {verify: [{url: "https://drill.example.dev/", status: 200}]}
+services:
+  drill: {compose: docker/drill, home: atlas, fallbacks: [heracles], failover: d}
+`, 1)
+
+func TestADrillGroupsPlansPinNothingAndUseItsOwnMarker(t *testing.T) {
+	m := load(t, drillFleet)
+	p, err := PromotePlan(Backup{M: m, Group: "d", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(p); got != "set the promoted marker docker/failover/PROMOTED-DRILL\nstart docker/drill <" {
+		t.Errorf("promote:\n%s", got)
+	}
+	p, err = FailbackPlan(Backup{M: m, Group: "d", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `stop docker/drill
+lend group d's standby copies to atlas
+ask atlas to receive group d's data, and wait <
+wait for https://drill.example.dev/ to answer at 192.0.2.1
+close the lending window
+clear the promoted marker docker/failover/PROMOTED-DRILL`
+	if got := names(p); got != want {
+		t.Errorf("failback:\n%s", got)
+	}
+	// group a still pins its pool and uses the host's marker
+	p, _ = PromotePlan(Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
+	if !strings.HasPrefix(names(p), "pin the atlas pool\nset the promoted marker docker/standby/PROMOTED\n") {
+		t.Errorf("group a:\n%s", names(p))
 	}
 }

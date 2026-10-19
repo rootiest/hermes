@@ -211,3 +211,18 @@ func TestAHostWithNoMarkerAsksOnly(t *testing.T) {
 		t.Errorf("%+v", v)
 	}
 }
+
+func TestThePlacementLeavesADrillGroupOut(t *testing.T) {
+	y := strings.Replace(fleet, "services:\n", "  d: {home: atlas, backups: [heracles], drill: true, marker: docker/failover/PROMOTED-DRILL}\nservices:\n  drill: {compose: docker/drill, home: atlas, fallbacks: [heracles], failover: d}\n", 1)
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := Derive(m, map[string]state.Marker{"heracles": {Host: "heracles", Seen: t0}, "atlas": {Host: "atlas", Seen: t0}}, nil, t0)
+	if len(gs) != 2 || gs[0].Name != "a" || gs[1].Name != "b" {
+		t.Errorf("hosts report only their promoted_marker, which cannot speak for a drill group: %+v", gs)
+	}
+}

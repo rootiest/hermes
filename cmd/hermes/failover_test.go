@@ -305,3 +305,20 @@ func TestTheShadowChecksRoomAtAPromotion(t *testing.T) {
 		t.Errorf("the printed plan says so: %d %s %s", code, out.String(), errb.String())
 	}
 }
+
+func TestTheShadowLeavesADrillGroupAlone(t *testing.T) {
+	y := strings.Replace(shadowManifest, "services:\n", `  d: {home: atlas, backups: [heracles], drill: true, marker: docker/failover/PROMOTED-DRILL, check: {url: "https://drill.example.dev/"}}
+services:
+  drill: {compose: docker/drill, home: atlas, fallbacks: [heracles], failover: d}
+`, 1)
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := shadowGroups(m, "heracles"); len(got) != 1 || got[0] != "a" {
+		t.Errorf("heracles decides d too, but a drill group is never judged on real checks: %v", got)
+	}
+}

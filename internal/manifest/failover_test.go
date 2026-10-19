@@ -248,3 +248,51 @@ func TestGroupPromoteAndFailback(t *testing.T) {
 		}
 	}
 }
+
+func TestADrillGroupHasAMarkerOfItsOwnAndMayHaveNoPool(t *testing.T) {
+	const fleet = `version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}
+failover_groups:
+  a: {home: atlas, backups: [heracles], check: {url: "https://git.example.dev/", pool: f15a7c0dc359306842f7b06d06e9638c}}
+  d:
+    home: atlas
+    backups: [heracles]
+    drill: true
+    marker: docker/failover/PROMOTED-DRILL
+    failback: {verify: [{url: "https://drill.example.dev/"}]}
+services:
+  drill: {compose: docker/drill, home: atlas, fallbacks: [heracles], failover: d}
+`
+	m := parse(t, fleet)
+	if err := m.Validate(); err != nil {
+		t.Fatalf("a drill group beside group a, on the same first backup: %v", err)
+	}
+	if m.GroupMarker("d") != "docker/failover/PROMOTED-DRILL" || m.GroupMarker("a") != "docker/standby/PROMOTED" || m.GroupMarker("zz") != "" {
+		t.Errorf("markers: %q %q", m.GroupMarker("d"), m.GroupMarker("a"))
+	}
+	for name, c := range map[string]struct{ from, to, want string }{
+		"drill without a marker":       {"    marker: docker/failover/PROMOTED-DRILL\n", "", "a drill group needs a marker of its own"},
+		"the bash scripts' marker":     {"marker: docker/failover/PROMOTED-DRILL", "marker: docker/standby/PROMOTED", "which the bash scripts read"},
+		"a marker outside home":        {"marker: docker/failover/PROMOTED-DRILL", "marker: ../x", "failover_groups.d.marker"},
+		"no pool, not a drill":         {"    drill: true\n", "    check: {url: \"https://d.example.dev/\"}\n", "failover_groups.d.check.pool"},
+		"failback without check":       {"    drill: true\n", "", "needs the group's check"},
+		"two groups on one own marker": {"  a: {home: atlas, backups: [heracles], check:", "  a: {home: atlas, backups: [heracles], marker: docker/failover/PROMOTED-DRILL, check:", "is group a's marker too"},
+		"two on the host's marker":     {"    marker: docker/failover/PROMOTED-DRILL\n", "", "already the first backup of group a"},
+	} {
+		y := strings.Replace(fleet, c.from, c.to, 1)
+		if y == fleet {
+			t.Fatalf("%s: the fixture did not change", name)
+		}
+		if err := parse(t, y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q, got %v", name, c.want, err)
+		}
+	}
+	// a drill group may have a check with no pool
+	y := strings.Replace(fleet, "    drill: true\n", "    drill: true\n    check: {url: \"https://drill.example.dev/\"}\n", 1)
+	if err := parse(t, y).Validate(); err != nil {
+		t.Errorf("a drill check without a pool: %v", err)
+	}
+}

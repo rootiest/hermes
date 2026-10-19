@@ -235,12 +235,20 @@ func (b Backup) group() (manifest.FailoverGroup, error) {
 		return g, fmt.Errorf("no failover group %q", b.Group)
 	case len(g.Backups) == 0 || g.Backups[0] != b.Self:
 		return g, fmt.Errorf("%s is not group %s's first backup", b.Self, b.Group)
-	case g.Check == nil:
+	case g.Check == nil && !g.Drill:
 		return g, fmt.Errorf("group %s has no check: no pool to pin", b.Group)
-	case b.M.Hosts[b.Self].PromotedMarker == "":
-		return g, fmt.Errorf("%s has no promoted_marker", b.Self)
+	case b.M.GroupMarker(b.Group) == "":
+		return g, fmt.Errorf("group %s has no promoted marker on %s", b.Group, b.Self)
 	}
 	return g, nil
+}
+
+// pool is the home's Cloudflare pool the plan pins and unpins; "" for a drill group without one, whose plans pin nothing.
+func pool(g manifest.FailoverGroup) string {
+	if g.Check == nil {
+		return ""
+	}
+	return g.Check.Pool
 }
 
 // startCopies starts the group's copies here, the start_first ones first, each waited for until healthy; the first wait (or, with none, the
@@ -288,7 +296,10 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	if b.Steps.Room != nil {
 		steps = append(steps, b.Steps.CheckRoom(b.M.GroupServices(b.Group)))
 	}
-	steps = append(steps, b.Steps.Pin(g.Check.Pool, g.Home), b.Steps.SetMarker(b.M.Hosts[b.Self].PromotedMarker))
+	if p := pool(g); p != "" {
+		steps = append(steps, b.Steps.Pin(p, g.Home))
+	}
+	steps = append(steps, b.Steps.SetMarker(b.M.GroupMarker(b.Group)))
 	if g.Promote != nil {
 		for _, id := range g.Promote.Stop {
 			steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
@@ -357,7 +368,11 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 		}
 		steps = append(steps, b.Steps.WaitHTTP(v.URL, public, ok, b.HTTPTries, b.HTTPEvery))
 	}
-	steps = append(steps, EndLend(b.Lender), b.Steps.Unpin(g.Check.Pool, g.Home), b.Steps.ClearMarker(b.M.Hosts[b.Self].PromotedMarker))
+	steps = append(steps, EndLend(b.Lender))
+	if p := pool(g); p != "" {
+		steps = append(steps, b.Steps.Unpin(p, g.Home))
+	}
+	steps = append(steps, b.Steps.ClearMarker(b.M.GroupMarker(b.Group)))
 	if g.Promote != nil {
 		for _, id := range g.Promote.Stop {
 			st := b.Steps.Start(b.M.Services[id].ComposeDir(b.Self))

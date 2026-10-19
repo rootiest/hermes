@@ -37,7 +37,7 @@ import (
 func shadowGroups(m *manifest.Manifest, self string) []string {
 	var out []string
 	for name, g := range m.FailoverGroups {
-		if g.Check != nil && m.Cloudflare != nil && m.Decider(name) == self {
+		if g.Check != nil && !g.Drill && m.Cloudflare != nil && m.Decider(name) == self { // a drill group is the drill runner's, never judged on real checks
 			out = append(out, name)
 		}
 	}
@@ -142,7 +142,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 		p := probesFor(m, name, self, home)
 		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf, Plan: shadowPlan(m, name, self, home)}
 		if b := g.Backups[0]; b == self {
-			marker := m.Hosts[b].PromotedMarker
+			marker := m.GroupMarker(name)
 			if !filepath.IsAbs(marker) {
 				marker = filepath.Join(home, marker)
 			}

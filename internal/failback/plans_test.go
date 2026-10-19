@@ -418,3 +418,58 @@ func TestOnlyTheFirstHealthyCopyIsThePointOfNoReturn(t *testing.T) {
 		t.Errorf("%d points of no return", n)
 	}
 }
+
+func TestRoomOnTheBackup(t *testing.T) {
+	y := strings.Replace(plansFleet, "    promoted_marker: docker/standby/PROMOTED\n", "    promoted_marker: docker/standby/PROMOTED\n    ram_mb: 2000\n", 1)
+	y = strings.Replace(y, "  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}",
+		"  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a, budget: {ram_mb: 900}}", 1)
+	y = strings.Replace(y, "  pocket-id: {compose: docker/pocket-id, home: atlas, fallbacks: [heracles], failover: a}",
+		"  pocket-id: {compose: docker/pocket-id, home: atlas, fallbacks: [heracles], failover: a, budget: {ram_mb: 100}}", 1)
+	y = strings.Replace(y, "  runner: {compose: docker/act-runner, home: heracles, failover: none}",
+		"  runner: {compose: docker/act-runner, home: heracles, failover: none, budget: {ram_mb: 4000}}\n  cache: {compose: docker/cache, home: heracles, failover: none, budget: {ram_mb: 500}}", 1)
+	m := load(t, y)
+	r, err := RoomOn(m, "a", "heracles")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the group 1000; the cache keeps running (500), the runner is stopped by the promotion; portainer has no budget, nor does the hub (live)
+	if r.Group != 1000 || r.Others != 500 || r.Total != 2000 || r.Margin != 300 || strings.Join(r.Unbudgeted, ",") != "hub,portainer" {
+		t.Errorf("%+v", r)
+	}
+	if !r.Fits() {
+		t.Errorf("1500 of 1700 fits: %s", r)
+	}
+	if !strings.Contains(r.String(), "needs 1500 MB (the group 1000, what keeps running here 500) of 1700 MB after a margin of 300; 2 without a budget count as nothing: hub, portainer") {
+		t.Errorf("%s", r)
+	}
+	if err := RoomCheck(m, "a", "heracles")(context.Background(), nil); err != nil {
+		t.Errorf("fits: %v", err)
+	}
+	// a bigger host keeps 15 %
+	big := load(t, strings.Replace(y, "ram_mb: 2000", "ram_mb: 10000", 1))
+	if r, _ := RoomOn(big, "a", "heracles"); r.Margin != 1500 {
+		t.Errorf("15 %% of 10000: %d", r.Margin)
+	}
+	// no room: refused, and said why
+	tight := load(t, strings.Replace(y, "ram_mb: 2000", "ram_mb: 1700", 1))
+	if err := RoomCheck(tight, "a", "heracles")(context.Background(), nil); err == nil || !strings.Contains(err.Error(), "no room: needs 1500 MB") {
+		t.Errorf("1500 of 1400: %v", err)
+	}
+	if r, _ := RoomOn(tight, "a", "heracles"); r.Margin != 300 {
+		t.Errorf("at least 300 MB on a small host (15 %% of 1700 is 255): %d", r.Margin)
+	}
+	if r, _ := RoomOn(tight, "a", "heracles"); r.Fits() {
+		t.Error("exactly what is left fits; one more does not")
+	}
+	exact := load(t, strings.Replace(y, "ram_mb: 2000", "ram_mb: 1800", 1))
+	if r, _ := RoomOn(exact, "a", "heracles"); !r.Fits() {
+		t.Errorf("1500 of exactly 1500: %s", r)
+	}
+	// a host without ram_mb cannot be judged
+	if _, err := RoomOn(load(t, plansFleet), "a", "heracles"); err == nil || !strings.Contains(err.Error(), "no ram_mb") {
+		t.Errorf("%v", err)
+	}
+	if err := RoomCheck(load(t, plansFleet), "a", "heracles")(context.Background(), nil); err == nil {
+		t.Error("the check refuses what it cannot judge")
+	}
+}

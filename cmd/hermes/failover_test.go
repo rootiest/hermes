@@ -272,3 +272,36 @@ func TestShadowPlan(t *testing.T) {
 		t.Error("group b has no check: its plan cannot be built")
 	}
 }
+
+func TestTheShadowChecksRoomAtAPromotion(t *testing.T) {
+	y := strings.Replace(receiveManifest, "a: {home: atlas, backups: [heracles], receive: {}}",
+		"a: {home: atlas, backups: [heracles], receive: {}, check: {url: \"https://git.example.dev/\", pool: f15a7c0dc359306842f7b06d06e9638c}, failback: {verify: [{url: \"https://git.example.dev/\"}]}}", 1)
+	y = strings.Replace(y, "atlas: {tailnet: 100.64.0.1, role: worker}", "atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: m2}", 1)
+	y = strings.Replace(y, "heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: m}", "heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: m, ram_mb: 2000}", 1)
+	y = strings.Replace(y, "gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}", "gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a, budget: {ram_mb: 900}}", 1)
+	parse := func(y string) *manifest.Manifest {
+		m, err := manifest.Parse(strings.NewReader(y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	d, err := shadowPlan(parse(y), "a", "heracles", "/home/r")(failover.KindPromote)
+	if err != nil || !strings.HasPrefix(d, "the promote plan, 4 steps: check this host has room for 1 services; pin the atlas pool") ||
+		!strings.HasSuffix(d, "; room: needs 900 MB (the group 900, what keeps running here 0) of 1700 MB after a margin of 300") {
+		t.Errorf("room found: %q %v", d, err)
+	}
+	tight := strings.Replace(y, "ram_mb: 2000", "ram_mb: 1000", 1)
+	if _, err := shadowPlan(parse(tight), "a", "heracles", "/home/r")(failover.KindPromote); err == nil || !strings.Contains(err.Error(), "no room: needs 900 MB") {
+		t.Errorf("no room: the shadow's promotion fails as a real one would: %v", err)
+	}
+	if d, err := shadowPlan(parse(tight), "a", "heracles", "/home/r")(failover.KindFailback); err != nil || strings.Contains(d, "room") {
+		t.Errorf("a failback needs no room here: %q %v", d, err)
+	}
+	path := filepath.Join(t.TempDir(), "m.yaml")
+	os.WriteFile(path, []byte(tight+"cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}\n"), 0o600)
+	var out, errb bytes.Buffer
+	if code := runFailover([]string{"plan", "--manifest", path, "a", "promote"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "room on heracles: DOES NOT FIT") {
+		t.Errorf("the printed plan says so: %d %s %s", code, out.String(), errb.String())
+	}
+}

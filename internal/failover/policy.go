@@ -1,0 +1,420 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package failover is the failover policy (docs/m4.md, M4b): the state machine of rootiest-hub's deploy/failover/core.sh and its two watchers, so
+// that Hermes, when it takes over from them, behaves exactly as they do. It does no IO of its own. Step is given the state, what the checks found and
+// the time, and acts through Effects (asking the owner, promoting, failing back, notifying), whose results it needs before it goes on: a request that
+// could not be delivered does not start the approval clock.
+//
+// The policy, for one group (a home and its backup):
+//
+//   - Down means all three checks agree (public HTTPS gets no response, tailscale ping fails, Cloudflare reports the home's pool unhealthy). A pool
+//     someone disabled means a human is in charge: nothing is done. Cloudflare unreadable 10 runs in a row says the decider is blind, once an hour.
+//   - Down for Request: the owner is asked (Allow, Reject). Unanswered, the request is sent again every Resend with the same id. Allow acts at once;
+//     Reject holds, and asks again with a new id every Remind; no answer in Approve acts. Recovery first cancels the request.
+//   - Promoted, the home healthy for Failback: the owner is asked about failback the same way. The home going down again cancels it. A failback that
+//     fails keeps serving and waits for the next reminder.
+package failover
+
+import (
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Check is what one check found.
+type Check int
+
+const (
+	Up Check = iota
+	Down
+	Unknown // the check could not be made (only Cloudflare's can be unknown)
+)
+
+// Pool is what Cloudflare says about the home's pool.
+type Pool int
+
+const (
+	PoolHealthy Pool = iota
+	PoolUnhealthy
+	PoolUnknown  // unreadable (token, network)
+	PoolDisabled // someone disabled it: a human is in charge
+)
+
+// Verb is an answer.
+type Verb string
+
+const (
+	Allow  Verb = "allow"
+	Reject Verb = "reject"
+)
+
+// Answer is one answer from any channel, for the request with this id.
+type Answer struct {
+	ID   string
+	Verb Verb
+	At   time.Time
+}
+
+// Obs is what the checks found this run. While promoted only HTTP and Tailscale are read.
+type Obs struct {
+	HTTP, Tailscale Check
+	Pool            Pool
+}
+
+// Kind is what a request asks about.
+type Kind string
+
+const (
+	KindPromote  Kind = "promote"
+	KindFailback Kind = "failback"
+)
+
+// Ask is one request to the owner, sent to every channel.
+type Ask struct {
+	Kind  Kind
+	ID    string
+	Mins  int  // how long the home has been down (or healthy)
+	Held  bool // a reminder after a Reject: it says it will not act on its own
+	Title string
+	Body  string
+}
+
+// Note is a notification that needs no answer.
+type Note struct {
+	Title, Body, Priority string
+	Tags                  []string
+}
+
+// Request statuses told to Home Assistant, so it clears the notification.
+const (
+	StatusHeld         = "held"
+	StatusPromoted     = "promoted"
+	StatusFailbackDone = "failback-done"
+	StatusCancelled    = "cancelled"
+)
+
+// Effects is everything the policy does to the world.
+type Effects interface {
+	NewID() string
+	// Ask sends a request to every channel; nil when at least one took it.
+	Ask(Ask) error
+	// Answers are the answers heard on every channel for the request with this id.
+	Answers(id string) []Answer
+	Promote() error
+	Failback() error
+	Notify(Note)
+	Status(id, status string)
+	Log(string)
+}
+
+// Config names the group and holds the timings (zero ones take the defaults of core.sh).
+type Config struct {
+	Group, Home, Backup                        string
+	What                                       string // what moves, for the messages: "the support desk"
+	Request, Approve, Remind, Failback, Resend time.Duration
+}
+
+// Defaults are core.sh's.
+const (
+	DefaultRequest  = 3 * time.Minute
+	DefaultApprove  = 30 * time.Minute
+	DefaultRemind   = 60 * time.Minute
+	DefaultFailback = 5 * time.Minute
+	DefaultResend   = 5 * time.Minute
+	// BlindAfter Cloudflare checks that could not be made in a row, the decider says it is blind, at most once per BlindEvery.
+	BlindAfter = 10
+	BlindEvery = time.Hour
+)
+
+func (c Config) withDefaults() Config {
+	for _, d := range []struct {
+		v   *time.Duration
+		def time.Duration
+	}{{&c.Request, DefaultRequest}, {&c.Approve, DefaultApprove}, {&c.Remind, DefaultRemind}, {&c.Failback, DefaultFailback}, {&c.Resend, DefaultResend}} {
+		if *d.v <= 0 {
+			*d.v = d.def
+		}
+	}
+	return c
+}
+
+// Request is an open request to the owner.
+type Request struct {
+	ID       string
+	At       time.Time // when this id was first delivered: the approval clock
+	Sent     time.Time // when it was last delivered
+	Rejected bool      // held: it never acts on its own, and asks again every Remind
+	Remind   time.Time // when it was last held or asked again
+	// Ignore: answers at or before this time do not count. A delivered request counts answers from a second before it; a failed failback ignores
+	// the answer that started it, so that it waits for the next reminder instead of trying again every run.
+	Ignore time.Time
+}
+
+// State is the policy's memory for one group, kept between runs.
+type State struct {
+	Promoted  bool
+	DownSince time.Time // the home has been down by all three checks since (zero: it is not)
+	Promote   *Request
+	UpSince   time.Time // promoted, the home has answered since
+	Failback  *Request
+	CFFails   int       // Cloudflare checks that could not be made, in a row
+	BlindAt   time.Time // when the decider last said it is blind
+}
+
+// Step is one run of the watcher.
+func Step(c Config, s State, o Obs, now time.Time, fx Effects) State {
+	m := &machine{c: c.withDefaults(), s: s, now: now, fx: fx}
+	m.step(o)
+	return m.s
+}
+
+type machine struct {
+	c   Config
+	s   State
+	now time.Time
+	fx  Effects
+}
+
+func (m *machine) logf(f string, a ...any) { m.fx.Log(fmt.Sprintf(f, a...)) }
+
+func mins(d time.Duration) int { return int(d / time.Minute) }
+
+func (m *machine) step(o Obs) {
+	if m.s.Promoted {
+		// the pool is pinned on purpose, so Cloudflare's view is irrelevant: watch for the home coming back
+		m.stepPromoted(o.HTTP == Up && o.Tailscale == Up)
+		return
+	}
+	if o.Pool == PoolUnknown {
+		m.s.CFFails++
+		if m.s.CFFails >= BlindAfter && (m.s.BlindAt.IsZero() || m.now.Sub(m.s.BlindAt) >= BlindEvery) {
+			m.s.BlindAt = m.now
+			m.fx.Notify(Note{Title: m.c.Backup + " watcher is blind", Priority: "default", Body: fmt.Sprintf("The Cloudflare pool check has failed %d runs in a row "+
+				"(token revoked, expired or IP filtered?). Automatic failover of %s cannot fire until fixed.", m.s.CFFails, m.c.What)})
+		}
+	} else {
+		m.s.CFFails = 0
+	}
+	if o.Pool == PoolDisabled {
+		m.clearPromote()
+		return
+	}
+	cf := Up
+	switch o.Pool {
+	case PoolUnhealthy:
+		cf = Down
+	case PoolUnknown:
+		cf = Unknown
+	}
+	m.stepWatching(o.HTTP, o.Tailscale, cf)
+}
+
+func (m *machine) clearPromote()  { m.s.DownSince, m.s.Promote = time.Time{}, nil }
+func (m *machine) clearFailback() { m.s.UpSince, m.s.Failback = time.Time{}, nil }
+
+func (m *machine) stepWatching(h, t, c Check) {
+	if h == Down && t == Down && c == Down {
+		if m.s.DownSince.IsZero() {
+			m.s.DownSince = m.now
+			m.logf("%s down by all 3 checks; asking after %d min", m.c.Home, mins(m.c.Request))
+		}
+		down := m.now.Sub(m.s.DownSince)
+		if m.s.Promote != nil || down >= m.c.Request {
+			m.ask(&m.s.Promote, KindPromote, mins(down), m.promote)
+		}
+		return
+	}
+	// anything else, a Cloudflare check that could not be made included, is not an outage (as core.sh)
+	if m.s.DownSince.IsZero() {
+		return
+	}
+	n := mins(m.now.Sub(m.s.DownSince))
+	m.logf("%s recovered before promotion (http=%s tailscale=%s cloudflare=%s)", m.c.Home, h, t, c)
+	if r := m.s.Promote; r != nil {
+		m.fx.Status(r.ID, StatusCancelled)
+		m.fx.Notify(Note{Title: m.c.Home + " recovered", Priority: "default", Tags: []string{"white_check_mark"},
+			Body: fmt.Sprintf("%s answers again after %d min; the failover request is cancelled and nothing was promoted.", m.c.Home, n)})
+	}
+	m.clearPromote()
+}
+
+func (m *machine) stepPromoted(up bool) {
+	if !up {
+		if !m.s.UpSince.IsZero() {
+			m.logf("%s went down again before failback", m.c.Home)
+			m.clearFailback()
+		}
+		return
+	}
+	if m.s.UpSince.IsZero() {
+		m.s.UpSince = m.now
+		m.logf("%s answers again; asking about failback after %d min", m.c.Home, mins(m.c.Failback))
+	}
+	healthy := m.now.Sub(m.s.UpSince)
+	if m.s.Failback != nil || healthy >= m.c.Failback {
+		m.ask(&m.s.Failback, KindFailback, mins(healthy), m.failback)
+	}
+}
+
+// answer is the newest answer to r, from any channel; on a tie Reject wins (core.sh sorts "<time> <verb>" lines and takes the last).
+func (m *machine) answer(r *Request) Verb {
+	var best Answer
+	for _, a := range m.fx.Answers(r.ID) {
+		if a.ID != r.ID || !a.At.After(r.Ignore) || (a.Verb != Allow && a.Verb != Reject) {
+			continue
+		}
+		if best.Verb == "" || a.At.After(best.At) || (a.At.Equal(best.At) && a.Verb == Reject) {
+			best = a
+		}
+	}
+	return best.Verb
+}
+
+// ask sends the request once, then honours the answer or the timeout (core.sh's ask_cycle).
+func (m *machine) ask(slot **Request, kind Kind, n int, act func(why string, n int)) {
+	if *slot == nil {
+		id := m.fx.NewID()
+		if err := m.fx.Ask(m.request(kind, id, n, false)); err != nil {
+			m.logf("could not deliver the %s request (%v); retrying next run", kind, err)
+			return
+		}
+		*slot = &Request{ID: id, At: m.now, Sent: m.now, Ignore: m.now.Add(-2 * time.Second)}
+		m.logf("asked the owner (%s request %s); automatic in %d min without an answer", kind, id, mins(m.c.Approve))
+	}
+	r := *slot
+	switch m.answer(r) {
+	case Allow:
+		act("you allowed it", n)
+		return
+	case Reject:
+		if !r.Rejected {
+			r.Rejected, r.Remind = true, m.now
+			m.logf("owner rejected %s request %s; holding", kind, r.ID)
+			m.fx.Status(r.ID, StatusHeld)
+			m.fx.Notify(Note{Title: string(kind) + " held", Priority: "default", Tags: []string{"pause_button"},
+				Body: fmt.Sprintf("%s will not act on its own. You will be asked again in %d min while it still applies.", m.c.Backup, mins(m.c.Remind))})
+		}
+	}
+	switch {
+	case r.Rejected:
+		if m.now.Sub(r.Remind) >= m.c.Remind {
+			id := m.fx.NewID()
+			if m.fx.Ask(m.request(kind, id, n, true)) == nil {
+				r.ID, r.At, r.Sent, r.Remind, r.Ignore = id, m.now, m.now, m.now, m.now.Add(-2*time.Second)
+			}
+		}
+	case m.now.Sub(r.At) >= m.c.Approve:
+		act(fmt.Sprintf("no answer in %d min", mins(m.c.Approve)), n)
+	case m.now.Sub(r.Sent) >= m.c.Resend:
+		// still no answer: say it again (same id) in case the first copy never reached a connected client
+		if m.fx.Ask(m.request(kind, r.ID, n, false)) == nil {
+			r.Sent = m.now
+			m.logf("no answer yet; re-sent %s request %s", kind, r.ID)
+		}
+	}
+}
+
+// request is the text of a request, shared by every channel (core.sh's request_text).
+func (m *machine) request(kind Kind, id string, n int, held bool) Ask {
+	a := Ask{Kind: kind, ID: id, Mins: n, Held: held}
+	approve := mins(m.c.Approve)
+	if kind == KindFailback {
+		a.Title = fmt.Sprintf("%s is back: move %s home?", m.c.Home, m.c.What)
+		a.Body = fmt.Sprintf("%s has been healthy for %d min. %s will copy the newest data back and return traffic, with a short interruption of %s, "+
+			"automatically in %d min unless you answer. Request %s.", m.c.Home, n, m.c.Backup, m.c.What, approve, id)
+	} else {
+		a.Title = fmt.Sprintf("%s is down: allow failover?", m.c.Home)
+		a.Body = fmt.Sprintf("%s has been unreachable for %d min (all 3 checks agree). %s will pin DNS and take over %s automatically in %d min "+
+			"unless you answer. Request %s.", m.c.Home, n, m.c.Backup, m.c.What, approve, id)
+	}
+	if held {
+		a.Body = fmt.Sprintf("Still waiting on this decision after %d min; held at your request. It will not act on its own. Allow it now? Request %s.", n, id)
+	}
+	return a
+}
+
+func (m *machine) promote(why string, n int) {
+	m.logf("down %d min: promoting (%s)", n, why)
+	if err := m.fx.Promote(); err != nil {
+		// the request stands, so the next run tries again (as core.sh)
+		m.logf("promotion failed: %v", err)
+		m.fx.Notify(Note{Title: m.c.Backup + " failover blocked", Priority: "high", Tags: []string{"warning"},
+			Body: fmt.Sprintf("%s has been down %d min but promotion failed: %v. Run the promote script by hand.", m.c.Home, n, err)})
+		return
+	}
+	m.fx.Status(m.s.Promote.ID, StatusPromoted)
+	m.clearPromote()
+	m.s.Promoted = true
+	m.fx.Notify(Note{Title: fmt.Sprintf("%s took over %s", m.c.Backup, m.c.What), Priority: "high", Tags: []string{"white_check_mark"},
+		Body: fmt.Sprintf("%s was down %d min (%s). %s now runs on %s. You will be asked before it moves home.", m.c.Home, n, why, m.c.What, m.c.Backup)})
+}
+
+func (m *machine) failback(why string, n int) {
+	m.logf("healthy %d min: failing back (%s)", n, why)
+	m.fx.Notify(Note{Title: "Moving " + m.c.What + " back to " + m.c.Home, Priority: "default", Tags: []string{"arrows_counterclockwise"},
+		Body: fmt.Sprintf("Starting now (%s). Expect a short interruption.", why)})
+	if err := m.fx.Failback(); err != nil {
+		m.logf("failback failed: %v", err)
+		m.fx.Notify(Note{Title: "Failback to " + m.c.Home + " failed", Priority: "high", Tags: []string{"warning"},
+			Body: fmt.Sprintf("%s is still serving %s (%v). It will try again after the next reminder interval.", m.c.Backup, m.c.What, err)})
+		// keep serving; ask again later instead of retrying every run
+		r := m.s.Failback
+		r.Rejected, r.Remind, r.Ignore = true, m.now, m.now
+		return
+	}
+	m.fx.Status(m.s.Failback.ID, StatusFailbackDone)
+	m.clearFailback()
+	m.s.Promoted = false
+	m.fx.Notify(Note{Title: m.c.What + " is back on " + m.c.Home, Priority: "default", Tags: []string{"white_check_mark"},
+		Body: fmt.Sprintf("Failback complete (%s).", why)})
+}
+
+func (c Check) String() string {
+	switch c {
+	case Up:
+		return "up"
+	case Down:
+		return "down"
+	}
+	return "unknown"
+}
+
+// Channel is one way of asking the owner (ntfy buttons, Home Assistant through MQTT).
+type Channel interface {
+	Send(Ask) error
+	Answers(id string) []Answer
+}
+
+// Channels asks on every channel and hears from every one (core.sh's send_request and latest_reply): a request is delivered when one channel took
+// it, and the newest answer from any of them counts.
+type Channels []Channel
+
+// Ask sends to every channel; nil when one took it.
+func (cs Channels) Ask(a Ask) error {
+	var errs []error
+	took := false
+	for _, c := range cs {
+		if err := c.Send(a); err != nil {
+			errs = append(errs, err)
+		} else {
+			took = true
+		}
+	}
+	switch {
+	case took:
+		return nil
+	case len(errs) == 0:
+		return errors.New("no channel to ask on")
+	}
+	return errors.Join(errs...)
+}
+
+// Answers are every channel's answers for id.
+func (cs Channels) Answers(id string) []Answer {
+	var out []Answer
+	for _, c := range cs {
+		out = append(out, c.Answers(id)...)
+	}
+	return out
+}

@@ -36,7 +36,10 @@ type Step struct {
 
 // Plan is a promotion or a failback of one group.
 type Plan struct {
-	ID    string // "" for a new plan; a running plan's id to resume it
+	ID string // "" for a new plan; a running plan's id to resume it
+	// Named makes ID the new plan's id when no plan has it (the home's receive plan is named after the backup's request, so the same request
+	// always means the same plan); a plan recorded under it is resumed while running, and once ended its end is returned without running anything.
+	Named bool
 	Group string
 	Kind  string // promote, failback
 	Steps []Step
@@ -104,12 +107,35 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	fresh := p.ID == ""
+	if p.Named {
+		if p.ID == "" {
+			return Result{}, errors.New("a named plan needs its id")
+		}
+		rec, err := r.DB.GetPlan(ctx, p.ID)
+		switch {
+		case err != nil:
+			return Result{}, err
+		case rec == nil:
+			fresh = true
+		case rec.Group != p.Group || rec.Kind != p.Kind:
+			return Result{}, fmt.Errorf("plan %s is a %s of group %s", p.ID, rec.Kind, rec.Group)
+		case rec.Status != state.PlanRunning:
+			var end error
+			if rec.Error != "" {
+				end = errors.New(rec.Error)
+			}
+			return Result{ID: rec.ID, Status: rec.Status, Err: end}, nil
+		}
+	}
 	start := 0
 	switch {
-	case p.ID == "" && running != nil:
+	case fresh && running != nil:
 		return Result{}, fmt.Errorf("%w: %s (%s, %d of %d steps done)", ErrBusy, running.ID, running.Kind, running.Done, len(running.Steps))
-	case p.ID == "":
-		p.ID = newID(p.Group, p.Kind, r.now())
+	case fresh:
+		if p.ID == "" {
+			p.ID = newID(p.Group, p.Kind, r.now())
+		}
 		if err := r.DB.CreatePlan(ctx, state.Plan{ID: p.ID, Group: p.Group, Kind: p.Kind, Steps: p.Names(), Created: r.now()}); err != nil {
 			return Result{}, err
 		}

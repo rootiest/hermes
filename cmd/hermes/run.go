@@ -114,6 +114,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closePlacement()
 	closeShadow := startShadow(ctx, m, self, home)
 	defer closeShadow()
+	recv, closeReceiver := startReceiver(ctx, m, self, home)
+	defer closeReceiver()
 	// SIGHUP reads the notify secrets and host key again (it would otherwise end the process)
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -143,6 +145,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	srv.Reach = failover.TailscalePing               // the second opinion other hosts may ask for (docs/m4.md, M4d)
 	if lender := newLender(m, self); lender != nil { // a nil *Lender in the interface would not be nil
 		srv.Lend = lender
+	}
+	if recv != nil { // nor a nil *receiver
+		srv.Receive = recv
 	}
 	srv.Signed = &hostkey.Verifier{Self: self, Keys: m.HostPublicKeys}
 	srv.HostKeys = func(h string) bool { return len(m.Hosts[h].Keys) > 0 }

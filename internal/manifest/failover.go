@@ -17,6 +17,27 @@ type FailoverGroup struct {
 	Backups []string    `yaml:"backups"`
 	Notes   string      `yaml:"notes,omitempty"`
 	Check   *GroupCheck `yaml:"check,omitempty"` // how the decider tells that the home is down; without it the group is not judged
+	// Receive is how the home takes its data back in a failback (docs/m4.md, M4d, E3c); without it the group cannot fail back through Hermes.
+	Receive *GroupReceive `yaml:"receive,omitempty"`
+}
+
+// GroupReceive is the home's part of a failback that the data entries do not say.
+type GroupReceive struct {
+	PauseJobs []string `yaml:"pause_jobs,omitempty"` // the home's cron jobs that read the data, paused while it is replaced (Atlas's standby-snapshot)
+	// StartFirst are services started before the rest, each waited for until a container is healthy (Pocket ID, which the others sign in with).
+	StartFirst []StartFirst `yaml:"start_first,omitempty"`
+	// Containers names, per service, the compose services that stop and start with the data (Heracles's hub: hub-support only); default the
+	// whole compose directory.
+	Containers map[string][]string `yaml:"containers,omitempty"`
+	// NoArchive are services whose trees are not archived before they are replaced, only their databases: a tree too big to archive every time
+	// (Gitea's 6.5 GB), whose set-aside copy is backup enough because the service writes new files rather than changing old ones (git's objects).
+	NoArchive []string `yaml:"no_archive,omitempty"`
+}
+
+// StartFirst is a service started first, and the container whose health check must say healthy before the rest start.
+type StartFirst struct {
+	Service string `yaml:"service"`
+	Healthy string `yaml:"healthy"`
 }
 
 // GroupCheck is what the decider probes (the three checks of docs/m4.md): URL over HTTPS at the home's public address (any HTTP answer, a 5xx too,
@@ -196,6 +217,43 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 			}
 			if m.Cloudflare == nil {
 				add(where+".check", "needs the top-level cloudflare block (the account of the pool)")
+			}
+		}
+		if r := g.Receive; r != nil {
+			for _, j := range r.PauseJobs {
+				if _, ok := m.Hosts[g.Home].Jobs[j]; !ok {
+					add(where+".receive.pause_jobs", "%q is not a job of the home %s", j, g.Home)
+				}
+			}
+			seenFirst := map[string]bool{}
+			for _, f := range r.StartFirst {
+				switch {
+				case m.Membership(f.Service).Group != name:
+					add(where+".receive.start_first", "%q is not a service of group %s", f.Service, name)
+				case seenFirst[f.Service]:
+					add(where+".receive.start_first", "%q is listed twice", f.Service)
+				case !nameRE.MatchString(f.Healthy):
+					add(where+".receive.start_first", "%s: healthy must name a container, got %q", f.Service, f.Healthy)
+				}
+				seenFirst[f.Service] = true
+			}
+			for _, id := range r.NoArchive {
+				if m.Membership(id).Group != name {
+					add(where+".receive.no_archive", "%q is not a service of group %s", id, name)
+				}
+			}
+			for _, id := range sortedKeys(r.Containers) {
+				if m.Membership(id).Group != name {
+					add(where+".receive.containers", "%q is not a service of group %s", id, name)
+				}
+				if len(r.Containers[id]) == 0 {
+					add(where+".receive.containers", "%s: name at least one compose service, or leave it out for the whole directory", id)
+				}
+				for _, c := range r.Containers[id] {
+					if !nameRE.MatchString(c) {
+						add(where+".receive.containers", "%s: %q is not a compose service name", id, c)
+					}
+				}
 			}
 		}
 		if len(g.Backups) > 0 && m.Hosts[g.Backups[0]].PromotedMarker == "" {

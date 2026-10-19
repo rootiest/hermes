@@ -61,6 +61,9 @@ type Manifest struct {
 type Access struct {
 	Tag   string `yaml:"tag"`   // the ACL tag every host carries (tag:rootiest-server)
 	Owner string `yaml:"owner"` // the login that owns the devices allowed to read the API
+	// DeviceTags are ACL tags whose nodes may read the API as devices, like the owner's own: a machine of the owner's that is tagged (Talos, under
+	// tag:server) belongs to the tag and not to the owner any more.
+	DeviceTags []string `yaml:"device_tags,omitempty"`
 }
 
 // Device is one of the owner's own machines (a workstation, a phone): allowed to read the Hermes API, never a host.

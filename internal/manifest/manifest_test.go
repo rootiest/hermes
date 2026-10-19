@@ -187,15 +187,18 @@ func TestLogoAndLint(t *testing.T) {
 }
 
 func TestAccess(t *testing.T) {
-	ok := parse(t, base+"access:\n  tag: tag:rootiest-server\n  owner: me@example.com\n")
+	ok := parse(t, base+"access:\n  tag: tag:rootiest-server\n  owner: me@example.com\n  device_tags: [tag:server]\n")
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("valid access: %v", err)
 	}
 	for name, y := range map[string]string{
-		"tag without the prefix": base + "access:\n  tag: rootiest-server\n  owner: me@example.com\n",
-		"uppercase tag":          base + "access:\n  tag: tag:Servers\n  owner: me@example.com\n",
-		"owner is not a login":   base + "access:\n  tag: tag:s\n  owner: me\n",
-		"empty access":           base + "access: {}\n",
+		"tag without the prefix":          base + "access:\n  tag: rootiest-server\n  owner: me@example.com\n",
+		"uppercase tag":                   base + "access:\n  tag: tag:Servers\n  owner: me@example.com\n",
+		"owner is not a login":            base + "access:\n  tag: tag:s\n  owner: me\n",
+		"empty access":                    base + "access: {}\n",
+		"a device tag without the prefix": base + "access:\n  tag: tag:s\n  owner: me@example.com\n  device_tags: [server]\n",
+		"the hosts' tag as a device tag":  base + "access:\n  tag: tag:s\n  owner: me@example.com\n  device_tags: [tag:s]\n",
+		"a device tag twice":              base + "access:\n  tag: tag:s\n  owner: me@example.com\n  device_tags: [tag:d, tag:d]\n",
 	} {
 		if err := parse(t, y).Validate(); err == nil {
 			t.Errorf("%s must be rejected", name)

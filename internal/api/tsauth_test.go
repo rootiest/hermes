@@ -22,7 +22,7 @@ version: 1
 hosts:
   alpha: {tailnet: 100.64.0.1, role: worker}
   beta:  {tailnet: 100.64.0.2, role: witness}
-access: {tag: tag:rootiest-server, owner: Me@Example.com}
+access: {tag: tag:rootiest-server, owner: Me@Example.com, device_tags: [tag:server]}
 services:
   svc: {compose: docker/svc, home: alpha}
 `
@@ -71,6 +71,10 @@ func TestTailscaleAuth(t *testing.T) {
 		{"right tag but not a manifest host", who("rogue", "tagged-devices", []string{"100.64.0.99/32"}, tag), nil, false, Identity{}},
 		{"another tag", who("cloud", "tagged-devices", []string{"100.64.0.1/32"}, "tag:claude-cloud"), nil, false, Identity{}},
 		{"our tag among others", who("atlas", "tagged-devices", []string{"100.64.0.1/32"}, "tag:other", tag), nil, true, Identity{"alpha", "host"}},
+		{"a device tag: a tagged machine of the owner's", who("talos", "tagged-devices", []string{"100.64.0.70/32"}, "tag:server"), nil, true, Identity{"talos", "device"}},
+		{"a device tag among others", who("talos", "tagged-devices", []string{"100.64.0.70/32"}, "tag:other", "tag:server"), nil, true, Identity{"talos", "device"}},
+		{"a host with the device tag too is a host", who("atlas", "tagged-devices", []string{"100.64.0.1/32"}, "tag:server", tag), nil, true, Identity{"alpha", "host"}},
+		{"the access tag on an unknown address is refused, device tag or not", who("rogue", "tagged-devices", []string{"100.64.0.99/32"}, tag, "tag:server"), nil, false, Identity{}},
 		{"the owner's device", who("zephyrus", "me@example.com", []string{"100.64.0.50/32"}), nil, true, Identity{"zephyrus", "device"}},
 		{"the owner matched case-insensitively", who("phone", "ME@EXAMPLE.COM", []string{"100.64.0.51/32"}), nil, true, Identity{"phone", "device"}},
 		{"someone else's device", who("friend", "other@example.com", []string{"100.64.0.60/32"}), nil, false, Identity{}},

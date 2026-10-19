@@ -117,6 +117,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeShadow()
 	recv, closeReceiver := startReceiver(ctx, m, self, home)
 	defer closeReceiver()
+	act, closeActor := startActor(notifier)
+	defer closeActor()
 	// SIGHUP reads the notify secrets and host key again (it would otherwise end the process)
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -149,6 +151,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
+	}
+	if act != nil { // nor a nil *actor
+		srv.Act = act
 	}
 	// a host the last deploy did not reach says so on /problems once it has been behind a peer for half an hour
 	behind := &behindWatch{self: self, version: version, signed: signed, collect: srv.Fleet.Collect, now: time.Now}

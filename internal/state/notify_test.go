@@ -28,6 +28,7 @@ func TestMigrationFromSchemaFiveAddsTheNotificationLog(t *testing.T) {
 	old.db.Exec(`DROP TABLE failover_plans`)
 	old.db.Exec(`DROP TABLE notify_attempts`)
 	old.db.Exec(`DROP TABLE notify_messages`)
+	old.db.Exec(`DROP TABLE IF EXISTS failover_answers`)
 	old.db.Exec(`PRAGMA user_version = 5`)
 	old.Close()
 	d, err := Open(p)
@@ -175,6 +176,7 @@ func TestMigrationFromSchemaSixAddsTheOutboxColumnsAndKeepsTheLog(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	old.db.Exec(`DROP TABLE IF EXISTS failover_answers`)
 	old.db.Exec(`PRAGMA user_version = 6`)
 	old.Close()
 	d, err := Open(p)

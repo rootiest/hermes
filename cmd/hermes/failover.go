@@ -194,6 +194,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverInstallRoot(args, stderr)
 	case "plan":
 		return failoverPlan(args, stdout, stderr)
+	case "ask":
+		return failoverAsk(args, stdout, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":

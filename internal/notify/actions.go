@@ -142,3 +142,9 @@ func (e *Engine) VerifyAction(ctx context.Context, token string) (ActionToken, e
 	}
 	return VerifyToken(ctx, e.Manifest.HostPublicKeys, token, e.Self, e.now(), store)
 }
+
+// CheckAction checks a token as VerifyAction does but does not use its nonce: for the confirmation page, which a prefetch may open, so that only
+// the press it leads to counts.
+func (e *Engine) CheckAction(ctx context.Context, token string) (ActionToken, error) {
+	return VerifyToken(ctx, e.Manifest.HostPublicKeys, token, e.Self, e.now(), nil)
+}

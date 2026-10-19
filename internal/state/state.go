@@ -251,6 +251,8 @@ var migrations = []string{
 		channel  TEXT    NOT NULL DEFAULT ''
 	);
 	CREATE INDEX failover_answers_by_request ON failover_answers (grp, request, at);`,
+	// 13: the event a notification is (docs/notify.md, events: a status Home Assistant acts on), as JSON {event, data}, so a queued one is sent as one.
+	`ALTER TABLE notify_messages ADD COLUMN event_json TEXT NOT NULL DEFAULT '';`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

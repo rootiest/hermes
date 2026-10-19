@@ -60,7 +60,11 @@ func (e *Engine) Drain(ctx context.Context) (int, error) {
 			if row.ActionsJSON != "" && row.ActionsJSON != "[]" {
 				_ = json.Unmarshal([]byte(row.ActionsJSON), &actions)
 			}
-			m := Message{Actions: actions, ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
+			var ev storedEvent
+			if row.EventJSON != "" {
+				_ = json.Unmarshal([]byte(row.EventJSON), &ev)
+			}
+			m := Message{Actions: actions, Event: ev.Event, Data: ev.Data, ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
 			tctx, cancel := context.WithTimeout(ctx, e.sendTimeout())
 			attempts, ok, lastErr = e.attempt(tctx, m, route)
 			cancel()

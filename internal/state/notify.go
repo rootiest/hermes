@@ -45,6 +45,7 @@ type NotifyMessage struct {
 	SuppressedCount int             `json:"suppressed_count,omitempty"` // on a delivered message: how many later ones it suppressed
 	LastError       string          `json:"last_error,omitempty"`
 	ActionsJSON     string          `json:"-"`                   // the actions the message carries, as JSON ("[]" for none)
+	EventJSON       string          `json:"-"`                   // the event the message is, as JSON ("" for none)
 	OriginID        string          `json:"origin_id,omitempty"` // the id the first host gave the message
 	NextRetry       time.Time       `json:"next_retry,omitempty"`
 	Retries         int             `json:"retries,omitempty"`
@@ -68,10 +69,10 @@ func (d *DB) RecordNotify(ctx context.Context, m NotifyMessage) (int64, error) {
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO notify_messages
-		(created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires, actions_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires, actions_json, event_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.Created.Unix(), m.Source, m.Severity, m.Route, m.Key, m.Title, m.Body, string(tags), m.Status, m.SuppressedCount, m.LastError,
-		m.OriginID, unixOf(m.NextRetry), m.Retries, unixOf(m.Expires), actions)
+		m.OriginID, unixOf(m.NextRetry), m.Retries, unixOf(m.Expires), actions, m.EventJSON)
 	if err != nil {
 		return 0, err
 	}
@@ -131,14 +132,14 @@ func (d *DB) CountSent(ctx context.Context, key string, since time.Time) (int, e
 	return n, err
 }
 
-const notifyColumns = `id, created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires, actions_json`
+const notifyColumns = `id, created, source, severity, route, dedupe_key, title, body, tags, status, suppressed_count, last_error, origin_id, next_retry, retries, expires, actions_json, event_json`
 
 func scanNotify(sc interface{ Scan(...any) error }) (NotifyMessage, error) {
 	var m NotifyMessage
 	var created, next, expires int64
 	var tags string
 	if err := sc.Scan(&m.ID, &created, &m.Source, &m.Severity, &m.Route, &m.Key, &m.Title, &m.Body, &tags, &m.Status, &m.SuppressedCount, &m.LastError,
-		&m.OriginID, &next, &m.Retries, &expires, &m.ActionsJSON); err != nil {
+		&m.OriginID, &next, &m.Retries, &expires, &m.ActionsJSON, &m.EventJSON); err != nil {
 		return m, err
 	}
 	m.Created = unixOrZero(created)

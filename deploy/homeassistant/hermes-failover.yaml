@@ -1,0 +1,123 @@
+# Home Assistant's side of Hermes's notifications (docs/m4.md, E4d-2). Applied through the config API (an automation) and the File editor
+# (configuration.yaml, which rest_command needs); this file is the record of what is applied, not something HA reads.
+#
+# Hermes's ha-mqtt notifier publishes JSON to rootiest/failover/alert (payload: json):
+#   {type: request|alert|event, id, severity, source, title, message, tags, actions: [{label, op, target, args, url, token, confirm}], event, data}
+# A request shows its buttons; a press POSTs the button's signed token to the decider's /v1/act (checked there like the phone's ntfy button:
+# signature, expiry, target, single use, and Home Assistant's tailnet device as who pressed). The event failover.status replaces the request's
+# notification (data.tag) with its outcome. Anything else is an alert.
+
+# configuration.yaml (YAML only: rest_command has no config flow). The url is checked by the automation before the call.
+rest_command:
+  hermes_act:
+    url: "{{ url }}"
+    method: post
+    content_type: application/json
+    payload: '{"token": {{ token | tojson }}}'
+    timeout: 20
+
+# The automation (id hermes_notifications), applied 2026-10-19. It replaced rootiest_monitor_alert, which read the same topic for a JSON shape
+# nothing publishes (and called a notify service that no longer exists). The phone's service is named here, not templated, so HA validates it.
+automation:
+  id: hermes_notifications
+  alias: "Hermes: notifications"
+  description: >-
+    Shows Hermes's messages from rootiest/failover/alert on the phone. A request's buttons POST their signed token to the decider's /v1/act;
+    a failover.status event replaces the request's notification with its outcome. The record is deploy/homeassistant/hermes-failover.yaml in
+    the hermes repository.
+  mode: parallel
+  max: 20
+  triggers:
+    - trigger: mqtt
+      topic: rootiest/failover/alert
+  conditions:
+    - condition: template
+      value_template: "{{ trigger.payload_json is defined and trigger.payload_json.type is defined }}"
+      note: "Plain-text payloads (the bash alerts) are not Hermes's JSON."
+  actions:
+    - variables:
+        m: "{{ trigger.payload_json }}"
+        tag: "{{ m.id if m.id else 'hermes-' ~ m.source }}"
+        loud: "{{ m.severity in ['critical', 'warn'] }}"
+    - choose:
+        - conditions: "{{ m.type == 'request' and (m.actions | default([]) | count) > 0 }}"
+          sequence:
+            - variables:
+                prefix: "HERMES_{{ context.id }}"
+                buttons: >-
+                  {% set ns = namespace(l=[]) %}{% for a in m.actions %}{% set ns.l = ns.l + [{'action': prefix ~ '_' ~ loop.index0, 'title': a.label}] %}{% endfor %}{{ ns.l }}
+            - action: notify.mobile_app_chris_s_pixel_9_pro
+              data:
+                title: "{{ m.title }}"
+                message: "{{ m.message }}"
+                data:
+                  tag: "{{ tag }}"
+                  channel: Failover
+                  importance: high
+                  priority: high
+                  ttl: 0
+                  sticky: "true"
+                  persistent: true
+                  actions: "{{ buttons }}"
+            - wait_for_trigger:
+                - trigger: event
+                  event_type: mobile_app_notification_action
+                  event_data:
+                    action: "{{ prefix }}_0"
+                - trigger: event
+                  event_type: mobile_app_notification_action
+                  event_data:
+                    action: "{{ prefix }}_1"
+                - trigger: event
+                  event_type: mobile_app_notification_action
+                  event_data:
+                    action: "{{ prefix }}_2"
+              timeout: "02:00:00"
+              continue_on_timeout: false
+              note: "This request's buttons only (Hermes sends at most 3). The tokens expire with the manifest's ttl (2h); the status event replaces the notification."
+            - variables:
+                a: "{{ m.actions[wait.trigger.event.data.action.split('_')[-1] | int] }}"
+            - condition: template
+              value_template: "{{ a.url is match('^http://100\\.[0-9]+\\.[0-9]+\\.[0-9]+:[0-9]+/v1/act$') }}"
+              note: "Only a tailnet Hermes API: the payload names the url, so a wrong one is never called."
+            - action: rest_command.hermes_act
+              data:
+                url: "{{ a.url }}"
+                token: "{{ a.token }}"
+              response_variable: resp
+              continue_on_error: true
+            - action: notify.mobile_app_chris_s_pixel_9_pro
+              data:
+                title: "{{ a.label }}: {{ 'done' if resp is defined and resp.status == 200 else 'not done' }}"
+                message: >-
+                  {% if resp is not defined %}No answer from Hermes, or it refused the press (see the automation trace).{% elif resp.status == 200 %}{{ resp.content.done }}{% else %}{{ resp.content.error | default(resp.content) }} (HTTP {{ resp.status }}){% endif %}
+                data:
+                  tag: "{{ tag }}"
+                  channel: Failover
+                  sticky: "false"
+                  persistent: false
+                  timeout: 600
+        - conditions: "{{ m.type == 'event' and m.event == 'failover.status' and m.data.tag is defined }}"
+          sequence:
+            - action: notify.mobile_app_chris_s_pixel_9_pro
+              data:
+                title: "{{ m.title }}"
+                message: "{{ m.message }}"
+                data:
+                  tag: "{{ m.data.tag }}"
+                  channel: Failover
+                  sticky: "false"
+                  persistent: false
+                  timeout: 600
+        - conditions: "{{ m.type == 'alert' }}"
+          sequence:
+            - action: notify.mobile_app_chris_s_pixel_9_pro
+              data:
+                title: "{{ m.title if m.title else m.source }}"
+                message: "{{ m.message }}"
+                data:
+                  tag: "{{ tag }}"
+                  channel: Alerts
+                  importance: "{{ 'high' if loud else 'default' }}"
+                  priority: "{{ 'high' if loud else 'normal' }}"
+                  ttl: 0

@@ -95,6 +95,28 @@ func (c Channel) Send(a failover.Ask) error {
 	return nil
 }
 
+// StatusRoute is the manifest's route for a request's status: the notifiers that show a request with buttons and replace it with its outcome (Home
+// Assistant), not the ones a person reads every message on.
+const StatusRoute = "failover-status"
+
+// StatusEvent is the event a request's status is: data group, request, state and tag (the request's notification, which the status replaces).
+const StatusEvent = "failover.status"
+
+// Status tells the status route what became of a request (the policy's Effects.Status: held, promoted, failback-done, cancelled; a drill's
+// allowed or rejected), so the notification with its buttons can be replaced.
+func (c Channel) Status(id, st string) error {
+	if !requestRE.MatchString(id) {
+		return fmt.Errorf("not a request id: %q", id)
+	}
+	key := "failover/" + c.Group + "/" + id
+	_, err := c.Notify(context.Background(), notify.Message{
+		Source: c.Self + "/failover", Route: StatusRoute, Key: key + "/" + st, NoDedupe: true,
+		Title: fmt.Sprintf("Group %s request %s: %s", c.Group, id, st), Body: fmt.Sprintf("The failover request %s for group %s is %s.", id, c.Group, st),
+		Event: StatusEvent, Data: map[string]string{"group": c.Group, "request": id, "state": st, "tag": key},
+	})
+	return err
+}
+
 // Answers are the answers recorded for the request.
 func (c Channel) Answers(id string) []failover.Answer {
 	rows, err := c.DB.FailoverAnswers(context.Background(), c.Group, id)

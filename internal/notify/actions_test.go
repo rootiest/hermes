@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -283,5 +284,47 @@ func TestTheSecretsFileHasNoActionKey(t *testing.T) {
 	}
 	if _, err := LoadSecrets(p); err == nil || !strings.Contains(err.Error(), "action_key") || strings.Contains(err.Error(), "0123456789abcdef") {
 		t.Errorf("buttons are signed with the host key, a shared key is refused (without its value): %v", err)
+	}
+}
+
+func TestAnEventIsBoundedAndCarriesNoActions(t *testing.T) {
+	r := actionRig(t)
+	long := strings.Repeat("x", maxDataValue+1)
+	many := map[string]string{}
+	for i := 0; i <= maxEventData; i++ {
+		many[fmt.Sprint("k", i)] = "v"
+	}
+	for name, m := range map[string]Message{
+		"data without an event": {Body: "x", Data: map[string]string{"a": "b"}},
+		"an upper-case name":    {Body: "x", Event: "Failover.status"},
+		"an empty word":         {Body: "x", Event: "failover..status"},
+		"a long name":           {Body: "x", Event: strings.Repeat("a", maxEvent+1)},
+		"an event with buttons": {Body: "x", Event: "failover.status", Actions: []Action{take()}},
+		"too many fields":       {Body: "x", Event: "e", Data: many},
+		"a long value":          {Body: "x", Event: "e", Data: map[string]string{"a": long}},
+		"an empty field name":   {Body: "x", Event: "e", Data: map[string]string{"": "v"}},
+	} {
+		if _, err := r.e.Send(context.Background(), m); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if rc := r.send(Message{Body: "x", Event: "failover.status", Data: map[string]string{"state": "held"}}); rc.Status != state.NotifyDelivered {
+		t.Errorf("%+v", rc)
+	}
+}
+
+func TestAQueuedEventIsSentAsAnEvent(t *testing.T) {
+	r := actionRig(t)
+	r.sink.Fail("*", errors.New("down"))
+	if rc := r.send(Message{Body: "x", Event: "failover.status", Data: map[string]string{"state": "held"}}); rc.Status != state.NotifyQueued {
+		t.Fatal(rc)
+	}
+	r.sink.Fail("*", nil)
+	r.now = r.now.Add(20 * time.Minute)
+	if n := r.drain(); n != 1 {
+		t.Fatalf("%d", n)
+	}
+	if m := r.sink.Deliveries()[0].Message; m.Event != "failover.status" || m.Data["state"] != "held" {
+		t.Errorf("the outbox kept the event: %+v", m)
 	}
 }

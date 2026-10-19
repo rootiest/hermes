@@ -115,6 +115,12 @@ func failoverAsk(args []string, stdout, stderr io.Writer) int {
 			rows, _ := db.FailoverAnswers(context.Background(), group, id)
 			last := rows[len(rows)-1]
 			fmt.Fprintf(stdout, "answer: %s by %s at %s UTC\n", last.Verb, last.By, last.At.Format("15:04:05"))
+			// the notification Home Assistant shows is replaced with the answer, wherever the press came from (a manifest without the route has nothing to replace)
+			if n := e.Manifest.Notifications; n != nil && n.Routes[approval.StatusRoute].Notifiers != nil {
+				if err := ch.Status(id, map[string]string{"allow": "allowed", "reject": "rejected"}[last.Verb]); err != nil {
+					fmt.Fprintf(stderr, "hermes: sending the status: %v\n", err)
+				}
+			}
 			return 0
 		}
 		time.Sleep(2 * time.Second)

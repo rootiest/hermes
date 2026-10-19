@@ -102,6 +102,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 const failoverUsage = `Usage: hermes failover check <group>          make the three checks of a group's home now and print them (read-only)
        hermes failover status [--json]        the shadow decider's state of each group this host decides
        hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
+       hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
 
 The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.
@@ -123,6 +124,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "check":
 		return failoverCheck(args, stdout, stderr)
+	case "report":
+		return failoverReport(args, stdout, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":
@@ -283,4 +286,98 @@ func failoverCheck(args []string, stdout, stderr io.Writer) int {
 		Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: tokenFile(m, home)}
 	fmt.Fprintf(stdout, "group %s, home %s: %s\n", rest[0], g.Home, p.Observe(context.Background()))
 	return 0
+}
+
+// failoverReport is `hermes failover report`: the shadow's decisions against the bash watcher's, from the shadow's first event (or --since, if
+// later) on. The gate of M4c is a week of this exiting 0.
+func failoverReport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("failover report", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	statePath := fs.String("state", defaultStatePath(), "state database")
+	group := fs.String("g", "", "only this group")
+	since := fs.Duration("since", 7*24*time.Hour, "how far back")
+	home, _ := os.UserHomeDir()
+	bashLog := fs.String("bash-log", filepath.Join(home, "docker/failover/rev.log"), "the bash watcher's log")
+	tolerance := fs.Duration("tolerance", 2*time.Minute, "how far apart the same decision may be (the cron minute against Hermes's)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if _, err := os.Stat(*statePath); err != nil {
+		fmt.Fprintf(stderr, "hermes: no state database at %s\n", *statePath)
+		return 1
+	}
+	db, err := state.Open(*statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	ctx := context.Background()
+	from := time.Now().Add(-*since)
+	evs, err := db.FailoverEvents(ctx, *group, time.Time{}, 0)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	first := map[string]time.Time{}
+	shadow := map[string][]failover.Entry{}
+	for _, e := range evs {
+		if _, ok := first[e.Group]; !ok {
+			first[e.Group] = e.At
+		}
+		if e.Kind != "log" || e.At.Before(from) {
+			continue
+		}
+		if d, ok := failover.Classify(e.Detail); ok {
+			shadow[e.Group] = append(shadow[e.Group], failover.Entry{At: e.At, Decision: d, Text: e.Detail})
+		}
+	}
+	if len(first) == 0 {
+		fmt.Fprintln(stderr, "hermes: no shadow events on this host (it shadows no group, or has not run yet)")
+		return 1
+	}
+	f, err := os.Open(*bashLog)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: the bash watcher's log: %v\n", err)
+		return 1
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	var groups []string
+	for g := range first {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	code := 0
+	for _, g := range groups {
+		start := first[g]
+		if from.After(start) {
+			start = from
+		}
+		bash := failover.ParseBashLog(strings.NewReader(string(raw)), start)
+		c := failover.Compare(bash, shadow[g], *tolerance, failover.DefaultApprove)
+		verdict := "agree"
+		if !c.Agree() {
+			verdict, code = "DISAGREE", 1
+		}
+		days := time.Since(start).Hours() / 24
+		fmt.Fprintf(stdout, "group %s: %s, from %s (%.1f days): %d decisions matched, %d only in the bash log, %d only in the shadow\n", g, verdict,
+			start.Format("2006-01-02 15:04 UTC"), days, len(c.Matched), len(c.OnlyBash), len(c.OnlyShadow))
+		for _, p := range c.Matched {
+			if p.Expected != "" {
+				fmt.Fprintf(stdout, "  expected  %s %s: %s\n", p.Shadow.At.Format("01-02 15:04"), p.Shadow.Decision, p.Expected)
+			}
+		}
+		for _, e := range c.OnlyBash {
+			fmt.Fprintf(stdout, "  bash only %s %s\n", e.At.Format("01-02 15:04"), e.Text)
+		}
+		for _, e := range c.OnlyShadow {
+			fmt.Fprintf(stdout, "  shadow only %s %s\n", e.At.Format("01-02 15:04"), e.Text)
+		}
+	}
+	return code
 }

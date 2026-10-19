@@ -380,3 +380,77 @@ func Describe(p executor.Plan) string {
 	}
 	return fmt.Sprintf("the %s plan, %d steps: %s%s", p.Kind, len(names), strings.Join(names, "; "), commit)
 }
+
+// Room is a promotion's room check on its backup (design.md 7.3, the owner's choice of 2026-10-19): the group's memory budgets and those of
+// what keeps running on the backup (its own services and live ones, less what the promotion stops) must fit in the backup's memory less a margin
+// of 15 %, at least 300 MB, for the host and Hermes. A service without a budget counts as nothing, and is named.
+type Room struct {
+	Group, Others int      // MB: the group's budgets, and those of what keeps running here
+	Unbudgeted    []string // services counted as nothing
+	Total, Margin int      // MB: the host's memory, and the margin kept free
+}
+
+// Fits says whether the promotion has room.
+func (r Room) Fits() bool { return r.Group+r.Others <= r.Total-r.Margin }
+
+func (r Room) String() string {
+	s := fmt.Sprintf("needs %d MB (the group %d, what keeps running here %d) of %d MB after a margin of %d", r.Group+r.Others, r.Group, r.Others, r.Total-r.Margin, r.Margin)
+	if len(r.Unbudgeted) > 0 {
+		s += fmt.Sprintf("; %d without a budget count as nothing: %s", len(r.Unbudgeted), strings.Join(r.Unbudgeted, ", "))
+	}
+	return s
+}
+
+// RoomOn is the room a promotion of group needs on host self, from the manifest.
+func RoomOn(m *manifest.Manifest, group, self string) (Room, error) {
+	total := m.Hosts[self].RAMMB
+	if total <= 0 {
+		return Room{}, fmt.Errorf("the manifest gives %s no ram_mb: its room cannot be judged", self)
+	}
+	r := Room{Total: total, Margin: max(total*15/100, 300)}
+	var stop []string
+	if g := m.FailoverGroups[group]; g.Promote != nil {
+		stop = g.Promote.Stop
+	}
+	for _, id := range sortedServices(m) {
+		s := m.Services[id]
+		in := m.Membership(id).Group == group
+		here := s.Home == self || slices.Contains(s.Live, self)
+		if !in && (!here || slices.Contains(stop, id)) {
+			continue
+		}
+		mb := s.Budget.RAMMB
+		switch {
+		case mb <= 0:
+			r.Unbudgeted = append(r.Unbudgeted, id)
+		case in:
+			r.Group += mb
+		default:
+			r.Others += mb
+		}
+	}
+	return r, nil
+}
+
+func sortedServices(m *manifest.Manifest) []string {
+	ids := make([]string, 0, len(m.Services))
+	for id := range m.Services {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// RoomCheck is Steps.Room for host self: a promotion that has no room is refused before anything is pinned.
+func RoomCheck(m *manifest.Manifest, group, self string) func(context.Context, []string) error {
+	return func(context.Context, []string) error {
+		r, err := RoomOn(m, group, self)
+		if err != nil {
+			return err
+		}
+		if !r.Fits() {
+			return fmt.Errorf("no room: %s", r)
+		}
+		return nil
+	}
+}

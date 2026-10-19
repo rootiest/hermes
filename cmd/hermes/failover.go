@@ -551,7 +551,7 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 	if h, err := os.UserHomeDir(); err == nil {
 		home = h
 	}
-	steps := &executor.Steps{Home: home}
+	steps := roomSteps(m, group, self, home)
 	var p executor.Plan
 	switch kind {
 	case failback.KindPromote:
@@ -585,6 +585,15 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%3d %s %s%s\n", i+1, undo, st.Name, mark)
 	}
 	fmt.Fprintln(stdout, "↺: undone, newest first, when a later step fails before the point of no return")
+	if kind == failback.KindPromote && steps.Room != nil {
+		if r, err := failback.RoomOn(m, group, self); err == nil {
+			verdict := "fits"
+			if !r.Fits() {
+				verdict = "DOES NOT FIT: the promotion would be refused"
+			}
+			fmt.Fprintf(stdout, "room on %s: %s (%s)\n", self, verdict, r)
+		}
+	}
 	return 0
 }
 
@@ -597,11 +606,26 @@ func shadowPlan(m *manifest.Manifest, group, self, home string) func(failover.Ki
 		if len(g.Backups) == 0 || g.Backups[0] != self {
 			return "", fmt.Errorf("the plans run on the first backup, and %s is not it: asking another host to run them is not built", self)
 		}
-		b := failback.Backup{M: m, Group: group, Self: self, HomeDir: home, Steps: &executor.Steps{Home: home}}
+		b := failback.Backup{M: m, Group: group, Self: self, HomeDir: home, Steps: roomSteps(m, group, self, home)}
 		var p executor.Plan
 		var err error
 		switch kind {
 		case failover.KindPromote:
+			// the room check only reads: the shadow runs it at its decision, as the plan would
+			if b.Steps.Room != nil {
+				r, rerr := failback.RoomOn(m, group, self)
+				if rerr != nil {
+					return "", rerr
+				}
+				if !r.Fits() {
+					return "", fmt.Errorf("no room: %s", r)
+				}
+				p, err = failback.PromotePlan(b)
+				if err != nil {
+					return "", err
+				}
+				return failback.Describe(p) + "; room: " + r.String(), nil
+			}
 			p, err = failback.PromotePlan(b)
 		case failover.KindFailback:
 			p, err = failback.FailbackPlan(b)
@@ -613,4 +637,14 @@ func shadowPlan(m *manifest.Manifest, group, self, home string) func(failover.Ki
 		}
 		return failback.Describe(p), nil
 	}
+}
+
+// roomSteps are the steps of a promotion on host self, with its room check (docs/m4.md, E4c: budgets against memory less a margin) when the
+// manifest gives the host's memory.
+func roomSteps(m *manifest.Manifest, group, self, home string) *executor.Steps {
+	st := &executor.Steps{Home: home}
+	if m.Hosts[self].RAMMB > 0 {
+		st.Room = failback.RoomCheck(m, group, self)
+	}
+	return st
 }

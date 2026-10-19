@@ -36,6 +36,7 @@ func TestUpgradeFrom9AddsTheShadowTables(t *testing.T) {
 	old, p := open(t)
 	old.db.Exec(`DROP TABLE failover_shadow`)
 	old.db.Exec(`DROP TABLE failover_events`)
+	old.db.Exec(`DROP TABLE failover_plans`)
 	old.db.Exec(`PRAGMA user_version = 9`)
 	old.Close()
 	d, err := Open(p)

@@ -258,3 +258,58 @@ func TestOnlyListedFilesAreServedAndOnlyToAFallback(t *testing.T) {
 		t.Errorf("unauthenticated: %d", rec.Code)
 	}
 }
+
+func TestTheLendingWindowIsServedAtV1LendOnly(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "standby.db")
+	db, err := sql.Open("sqlite", "file:"+src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(`CREATE TABLE t (x)`)
+	db.Close()
+	tree := filepath.Join(root, "tree")
+	os.MkdirAll(tree, 0o755)
+	os.WriteFile(filepath.Join(tree, "a"), []byte("A"), 0o644)
+	l := &replicate.Lender{Out: filepath.Join(root, "lend")}
+	svcs := []replicate.OwnerService{{Name: "gitea", Subjects: []replicate.Subject{{Name: "d0.db", Src: src}}, Trees: []replicate.TreeSubject{{Name: "d1", Root: tree}}}}
+
+	home := Identity{Name: "atlas", Kind: "host"}
+	s := newServer(t, callerAuth{home}, true)
+	s.Lend = l
+	if rec := get(t, s, "/v1/lend/gitea"); rec.Code != http.StatusForbidden {
+		t.Errorf("no window: %d", rec.Code)
+	}
+	if err := l.Lend(t.Context(), "atlas", svcs, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	rec := get(t, s, "/v1/lend/gitea")
+	var idx replicate.Index
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &idx) != nil || len(idx.Snapshots) != 1 {
+		t.Fatalf("index: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(t, s, "/v1/lend/gitea/"+idx.Gen+"/d0.db"); rec.Code != http.StatusOK || rec.Header().Get("X-Hermes-SHA256") != idx.Snapshots[0].SHA256 {
+		t.Errorf("snapshot: %d", rec.Code)
+	}
+	if rec := get(t, s, "/v1/lend/gitea/tree/d1"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"a"`) {
+		t.Errorf("tree: %d %s", rec.Code, rec.Body)
+	}
+	if rec := get(t, s, "/v1/lend/gitea/tree/d1/file?path=a"); rec.Code != http.StatusOK || rec.Body.String() != "A" {
+		t.Errorf("tree file: %d", rec.Code)
+	}
+	// the lent copies are not this host's replicas, and the replicas are not lent
+	if rec := get(t, s, "/v1/replica/gitea"); rec.Code != http.StatusForbidden {
+		t.Errorf("/v1/replica does not serve the lent copies: %d", rec.Code)
+	}
+	for _, who := range []Identity{{Name: "hestia", Kind: "host"}, {Name: "atlas", Kind: "device"}} {
+		other := newServer(t, callerAuth{who}, true)
+		other.Lend = l
+		if rec := get(t, other, "/v1/lend/gitea"); rec.Code != http.StatusForbidden {
+			t.Errorf("%+v: %d", who, rec.Code)
+		}
+	}
+	l.Close()
+	if rec := get(t, s, "/v1/lend/gitea"); rec.Code != http.StatusForbidden {
+		t.Errorf("closed: %d", rec.Code)
+	}
+}

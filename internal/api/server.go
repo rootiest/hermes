@@ -35,6 +35,8 @@ type Server struct {
 	Icons func() any
 	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/m3.md); nil on a host that has none.
 	Replica ReplicaSource
+	// Lend serves a failback's lending window at /v1/lend (docs/m4.md, M4d E3); nil: this host lends nothing.
+	Lend ReplicaSource
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
@@ -64,10 +66,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/placement", s.authed(s.placement))
 	mux.HandleFunc("GET /v1/reach", s.reach)
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
-	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex)
-	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile)
-	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}", s.replicaTree)
-	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}/file", s.replicaTreeFile)
+	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex(ownReplicas))
+	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile(ownReplicas))
+	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}", s.replicaTree(ownReplicas))
+	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}/file", s.replicaTreeFile(ownReplicas))
+	// a failback's lending window (docs/m4.md, M4d E3): the same answers, from the backup's standby copies, for the home only
+	mux.HandleFunc("GET /v1/lend/{service}", s.replicaIndex(lent))
+	mux.HandleFunc("GET /v1/lend/{service}/{gen}/{name}", s.replicaFile(lent))
+	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}", s.replicaTree(lent))
+	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}/file", s.replicaTreeFile(lent))
 	mux.HandleFunc("POST /v1/notify", s.notifyPost)
 	return mux
 }

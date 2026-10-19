@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -436,4 +438,17 @@ func failoverReport(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// newLender is the lending window of a host that is a backup of some group (docs/m4.md, M4d E3), nil on any other. What a crashed run left is
+// removed first: a window never survives a restart, the plan that opened it opens it again.
+func newLender(m *manifest.Manifest, self string) *replicate.Lender {
+	for _, g := range m.FailoverGroups {
+		if slices.Contains(g.Backups, self) {
+			out := filepath.Join(dataDir(), "lend")
+			os.RemoveAll(out)
+			return &replicate.Lender{Out: out, Logf: log.Printf}
+		}
+	}
+	return nil
 }

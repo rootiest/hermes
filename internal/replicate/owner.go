@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,9 @@ type Subject struct {
 	// Fetch, when set, puts a copy of the database at dst instead of Src being read in place: for a database in a root-only Docker volume, read through a
 	// container's archive endpoint. The copy is then snapshotted like any other file.
 	Fetch func(ctx context.Context, dst string) error
+	// Plain copies the file as it is, with its hash, instead of taking a SQLite snapshot: for a database that is at rest (a failback lends the
+	// backup's copies with the services stopped) and is not SQLite (Portainer's BoltDB).
+	Plain bool
 }
 
 // OwnerService is what an owner does for one service.
@@ -249,7 +253,13 @@ func (o *Owner) take(ctx context.Context, s OwnerService, stamp string) {
 				continue
 			}
 		}
-		info, err := SnapshotSQLite(ctx, src, filepath.Join(tmp, sub.Name), wait)
+		var info Info
+		var err error
+		if sub.Plain {
+			info, err = copyPlain(src, filepath.Join(tmp, sub.Name))
+		} else {
+			info, err = SnapshotSQLite(ctx, src, filepath.Join(tmp, sub.Name), wait)
+		}
 		if sub.Fetch != nil {
 			os.Remove(src)
 		}
@@ -373,4 +383,27 @@ func (o *Owner) Status() []map[string]any {
 		out = append(out, row)
 	}
 	return out
+}
+
+// copyPlain copies a file at rest and hashes the copy.
+func copyPlain(src, dst string) (Info, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return Info{}, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return Info{}, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(dst)
+		return Info{}, err
+	}
+	return Info{Bytes: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
 }

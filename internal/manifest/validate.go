@@ -66,6 +66,18 @@ func (m *Manifest) Validate() error {
 		if !strings.Contains(a.Owner, "@") || strings.ContainsAny(a.Owner, " \t") {
 			add("access.owner", "must be the owner's login (an email address), got %q", a.Owner)
 		}
+		seen := map[string]bool{}
+		for _, t := range a.DeviceTags {
+			switch {
+			case !tagRE.MatchString(t):
+				add("access.device_tags", "must look like tag:name (lowercase letters, digits, -), got %q", t)
+			case t == a.Tag:
+				add("access.device_tags", "%q is the hosts' tag: a node carrying it is a host or nothing", t)
+			case seen[t]:
+				add("access.device_tags", "%q is listed twice", t)
+			}
+			seen[t] = true
+		}
 	}
 
 	for i, p := range m.ToolingImages {

@@ -20,7 +20,8 @@ The listener binds only the tailnet address, so a connection can only arrive ove
 - **With an `access` block** (the intended setup, `tag` and `owner`): the daemon asks tailscaled who is behind the connection (`whois` on the local API
   socket, `--tailscale-socket`, open to any local user) and **fails closed**, so anything doubtful is refused with `403`:
   - a node carrying the access tag **and** an address that is a manifest host's tailnet address is that **host**;
-  - an untagged node owned by the owner's login is a **device** (the manifest's `devices` list is not used in this mode);
+  - an untagged node owned by the owner's login is a **device** (the manifest's `devices` list is not used in this mode), and so is a node carrying
+    one of `device_tags` and not the access tag (a machine of the owner's that is tagged belongs to the tag, not to the owner: Talos under `tag:server`);
   - another tag, another owner, a tagged node that is not a manifest host, a node the tailnet does not know, or tailscaled being unavailable are all refused.
 - **Without it**: the manifest's hosts and `devices` are admitted by their tailnet addresses (the earlier mode, kept as the way back).
 

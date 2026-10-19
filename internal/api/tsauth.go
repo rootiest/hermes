@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,19 +79,20 @@ func (c *LocalClient) WhoIs(ctx context.Context, remoteAddr string) (*WhoIs, err
 // TailscaleAuth identifies callers through tailscaled's whois and fails closed: any doubt is a refusal.
 //
 //   - a node carrying the access tag AND an address that is a manifest host's tailnet address is that host;
-//   - an untagged node owned by the owner's login is a device;
+//   - an untagged node owned by the owner's login is a device, and so is a node carrying one of the device tags (and not the access tag);
 //   - everything else (another tag, another owner, an unknown node, tailscaled unavailable) is refused.
 type TailscaleAuth struct {
-	WhoIs WhoIsFunc
-	Tag   string
-	Owner string
+	WhoIs      WhoIsFunc
+	Tag        string
+	Owner      string
+	DeviceTags []string
 
 	hostByAddr map[netip.Addr]string
 }
 
 // NewTailscaleAuth builds the check from the manifest's access block (which must be set) and a whois function.
 func NewTailscaleAuth(m *manifest.Manifest, who WhoIsFunc) *TailscaleAuth {
-	a := &TailscaleAuth{WhoIs: who, Tag: m.Access.Tag, Owner: m.Access.Owner, hostByAddr: map[netip.Addr]string{}}
+	a := &TailscaleAuth{WhoIs: who, Tag: m.Access.Tag, Owner: m.Access.Owner, DeviceTags: m.Access.DeviceTags, hostByAddr: map[netip.Addr]string{}}
 	for name, h := range m.Hosts {
 		if ip, err := netip.ParseAddr(h.Tailnet); err == nil {
 			a.hostByAddr[ip.Unmap()] = name
@@ -123,14 +125,22 @@ func (a *TailscaleAuth) Identify(r *http.Request) (Identity, bool) {
 			log.Printf("api: %s carries %s but its address is not a host in the manifest (refusing)", r.RemoteAddr, a.Tag)
 			return Identity{}, false
 		}
-		return Identity{}, false // tagged, but not with our tag: not ours, and not a person's device
+		for _, t := range w.Node.Tags {
+			if slices.Contains(a.DeviceTags, t) {
+				return Identity{Name: nodeName(w), Kind: "device"}, true
+			}
+		}
+		return Identity{}, false // tagged, but not with our tags: not ours, and not a person's device
 	}
 	if a.Owner != "" && strings.EqualFold(w.UserProfile.LoginName, a.Owner) {
-		name := w.Node.ComputedName
-		if name == "" {
-			name = strings.TrimSuffix(w.Node.Name, ".")
-		}
-		return Identity{Name: name, Kind: "device"}, true
+		return Identity{Name: nodeName(w), Kind: "device"}, true
 	}
 	return Identity{}, false
+}
+
+func nodeName(w *WhoIs) string {
+	if w.Node.ComputedName != "" {
+		return w.Node.ComputedName
+	}
+	return strings.TrimSuffix(w.Node.Name, ".")
 }

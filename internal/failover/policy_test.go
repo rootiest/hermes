@@ -267,3 +267,30 @@ func TestMoreThanTheGoldenTests(t *testing.T) {
 	w.down()
 	expect(t, "allow under a newer strange verb", w.promotes, 1)
 }
+
+func TestStepLeavesTheStateItIsGivenAlone(t *testing.T) {
+	w := newWorld(t)
+	w.down()
+	w.min(3)
+	w.down()
+	w.homeUp() // a failback request too
+	w.min(5)
+	w.homeUp()
+	before := w.s
+	p, f := *before.Promote, *before.Failback
+	w.ntfy.reply = Reject
+	w.min(1)
+	_ = Step(w.cfg(), before, Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}, w.now, w)
+	before.Promoted = true
+	_ = Step(w.cfg(), before, Obs{HTTP: Up, Tailscale: Up}, w.now, w)
+	expect(t, "the promote request is unchanged", *before.Promote, p)
+	expect(t, "the failback request is unchanged", *before.Failback, f)
+}
+
+func TestSelfFenceComesBeforeTheEarliestPromotion(t *testing.T) {
+	for req, want := range map[time.Duration]time.Duration{0: 2 * time.Minute, 3 * time.Minute: 2 * time.Minute, 10 * time.Minute: 9 * time.Minute, time.Minute: 0, 30 * time.Second: 0} {
+		if got := SelfFenceAfter(Config{Request: req}); got != want {
+			t.Errorf("request %v: %v, want %v", req, got, want)
+		}
+	}
+}

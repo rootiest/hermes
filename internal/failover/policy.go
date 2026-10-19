@@ -162,8 +162,14 @@ type State struct {
 	BlindAt   time.Time // when the decider last said it is blind
 }
 
-// Step is one run of the watcher.
+// Step is one run of the watcher. The state it is given is not changed: a run that dies half-way leaves the caller's copy as it was.
 func Step(c Config, s State, o Obs, now time.Time, fx Effects) State {
+	for _, r := range []**Request{&s.Promote, &s.Failback} {
+		if *r != nil {
+			cp := **r
+			*r = &cp
+		}
+	}
 	m := &machine{c: c.withDefaults(), s: s, now: now, fx: fx}
 	m.step(o)
 	return m.s
@@ -417,4 +423,17 @@ func (cs Channels) Answers(id string) []Answer {
 		out = append(out, c.Answers(id)...)
 	}
 	return out
+}
+
+// SelfFenceMargin is how much earlier than the earliest promotion an isolated home stops its own copies (docs/m4.md, M4d).
+const SelfFenceMargin = time.Minute
+
+// SelfFenceAfter is how long a home may see neither the internet nor its decider before it stops its own copies of the group. It is derived from
+// the request delay, so that it always comes first: the backup cannot be promoted before the home has been down Request, and the home has stopped
+// SelfFenceMargin before that (never less than zero).
+func SelfFenceAfter(c Config) time.Duration {
+	if d := c.withDefaults().Request - SelfFenceMargin; d > 0 {
+		return d
+	}
+	return 0
 }

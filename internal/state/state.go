@@ -226,6 +226,20 @@ var migrations = []string{
 		detail TEXT    NOT NULL DEFAULT ''
 	);
 	CREATE INDEX failover_events_by_grp ON failover_events (grp, at);`,
+	// 11: the executor's plans (docs/m4.md, M4d): every promotion and failback is a plan first, and each step is recorded as it completes, so that a
+	// plan a crash interrupted is finished (or undone) from this record, never from the markers.
+	`CREATE TABLE failover_plans (
+		id       TEXT    PRIMARY KEY,
+		grp      TEXT    NOT NULL,
+		kind     TEXT    NOT NULL,
+		steps    TEXT    NOT NULL,
+		done     INTEGER NOT NULL DEFAULT 0,
+		status   TEXT    NOT NULL,
+		error    TEXT    NOT NULL DEFAULT '',
+		created  INTEGER NOT NULL,
+		updated  INTEGER NOT NULL
+	);
+	CREATE INDEX failover_plans_by_grp ON failover_plans (grp, created DESC);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

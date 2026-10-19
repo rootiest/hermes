@@ -16,7 +16,8 @@ rest_command:
     payload: '{"token": {{ token | tojson }}}'
     timeout: 20
 
-# The automation (id hermes_notifications). It replaces rootiest_monitor_alert, which read the same topic for a JSON shape nothing publishes.
+# The automation (id hermes_notifications), applied 2026-10-19. It replaced rootiest_monitor_alert, which read the same topic for a JSON shape
+# nothing publishes (and called a notify service that no longer exists). The phone's service is named here, not templated, so HA validates it.
 automation:
   id: hermes_notifications
   alias: "Hermes: notifications"
@@ -26,8 +27,6 @@ automation:
     the hermes repository.
   mode: parallel
   max: 20
-  variables:
-    notify_service: notify.mobile_app_chris_s_pixel_9_pro
   triggers:
     - trigger: mqtt
       topic: rootiest/failover/alert
@@ -47,7 +46,7 @@ automation:
                 prefix: "HERMES_{{ context.id }}"
                 buttons: >-
                   {% set ns = namespace(l=[]) %}{% for a in m.actions %}{% set ns.l = ns.l + [{'action': prefix ~ '_' ~ loop.index0, 'title': a.label}] %}{% endfor %}{{ ns.l }}
-            - action: "{{ notify_service }}"
+            - action: notify.mobile_app_chris_s_pixel_9_pro
               data:
                 title: "{{ m.title }}"
                 message: "{{ m.message }}"
@@ -87,11 +86,11 @@ automation:
                 token: "{{ a.token }}"
               response_variable: resp
               continue_on_error: true
-            - action: "{{ notify_service }}"
+            - action: notify.mobile_app_chris_s_pixel_9_pro
               data:
                 title: "{{ a.label }}: {{ 'done' if resp is defined and resp.status == 200 else 'not done' }}"
                 message: >-
-                  {% if resp is not defined %}Home Assistant could not reach Hermes.{% elif resp.status == 200 %}{{ resp.content.done }}{% else %}{{ resp.content.error | default(resp.content) }} (HTTP {{ resp.status }}){% endif %}
+                  {% if resp is not defined %}No answer from Hermes, or it refused the press (see the automation trace).{% elif resp.status == 200 %}{{ resp.content.done }}{% else %}{{ resp.content.error | default(resp.content) }} (HTTP {{ resp.status }}){% endif %}
                 data:
                   tag: "{{ tag }}"
                   channel: Failover
@@ -100,7 +99,7 @@ automation:
                   timeout: 600
         - conditions: "{{ m.type == 'event' and m.event == 'failover.status' and m.data.tag is defined }}"
           sequence:
-            - action: "{{ notify_service }}"
+            - action: notify.mobile_app_chris_s_pixel_9_pro
               data:
                 title: "{{ m.title }}"
                 message: "{{ m.message }}"
@@ -112,7 +111,7 @@ automation:
                   timeout: 600
         - conditions: "{{ m.type == 'alert' }}"
           sequence:
-            - action: "{{ notify_service }}"
+            - action: notify.mobile_app_chris_s_pixel_9_pro
               data:
                 title: "{{ m.title if m.title else m.source }}"
                 message: "{{ m.message }}"

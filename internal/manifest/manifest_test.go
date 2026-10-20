@@ -739,12 +739,15 @@ func TestReplicaInstallIsTheCutover(t *testing.T) {
 	if err := parse(t, svc(`{mode: on, schedule: "every 5m", install: true}`, ok)).Validate(); err != nil {
 		t.Errorf("install with no stamps at all: %v", err)
 	}
+	if err := parse(t, svc(on, ok+`, {path: docker/svc/data, kind: files, exclude: ["x.db*"]}`)).Validate(); err != nil {
+		t.Errorf("a database and its tree: %v", err)
+	}
 	for name, c := range map[string]struct{ y, where string }{
 		"install in dry-run":      {svc(`{mode: dry-run, schedule: "every 5m", install: true}`, ok), "needs mode: on"},
 		"install with no mode":    {svc(`{schedule: "every 5m", install: true}`, ok), "needs mode: on"},
 		"install keeping the job": {svc(`{mode: on, schedule: "every 5m", install: true, stamp: a/S}`, ok), "goes with install"},
-		"install of a file tree":  {svc(on, ok+`, {path: docker/svc/data, kind: files}`), "only SQLite databases are installed"},
-		"install of a bolt db":    {svc(on, `{path: docker/svc/p.db, kind: boltdb}`), "only SQLite databases are installed"},
+		"install of a bolt db":    {svc(on, `{path: docker/svc/p.db, kind: boltdb}`), "BoltDB comes later"},
+		"install into a volume":   {svc(on, `{path: data.sqlite, kind: sqlite, volume: v, container: c, standby: docker/svc/sd/data.sqlite}`), "installing into a volume comes later"},
 		"half of one old pull": {svc(on, ok) + `  other:
     compose: docker/other
     home: a

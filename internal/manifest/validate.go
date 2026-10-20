@@ -792,8 +792,11 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 			add(w+".stamp", "goes with install: the old snapshot job is retired, and Hermes snapshots on its schedule")
 		}
 		for i, d := range s.Data {
-			if d.Kind != KindSQLite && d.Kind != KindNone {
-				add(fmt.Sprintf("%s.data[%d]", where, i), "is %s: only SQLite databases are installed so far (file trees and BoltDB come later, docs/m3.md)", d.Kind)
+			if d.Kind != KindSQLite && d.Kind != KindFiles && d.Kind != KindNone {
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is %s: only SQLite databases and file trees are installed so far (BoltDB comes later, docs/m3.md)", d.Kind)
+			}
+			if d.Volume != "" && d.Kind != KindNone {
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is in a volume (%s): installing into a volume comes later (docs/m3.md)", d.Volume)
 			}
 		}
 	}

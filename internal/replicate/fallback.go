@@ -60,8 +60,10 @@ type Fallback struct {
 	// RootHash and RootReplace read and replace a root-owned standby file through the helper container (a StandbyInstall with Root).
 	RootHash    func(ctx context.Context, path string) (string, error)
 	RootReplace func(ctx context.Context, src, dst string) error
-	Now         func() time.Time
-	Logf        func(format string, args ...any)
+	// RootChown hands a standby tree back to Hermes's user through the helper container before Hermes installs into it.
+	RootChown func(ctx context.Context, dir string) error
+	Now       func() time.Time
+	Logf      func(format string, args ...any)
 
 	mu         sync.Mutex
 	done       map[string]string    // the generation last compared, per service

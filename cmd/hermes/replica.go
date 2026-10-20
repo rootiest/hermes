@@ -214,7 +214,10 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 	return &replicate.Fallback{Services: services, Dir: filepath.Join(dataDir(), "replicas"), Logf: log.Printf,
 		Killed:      func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		RootHash:    func(ctx context.Context, p string) (string, error) { return rootHash(ctx, root, p) },
-		RootReplace: func(ctx context.Context, src, dst string) error { return rootReplace(ctx, root, src, dst) }}
+		RootReplace: func(ctx context.Context, src, dst string) error { return rootReplace(ctx, root, src, dst) },
+		RootChown: func(ctx context.Context, dir string) error {
+			return rootChown(ctx, root, dir, os.Getuid(), os.Getgid())
+		}}
 }
 
 // standbyInstall is how this host installs a service's standby copies once Hermes does it instead of the old pull (docs/m3.md, the cutover): never
@@ -285,6 +288,12 @@ func rootReplace(ctx context.Context, root executor.Root, src, dst string) error
 		`cp /s/` + shQuote(filepath.Base(src)) + ` ` + b + `.hermes-new; chown "$own" ` + b + `.hermes-new; chmod "$mode" ` + b + `.hermes-new; ` +
 		`mv -f ` + b + `.hermes-new ` + b + `; rm -f ` + b + `-wal ` + b + `-shm`
 	return root.Run(ctx, []executor.Mount{{Host: filepath.Dir(src), Container: "/s", ReadOnly: true}, {Host: filepath.Dir(dst), Container: "/d"}}, script)
+}
+
+// rootChown hands a standby tree back to Hermes's user through the helper container, as the old pull did before syncing over it (a standby
+// container that ran may have re-owned its data: Memos chowns to its own user).
+func rootChown(ctx context.Context, root executor.Root, dir string, uid, gid int) error {
+	return root.Run(ctx, []executor.Mount{{Host: dir, Container: "/d"}}, fmt.Sprintf("chown -R %d:%d /d", uid, gid))
 }
 
 // shQuote quotes s for sh.

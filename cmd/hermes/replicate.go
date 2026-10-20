@@ -228,8 +228,12 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 			} else if !e.ReadyAt.IsZero() && e.CleanFor < window {
 				status += ", ready " + e.ReadyAt.Local().Format("Mon 2 Jan 15:04")
 			}
-			fmt.Fprintf(stdout, "%-14s %-28s %-6s %5d runs  %d match, %d explained, %d mismatch, %d error  %s\n",
-				e.Service, e.Subject, e.Kind, e.Runs, e.Matches, e.Explained, e.Mismatches, e.Errors, status)
+			installed := ""
+			if e.Installed > 0 {
+				installed = fmt.Sprintf(", %d installed", e.Installed)
+			}
+			fmt.Fprintf(stdout, "%-14s %-28s %-6s %5d runs  %d match, %d explained, %d mismatch, %d error%s  %s\n",
+				e.Service, e.Subject, e.Kind, e.Runs, e.Matches, e.Explained, e.Mismatches, e.Errors, installed, status)
 		}
 		fmt.Fprintf(stdout, "%d of %d subjects ready (a clean %d days)\n", ready, len(ev), *days)
 	case "compare":

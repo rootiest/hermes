@@ -1,0 +1,88 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+)
+
+// localRoot runs the helper's script with sh on this host, its mounts mapped to their host paths: the scripts are tried for real, as this user.
+type localRoot struct{}
+
+func (localRoot) Run(ctx context.Context, mounts []executor.Mount, script string) error {
+	for _, m := range mounts {
+		script = strings.ReplaceAll(script, m.Container+"/", m.Host+"/")
+		script = strings.ReplaceAll(script, "cd "+m.Container+";", "cd "+m.Host+";")
+	}
+	if out, err := exec.CommandContext(ctx, "sh", "-c", script).CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, out)
+	}
+	return nil
+}
+
+func TestTheHelperScriptsHashAndReplaceAStandbyFile(t *testing.T) {
+	d := t.TempDir()
+	dst := filepath.Join(d, "lib", "user.db")
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	if h, err := rootHash(context.Background(), localRoot{}, dst); err != nil || h != "" {
+		t.Fatalf("no file yet: %q %v", h, err)
+	}
+	os.WriteFile(dst, []byte("old"), 0o640)
+	os.WriteFile(dst+"-wal", []byte("w"), 0o640)
+	h, err := rootHash(context.Background(), localRoot{}, dst)
+	if err != nil || len(h) != 64 {
+		t.Fatalf("%q %v", h, err)
+	}
+	src := filepath.Join(d, "in", "new.db")
+	os.MkdirAll(filepath.Dir(src), 0o755)
+	os.WriteFile(src, []byte("new"), 0o600)
+	if err := rootReplace(context.Background(), localRoot{}, src, dst); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(dst)
+	st, _ := os.Stat(dst)
+	if string(b) != "new" || st.Mode().Perm() != 0o640 {
+		t.Errorf("replaced, keeping the mode: %q %v", b, st.Mode())
+	}
+	if _, err := os.Stat(dst + "-wal"); !os.IsNotExist(err) {
+		t.Error("the -wal goes")
+	}
+	if h2, _ := rootHash(context.Background(), localRoot{}, dst); h2 == h || len(h2) != 64 {
+		t.Errorf("the new file's hash: %q", h2)
+	}
+}
+
+func TestHowAServiceIsInstalledOnThisHost(t *testing.T) {
+	home := t.TempDir()
+	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"atlas": {PromotedMarker: "docker/failover/PROMOTED-REV"}}}
+	hub := manifest.Service{Compose: "docker/hub", Live: []string{"atlas", "heracles"}, StandbyContainers: map[string][]string{"atlas": {"hub-support"}}}
+	sub := []replicate.FallbackSubject{{Name: "support.db", Standby: filepath.Join(home, "missing.db")}}
+	in := standbyInstall(m, "hub", hub, "atlas", home, sub)
+	if in.Promoted == nil || in.Promoted() {
+		t.Fatal("the host's promoted marker is watched (and absent)")
+	}
+	os.MkdirAll(filepath.Join(home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(home, "docker/failover/PROMOTED-REV"), nil, 0o644)
+	if !in.Promoted() {
+		t.Error("present")
+	}
+	if in.InUse == nil || in.Stop == nil || in.Start == nil || in.Root {
+		t.Errorf("the hub runs live here with a standby container, and its file is ours: %+v", in)
+	}
+	plain := manifest.Service{Compose: "docker/memos", Home: "atlas"}
+	in = standbyInstall(&manifest.Manifest{Hosts: map[string]manifest.Host{"heracles": {}}}, "memos", plain, "heracles", home, nil)
+	if in.Promoted != nil || in.InUse != nil || in.Stop != nil || in.Start != nil {
+		t.Errorf("a stopped standby copy with no marker: nothing to bracket: %+v", in)
+	}
+}

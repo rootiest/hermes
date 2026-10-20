@@ -41,6 +41,9 @@ type FallbackService struct {
 	Moving         time.Duration // a differing file modified this close to the old copy is moving, not a mismatch (default 5 minutes)
 	Mode           string        // manifest.ModeDryRun or manifest.ModeOn
 	Every          time.Duration // how often a comparison is expected (an error is recorded at most this often)
+	// Install, when set, makes Hermes install its verified copies into the standby paths instead of comparing them with the old pull's (the
+	// cutover, docs/m3.md): the old pull is retired.
+	Install *StandbyInstall
 }
 
 // Fallback fetches the owners' snapshots, compares them with the old pull's copies and records the verdicts. It writes only under Dir, the temporary file it
@@ -53,7 +56,10 @@ type Fallback struct {
 	Wait        time.Duration // reading a SQLite file (default 60 s)
 	Poll        time.Duration // how often the owners are asked (default 30 s)
 	MaxManifest int64         // the most a tree manifest from an owner may be (default 64 MiB)
-	Killed      func() bool   // the kill switch: a service in "on" mode only compares
+	Killed      func() bool   // the kill switch: a service in "on" mode only compares, and nothing is installed
+	// RootHash and RootReplace read and replace a root-owned standby file through the helper container (a StandbyInstall with Root).
+	RootHash    func(ctx context.Context, path string) (string, error)
+	RootReplace func(ctx context.Context, src, dst string) error
 	Now         func() time.Time
 	Logf        func(format string, args ...any)
 
@@ -234,6 +240,14 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	// The schedule is the least time between comparisons: a big database is fetched every half hour, not every cycle of the old pull. A tenth of slack, so
 	// that the jitter of the old pull's own schedule does not make every other generation skipped.
 	if !last.IsZero() && f.now().Sub(last) < s.Every-s.Every/10 {
+		return
+	}
+	if s.Install != nil {
+		if f.Killed != nil && f.Killed() {
+			f.setWaiting(s.Name, "killed", "not installing: the kill switch is set")
+			return
+		}
+		f.installService(ctx, s, idx)
 		return
 	}
 	// Databases are only comparable when the owner snapshotted them right after the old job's stamp (the snapshot made when the owner starts is not); the file

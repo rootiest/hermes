@@ -726,3 +726,47 @@ func TestIgnoreModeIsForFilesOnly(t *testing.T) {
 		t.Errorf("sqlite: %v", err)
 	}
 }
+
+func TestReplicaInstallIsTheCutover(t *testing.T) {
+	svc := func(replica, data string) string {
+		return base + "    data: [" + data + "]\n    replica: " + replica + "\n"
+	}
+	ok := `{path: docker/svc/x.db, kind: sqlite}`
+	on := `{mode: on, schedule: "every 5m", install: true, installed_stamp: docker/standby/LAST}`
+	if err := parse(t, svc(on, ok)).Validate(); err != nil {
+		t.Fatalf("install, with the old pull's stamp kept as a guard and no snapshot stamp: %v", err)
+	}
+	if err := parse(t, svc(`{mode: on, schedule: "every 5m", install: true}`, ok)).Validate(); err != nil {
+		t.Errorf("install with no stamps at all: %v", err)
+	}
+	for name, c := range map[string]struct{ y, where string }{
+		"install in dry-run":      {svc(`{mode: dry-run, schedule: "every 5m", install: true}`, ok), "needs mode: on"},
+		"install with no mode":    {svc(`{schedule: "every 5m", install: true}`, ok), "needs mode: on"},
+		"install keeping the job": {svc(`{mode: on, schedule: "every 5m", install: true, stamp: a/S}`, ok), "goes with install"},
+		"install of a file tree":  {svc(on, ok+`, {path: docker/svc/data, kind: files}`), "only SQLite databases are installed"},
+		"install of a bolt db":    {svc(on, `{path: docker/svc/p.db, kind: boltdb}`), "only SQLite databases are installed"},
+		"half of one old pull": {svc(on, ok) + `  other:
+    compose: docker/other
+    home: a
+    fallbacks: [b]
+    data: [{path: docker/other/y.db, kind: sqlite}]
+    replica: {mode: on, schedule: "every 5m", stamp: a/S, installed_stamp: docker/standby/LAST}
+`, "switch together"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.where) {
+			t.Errorf("%s must be rejected naming %q: %v", name, c.where, err)
+		}
+	}
+	// two services of one pull, both switched: fine
+	both := svc(on, ok) + `  other:
+    compose: docker/other
+    home: a
+    fallbacks: [b]
+    data: [{path: docker/other/y.db, kind: sqlite}]
+    replica: {mode: on, schedule: "every 5m", install: true, installed_stamp: docker/standby/LAST}
+`
+	if err := parse(t, both).Validate(); err != nil {
+		t.Errorf("one pull, all switched: %v", err)
+	}
+}

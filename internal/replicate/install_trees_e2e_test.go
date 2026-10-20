@@ -22,6 +22,7 @@ func installTreeWorld(t *testing.T) *treeWorld {
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(w.inst, old, old)
 	w.fb.Services[0].Install = &replicate.StandbyInstall{}
+	w.fb.Services[0].Every = time.Nanosecond // every generation, for the tests (the schedule spaces them out on the hosts)
 	return w
 }
 

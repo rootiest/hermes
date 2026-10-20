@@ -352,7 +352,7 @@ func declaredSubjects(manifestPath, host string) []replicate.ShadowSubject {
 	if f == nil {
 		return nil
 	}
-	return shadowSubjects(f)
+	return shadowSubjects(f, nicknameOf(m, host))
 }
 
 // missing lists the declared subjects that have no comparison recorded at all.

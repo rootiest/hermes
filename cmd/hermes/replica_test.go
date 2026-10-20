@@ -325,7 +325,7 @@ func TestShadowSubjectsAreNamedAsTheRunsAreRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := map[string]time.Duration{}
-	for _, s := range shadowSubjects(replicaFallbackFor(m, "heracles", "/home/u")) {
+	for _, s := range shadowSubjects(replicaFallbackFor(m, "heracles", "/home/u"), "Heracles") {
 		got[s.Service+"/"+s.Subject] = s.Every
 	}
 	for key, every := range map[string]time.Duration{"tinyauth/tinyauth.db": 7 * time.Minute, "kutt/x.db": 5 * time.Minute, "filesonly/data/": 5 * time.Minute} {

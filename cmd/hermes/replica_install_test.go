@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"regexp"
 	"testing"
 
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
@@ -22,8 +22,8 @@ type localRoot struct{}
 
 func (localRoot) Run(ctx context.Context, mounts []executor.Mount, script string) error {
 	for _, m := range mounts {
-		script = strings.ReplaceAll(script, m.Container+"/", m.Host+"/")
-		script = strings.ReplaceAll(script, "cd "+m.Container+";", "cd "+m.Host+";")
+		re := regexp.MustCompile(`(^|[ ;])` + regexp.QuoteMeta(m.Container) + `($|[/ ;])`)
+		script = re.ReplaceAllString(script, "${1}"+m.Host+"${2}")
 	}
 	if out, err := exec.CommandContext(ctx, "sh", "-c", script).CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
@@ -85,4 +85,29 @@ func TestHowAServiceIsInstalledOnThisHost(t *testing.T) {
 	if in.Promoted != nil || in.InUse != nil || in.Stop != nil || in.Start != nil {
 		t.Errorf("a stopped standby copy with no marker: nothing to bracket: %+v", in)
 	}
+}
+
+func TestTheHelperHandsAStandbyTreeBack(t *testing.T) {
+	d := t.TempDir()
+	os.MkdirAll(filepath.Join(d, "sub"), 0o755)
+	os.WriteFile(filepath.Join(d, "sub", "f"), nil, 0o644)
+	var got string
+	rec := recordRoot{script: &got}
+	if err := rootChown(context.Background(), rec, d, 1000, 1001); err != nil {
+		t.Fatal(err)
+	}
+	if got != "chown -R 1000:1001 /d" {
+		t.Errorf("%q", got)
+	}
+	// and the script runs: to this user, as the tests may
+	if err := rootChown(context.Background(), localRoot{}, d, os.Getuid(), os.Getgid()); err != nil {
+		t.Errorf("%v", err)
+	}
+}
+
+type recordRoot struct{ script *string }
+
+func (r recordRoot) Run(_ context.Context, _ []executor.Mount, script string) error {
+	*r.script = script
+	return nil
 }

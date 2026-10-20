@@ -58,6 +58,19 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			return
 		}
 	}
+	if in.InUse != nil {
+		used, err := in.InUse(ctx)
+		if err != nil {
+			for _, sub := range s.Subjects {
+				f.fetchError(s, sub.Name, started, fmt.Errorf("is the standby container running: %w", err))
+			}
+			return
+		}
+		if used {
+			f.setWaiting(s.Name, "in-use", "not installing: the standby container runs here, so its copy is in use")
+			return // the generation is tried again once it stops
+		}
+	}
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
 		byName[sn.Name] = sn
@@ -72,9 +85,10 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			f.fetchError(s, sub.Name, started, fmt.Errorf("%s", why))
 			continue
 		}
-		if !f.installOne(ctx, s, idx, sub, sn) {
-			return // waiting (the standby container runs): the generation is tried again
-		}
+		f.installOne(ctx, s, idx, sub, sn)
+	}
+	for _, t := range s.Trees {
+		f.installTree(ctx, s, t)
 	}
 	f.setWaiting(s.Name, "", "")
 	f.markDone(s, idx, started)
@@ -86,43 +100,32 @@ func (f *Fallback) markDone(s FallbackService, idx Index, started time.Time) {
 	f.mu.Unlock()
 }
 
-// installOne installs one database; false when it is waiting for the standby container to stop.
-func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot) bool {
+// installOne installs one database.
+func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot) {
 	started := f.now()
 	in := s.Install
 	have, err := f.hashOf(ctx, sub.Standby, in.Root)
 	if err != nil {
 		f.fetchError(s, sub.Name, started, fmt.Errorf("reading the standby copy %s: %w", sub.Standby, err))
-		return true
+		return
 	}
 	run := state.ReplicaRun{Service: s.Name, Subject: sub.Name, Kind: manifest.KindSQLite, Started: started, Verdict: state.VerdictInstalled, Bytes: sn.Bytes}
 	if have == sn.SHA256 {
 		run.Finished, run.Summary = f.now(), "unchanged: the standby copy is already generation "+idx.Gen
 		f.record(s, run)
-		return true
-	}
-	if in.InUse != nil {
-		used, err := in.InUse(ctx)
-		if err != nil {
-			f.fetchError(s, sub.Name, started, fmt.Errorf("is the standby container running: %w", err))
-			return true
-		}
-		if used {
-			f.setWaiting(s.Name, "in-use", "not installing: the standby container runs here, so its copy is in use")
-			return false
-		}
+		return
 	}
 	dir := filepath.Join(f.Dir, s.Name)
 	tmp, err := f.fetch(ctx, s, idx.Gen, sn, dir)
 	if err != nil {
 		f.fetchError(s, sub.Name, started, fmt.Errorf("fetching %s: %w", sub.Name, err))
-		return true
+		return
 	}
 	defer os.Remove(tmp)
 	if in.Stop != nil {
 		if err := in.Stop(ctx); err != nil {
 			f.fetchError(s, sub.Name, started, fmt.Errorf("stopping %s to install: %w", s.Name, err))
-			return true
+			return
 		}
 	}
 	err = f.replace(ctx, tmp, sub.Standby, in.Root)
@@ -133,12 +136,12 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 	}
 	if err != nil {
 		f.fetchError(s, sub.Name, started, fmt.Errorf("installing %s into %s: %w", sub.Name, sub.Standby, err))
-		return true
+		return
 	}
 	run.Finished, run.Summary = f.now(), fmt.Sprintf("installed generation %s (%d bytes) into %s", idx.Gen, sn.Bytes, sub.Standby)
 	f.record(s, run)
 	f.logf("hermes: replica %s: %s", s.Name, run.Summary)
-	return true
+	return
 }
 
 func (f *Fallback) record(s FallbackService, run state.ReplicaRun) {
@@ -234,4 +237,108 @@ func ReplaceFile(src, dst string) error {
 		}
 	}
 	return nil
+}
+
+// installTree installs one file tree into its standby path: the standby walked with the tree's excludes (so what is excluded, the service's
+// database among it, is never deleted), anything not Hermes's user's handed back to it through the helper container first (as the old pull
+// re-owned what a standby container had chowned), the plan applied in place, and the result checked against the owner's manifest.
+func (f *Fallback) installTree(ctx context.Context, s FallbackService, t FallbackTree) {
+	started := f.now()
+	subject := t.Name + "/"
+	run := state.ReplicaRun{Service: s.Name, Subject: subject, Kind: manifest.KindFiles, Started: started}
+	fail := func(err error) {
+		run.Finished, run.Verdict, run.Summary = f.now(), state.VerdictError, err.Error()
+		f.record(s, run)
+		f.logf("hermes: replica %s: %s: %v", s.Name, subject, err)
+	}
+	want, err := f.fetchManifest(ctx, s, t.Name)
+	if err != nil {
+		fail(fmt.Errorf("the owner's tree %s: %w", t.Name, err))
+		return
+	}
+	if err := os.MkdirAll(t.Standby, 0o755); err != nil {
+		fail(err)
+		return
+	}
+	if foreign, err := notOurs(t.Standby); err != nil {
+		fail(fmt.Errorf("reading the standby %s: %w", t.Standby, err))
+		return
+	} else if foreign {
+		if f.RootChown == nil {
+			fail(fmt.Errorf("the standby %s holds files that are not Hermes's user's and no helper container is configured", t.Standby))
+			return
+		}
+		if err := f.RootChown(ctx, t.Standby); err != nil {
+			fail(fmt.Errorf("handing %s back to Hermes's user: %w", t.Standby, err))
+			return
+		}
+		f.logf("hermes: replica %s: re-owned %s", s.Name, t.Standby)
+	}
+	cc := f.caches(s.Name, t.Name)
+	have, err := Walk(ctx, t.Standby, t.Excludes, true, cc.old)
+	if err != nil {
+		fail(fmt.Errorf("reading the standby %s: %w", t.Standby, err))
+		return
+	}
+	plan := PlanCopy(have, want)
+	max := s.MaxBytes
+	if max <= 0 {
+		max = DefaultMaxTreeBytes
+	}
+	if plan.Bytes() > max {
+		fail(fmt.Errorf("installing %s needs %d bytes, over the bound of %d: run `hermes replicate sync %s %s --apply --large` by hand", t.Name, plan.Bytes(), max, s.Name, t.Name))
+		return
+	}
+	var applied treeApplied
+	if !plan.Empty() {
+		applied = f.treeApply(ctx, s, t.Name, t.Standby, plan)
+	}
+	after, err := Walk(ctx, t.Standby, t.Excludes, true, cc.old)
+	if err != nil {
+		fail(fmt.Errorf("reading the standby after the install: %w", err))
+		return
+	}
+	res := CompareTreesWith(after, want, f.now().Add(-s.moving()).UnixNano(), CompareOptions{IgnoreMode: t.IgnoreMode})
+	run.Finished, run.Files, run.Bytes = f.now(), len(after.Entries), applied.Bytes
+	switch {
+	case applied.Failed > 0:
+		run.Verdict, run.Summary = state.VerdictError, fmt.Sprintf("installed %d file(s), %d failed: %v", applied.Fetched, applied.Failed, applied.FirstError)
+	case res.Verdict == Mismatch:
+		run.Verdict, run.Summary = state.VerdictError, fmt.Sprintf("installed %d file(s), and the standby still differs from the owner's tree in %d place(s)", applied.Fetched, len(res.Diffs))
+	case plan.Empty():
+		run.Verdict, run.Summary = state.VerdictInstalled, "unchanged: the standby is the owner's tree"
+	default:
+		run.Verdict, run.Summary = state.VerdictInstalled, fmt.Sprintf("installed %d file(s), %d bytes, %d removed into %s", applied.Fetched, applied.Bytes, len(plan.Delete), t.Standby)
+		if applied.Changed > 0 || res.Verdict != Match {
+			run.Summary += fmt.Sprintf(" (%d changed on the owner while copying: the next run takes them)", applied.Changed+len(res.Diffs))
+		}
+	}
+	f.record(s, run)
+	if run.Verdict == state.VerdictInstalled && !plan.Empty() {
+		f.logf("hermes: replica %s: %s", s.Name, run.Summary)
+	}
+}
+
+// currentUID is this process's user (a variable for the tests).
+var currentUID = os.Getuid
+
+// notOurs says whether anything in the tree belongs to another user than this process's.
+func notOurs(root string) (bool, error) {
+	uid := currentUID()
+	found := false
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if sys, ok := info.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != uid {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found, err
 }

@@ -94,7 +94,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	iconsDrift, iconsStatus, closeIcons := startIcons(ctx, m, self, home, o.docker)
 	defer closeIcons()
 	replicaOwner := startReplicaOwner(ctx, m, self, home, o.docker)
-	replicaDrift, closeReplica := startReplicaFallback(ctx, m, self, home)
+	replicaDrift, replicaProblems, closeReplica := startReplicaFallback(ctx, m, self, home)
 	defer closeReplica()
 
 	docker := catalog.NewDocker(o.docker)
@@ -188,7 +188,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 		backups := probe.NewBackups(reports)
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems)}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems)}
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

@@ -309,14 +309,23 @@ func rootChown(ctx context.Context, root executor.Root, dir string, uid, gid int
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // shadowSubjects lists what the fallback compares, named as replica_runs names it (a tree's name ends in "/"), with how often.
-func shadowSubjects(f *replicate.Fallback) []replicate.ShadowSubject {
+func shadowSubjects(f *replicate.Fallback, host string) []replicate.ShadowSubject {
 	var out []replicate.ShadowSubject
 	for _, s := range f.Services {
+		base := replicate.ShadowSubject{Service: s.Name, Every: s.Every}
+		if in := s.Install; in != nil { // Hermes fills this standby: it is judged by being refreshed, and deliberately left alone while promoted or killed
+			base.Install, base.Host = true, host
+			base.Quiet = func() bool { return (in.Promoted != nil && in.Promoted()) || (f.Killed != nil && f.Killed()) }
+		}
 		for _, d := range s.Subjects {
-			out = append(out, replicate.ShadowSubject{Service: s.Name, Subject: d.Name, Every: s.Every})
+			sub := base
+			sub.Subject = d.Name
+			out = append(out, sub)
 		}
 		for _, t := range s.Trees {
-			out = append(out, replicate.ShadowSubject{Service: s.Name, Subject: t.Name + "/", Every: s.Every})
+			sub := base
+			sub.Subject = t.Name + "/"
+			out = append(out, sub)
 		}
 	}
 	return out
@@ -325,19 +334,19 @@ func shadowSubjects(f *replicate.Fallback) []replicate.ShadowSubject {
 // startReplicaFallback runs this host's fetching and comparing in the background until ctx ends and returns the drift findings of the shadow (a mismatch, a
 // gap or a silence that lasts; nil when there is no shadow) and what closes it. Failing to open the state database is logged and the shadow is off: nothing
 // else depends on it.
-func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home string) (drift func() []catalog.Drift, closeFn func()) {
+func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home string) (drift func() []catalog.Drift, problems func(context.Context) []string, closeFn func()) {
 	f := replicaFallbackFor(m, self, home)
 	if f == nil {
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		log.Printf("hermes: replica comparisons are off: %v", err)
-		return nil, func() {}
+		return nil, nil, func() {}
 	}
 	f.State = db
 	sctx, cancel := context.WithCancel(ctx)
-	sh := &replicate.Shadow{State: db, Subjects: shadowSubjects(f), Started: time.Now(), Logf: log.Printf}
+	sh := &replicate.Shadow{State: db, Subjects: shadowSubjects(f, nicknameOf(m, self)), Started: time.Now(), Logf: log.Printf}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); f.Run(sctx) }()
@@ -352,7 +361,8 @@ func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home 
 		}
 		return out
 	}
-	return drift, func() { cancel(); wg.Wait(); db.Close() }
+	problems = func(context.Context) []string { return sh.Problems() }
+	return drift, problems, func() { cancel(); wg.Wait(); db.Close() }
 }
 
 // volumeFileFetch reads a SQLite file inside a Docker named volume through the archive endpoint of the container that has it mounted (the volume itself is
@@ -483,4 +493,12 @@ func archiveTree(ctx context.Context, docker dockeract.API, d manifest.Data, dir
 		return "", err
 	}
 	return scratch, extract(tmp)
+}
+
+// nicknameOf is a host's name in messages: its nickname, or its name in the manifest.
+func nicknameOf(m *manifest.Manifest, host string) string {
+	if n := m.Hosts[host].Nickname; n != "" {
+		return n
+	}
+	return host
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -110,4 +111,39 @@ type recordRoot struct{ script *string }
 func (r recordRoot) Run(_ context.Context, _ []executor.Mount, script string) error {
 	*r.script = script
 	return nil
+}
+
+func TestTheShadowKnowsWhichSubjectsHermesInstalls(t *testing.T) {
+	promoted := false
+	killed := false
+	f := &replicate.Fallback{Killed: func() bool { return killed }, Services: []replicate.FallbackService{
+		{Name: "hub", Every: time.Minute, Subjects: []replicate.FallbackSubject{{Name: "support.db"}}, Install: &replicate.StandbyInstall{Promoted: func() bool { return promoted }}},
+		{Name: "memos", Every: time.Minute, Subjects: []replicate.FallbackSubject{{Name: "memos.db"}}, Trees: []replicate.FallbackTree{{Name: "data"}}},
+	}}
+	subs := shadowSubjects(f, "Atlas")
+	if len(subs) != 3 {
+		t.Fatalf("%+v", subs)
+	}
+	hub, db, tree := subs[0], subs[1], subs[2]
+	if !hub.Install || hub.Host != "Atlas" || hub.Quiet == nil || hub.Quiet() {
+		t.Errorf("an installed subject: %+v", hub)
+	}
+	promoted = true
+	if !hub.Quiet() {
+		t.Error("quiet while promoted")
+	}
+	promoted, killed = false, true
+	if !hub.Quiet() {
+		t.Error("quiet while killed")
+	}
+	if db.Install || db.Quiet != nil || tree.Install || tree.Subject != "data/" {
+		t.Errorf("a subject that is only compared: %+v %+v", db, tree)
+	}
+}
+
+func TestAHostIsNamedByItsNickname(t *testing.T) {
+	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"heracles": {Nickname: "Heracles (edge2)"}, "atlas": {}}}
+	if nicknameOf(m, "heracles") != "Heracles (edge2)" || nicknameOf(m, "atlas") != "atlas" {
+		t.Errorf("%q %q", nicknameOf(m, "heracles"), nicknameOf(m, "atlas"))
+	}
 }

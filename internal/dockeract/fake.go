@@ -169,6 +169,35 @@ func (f *Fake) StartContainer(_ context.Context, id string) error {
 	return f.setState(f.call("StartContainer %s", id), id, "running")
 }
 
+func (f *Fake) PauseContainer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.setStateFrom(f.call("PauseContainer %s", id), id, "running", "paused")
+}
+
+func (f *Fake) UnpauseContainer(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.setStateFrom(f.call("UnpauseContainer %s", id), id, "paused", "running")
+}
+
+// setStateFrom moves a container from one state to another, and refuses it in any other state, as the Engine does (409).
+func (f *Fake) setStateFrom(call, id, from, to string) error {
+	if err := f.Fail[call]; err != nil {
+		return err
+	}
+	for i, c := range f.ContainerList {
+		if c.ID == id || c.Name == id {
+			if c.State != from {
+				return fmt.Errorf("container %s is %s, not %s", id, c.State, from)
+			}
+			f.ContainerList[i].State = to
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, id)
+}
+
 func (f *Fake) RootDir(context.Context) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

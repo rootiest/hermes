@@ -746,7 +746,7 @@ func TestReplicaInstallIsTheCutover(t *testing.T) {
 		"install in dry-run":      {svc(`{mode: dry-run, schedule: "every 5m", install: true}`, ok), "needs mode: on"},
 		"install with no mode":    {svc(`{schedule: "every 5m", install: true}`, ok), "needs mode: on"},
 		"install keeping the job": {svc(`{mode: on, schedule: "every 5m", install: true, stamp: a/S}`, ok), "goes with install"},
-		"install of a bolt db":    {svc(on, `{path: docker/svc/p.db, kind: boltdb}`), "BoltDB comes later"},
+		"install of a bolt db":    {svc(on, `{path: docker/svc/p.db, kind: boltdb}`), "installed as part of a files tree"},
 		"install into a volume":   {svc(on, `{path: data.sqlite, kind: sqlite, volume: v, container: c, standby: docker/svc/sd/data.sqlite}`), "installing into a volume comes later"},
 		"half of one old pull": {svc(on, ok) + `  other:
     compose: docker/other
@@ -771,5 +771,35 @@ func TestReplicaInstallIsTheCutover(t *testing.T) {
 `
 	if err := parse(t, both).Validate(); err != nil {
 		t.Errorf("one pull, all switched: %v", err)
+	}
+}
+
+func TestMountAndPauseReadABindMountThroughItsContainer(t *testing.T) {
+	data := func(files, extra string) string {
+		return base + "    data:\n      - {path: docker/svc/data/p.db, kind: boltdb}\n      - {path: docker/svc/data, kind: files" + files + "}\n" + extra
+	}
+	on := `    replica: {mode: on, schedule: "every 5m", install: true}` + "\n"
+	good := data(`, container: svc, mount: /data, pause: true`, on)
+	if err := parse(t, good).Validate(); err != nil {
+		t.Fatalf("a root-only folder read through its container, paused, installed: %v", err)
+	}
+	// the BoltDB inside the tree is installed with it; not when the tree leaves it out
+	if err := parse(t, data(`, container: svc, mount: /data, exclude: [p.db]`, on)).Validate(); err == nil {
+		t.Error("a BoltDB the tree excludes is not installed by anything")
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"mount without a container": {data(`, mount: /data`, ""), "needs container"},
+		"container without either":  {data(`, container: svc`, ""), "belongs with volume or mount"},
+		"mount with a volume":       {data(`, volume: v, container: svc, mount: /data`, ""), "volume's place in the container"},
+		"a relative mount":          {data(`, container: svc, mount: data`, ""), "clean absolute path"},
+		"the root as the mount":     {data(`, container: svc, mount: /`, ""), "clean absolute path"},
+		"mount on a database":       {base + "    data: [{path: docker/svc/x.db, kind: sqlite, container: svc, mount: /data}]\n", "only valid for kind files"},
+		"pause without a container": {data(`, pause: true`, ""), "needs container and kind files"},
+		"pause on a database":       {base + "    data: [{path: docker/svc/x.db, kind: sqlite, volume: v, container: svc, pause: true}]\n", "needs container and kind files"},
+		"a bolt db in no tree":      {base + "    data: [{path: docker/svc/p.db, kind: boltdb}]\n" + on, "installed as part of a files tree"},
+	} {
+		if err := parse(t, c.y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s must be rejected naming %q: %v", name, c.want, err)
+		}
 	}
 }

@@ -689,11 +689,28 @@ func validateData(where string, d Data, add func(string, string, ...any)) {
 	}
 	if d.Container != "" {
 		switch {
-		case d.Volume == "":
-			add(where+".container", "belongs with volume: it names the container that has the volume mounted")
+		case d.Volume == "" && d.Mount == "":
+			add(where+".container", "belongs with volume or mount: it names the container that has the data mounted")
 		case !containerRE.MatchString(d.Container):
 			add(where+".container", "not a container name: %q", d.Container)
 		}
+	}
+	if d.Mount != "" {
+		switch {
+		case d.Container == "":
+			add(where+".mount", "needs container: Hermes reads the folder through that container")
+		case d.Volume != "":
+			add(where+".mount", "is for a folder under the home directory; a volume's place in the container is found from its name")
+		case d.Kind != KindFiles:
+			add(where+".mount", "only valid for kind files")
+		case d.Path == "":
+			add(where+".path", "is required with mount: the folder under the home directory that is mounted")
+		case !path.IsAbs(d.Mount) || path.Clean(d.Mount) != d.Mount || d.Mount == "/":
+			add(where+".mount", "must be a clean absolute path inside the container, got %q", d.Mount)
+		}
+	}
+	if d.Pause && (d.Container == "" || d.Kind != KindFiles) {
+		add(where+".pause", "needs container and kind files: it holds that container paused while its data is copied")
 	}
 	if len(d.Exclude) > 0 && d.Kind != KindFiles {
 		add(where+".exclude", "only valid for kind files")
@@ -792,8 +809,10 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 			add(w+".stamp", "goes with install: the old snapshot job is retired, and Hermes snapshots on its schedule")
 		}
 		for i, d := range s.Data {
-			if d.Kind != KindSQLite && d.Kind != KindFiles && d.Kind != KindNone {
-				add(fmt.Sprintf("%s.data[%d]", where, i), "is %s: only SQLite databases and file trees are installed so far (BoltDB comes later, docs/m3.md)", d.Kind)
+			if d.Kind == KindBoltDB && !coveredByTree(s.Data, d) {
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is a BoltDB file: it is installed as part of a files tree that holds it and does not exclude it (docs/m3.md)")
+			} else if d.Kind != KindSQLite && d.Kind != KindFiles && d.Kind != KindBoltDB && d.Kind != KindNone {
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is %s: only SQLite databases, file trees and BoltDB inside one are installed so far", d.Kind)
 			}
 			if d.Volume != "" && d.Kind != KindNone {
 				add(fmt.Sprintf("%s.data[%d]", where, i), "is in a volume (%s): installing into a volume comes later (docs/m3.md)", d.Volume)
@@ -819,6 +838,29 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 	if real == 0 {
 		add(w, "has no data to replicate: list sqlite, boltdb or files data on the service")
 	}
+}
+
+// coveredByTree says whether a data entry's file lies in another entry's files tree, which does not exclude it: the tree carries the file.
+func coveredByTree(all []Data, d Data) bool {
+	for _, t := range all {
+		if t.Kind != KindFiles || t.Path == "" || t.Volume != "" {
+			continue
+		}
+		rel, ok := strings.CutPrefix(d.Path, t.Path+"/")
+		if !ok {
+			continue
+		}
+		excluded := false
+		for _, pat := range t.Exclude {
+			if pat == rel || pat == path.Base(rel) || pat == d.Path {
+				excluded = true
+			}
+		}
+		if !excluded {
+			return true
+		}
+	}
+	return false
 }
 
 // checkDirPath accepts a Compose directory: a clean absolute path (a stack kept outside the home directory, for example one managed by

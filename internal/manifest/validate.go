@@ -223,6 +223,7 @@ func (m *Manifest) Validate() error {
 	}
 
 	seenHostnames := map[string]string{}
+	byPull := map[string][]string{} // installed_stamp (one old pull) -> the services it fills
 	for _, id := range sortedKeys(m.Services) {
 		s := m.Services[id]
 		where := "services." + id
@@ -287,6 +288,9 @@ func (m *Manifest) Validate() error {
 			validateData(fmt.Sprintf("%s.data[%d]", where, i), d, add)
 		}
 		m.validateReplica(where, s, add)
+		if s.Replica != nil && s.Replica.InstalledStamp != "" {
+			byPull[s.Replica.InstalledStamp] = append(byPull[s.Replica.InstalledStamp], id)
+		}
 		if s.Edge != nil {
 			if len(s.Edge.Hostnames) == 0 {
 				add(where+".edge.hostnames", "at least one hostname is required")
@@ -310,6 +314,21 @@ func (m *Manifest) Validate() error {
 		}
 		if s.VersionLock != nil && s.VersionLock.Image == "" {
 			add(where+".version_lock.image", "must not be empty")
+		}
+	}
+	// one copier per old pull: the services it fills are installed by Hermes all together, or none
+	for _, stamp := range sortedKeys(byPull) {
+		ids := byPull[stamp]
+		var on, off []string
+		for _, id := range ids {
+			if m.Services[id].Replica.Install {
+				on = append(on, id)
+			} else {
+				off = append(off, id)
+			}
+		}
+		if len(on) > 0 && len(off) > 0 {
+			add("services."+on[0]+".replica.install", "the old pull that writes %s also fills %v: they switch together, or the pull and Hermes would both fill one standby", stamp, off)
 		}
 	}
 	m.validateFailover(add)
@@ -761,8 +780,21 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 		if err := checkRelPath(r.InstalledStamp); err != nil {
 			add(w+".installed_stamp", "%v", err)
 		}
-		if r.Stamp == "" {
+		if r.Stamp == "" && !r.Install {
 			add(w+".installed_stamp", "needs stamp: there is nothing to compare the installed stamp with")
+		}
+	}
+	if r.Install {
+		if r.Mode != ModeOn {
+			add(w+".install", "needs mode: on (dry-run and off copy nothing)")
+		}
+		if r.Stamp != "" {
+			add(w+".stamp", "goes with install: the old snapshot job is retired, and Hermes snapshots on its schedule")
+		}
+		for i, d := range s.Data {
+			if d.Kind != KindSQLite && d.Kind != KindNone {
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is %s: only SQLite databases are installed so far (file trees and BoltDB come later, docs/m3.md)", d.Kind)
+			}
 		}
 	}
 	real := 0

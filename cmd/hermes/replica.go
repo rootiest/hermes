@@ -9,16 +9,21 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/schedule"
@@ -195,6 +200,9 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 				svc.Trees = append(svc.Trees, replicate.FallbackTree{Name: name, Standby: standby, Excludes: d.Exclude, IgnoreMode: d.IgnoreMode})
 			}
 		}
+		if s.Replica.Install {
+			svc.Install = standbyInstall(m, id, s, self, home, svc.Subjects)
+		}
 		if len(svc.Subjects) > 0 || len(svc.Trees) > 0 {
 			services = append(services, svc)
 		}
@@ -202,9 +210,85 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 	if len(services) == 0 {
 		return nil
 	}
+	root := executor.DockerRoot{}
 	return &replicate.Fallback{Services: services, Dir: filepath.Join(dataDir(), "replicas"), Logf: log.Printf,
-		Killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
+		Killed:      func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
+		RootHash:    func(ctx context.Context, p string) (string, error) { return rootHash(ctx, root, p) },
+		RootReplace: func(ctx context.Context, src, dst string) error { return rootReplace(ctx, root, src, dst) }}
 }
+
+// standbyInstall is how this host installs a service's standby copies once Hermes does it instead of the old pull (docs/m3.md, the cutover): never
+// while it is promoted, never over a running standby container, and around a stop and start when the service runs here live (ntfy on Atlas). A
+// standby file that is not this user's (ntfy's user.db is root's) is replaced through the helper container.
+func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, home string, subjects []replicate.FallbackSubject) *replicate.StandbyInstall {
+	in := &replicate.StandbyInstall{}
+	if marker := m.Hosts[self].PromotedMarker; marker != "" {
+		if !filepath.IsAbs(marker) {
+			marker = filepath.Join(home, marker)
+		}
+		in.Promoted = func() bool { _, err := os.Stat(marker); return err == nil }
+	}
+	if cs := s.StandbyContainers[self]; len(cs) > 0 {
+		in.InUse = func(ctx context.Context) (bool, error) { return anyRunning(ctx, cs) }
+	}
+	if slices.Contains(s.Live, self) {
+		dir := filepath.Join(home, filepath.FromSlash(s.ComposeDir(self)))
+		var c executor.DockerCompose
+		in.Stop = func(ctx context.Context) error { return c.Stop(ctx, dir) }
+		in.Start = func(ctx context.Context) error { return c.Up(ctx, dir) }
+	}
+	for _, sub := range subjects {
+		if st, err := os.Stat(sub.Standby); err == nil {
+			if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+				in.Root = true
+			}
+		}
+	}
+	log.Printf("hermes: replica %s: Hermes installs its standby copies here (the old pull is retired)%s", id, map[bool]string{true: ", through the helper container (root-owned)", false: ""}[in.Root])
+	return in
+}
+
+// anyRunning says whether one of the containers runs.
+func anyRunning(ctx context.Context, names []string) (bool, error) {
+	out, err := exec.CommandContext(ctx, "docker", "ps", "--format", "{{.Names}}").Output()
+	if err != nil {
+		return false, err
+	}
+	for _, n := range strings.Fields(string(out)) {
+		if slices.Contains(names, n) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// rootHash is the SHA-256 of a root-owned file, read by the helper container ("" when there is none).
+func rootHash(ctx context.Context, root executor.Root, p string) (string, error) {
+	out, err := os.MkdirTemp("", "hermes-hash-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(out)
+	script := `if [ -e /d/` + shQuote(filepath.Base(p)) + ` ]; then sha256sum /d/` + shQuote(filepath.Base(p)) + ` | cut -d' ' -f1 > /o/sum; else : > /o/sum; fi; chmod 644 /o/sum`
+	if err := root.Run(ctx, []executor.Mount{{Host: filepath.Dir(p), Container: "/d", ReadOnly: true}, {Host: out, Container: "/o"}}, script); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(filepath.Join(out, "sum"))
+	return strings.TrimSpace(string(b)), err
+}
+
+// rootReplace puts src at dst through the helper container as the old pull did: beside dst, then renamed over it, with dst's owner and mode, and
+// the database's -wal and -shm removed.
+func rootReplace(ctx context.Context, root executor.Root, src, dst string) error {
+	b := shQuote(filepath.Base(dst))
+	script := `set -e; cd /d; own=root:root; mode=644; if [ -e ` + b + ` ]; then own=$(stat -c %u:%g ` + b + `); mode=$(stat -c %a ` + b + `); fi; ` +
+		`cp /s/` + shQuote(filepath.Base(src)) + ` ` + b + `.hermes-new; chown "$own" ` + b + `.hermes-new; chmod "$mode" ` + b + `.hermes-new; ` +
+		`mv -f ` + b + `.hermes-new ` + b + `; rm -f ` + b + `-wal ` + b + `-shm`
+	return root.Run(ctx, []executor.Mount{{Host: filepath.Dir(src), Container: "/s", ReadOnly: true}, {Host: filepath.Dir(dst), Container: "/d"}}, script)
+}
+
+// shQuote quotes s for sh.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // shadowSubjects lists what the fallback compares, named as replica_runs names it (a tree's name ends in "/"), with how often.
 func shadowSubjects(f *replicate.Fallback) []replicate.ShadowSubject {

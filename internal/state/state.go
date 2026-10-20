@@ -704,6 +704,8 @@ const (
 	VerdictExplained = "explained"
 	VerdictMismatch  = "mismatch"
 	VerdictError     = "error"
+	// VerdictInstalled is a fallback's run once Hermes installs the standby copies (the cutover): the copy was installed, or was already there.
+	VerdictInstalled = "installed"
 )
 
 // ReplicaDiff is one difference a comparison found.
@@ -809,6 +811,7 @@ type ReplicaStat struct {
 	Explained    int
 	Mismatches   int
 	Errors       int
+	Installed    int       // runs that installed the standby copy (or found it there): the cutover's
 	First        time.Time // the first run in the window
 	Last         time.Time // the latest run
 	LastMismatch time.Time // zero if none in the window
@@ -840,6 +843,8 @@ func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, 
 			s.Matches++
 		case VerdictExplained:
 			s.Explained++
+		case VerdictInstalled:
+			s.Installed++
 		case VerdictMismatch:
 			s.Mismatches++
 			s.LastMismatch = time.Unix(st, 0).UTC()

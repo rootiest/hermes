@@ -324,6 +324,10 @@ type Replica struct {
 	// InstalledStamp is the same stamp as the old pull left it on a To host (relative to its home), once it had installed that snapshot. Hermes compares its
 	// copy with the old pull's only when the two stamps are equal, so it never compares copies of different moments.
 	InstalledStamp string `yaml:"installed_stamp,omitempty"`
+	// Install makes Hermes install its verified copies into the standby paths on the To hosts, which the old pull did (the cutover, docs/m3.md):
+	// the old snapshot job and pull are retired, so Stamp goes, and InstalledStamp, if kept, only stops Hermes while the old pull still writes it.
+	// Every service the same old pull fills (the same installed_stamp) switches together.
+	Install bool `yaml:"install,omitempty"`
 }
 
 // Edge is how the service is reached from outside.

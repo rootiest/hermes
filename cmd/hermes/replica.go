@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -66,6 +67,10 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string, docker docker
 		clash := false
 		for _, d := range s.Data {
 			name := path.Base(d.Path)
+			if d.Mount != "" && docker == nil {
+				skipped = append(skipped, fmt.Sprintf("%s: %s cannot be read here (no Docker)", id, d.Path))
+				continue
+			}
 			if d.Volume != "" {
 				if d.Kind == manifest.KindFiles && d.Path == "" {
 					name = d.Volume
@@ -90,6 +95,10 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string, docker docker
 				clash = clash || seenTree[name]
 				seenTree[name] = true
 				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: volumeTreeSource(docker, d, filepath.Join(out, id, "volumes", name))})
+			case d.Kind == manifest.KindFiles && d.Mount != "":
+				clash = clash || seenTree[name]
+				seenTree[name] = true
+				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: mountTreeSource(docker, d, filepath.Join(out, id, "mounts", name))})
 			case d.Kind == manifest.KindFiles:
 				clash = clash || seenTree[name]
 				seenTree[name] = true
@@ -361,6 +370,15 @@ func volumeFileFetch(docker dockeract.API, d manifest.Data) func(ctx context.Con
 	}
 }
 
+// killSwitchSet says whether tasks.off is set (a variable for the tests): Hermes does not pause a container while it is.
+var killSwitchSet = func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }
+
+// pauseWindow is the longest a container is held paused for a copy: the archive is read within it or the copy is abandoned and the container thawed.
+var pauseWindow = 60 * time.Second // (a variable for the tests)
+
+// maxPausedArchive bounds what is copied out of a paused container (it is held in a scratch file until the container is thawed).
+var maxPausedArchive int64 = 1 << 30 // (a variable for the tests)
+
 // volumeTreeSource refreshes a scratch copy of a directory inside a Docker named volume, read through the container's archive endpoint, and returns it: the
 // owner describes and serves that copy, never the volume. The copy is replaced as a whole, so a manifest is never made from a half-extracted one.
 func volumeTreeSource(docker dockeract.API, d manifest.Data, scratch string) func(ctx context.Context) (string, error) {
@@ -373,18 +391,96 @@ func volumeTreeSource(docker dockeract.API, d manifest.Data, scratch string) fun
 		if d.Path != "" {
 			dir = path.Join(dest, d.Path)
 		}
+		return archiveTree(ctx, docker, d, dir, scratch)
+	}
+}
+
+// mountTreeSource is the same for a folder under the home directory that a container has bind-mounted (Portainer's data), root-only: Data.Mount says where.
+func mountTreeSource(docker dockeract.API, d manifest.Data, scratch string) func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) { return archiveTree(ctx, docker, d, d.Mount, scratch) }
+}
+
+// archiveTree extracts dir of d.Container into the scratch folder. With d.Pause the container is held paused only while its archive is copied to a file
+// (never while it is extracted), and thawed on every path out, also when the copy failed or the context ended: a running container is paused, one that
+// is not running has nothing to pause, and one that is already paused is somebody else's, so it is not touched. The kill switch stops the pausing.
+func archiveTree(ctx context.Context, docker dockeract.API, d manifest.Data, dir, scratch string) (string, error) {
+	if err := os.MkdirAll(filepath.Dir(scratch), 0o700); err != nil {
+		return "", err
+	}
+	extract := func(r io.Reader) error {
+		return replicate.ReplaceDir(scratch, func(tmp string) error {
+			_, err := replicate.ExtractTar(r, tmp, replicate.ExtractLimits{})
+			return err
+		})
+	}
+	if !d.Pause {
 		rc, err := docker.Archive(ctx, d.Container, dir)
 		if err != nil {
 			return "", err
 		}
 		defer rc.Close()
-		if err := os.MkdirAll(filepath.Dir(scratch), 0o700); err != nil {
-			return "", err
-		}
-		err = replicate.ReplaceDir(scratch, func(tmp string) error {
-			_, err := replicate.ExtractTar(rc, tmp, replicate.ExtractLimits{})
-			return err
-		})
-		return scratch, err
+		return scratch, extract(rc)
 	}
+	tmp, err := os.CreateTemp(filepath.Dir(scratch), ".archive-*") // before the pause: nothing after the pause can fail before the copy starts
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	cs, err := docker.Containers(ctx)
+	if err != nil {
+		return "", err
+	}
+	paused, state := false, ""
+	for _, c := range cs {
+		if c.Name == d.Container {
+			state = c.State
+		}
+	}
+	switch state {
+	case "running":
+		if killSwitchSet() {
+			return "", fmt.Errorf("the kill switch is set: %s is not paused for a copy", d.Container)
+		}
+		if err := docker.PauseContainer(ctx, d.Container); err != nil {
+			return "", fmt.Errorf("pausing %s: %w", d.Container, err)
+		}
+		paused = true
+	case "paused":
+		return "", fmt.Errorf("%s is already paused by something else: not touching it", d.Container)
+	}
+	thaw := func() error {
+		if !paused {
+			return nil
+		}
+		paused = false
+		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := docker.UnpauseContainer(tctx, d.Container); err != nil {
+			return fmt.Errorf("thawing %s: %w", d.Container, err)
+		}
+		return nil
+	}
+	defer thaw() // also if something below panics
+	cctx, cancel := context.WithTimeout(ctx, pauseWindow)
+	rc, err := docker.Archive(cctx, d.Container, dir)
+	if err == nil {
+		var n int64
+		n, err = io.Copy(tmp, io.LimitReader(rc, maxPausedArchive+1))
+		if err == nil && n > maxPausedArchive {
+			err = fmt.Errorf("the archive of %s is over %d bytes", dir, maxPausedArchive)
+		}
+		rc.Close()
+	}
+	cancel()
+	if terr := thaw(); terr != nil {
+		return "", terr
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	return scratch, extract(tmp)
 }

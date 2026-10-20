@@ -296,10 +296,16 @@ type Data struct {
 	Volume string `yaml:"volume,omitempty"` // the data lives in this Docker named volume (docs/m3.md), not under the home directory
 	// Container is a running container that has Volume mounted. Hermes reads the volume through Docker's read-only archive endpoint of that container (the volume itself is
 	// root-only), so it is required for a replicated volume.
-	Container string   `yaml:"container,omitempty"`
-	Kind      string   `yaml:"kind"`
-	Exclude   []string `yaml:"exclude,omitempty"`  // files only
-	Interval  string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
+	Container string `yaml:"container,omitempty"`
+	// Mount is where a running container has this folder bind-mounted (Portainer's /data), for data that is under the home directory (Path) but root-only: Hermes
+	// reads it through the container's archive endpoint, as it reads a volume. Files only; not with Volume.
+	Mount string `yaml:"mount,omitempty"`
+	// Pause holds the container paused while Hermes copies the data out of it (files only): for data that cannot be copied consistently while it is
+	// written, Portainer's BoltDB. Only when the container is running; thawed always, and not while the kill switch is set (docs/m3.md, the cutover).
+	Pause    bool     `yaml:"pause,omitempty"`
+	Kind     string   `yaml:"kind"`
+	Exclude  []string `yaml:"exclude,omitempty"`  // files only
+	Interval string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
 	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
 	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
 	Volatile []string `yaml:"volatile,omitempty"`

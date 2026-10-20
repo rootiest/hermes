@@ -261,6 +261,25 @@ func TestRealEngineListings(t *testing.T) {
 	}
 }
 
+func TestPauseAndUnpause(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	if err := e.c.PauseContainer(bg, "portainer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.c.UnpauseContainer(bg, "portainer"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(e.requests(), "|"); got != "POST /containers/portainer/pause|POST /containers/portainer/unpause" {
+		t.Errorf("%s", got)
+	}
+	if e.c.PauseContainer(bg, "../x") == nil || e.c.UnpauseContainer(bg, "a b") == nil {
+		t.Error("a name that is not a container's is refused before any request")
+	}
+	if len(e.requests()) != 2 {
+		t.Errorf("%v", e.requests())
+	}
+}
+
 func TestStopStartAndRootDir(t *testing.T) {
 	status := http.StatusNoContent
 	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {

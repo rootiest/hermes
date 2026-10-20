@@ -88,6 +88,10 @@ type API interface {
 	// StopContainer stops a running container (SIGTERM, then SIGKILL after timeout); stopping a stopped one is not an error. StartContainer is its reverse.
 	StopContainer(ctx context.Context, id string, timeout time.Duration) error
 	StartContainer(ctx context.Context, id string) error
+	// PauseContainer freezes a running container's processes (the cgroup freezer: nothing is signalled or restarted) and UnpauseContainer thaws it.
+	// Only a running container can be paused and only a paused one thawed: the caller looks at Containers' State first.
+	PauseContainer(ctx context.Context, id string) error
+	UnpauseContainer(ctx context.Context, id string) error
 	// RootDir is the Engine's data directory (/var/lib/docker): the filesystem that fills when images and volumes pile up.
 	RootDir(ctx context.Context) (string, error)
 	RemoveVolume(ctx context.Context, name string) error
@@ -311,6 +315,22 @@ func (c *Client) StartContainer(ctx context.Context, id string) error {
 		return err
 	}
 	return c.do(ctx, http.MethodPost, "/containers/"+id+"/start", nil, nil)
+}
+
+// PauseContainer freezes a running container.
+func (c *Client) PauseContainer(ctx context.Context, id string) error {
+	if err := validRef(id); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, "/containers/"+id+"/pause", nil, nil)
+}
+
+// UnpauseContainer thaws a paused container.
+func (c *Client) UnpauseContainer(ctx context.Context, id string) error {
+	if err := validRef(id); err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, "/containers/"+id+"/unpause", nil, nil)
 }
 
 // RootDir asks the Engine where it keeps its data.

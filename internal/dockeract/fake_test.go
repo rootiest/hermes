@@ -125,3 +125,23 @@ func TestFakeStopStartAndRoot(t *testing.T) {
 		t.Errorf("root: %q", r)
 	}
 }
+
+func TestFakePauseFollowsTheEnginesStates(t *testing.T) {
+	f := &Fake{ContainerList: []Container{{ID: "a", Name: "portainer", State: "running"}, {ID: "b", Name: "stopped", State: "exited"}}}
+	if err := f.PauseContainer(bg, "portainer"); err != nil || f.ContainerList[0].State != "paused" {
+		t.Fatalf("%v %v", err, f.ContainerList)
+	}
+	if f.PauseContainer(bg, "portainer") == nil {
+		t.Error("a paused container cannot be paused")
+	}
+	if err := f.UnpauseContainer(bg, "portainer"); err != nil || f.ContainerList[0].State != "running" {
+		t.Fatalf("%v", err)
+	}
+	if f.UnpauseContainer(bg, "portainer") == nil || f.PauseContainer(bg, "stopped") == nil || !errors.Is(f.PauseContainer(bg, "zz"), ErrNotFound) {
+		t.Error("only a running container is paused, only a paused one thawed, an unknown one is not found")
+	}
+	f.Fail = map[string]error{"PauseContainer portainer": errors.New("boom")}
+	if f.PauseContainer(bg, "portainer") == nil {
+		t.Error("a forced failure")
+	}
+}

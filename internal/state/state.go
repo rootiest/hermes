@@ -821,10 +821,15 @@ type ReplicaStat struct {
 	// away (including a latest one that has no next comparison yet), zero if none in the window.
 	Transient   int
 	LastLasting time.Time
+	// RecentRuns and RecentTransient are the runs, and the transient mismatches, from the `recent` time passed to ReplicaStats on: the comparison's behaviour
+	// now, apart from what an earlier fix of the manifest has already settled.
+	RecentRuns      int
+	RecentTransient int
 }
 
-// ReplicaStats summarises every subject's comparisons since a time, by service and subject.
-func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, error) {
+// ReplicaStats summarises every subject's comparisons since a time, by service and subject; recent (not before since) starts the stretch that RecentRuns and
+// RecentTransient count.
+func (d *DB) ReplicaStats(ctx context.Context, since, recent time.Time) ([]ReplicaStat, error) {
 	rows, err := d.db.QueryContext(ctx, `SELECT service, subject, kind, started, verdict FROM replica_runs WHERE started >= ? ORDER BY service, subject, started, id`, since.Unix())
 	if err != nil {
 		return nil, err
@@ -843,6 +848,9 @@ func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, 
 		}
 		s := &out[len(out)-1]
 		s.Runs++
+		if !time.Unix(st, 0).Before(recent) {
+			s.RecentRuns++
+		}
 		s.Last, s.LastVerdict = time.Unix(st, 0).UTC(), verdict
 		switch verdict {
 		case VerdictMatch:
@@ -862,8 +870,11 @@ func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, 
 			s.Errors++
 		}
 		if verdict == VerdictMatch || verdict == VerdictExplained || verdict == VerdictInstalled {
-			if !pending[len(out)-1].IsZero() {
+			if p := pending[len(out)-1]; !p.IsZero() {
 				s.Transient++
+				if !p.Before(recent) {
+					s.RecentTransient++
+				}
 				delete(pending, len(out)-1)
 			}
 		}

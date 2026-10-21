@@ -123,7 +123,7 @@ func (s *Shadow) Check(ctx context.Context) error {
 	for _, sub := range s.Subjects {
 		every[sub.Service+"/"+sub.Subject] = sub.Every
 	}
-	stats, err := s.State.ReplicaStats(ctx, now.Add(-window-24*time.Hour))
+	stats, err := s.State.ReplicaStats(ctx, now.Add(-window-24*time.Hour), now.Add(-FlapLookback))
 	if err != nil {
 		return err
 	}

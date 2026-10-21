@@ -38,7 +38,7 @@ send flags:
   --json          print the receipt as JSON
 
 common flags: --manifest FILE, --host NAME, --state FILE, --secrets FILE
-exit status: 0 when the message was delivered, queued for retry (no notifier took it yet: the daemon keeps trying, and asks the other hosts to send it), suppressed as a duplicate or rate limited; 1 when it is not valid or the notifiers cannot be set up. A script that must never fail adds || true.
+exit status: 0 when the message was delivered, queued for retry (no notifier took it yet: the daemon keeps trying, and asks the other hosts to send it), suppressed as a duplicate, rate limited or held by a maintenance window (docs/maintenance.md); 1 when it is not valid or the notifiers cannot be set up. A script that must never fail adds || true.
 `
 
 // notifyStdin is what a piped message body is read from.
@@ -112,6 +112,7 @@ func loadNotifyEngine(c notifyCommon, withState bool) (*notify.Engine, *state.DB
 	e, err := notify.New(notify.Config{Manifest: m, Self: self, Home: home, Secrets: secrets, Store: db})
 	if err == nil {
 		useHostKey(e, m, self)
+		useMaintenance(e)
 	}
 	if err != nil {
 		if db != nil {

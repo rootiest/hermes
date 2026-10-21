@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
+	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/ntfy"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -112,6 +113,9 @@ type Engine struct {
 	ActionsEnabled bool
 	// Relay is whether other hosts are asked to send what this one could not (the manifest's notifications.relay, default true).
 	Relay bool
+	// Maintenance says whether this host is in a maintenance window (docs/maintenance.md); nil means never. While it is, a message below critical that
+	// this host originated is logged as held and not sent. Asked at each Send, so a window opened or closed with the CLI applies to a running daemon.
+	Maintenance func(now time.Time) maintenance.State
 
 	drainMu sync.Mutex
 
@@ -333,6 +337,17 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 			return Receipt{ID: prior.ID, Status: prior.Status, Route: prior.Route, Duplicate: true}, nil
 		}
 	}
+	if why, held := e.heldByMaintenance(m, sev, now); held {
+		// before dedupe and the rate limit, which count only what was sent: a held message must not make the first one after the window look like a repeat
+		rec.Status, rec.LastError = state.NotifyHeld, why
+		rc := Receipt{Status: rec.Status, Route: routeName, Error: why}
+		if e.Store != nil {
+			rid, err := e.Store.RecordNotify(ctx, rec)
+			rc.ID = rid
+			return rc, err
+		}
+		return rc, nil
+	}
 	if e.Store != nil && m.Key != "" && !m.NoDedupe {
 		if id, n, dup, err := e.Store.CheckDedupe(ctx, m.Key, m.Severity, now.Add(-e.dedupeWindow())); err != nil {
 			return Receipt{}, err
@@ -387,6 +402,24 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		_, _ = e.Store.PruneNotifications(lctx, now.Add(-HistoryAge))
 	}
 	return rc, nil
+}
+
+// heldByMaintenance says whether m is held back by this host's maintenance window, and why. Three things go through regardless: a critical message
+// (a failover, a full disk: a planned restart must not hide a real one), a message with actions (a question the owner has to answer), and a relayed
+// message (another host's, which that host chose to send and which reached this one only because its own channels failed).
+func (e *Engine) heldByMaintenance(m Message, sev manifest.Severity, now time.Time) (string, bool) {
+	if e.Maintenance == nil || m.Relay || len(m.Actions) > 0 || sev.Name == manifest.SeverityCritical {
+		return "", false
+	}
+	st := e.Maintenance(now)
+	if !st.Active {
+		return "", false
+	}
+	why := "maintenance until " + st.Until.UTC().Format("15:04 UTC")
+	if st.Reason != "" {
+		why += ": " + st.Reason
+	}
+	return why, true
 }
 
 // attempt tries to get a message out: this host's notifiers, then (unless it arrived by relay, or relay is off) the other hosts, one after another.

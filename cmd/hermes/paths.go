@@ -37,6 +37,15 @@ func defaultKillSwitch() string {
 	return filepath.Join(home, ".config", "hermes", "tasks.off")
 }
 
+// defaultMaintenancePath is the file that holds this host's maintenance window (docs/maintenance.md). It is beside the kill switch, and bash monitors read it too.
+func defaultMaintenancePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "hermes", "maintenance")
+}
+
 // defaultNotifySecrets is where a host keeps its notification secrets unless its manifest says otherwise (hosts.<h>.notify.secrets).
 func defaultNotifySecrets() string {
 	home, err := os.UserHomeDir()

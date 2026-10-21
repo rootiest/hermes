@@ -1,0 +1,115 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package maintenance
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+var t0 = time.Date(2026, 10, 21, 1, 0, 0, 0, time.UTC)
+
+func TestNoFileIsNoWindow(t *testing.T) {
+	st, err := Read(filepath.Join(t.TempDir(), "maintenance"), t0)
+	if err != nil || st.Active || st.Expired {
+		t.Fatalf("got %+v, %v", st, err)
+	}
+	if st, err := Read("", t0); err != nil || st.Active {
+		t.Fatalf("empty path: %+v, %v", st, err)
+	}
+}
+
+func TestOpenReadClose(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sub", "maintenance")
+	st, err := Open(p, t0, 30*time.Minute, "  docker \n restart ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Reason != "docker restart" || !st.Until.Equal(t0.Add(30*time.Minute)) {
+		t.Fatalf("opened %+v", st)
+	}
+	got, err := Read(p, t0.Add(10*time.Minute))
+	if err != nil || !got.Active || got.Reason != "docker restart" || !got.Started.Equal(t0) || !got.Until.Equal(st.Until) {
+		t.Fatalf("read %+v, %v", got, err)
+	}
+	if r := got.Remaining(t0.Add(10 * time.Minute)); r != 20*time.Minute {
+		t.Fatalf("remaining %s", r)
+	}
+	// the file is the documented one-liner a bash monitor reads
+	b, _ := os.ReadFile(p)
+	if string(b) != "1792546200 1792544400 docker restart\n" {
+		t.Fatalf("file %q", b)
+	}
+	if err := Close(p); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Read(p, t0); got.Active {
+		t.Fatal("still active after Close")
+	}
+	if err := Close(p); err != nil {
+		t.Fatalf("closing nothing is not an error: %v", err)
+	}
+}
+
+func TestExpiredWindowIsInactiveButSaidSo(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "maintenance")
+	if _, err := Open(p, t0, time.Hour, "x"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(p, t0.Add(time.Hour)) // the end itself is outside the window
+	if err != nil || got.Active || !got.Expired || got.Remaining(t0.Add(time.Hour)) != 0 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestOpenReplacesAndLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "maintenance")
+	if _, err := Open(p, t0, time.Hour, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(p, t0, 5*time.Minute, "second"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := Read(p, t0)
+	if got.Reason != "second" || !got.Until.Equal(t0.Add(5*time.Minute)) {
+		t.Fatalf("got %+v", got)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 1 {
+		t.Fatalf("directory holds %d entries, want only the file", len(es))
+	}
+}
+
+func TestBadFileFailsOpen(t *testing.T) {
+	for _, body := range []string{"", "soon", "abc def why", "0 0 x", "-5 -5 x", "100\n"} {
+		p := filepath.Join(t.TempDir(), "maintenance")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Read(p, t0)
+		if err == nil || got.Active {
+			t.Errorf("%q: got %+v, %v; want an error and no window", body, got, err)
+		}
+	}
+}
+
+func TestParseDuration(t *testing.T) {
+	ok := map[string]time.Duration{"30m": 30 * time.Minute, "1h30m": 90 * time.Minute, "2h": 2 * time.Hour, "1d": 24 * time.Hour, "1m": time.Minute}
+	for in, want := range ok {
+		if got, err := ParseDuration(in); err != nil || got != want {
+			t.Errorf("%q: got %s, %v; want %s", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "0", "0m", "30s", "25h", "2d", "-1h", "soon", "xd", "1.5d"} {
+		if _, err := ParseDuration(in); err == nil {
+			t.Errorf("%q should be refused", in)
+		}
+	}
+	if _, err := Open(filepath.Join(t.TempDir(), "m"), t0, 48*time.Hour, ""); err == nil || !strings.Contains(err.Error(), "between") {
+		t.Errorf("Open beyond Max: %v", err)
+	}
+}

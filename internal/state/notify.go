@@ -19,6 +19,7 @@ const (
 	NotifyExpired     = "expired"      // it stayed queued past its expiry and was dropped, undelivered
 	NotifySuppressed  = "suppressed"   // the same key and severity was sent within the dedupe window
 	NotifyRateLimited = "rate-limited" // a rate limit of the manifest held it back
+	NotifyHeld        = "held"         // this host was in a maintenance window (docs/maintenance.md): logged, not sent
 )
 
 // NotifyAttempt is one try at one endpoint of one notifier.
@@ -198,6 +199,11 @@ func (d *DB) Notifications(ctx context.Context, limit int) ([]NotifyMessage, err
 		limit = 20
 	}
 	return d.queryNotify(ctx, true, `SELECT `+notifyColumns+` FROM notify_messages ORDER BY created DESC, id DESC LIMIT ?`, limit)
+}
+
+// HeldSince lists the messages a maintenance window held back, created at or after since, oldest first.
+func (d *DB) HeldSince(ctx context.Context, since time.Time) ([]NotifyMessage, error) {
+	return d.queryNotify(ctx, false, `SELECT `+notifyColumns+` FROM notify_messages WHERE status = ? AND created >= ? ORDER BY created, id`, NotifyHeld, since.Unix())
 }
 
 // FindOrigin returns the newest message that carries the id a first host gave it, so a relay or a retry that arrives twice is recognised.

@@ -44,6 +44,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runJob(args[1:], stdout, stderr)
 	case "notify":
 		return runNotify(args[1:], stdout, stderr)
+	case "maintenance":
+		return runMaintenance(args[1:], stdout, stderr)
 	case "failover":
 		return runFailover(args[1:], stdout, stderr)
 	case "placement":
@@ -79,6 +81,7 @@ Commands:
   placement [--json]         who serves each failover group, as this host last heard it (docs/m4.md)
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
   notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)
+  maintenance on|off|status  hold this host's notifications below critical during planned work; ends by itself (docs/maintenance.md)
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   help                       print this help

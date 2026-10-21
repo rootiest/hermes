@@ -36,6 +36,8 @@ host) are skipped unless the host's `promoted_marker` file exists, and container
 | `runner <name> offline in Gitea since <time> UTC` | on the host that runs Gitea (a service with `runner_db` and a running `gitea` container): a CI runner that is not deleted, disabled or ephemeral and has not been seen for five minutes; the database is opened read-only and read at most once a minute |
 | `report heartbeat stale (...)` | no successful scan for five minutes (and then nothing else is said) |
 
+A host in a [maintenance window](maintenance.md) reports its problems here exactly as before: this page says what is wrong, not whether anyone minds.
+
 ## Commands
 
 ```sh

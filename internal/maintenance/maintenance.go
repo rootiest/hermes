@@ -1,0 +1,146 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package maintenance is the per-host maintenance window (docs/maintenance.md): a file that says "this host is being worked on until T", which the
+// notification engine and the bash monitors read to hold their alerts. The file is one line, `<until> <started> <reason>` (epoch seconds, then free
+// text), so a bash script can read it with no Hermes binary at all.
+package maintenance
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// Max is the longest window one `on` may open. A window that ends by itself is the whole point: a forgotten one must not blind the host for days.
+	Max = 24 * time.Hour
+	// Min stops `on 0` and a mistyped unit from opening a window that has closed before the next check.
+	Min = time.Minute
+)
+
+// State is what the file says at one moment.
+type State struct {
+	Active  bool      `json:"active"`
+	Until   time.Time `json:"until,omitempty"`
+	Started time.Time `json:"started,omitempty"`
+	Reason  string    `json:"reason,omitempty"`
+	// Expired is true for a file whose window has ended and that nobody removed yet; Active is false then.
+	Expired bool `json:"expired,omitempty"`
+}
+
+// Remaining is how long the window has left at now (zero when it is not active).
+func (s State) Remaining(now time.Time) time.Duration {
+	if !s.Active || !now.Before(s.Until) {
+		return 0
+	}
+	return s.Until.Sub(now)
+}
+
+// Read reports the window at now. A missing file is no window. A file that cannot be understood is also no window, with the error: the check fails
+// open, because an alert that is wrongly sent costs a glance and one that is wrongly held can cost an outage.
+func Read(path string, now time.Time) (State, error) {
+	if path == "" {
+		return State{}, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return State{}, nil
+	}
+	if err != nil {
+		return State{}, err
+	}
+	st, err := parse(string(b))
+	if err != nil {
+		return State{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if !now.Before(st.Until) {
+		st.Expired = true
+		return st, nil
+	}
+	st.Active = true
+	return st, nil
+}
+
+func parse(s string) (State, error) {
+	f := strings.Fields(strings.SplitN(s, "\n", 2)[0])
+	if len(f) < 2 {
+		return State{}, errors.New("expected \"<until> <started> [reason]\"")
+	}
+	until, err1 := strconv.ParseInt(f[0], 10, 64)
+	started, err2 := strconv.ParseInt(f[1], 10, 64)
+	if err1 != nil || err2 != nil || until <= 0 || started <= 0 {
+		return State{}, errors.New("until and started must be epoch seconds")
+	}
+	return State{Until: time.Unix(until, 0).UTC(), Started: time.Unix(started, 0).UTC(), Reason: strings.Join(f[2:], " ")}, nil
+}
+
+// ParseDuration reads a window length: a Go duration ("30m", "1h30m") or whole days ("1d"), within Min and Max.
+func ParseDuration(s string) (time.Duration, error) {
+	var d time.Duration
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil {
+			return 0, fmt.Errorf("%q is not a duration (try 30m, 2h, 1d)", s)
+		}
+		d = time.Duration(days) * 24 * time.Hour
+	} else {
+		var err error
+		if d, err = time.ParseDuration(s); err != nil {
+			return 0, fmt.Errorf("%q is not a duration (try 30m, 2h, 1d)", s)
+		}
+	}
+	if d < Min || d > Max {
+		return 0, fmt.Errorf("a window is between %s and %s, not %s", Min, Max, s)
+	}
+	return d, nil
+}
+
+// Open starts a window of length d at now, replacing one that is already open (that is how it is extended or shortened). The reason is one line.
+func Open(path string, now time.Time, d time.Duration, reason string) (State, error) {
+	if path == "" {
+		return State{}, errors.New("no home directory to keep the maintenance file in")
+	}
+	if d < Min || d > Max {
+		return State{}, fmt.Errorf("a window is between %s and %s, not %s", Min, Max, d)
+	}
+	reason = strings.Join(strings.Fields(reason), " ")
+	st := State{Active: true, Until: now.Add(d).UTC().Truncate(time.Second), Started: now.UTC().Truncate(time.Second), Reason: reason}
+	line := fmt.Sprintf("%d %d %s\n", st.Until.Unix(), st.Started.Unix(), reason)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return State{}, err
+	}
+	// write beside it and rename, so a bash monitor reading at that moment sees the old window or the new one, never half a line
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".maintenance-*")
+	if err != nil {
+		return State{}, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(line); err != nil {
+		tmp.Close()
+		return State{}, err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return State{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return State{}, err
+	}
+	return st, os.Rename(tmp.Name(), path)
+}
+
+// Close ends the window now. It is not an error that there was none.
+func Close(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}

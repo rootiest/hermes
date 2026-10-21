@@ -1,0 +1,161 @@
+# Maintenance windows
+
+A **maintenance window** says "this host is being worked on until T". While it is open, Hermes holds the notifications this host would send below `critical`, and
+the bash monitors that read the same file hold their fault alerts. It ends by itself. It is separate from the [kill switch](tasks.md#how-a-task-runs), which stops
+tasks from acting; a window changes what is *sent*, never what runs.
+
+**Why.** On 2026-10-20 at 20:57 EDT `dockerd` was restarted on Atlas (to turn on `live-restore` and log rotation). The `livesync` container never stopped, but Docker
+reports its health as `starting` for up to a minute after a daemon restart, and the LiveSync check, which runs every minute, sent `LiveSync problem on Atlas: container
+is starting` and, a minute later, the all-clear. The check was fixed to tolerate a brief `starting` (obsidian-livesync #6); the owner asked for the general answer: a
+way to say "I am working on this host" so planned restarts, deploys and reboots do not page anyone.
+
+## Rules
+
+- **Per host.** A window is on one host, in `~/.config/hermes/maintenance`. Atlas in maintenance does not silence Heracles: each node's own monitoring keeps reporting
+  that a peer is down, which is the failure the two-node designs exist to catch. A message Heracles sends *about* Atlas is Heracles's, and is sent.
+- **Time-boxed.** `on` takes a duration, from 1 minute to 24 hours, and there is no way to open one that does not end. A forgotten window must not blind a host for days.
+  `on` again replaces the window (that is how it is extended or shortened); `off` ends it now.
+- **Hold, not delay.** A held message is logged with the status `held` and is gone: it is not queued and not replayed when the window ends. A held alert about
+  something that is still wrong is raised again by the thing that raises it (the check runs every minute); one about something that fixed itself is exactly the
+  noise the window is for.
+- **What is not held.** Three things are sent as usual, window or not:
+
+  | Message | Why it goes through |
+  |---|---|
+  | severity `critical` | a failover, a full disk, a silent witness: a planned restart must not hide a real one |
+  | a message with buttons (`actions`) | it is a question the owner has to answer; holding it would stall a failover decision |
+  | a message another host *relayed* here | that host chose to send it and reached this one only because its own channels failed; it is not about this host's work |
+
+- **Fail open.** A missing, expired, empty or unreadable window file is no window. An alert wrongly sent costs a glance; one wrongly held can cost an outage. The
+  daemon logs an unreadable file once, not at every send.
+- **The window is a file, and the file is the contract.** Hermes and the bash monitors share nothing but its format, so a monitor needs no Hermes binary.
+
+## The file
+
+`~/.config/hermes/maintenance` (beside `tasks.off`), one line:
+
+```
+<until> <started> <reason...>
+```
+
+`until` and `started` are Unix epoch seconds, the reason is free text on the same line. It is written beside the file and renamed into place, so a reader sees the old
+window or the new one, never half a line. An expired file is harmless and is replaced or removed by the next `on` or `off`. From bash:
+
+```sh
+until=; { read -r until _ < ~/.config/hermes/maintenance; } 2>/dev/null
+[ "${until:-0}" -gt "$(date +%s)" ] && echo "in a window"
+```
+
+`hermes maintenance active` does the same and exits 0 in a window, 1 outside one.
+
+## Commands
+
+```sh
+hermes maintenance on 30m restarting docker   # hold this host's notifications below critical for 30 minutes (1m to 24h; 30m, 2h, 1d)
+hermes maintenance status [--json]            # is a window open, until when, since when, why, and how many messages it has held
+hermes maintenance off                        # end it now, and print what it held
+hermes maintenance active                     # exit 0 in a window, 1 outside one (for scripts)
+```
+
+`off` is where the owner learns what they missed: it prints the number of messages held and one line per kind (severity, source, title, and `xN` for repeats), newest
+first, at most ten kinds; `hermes notify log` has every one. A window that ran out by itself is reported by `status` ("the window ended at ..., it held N") until the
+next `on` or `off`. All times are UTC, like the notification log. `--state FILE` points at another state database (the default is the daemon's).
+
+The daemon needs no restart: the engine reads the file at each send, so a window opened or closed with the CLI applies to a daemon that is already running.
+
+## What a held message looks like
+
+In `hermes notify log` the message is there with the status `held` and the reason in its error column (`maintenance until 13:00 UTC: docker restart`).
+`hermes notify` prints `notification 7: held (route <name>): maintenance until ...` and exits 0, like a duplicate or a rate-limited message. Held messages are checked
+before the dedupe and the rate limit, which count only what was sent, so the first message after the window is never mistaken for a repeat of one that was held.
+They are pruned with the rest of the log after 14 days.
+
+## The bash monitors
+
+A monitor that sends its own alerts reads the file itself. The pattern, from `livesync-check.sh` (obsidian-livesync):
+
+- **A new fault inside a window is held:** logged `held (maintenance)`, not sent, and its "last alerted" stamp is *not* written. The fault is still recorded, so a fault
+  that is still there when the window ends is a fault that has never been announced, and alerts on the next run.
+- **An all-clear follows what was announced.** A fault that was alerted before the window still gets its all-clear, inside the window too; otherwise the owner would be left
+  with an open alert. A fault that cleared inside the window was never announced, and gets none.
+- **Held only below priority 5**, and never the `--test` alert.
+
+The other bash alert paths (the failover watchers, `standby/alert.sh`, the snapshot and pull scripts of rootiest-hub) are not changed yet; see the slices.
+
+## Slices
+
+Built one pull request at a time, each useful alone.
+
+| Slice | What | State |
+|---|---|---|
+| **Ma** | The window file (`internal/maintenance`), `hermes maintenance on\|off\|status\|active`, the engine's hold and the `held` status, what `off` prints | built (2026-10-21) |
+| **Mb** | The LiveSync check reads the file (obsidian-livesync), and `tests/test-monitor-maintenance.sh` | built (2026-10-21); not deployed to Atlas and Heracles until its pull request is merged |
+| **Mc** | The end of a window announced: the daemon notices an expired window and sends one `notice` with what it held, so a window that ran out is not silent | planned |
+| **Md** | A heartbeat page, `/maintenance`, so the status page on the witness can show a host as in maintenance and hold its own alerts about it (rootiest-hub) | planned |
+| **Me** | The other bash alert paths use the same gate until they move to `hermes notify` ([notify.md](notify.md), Slices) | planned |
+| **Mf** | `make deploy` opens a short window on the host it is installing on | planned; to be decided, because a deploy that fails inside its own window hides that failure |
+
+### Ma: what to know
+
+- **The package** `internal/maintenance` has no dependencies on the rest of Hermes: `Read(path, now)`, `Open(path, now, d, reason)`, `Close(path)`, `ParseDuration`, and the
+  limits `Min` (1 minute) and `Max` (24 hours). `Read` returns a `State` with `Active` and `Expired`; the end of the window is outside it (a window until 13:00 is over at 13:00).
+- **The engine** has one new field, `Engine.Maintenance func(now) maintenance.State`, nil meaning never. Both places an engine is made (the CLI and the daemon) set it
+  with `useMaintenance`, which reads the default file at each send. The decision is `heldByMaintenance`, in `Send` after the origin check and before dedupe: not for a
+  relayed message, a message with actions, or severity `critical`.
+- **No schema change.** `held` is a new value of the existing `status` column, which has no constraint, so `state.db` stays at its schema version and an older binary reading a
+  newer database sees an unknown status and shows it as it is. `DB.HeldSince(since)` lists the held messages for `off` and `status`.
+- **`off` counts from the window's start**, not from the last 24 hours, so a message held by an earlier window is not reported as this one's. A host with no state database
+  held nothing and says `held: 0`.
+- **Exit statuses.** `on` and `off` exit 0; a duration that is missing, malformed, under a minute or over 24 hours exits 2 and opens nothing. `active` exits 0 or 1 only.
+- **A relay is not held.** The window belongs to the host it is on. Atlas in maintenance still takes and sends a message Heracles relays to it, because Heracles asked for it
+  after its own channels failed.
+
+### Mb: what to know
+
+- **Nothing changed for a monitor outside a window.** The check reads the file once per fault decision (`in_maintenance`), with `MAINT_FILE` to override the path in tests.
+- **`send` returns 3 when it held a message**, and the caller then skips writing `last-alert`. It returns 0 otherwise, as before: delivery errors are only logged.
+- **The rebuild notice is not held.** It reports what a client did to the database, not downtime, and is rare and deliberate.
+- **Tested against stubs.** `tests/test-monitor-maintenance.sh` runs the real script with a stub `docker` (health from a file) and `curl` (a log) in a temporary home, and checks: a
+  fault outside a window is sent and recorded; inside it, held, tracked and not recorded as announced; a fault that clears inside it gets no all-clear; a fault that outlasts the
+  window alerts at once; an announced fault's all-clear goes out inside a window; an expired or unreadable file holds nothing; `--test` is never held. It runs in
+  `tests/run-tests.sh`, which CI runs.
+- **Deploying it** is a copy of `deploy/monitor/livesync-check.sh` to `~/docker/livesync/` on Atlas and Heracles (the same way the `starting` fix went out). Until then a window
+  holds Hermes's messages and not the LiveSync check's.
+
+## Decisions
+
+Made when it was built, on 2026-10-21, after the false alert above; they follow the proposal the owner was shown and asked to start on.
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Where it lives | In Hermes, as a command and a file, not a flag only the bash scripts read: it needs the expiry, a status and the priority rule anyway. The file is plain enough for a monitor with no Hermes |
+| 2 | Per host or fleet-wide | Per host. A fleet-wide mute would silence the peer that is supposed to notice a host that stays down |
+| 3 | How long | At most 24 hours, at least a minute, and always ending. There is no "until I turn it off" |
+| 4 | Held or delayed | Held. A message is not queued or replayed; a condition that persists raises its alert again, and one that does not was noise |
+| 5 | What still goes through | `critical`, messages with buttons, relayed messages |
+| 6 | An unreadable file | No window |
+
+## Tests
+
+- `internal/maintenance`: no file is no window; open, read and close (and the exact line a bash monitor reads); an expired window is inactive but reported; replacing a window and
+  leaving no temporary file; empty, malformed and negative files fail open; duration parsing (accepted forms, limits).
+- `internal/notify`: held below critical (all three steps) and logged; critical goes through; a relayed message and a message with actions go through; the window ends by itself
+  and the dedupe is not used up by held messages; no hook or a closed window sends as before; a held message is not queued.
+- `cmd/hermes`: `on`, `status` (text and JSON), `active` and `off` through a window; refusals (no duration, seconds, over a day, not a duration, no command); `on` again extends;
+  `off` reports only what this window held, grouped; an expired file is off; `hermes notify` end to end: held in a window and not sent, `critical` delivered, delivered after `off`.
+- obsidian-livesync `tests/test-monitor-maintenance.sh`: see Mb.
+
+## Risks
+
+- **Muting a real problem.** A window is a promise that the owner is watching. The limits are the answer: it ends by itself within a day, `critical` goes through, `status` and `off`
+  say what was held, and `hermes notify log` has all of it. A window opened and forgotten ends in at most 24 hours.
+- **Whoever can run `hermes` as the user can open one.** The same trust as the kill switch and the keys; the file is world-readable (monitors may run as another user) but is written only by
+  its owner.
+- **Two readers, one format.** A change to the file's format has to change Hermes and every monitor that reads it together. The format is one line on purpose.
+- **Clocks.** A monitor compares the epoch in the file with its own `date +%s`, Hermes with its own clock; hosts are kept in time by NTP, and a skew of seconds moves the end of a window by seconds.
+- **A deploy that fails inside its own window** would be held (Mf is not built for this reason).
+
+## Not in this slice
+
+Fleet-wide windows, a window on a schedule, a window opened from the API or from a notification button (a button would have to be a signed action; see [m4.md](m4.md)), holding
+`critical`, and any change to what the heartbeat's `/problems` reports (a host in maintenance still lists a stopped container: that page says what is wrong, not whether anyone minds).

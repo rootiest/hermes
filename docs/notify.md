@@ -231,14 +231,15 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 | **M3.5b** | MQTT (a small MQTT 3.1.1 client, QoS 1) and Mattermost (incoming webhook) notifiers | built |
 | **M3.5c** | The outbox with expiry, relay with an origin id (the sending host owns a message; a receiver never queues a relayed one), `POST /v1/notify`, the `/problems` line, the daemon's drain loop | built |
 | **M3.5d** | Action tokens (signed, expiring, single use) and their rendering for each notifier, **switched off** until M4 adds the routes a press goes to | built |
+| follow-up | [Maintenance windows](maintenance.md): a host in a window holds what it would send below `critical`; `critical`, messages with buttons and relayed messages go through | built (2026-10-21), slice Ma |
 | after the shadow week | Moving the callers: the bash `curl` alerts become `hermes notify`, then the icon digest; the `ntfy_env` stopgap is dropped | planned |
 
 ### M3.5a: how it behaves
 
 - **A send is bounded.** One send gives up after `--timeout` (30 s) however many notifiers and endpoints it has, and is still written to the log when it runs out of time.
-- **Exit status** of `hermes notify`: 0 when the message was delivered, suppressed as a duplicate or rate limited; 1 when no notifier took it (a script that must never fail adds `|| true`, as `alert.sh` does with its `curl`). The body comes from the arguments or, when none are given, from a pipe.
+- **Exit status** of `hermes notify`: 0 when the message was delivered, suppressed as a duplicate, rate limited or held by a [maintenance window](maintenance.md); 1 when no notifier took it (a script that must never fail adds `|| true`, as `alert.sh` does with its `curl`). The body comes from the arguments or, when none are given, from a pipe.
 - **`check` does not claim what it did not test.** Without `--send` an endpoint is `configured` (the secret is here and the URL looks right), not `ok`; `--send` publishes a quiet `info` message to each endpoint and says `ok` or `fail`. A check is not a notification: it is not logged or deduped.
-- **The log** (`hermes notify log`, `state.db`): every message with its route, status (`delivered`, `failed`, `suppressed`, `rate-limited`), the error when there was one and each attempt. Messages are kept 14 days.
+- **The log** (`hermes notify log`, `state.db`): every message with its route, status (`delivered`, `failed`, `suppressed`, `rate-limited`, `held` while a [maintenance window](maintenance.md) is open on the host), the error when there was one and each attempt. Messages are kept 14 days.
 - **A title that is not ASCII** is sent RFC 2047 encoded (ntfy decodes it) instead of being refused; tags that cannot travel in a header are dropped.
 
 ### M3.5b: the other two kinds

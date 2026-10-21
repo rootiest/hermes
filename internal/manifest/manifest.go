@@ -204,12 +204,13 @@ type TaskConfig struct {
 	MaxGB      int    `yaml:"max_gb,omitempty"`
 }
 
-// Check kinds for components without a hostname. Target is a container name (z2m), the border router's base URL (otbr), or
-// container:port (matter).
+// Check kinds for components without a hostname. Target is a container name (z2m), the border router's base URL (otbr),
+// container:port (matter), or host:port (mqtt).
 const (
 	CheckZ2M    = "z2m"    // Zigbee2MQTT: the container runs and is not unhealthy, its web frontend answers; detail: paired devices
 	CheckOTBR   = "otbr"   // Thread border router: its REST API says leader, router or child; detail: role and routers
 	CheckMatter = "matter" // Matter server: the container runs and is not unhealthy and its port answers; detail: nodes
+	CheckMQTT   = "mqtt"   // MQTT broker: answers a CONNECT with a CONNACK (any return code, "not authorised" too: no credentials are sent)
 )
 
 // Check is one component check.

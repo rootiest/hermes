@@ -5,6 +5,7 @@ package manifest
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"path"
@@ -134,8 +135,13 @@ func (m *Manifest) Validate() error {
 				if p, err := strconv.Atoi(port); !ok || name == "" || err != nil || p < 1 || p > 65535 {
 					add(cw+".target", "matter needs container:port, got %q", c.Target)
 				}
+			case CheckMQTT:
+				host, port, err := net.SplitHostPort(c.Target)
+				if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
+					add(cw+".target", "mqtt needs host:port, got %q", c.Target)
+				}
 			default:
-				add(cw+".kind", "must be z2m, otbr or matter, got %q", c.Kind)
+				add(cw+".kind", "must be z2m, otbr, matter or mqtt, got %q", c.Kind)
 			}
 		}
 		for _, jn := range sortedKeys(h.Jobs) {

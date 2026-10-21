@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"os/exec"
 	"sort"
@@ -89,6 +90,8 @@ func RunChecks(ctx context.Context, specs []CheckSpec, env Env) []string {
 			out = append(out, checkOTBR(ctx, env, s))
 		case manifest.CheckMatter:
 			out = append(out, checkMatter(ctx, env, s))
+		case manifest.CheckMQTT:
+			out = append(out, checkMQTT(ctx, s))
 		default:
 			out = append(out, fmt.Sprintf("%s down unknown check kind %s", s.ID, s.Kind))
 		}
@@ -185,6 +188,36 @@ func checkMatter(ctx context.Context, env Env, s CheckSpec) string {
 		n = strconv.Itoa(len(doc.Nodes))
 	}
 	return fmt.Sprintf("%s up %dms %s", s.ID, ms(took), plural(n, "node"))
+}
+
+// mqttConnect is a bare MQTT 3.1.1 CONNECT (clean session, 10 s keepalive, client id "hermes-check", no credentials).
+var mqttConnect = []byte{0x10, 0x18, 0, 4, 'M', 'Q', 'T', 'T', 4, 2, 0, 10, 0, 12, 'h', 'e', 'r', 'm', 'e', 's', '-', 'c', 'h', 'e', 'c', 'k'}
+
+// mqttTimeout bounds the connect and the wait for the broker's answer.
+var mqttTimeout = 5 * time.Second
+
+// checkMQTT asks a broker to connect and counts any CONNACK as an answer: a broker that refuses a client with no credentials ("not authorised") is up,
+// and a port that only accepts connections is not enough. The broker logs one refused connection per check.
+func checkMQTT(ctx context.Context, s CheckSpec) string {
+	start := time.Now()
+	d := net.Dialer{Timeout: mqttTimeout}
+	conn, err := d.DialContext(ctx, "tcp", s.Target)
+	if err != nil {
+		return s.ID + " down not answering on " + s.Target
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(mqttTimeout))
+	ack := make([]byte, 4)
+	if _, err := conn.Write(mqttConnect); err != nil {
+		return s.ID + " down broker closed the connection"
+	}
+	if _, err := io.ReadFull(conn, ack); err != nil {
+		return s.ID + " down broker did not answer a connect"
+	}
+	if ack[0] != 0x20 || ack[1] != 2 {
+		return s.ID + " down not an MQTT broker"
+	}
+	return fmt.Sprintf("%s up %dms answers MQTT", s.ID, ms(time.Since(start)))
 }
 
 // ChecksCache runs the checks now and every interval, so a request never waits on Docker or a component.

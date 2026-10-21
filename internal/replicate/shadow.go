@@ -52,7 +52,7 @@ type Finding struct {
 type Shadow struct {
 	State    *state.DB
 	Subjects []ShadowSubject
-	Window   time.Duration // the clean stretch that counts (default 7 days)
+	Window   time.Duration // the clean stretch that counts (default DefaultWindow)
 	Poll     time.Duration // how often it looks (default 10 minutes)
 	Started  time.Time     // when this process started: a subject with no comparison yet is not "stale" before a few intervals have passed
 	Logf     func(format string, args ...any)
@@ -74,7 +74,7 @@ func (s *Shadow) window() time.Duration {
 	if s.Window > 0 {
 		return s.Window
 	}
-	return 7 * 24 * time.Hour
+	return DefaultWindow
 }
 
 // Findings returns the findings of the latest check.

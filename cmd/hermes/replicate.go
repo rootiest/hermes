@@ -31,7 +31,7 @@ const replicateUsage = `usage:
   hermes replicate compare  [--volatile T1,T2] A.db B.db    do two databases match? exit 0 for match or explained, 1 for a mismatch
   hermes replicate manifest [--exclude P]... [--no-hash] [--json] DIR   what a tree holds: files, sizes and hashes (symlinks recorded, never followed)
   hermes replicate trees    [--exclude P]... [--moving D] A B   byte-level comparison of two trees; files changed in the last D (default 0: none) are "moving"
-  hermes replicate report   [--days N] [--manifest FILE] [--host H] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean week per subject; with the manifest, what this host compares and when each will be ready)
+  hermes replicate report   [--days N] [--manifest FILE] [--host H] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean window per subject, 3 days by default; with the manifest, what this host compares and when each will be ready)
   hermes replicate sync     [--apply] [--large] [--owner URL] SERVICE TREE   compare (and with --apply copy) one tree now, by hand: the first big copy needs --large
 Local only: nothing is transferred and nothing but DST is written (docs/m3.md).
 `
@@ -75,7 +75,7 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		host = fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
 		statePath = fs.String("state", defaultStatePath(), "state database")
 	case "report":
-		days = fs.Int("days", 7, "the window the clean stretch must cover")
+		days = fs.Int("days", int(replicate.DefaultWindow/(24*time.Hour)), "the window the clean stretch must cover")
 		statePath = fs.String("state", defaultStatePath(), "state database")
 		mf = fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml): with it the report lists what this host compares, however little has been compared, and checks the schedule was kept")
 		host = fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
@@ -232,8 +232,12 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 			if e.Installed > 0 {
 				installed = fmt.Sprintf(", %d installed", e.Installed)
 			}
-			fmt.Fprintf(stdout, "%-14s %-28s %-6s %5d runs  %d match, %d explained, %d mismatch, %d error%s  %s\n",
-				e.Service, e.Subject, e.Kind, e.Runs, e.Matches, e.Explained, e.Mismatches, e.Errors, installed, status)
+			mism := fmt.Sprintf("%d mismatch", e.Mismatches)
+			if e.Transient > 0 {
+				mism += fmt.Sprintf(" (%d went away at the next run)", e.Transient)
+			}
+			fmt.Fprintf(stdout, "%-14s %-28s %-6s %5d runs  %d match, %d explained, %s, %d error%s  %s\n",
+				e.Service, e.Subject, e.Kind, e.Runs, e.Matches, e.Explained, mism, e.Errors, installed, status)
 		}
 		fmt.Fprintf(stdout, "%d of %d subjects ready (a clean %d days)\n", ready, len(ev), *days)
 	case "compare":

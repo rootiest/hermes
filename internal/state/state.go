@@ -816,6 +816,11 @@ type ReplicaStat struct {
 	Last         time.Time // the latest run
 	LastMismatch time.Time // zero if none in the window
 	LastVerdict  string
+	// Transient counts the mismatches that went away: the next comparison of the subject (errors do not count) matched, was explained, or installed. A copy
+	// that really differs keeps differing; a live table that changed between the two copies does not. LastLasting is the last mismatch that did not go
+	// away (including a latest one that has no next comparison yet), zero if none in the window.
+	Transient   int
+	LastLasting time.Time
 }
 
 // ReplicaStats summarises every subject's comparisons since a time, by service and subject.
@@ -826,6 +831,7 @@ func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, 
 	}
 	defer rows.Close()
 	var out []ReplicaStat
+	pending := map[int]time.Time{} // per subject (its index in out): the latest mismatch no later comparison has settled yet
 	for rows.Next() {
 		var svc, sub, kind, verdict string
 		var st int64
@@ -848,9 +854,22 @@ func (d *DB) ReplicaStats(ctx context.Context, since time.Time) ([]ReplicaStat, 
 		case VerdictMismatch:
 			s.Mismatches++
 			s.LastMismatch = time.Unix(st, 0).UTC()
+			if p := pending[len(out)-1]; !p.IsZero() {
+				s.LastLasting = p // the one before it was followed by another mismatch, not by a match
+			}
+			pending[len(out)-1] = s.LastMismatch
 		default:
 			s.Errors++
 		}
+		if verdict == VerdictMatch || verdict == VerdictExplained || verdict == VerdictInstalled {
+			if !pending[len(out)-1].IsZero() {
+				s.Transient++
+				delete(pending, len(out)-1)
+			}
+		}
+	}
+	for i, p := range pending {
+		out[i].LastLasting = p
 	}
 	return out, rows.Err()
 }

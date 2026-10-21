@@ -216,9 +216,9 @@ services:
 		t.Fatal(err)
 	}
 	now := time.Now()
-	// svc.db: eight days, but only a handful of the 168 comparisons an hourly schedule gives a week: the schedule was not kept.
-	for i := 0; i < 8; i++ {
-		db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "svc", Subject: "svc.db", Kind: "sqlite", Started: now.Add(-time.Duration(8-i) * 24 * time.Hour), Finished: now, Verdict: state.VerdictMatch})
+	// svc.db: four days, but only a handful of the 72 comparisons an hourly schedule gives in the 3-day window: the schedule was not kept.
+	for i := 0; i < 4; i++ {
+		db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "svc", Subject: "svc.db", Kind: "sqlite", Started: now.Add(-time.Duration(4-i) * 24 * time.Hour), Finished: now, Verdict: state.VerdictMatch})
 	}
 	// A subject the manifest does not declare (any more) is left out.
 	db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "gone", Subject: "gone.db", Kind: "sqlite", Started: now, Finished: now, Verdict: state.VerdictMatch})
@@ -228,7 +228,7 @@ services:
 		t.Fatalf("code %d err %q", code, errb.String())
 	}
 	got := out.String()
-	for _, want := range []string{"svc.db", "only 8 comparisons of the 168 the schedule gives", "data/", "not compared yet", "0 of 2 subjects ready"} {
+	for _, want := range []string{"svc.db", "only 4 comparisons of the 72 the schedule gives", "data/", "not compared yet", "0 of 2 subjects ready"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("report lacks %q:\n%s", want, got)
 		}
@@ -255,7 +255,7 @@ func TestAWaitingSubjectSaysWhenItWillBeReady(t *testing.T) {
 	db.Close()
 	var out, errb bytes.Buffer
 	run([]string{"replicate", "report", "--state", sp}, &out, &errb)
-	want := "ready " + now.Add(-48*time.Hour).Add(7*24*time.Hour).Local().Format("Mon 2 Jan 15:04")
+	want := "ready " + now.Add(-48*time.Hour).Add(replicate.DefaultWindow).Local().Format("Mon 2 Jan 15:04")
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("want %q in:\n%s", want, out.String())
 	}

@@ -97,6 +97,7 @@ func TestFailoverStatusAndEvents(t *testing.T) {
 
 func TestFailoverReport(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", dir) // no manifest to find
 	sp, lp := filepath.Join(dir, "state.db"), filepath.Join(dir, "rev.log")
 	db, err := state.Open(sp)
 	if err != nil {
@@ -320,5 +321,54 @@ services:
 	}
 	if got := shadowGroups(m, "heracles"); len(got) != 1 || got[0] != "a" {
 		t.Errorf("heracles decides d too, but a drill group is never judged on real checks: %v", got)
+	}
+}
+
+// The drill group has no bash watcher, so its shadow decisions are "only in the shadow" by design. The gate (a week of this exiting 0) must not fail on it,
+// and must fail loudly, not quietly pass, when it cannot tell which group is the drill.
+func TestFailoverReportDoesNotCompareDrillGroups(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	sp, lp := filepath.Join(dir, "state.db"), filepath.Join(dir, "rev.log")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	t0 := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Minute)
+	ev := func(group string, m int, kind, detail string) {
+		db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: t0.Add(time.Duration(m)*time.Minute + 14*time.Second), Kind: kind, Detail: detail})
+	}
+	ev("a", 0, "checks", "http=up tailscale=up pool=healthy")
+	ev("d", 0, "checks", "http=up tailscale=up pool=healthy")
+	ev("d", 10, "log", "Atlas down by all 3 checks; asking after 1 min")
+	ev("d", 13, "log", "asked the owner (promote request drill-2082770f); automatic in 30 min without an answer")
+	db.Close()
+	os.WriteFile(lp, []byte(""), 0o644)
+	mp := filepath.Join(dir, "manifest.yaml")
+	y := strings.Replace(shadowManifest, "  b: {home: heracles, backups: [atlas]}\n", "  b: {home: heracles, backups: [atlas]}\n  d: {home: atlas, backups: [heracles], drill: true, marker: docker/failover/PROMOTED-DRILL}\n", 1)
+	if y == shadowManifest {
+		t.Fatal("the test manifest has no group b line to put the drill group after")
+	}
+	os.WriteFile(mp, []byte(y), 0o644)
+	var out, errb bytes.Buffer
+	code := run([]string{"failover", "report", "--state", sp, "--bash-log", lp, "--manifest", mp}, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "group a: agree") || !strings.Contains(out.String(), "group d: a drill group, no bash watcher: not compared (2 shadow decisions)") ||
+		strings.Contains(out.String(), "DISAGREE") {
+		t.Errorf("with the manifest the drill group is listed, not compared: %d %s %s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	code = run([]string{"failover", "report", "--state", sp, "--bash-log", lp}, &out, &errb)
+	if code != 1 || !strings.Contains(out.String(), "group d: DISAGREE") || !strings.Contains(errb.String(), "drill groups cannot be told apart") {
+		t.Errorf("without a manifest the report cannot tell, says so, and fails: %d %s %s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	bad := filepath.Join(dir, "broken.yaml")
+	os.WriteFile(bad, []byte("not: [a manifest"), 0o644)
+	code = run([]string{"failover", "report", "--state", sp, "--bash-log", lp, "--manifest", bad}, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "warning") {
+		t.Errorf("an unreadable manifest is a warning and the drill group is compared (fails): %d %s %s", code, out.String(), errb.String())
 	}
 }

@@ -20,6 +20,7 @@ the source and regenerate.
 - [icons.md](icons.md): icon tracking: which icon each service shows, whether it is the current one in rootiest-icons.
 - [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
 - [notify.md](notify.md): the plan for one notification function (notifiers, routes, failover) between M3 and M4.
+- [maintenance.md](maintenance.md): maintenance windows: `hermes maintenance on 30m`, what a host holds while one is open, the file bash monitors read, and the slices.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 More documents (operations, API reference) are added as each milestone lands.

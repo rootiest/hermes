@@ -26,6 +26,8 @@ A task only **plans** (builds the list of objects it would change, changing noth
 - **Mode**, per task and host (manifest): `off` never runs; `dry-run` (the default) plans and records; `on` plans, then applies.
 - **Kill switch:** while the file `~/.config/hermes/tasks.off` exists, every task that is `on` behaves as `dry-run`, immediately (the file is checked at each run; no restart, no deploy), and `--apply` by hand is refused. Remove the file to go back.
   `touch ~/.config/hermes/tasks.off` is the emergency stop.
+- **Not a maintenance window.** The kill switch stops tasks from *acting*; a [maintenance window](maintenance.md) (`hermes maintenance on 30m`) holds *notifications* and stops nothing. Planned work
+  on a host usually wants the second, and the emergency stop the first.
 - **Bounds:** a plan with more than `max_objects` objects (default 200) or more than `max_gb` (default 20 GB) is **refused**, not trimmed: the run fails, the plan is still recorded so it can be read, and nothing is applied.
   A person can allow it by hand with `--large`; the scheduler never can.
 - **Timeout** (default 10 minutes): a run that exceeds it is recorded as `timeout`. A task that ignores its context cannot be killed and keeps its slot until it returns; it is not started again meanwhile.

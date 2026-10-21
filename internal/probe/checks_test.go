@@ -6,6 +6,7 @@ package probe
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,78 @@ func TestChecksMatter(t *testing.T) {
 	}
 	if got := RunChecks(context.Background(), spec, fakeEnv{}.env())[0]; got != "ma-matter down container matter missing" {
 		t.Errorf("container missing: %q", got)
+	}
+}
+
+// broker answers each connection with reply (nothing when reply is empty), after reading the client's CONNECT; it returns the address and what it read.
+func broker(t *testing.T, reply []byte) (string, <-chan []byte) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got := make(chan []byte, 4)
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 64)
+				n, _ := c.Read(buf)
+				got <- buf[:n]
+				if len(reply) == 0 {
+					<-done // says nothing and keeps the connection open
+				}
+				c.Write(reply)
+			}()
+		}
+	}()
+	return ln.Addr().String(), got
+}
+
+func TestChecksMQTT(t *testing.T) {
+	run := func(addr string) string {
+		return RunChecks(context.Background(), []CheckSpec{{ID: "mqtt", Kind: "mqtt", Target: addr}}, fakeEnv{}.env())[0]
+	}
+	addr, got := broker(t, []byte{0x20, 2, 0, 0}) // accepted
+	if r := run(addr); !strings.HasPrefix(r, "mqtt up ") || !strings.HasSuffix(r, "ms answers MQTT") {
+		t.Errorf("a broker that accepts: %q", r)
+	}
+	if c := <-got; len(c) != 26 || c[0] != 0x10 || string(c[4:8]) != "MQTT" || c[8] != 4 || c[9] != 2 {
+		t.Errorf("a plain MQTT 3.1.1 CONNECT, clean session, no credentials: %v", c)
+	}
+	refuse, _ := broker(t, []byte{0x20, 2, 0, 5}) // not authorised, which is what a broker with no anonymous access says to this check
+	if r := run(refuse); !strings.HasPrefix(r, "mqtt up ") {
+		t.Errorf("a broker that refuses a client without credentials is up: %q", r)
+	}
+	web, _ := broker(t, []byte("HTTP/1.1 400 Bad Request\r\n"))
+	if r := run(web); r != "mqtt down not an MQTT broker" {
+		t.Errorf("something else on the port: %q", r)
+	}
+	old := mqttTimeout
+	mqttTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { mqttTimeout = old })
+	for name, reply := range map[string][]byte{"another packet type": {0x40, 2, 0, 0}, "a CONNACK of the wrong length": {0x20, 3, 0, 0}} {
+		wrong, _ := broker(t, reply)
+		if r := run(wrong); r != "mqtt down not an MQTT broker" {
+			t.Errorf("%s: %q", name, r)
+		}
+	}
+	mute, _ := broker(t, nil)
+	if r := run(mute); r != "mqtt down broker did not answer a connect" {
+		t.Errorf("accepts the connection and says nothing: %q", r)
+	}
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	closed := ln.Addr().String()
+	ln.Close()
+	if r := run(closed); r != "mqtt down not answering on "+closed {
+		t.Errorf("nothing listening: %q", r)
 	}
 }
 

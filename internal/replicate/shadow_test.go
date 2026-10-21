@@ -277,3 +277,39 @@ func TestTheDayNeverPassesTheWindowEvenWhenTheSubjectIsNotReady(t *testing.T) {
 		t.Fatalf("%q", r.logs)
 	}
 }
+
+// The shadow judges flapping over the last day only, not over the whole window: noise a manifest fix has since ended must not keep a subject waiting. A subject
+// whose comparison is still not holding still is not ready, however long it has not had a lasting mismatch.
+func TestTheShadowLooksBackADayForFlapping(t *testing.T) {
+	build := func(mismatchHoursAgo ...int) *shadowRig {
+		r := newShadowRig(t, time.Hour)
+		bad := map[int]bool{}
+		for _, h := range mismatchHoursAgo {
+			bad[h] = true
+		}
+		for h := 75; h >= 1; h-- { // hourly, for 75 hours: a clean stretch longer than the 72-hour window, the schedule kept
+			if bad[h] {
+				r.run("gitea.db", state.VerdictMismatch, "table sessions differs", time.Duration(h)*time.Hour)
+			} else {
+				r.run("gitea.db", state.VerdictMatch, "", time.Duration(h)*time.Hour)
+			}
+		}
+		return r
+	}
+	lastLine := func(r *shadowRig) string {
+		r.check()
+		return r.logs[len(r.logs)-1]
+	}
+	// three mismatches long ago, each gone at the next comparison: ready
+	if l := lastLine(build(60, 50, 40)); !strings.Contains(l, "is ready") {
+		t.Errorf("noise from before the last day: %q", l)
+	}
+	// the same three within the last day: not ready, and not for a lasting mismatch
+	if l := lastLine(build(20, 12, 5)); !strings.Contains(l, "matches the standby (day 3 of 3)") {
+		t.Errorf("noise in the last day: %q", l)
+	}
+	// two within the last day are not a pattern
+	if l := lastLine(build(20, 5)); !strings.Contains(l, "is ready") {
+		t.Errorf("two odd comparisons: %q", l)
+	}
+}

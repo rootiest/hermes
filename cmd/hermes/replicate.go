@@ -183,7 +183,7 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		}
 		defer db.Close()
 		window := time.Duration(*days) * 24 * time.Hour
-		stats, err := db.ReplicaStats(ctx, time.Now().Add(-window-24*time.Hour))
+		stats, err := db.ReplicaStats(ctx, time.Now().Add(-window-24*time.Hour), time.Now().Add(-replicate.FlapLookback))
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
 			return 1

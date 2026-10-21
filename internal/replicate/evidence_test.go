@@ -130,14 +130,29 @@ func TestAMismatchThatWentAwayDoesNotRestartTheCleanStretch(t *testing.T) {
 	// more than 2% of the comparisons: not holding still
 	s = stat(2000, 0, 8*24*time.Hour, 0, state.VerdictMatch)
 	s.Mismatches, s.Matches, s.Transient = 41, s.Matches-41, 41
+	s.RecentRuns, s.RecentTransient = 288, 41 // a bad day
 	e = assess(s, 5*time.Minute)
-	if e.Ready || !strings.Contains(e.Why, "41 of 2000 comparisons were a mismatch that went away at the next one") {
+	if e.Ready || !strings.Contains(e.Why, "41 of the last 288 comparisons (24 h) were a mismatch that went away at the next one") {
 		t.Errorf("flapping: %+v", e)
 	}
-	// exactly 2% is allowed
-	s.Mismatches, s.Matches, s.Transient = 40, s.Matches+1, 40
+	// exactly 2% of the recent runs is allowed
+	s.RecentRuns, s.RecentTransient = 300, 6
 	if e := assess(s, 5*time.Minute); !e.Ready {
 		t.Errorf("2%% is allowed: %+v", e)
+	}
+	// noise from before the lookback does not count: lots of transient mismatches overall, none lately
+	s.RecentRuns, s.RecentTransient = 288, 0
+	if e := assess(s, 5*time.Minute); !e.Ready {
+		t.Errorf("old noise: %+v", e)
+	}
+	// one or two odd comparisons are not a pattern, however few runs there were
+	s.RecentRuns, s.RecentTransient = 20, 2
+	if e := assess(s, 5*time.Minute); !e.Ready {
+		t.Errorf("two in 20: %+v", e)
+	}
+	s.RecentRuns, s.RecentTransient = 20, 3
+	if e := assess(s, 5*time.Minute); e.Ready {
+		t.Errorf("three in 20 is a pattern: %+v", e)
 	}
 }
 

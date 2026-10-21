@@ -33,6 +33,10 @@ const (
 	// table that changed between the two copies is not a copy that is wrong) but more than this many say the comparison is not holding still: a volatile table
 	// is missing from the manifest, or the copies are further apart than they should be.
 	maxTransientShare = 0.02
+	minFlapping       = 3 // and at least this many in the lookback: one or two odd comparisons are not a pattern
+	// FlapLookback is how far back the flapping judgment looks. The window itself is too long for it: a table classified volatile in the manifest ends
+	// its noise at once, and the evidence of three days ago says nothing about the comparison as it is now.
+	FlapLookback = 24 * time.Hour
 )
 
 // Assess judges each subject's statistics against a window (a week for M3). interval gives how often a subject is compared, or zero when it is not known.
@@ -59,8 +63,8 @@ func Assess(stats []state.ReplicaStat, now time.Time, window time.Duration, inte
 			e.Why = fmt.Sprintf("clean for %s of %s", ago(e.CleanFor), ago(window))
 		case float64(s.Errors) > maxErrorShare*float64(s.Runs):
 			e.Why = fmt.Sprintf("%d of %d comparisons could not be made", s.Errors, s.Runs)
-		case float64(s.Transient) > maxTransientShare*float64(s.Runs):
-			e.Why = fmt.Sprintf("%d of %d comparisons were a mismatch that went away at the next one: a table that changes between the copies needs classifying as volatile", s.Transient, s.Runs)
+		case s.RecentTransient >= minFlapping && float64(s.RecentTransient) > maxTransientShare*float64(s.RecentRuns):
+			e.Why = fmt.Sprintf("%d of the last %d comparisons (%s) were a mismatch that went away at the next one: a table that changes between the copies needs classifying as volatile", s.RecentTransient, s.RecentRuns, ago(FlapLookback))
 		case e.Expected > 0 && float64(s.Runs) < minCoverage*float64(e.Expected):
 			e.Why = fmt.Sprintf("only %d comparisons of the %d the schedule gives", s.Runs, e.Expected)
 		default:

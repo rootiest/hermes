@@ -489,7 +489,7 @@ func TestReplicaStatsPerSubject(t *testing.T) {
 	add("gitea", "gitea.db", "sqlite", VerdictMatch, 500)
 	add("memos", "memos.db", "sqlite", VerdictMatch, 100)
 	add("gitea", "data", "files", VerdictMatch, 50)
-	st, err := d.ReplicaStats(ctx, ts(60))
+	st, err := d.ReplicaStats(ctx, ts(60), ts(60))
 	if err != nil || len(st) != 2 {
 		t.Fatalf("stats (the run before the window is not counted): %+v %v", st, err)
 	}
@@ -506,7 +506,7 @@ func TestReplicaStatsPerSubject(t *testing.T) {
 	if m := st[1]; m.Service != "memos" || !m.LastMismatch.IsZero() || m.Matches != 1 || m.Transient != 0 || !m.LastLasting.IsZero() {
 		t.Errorf("a subject with no mismatch: %+v", m)
 	}
-	if all, _ := d.ReplicaStats(ctx, ts(0)); len(all) != 3 {
+	if all, _ := d.ReplicaStats(ctx, ts(0), ts(0)); len(all) != 3 {
 		t.Errorf("all subjects: %+v", all)
 	}
 }
@@ -539,7 +539,7 @@ func TestReplicaStatsTellTransientMismatchesFromLastingOnes(t *testing.T) {
 	add("e", VerdictExplained, 200)
 	add("e", VerdictMismatch, 300)
 	add("e", VerdictInstalled, 400)
-	st, err := d.ReplicaStats(ctx, ts(0))
+	st, err := d.ReplicaStats(ctx, ts(0), ts(0))
 	if err != nil || len(st) != 5 {
 		t.Fatalf("%+v %v", st, err)
 	}
@@ -552,5 +552,29 @@ func TestReplicaStatsTellTransientMismatchesFromLastingOnes(t *testing.T) {
 		if s.Transient != w.transient || (w.lasting == 0) != s.LastLasting.IsZero() || (w.lasting != 0 && !s.LastLasting.Equal(ts(w.lasting))) {
 			t.Errorf("%s: transient %d (want %d), last lasting %v (want %d)", s.Subject, s.Transient, w.transient, s.LastLasting, w.lasting)
 		}
+	}
+}
+
+// The recent counts are the comparison's behaviour from a time on: a transient mismatch counts there when the mismatch itself was recent.
+func TestReplicaStatsCountRecentRunsAndTransientMismatches(t *testing.T) {
+	d, _ := open(t)
+	add := func(verdict string, at int64) {
+		if _, err := d.RecordReplicaRun(ctx, ReplicaRun{Service: "svc", Subject: "x", Kind: "sqlite", Started: ts(at), Finished: ts(at + 1), Verdict: verdict}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(VerdictMatch, 100)
+	add(VerdictMismatch, 200) // old, and went away
+	add(VerdictMatch, 300)
+	add(VerdictMismatch, 400) // recent, and went away
+	add(VerdictMatch, 500)
+	add(VerdictMismatch, 600) // recent, and went away
+	add(VerdictMatch, 700)
+	st, err := d.ReplicaStats(ctx, ts(0), ts(350))
+	if err != nil || len(st) != 1 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if s := st[0]; s.Runs != 7 || s.Transient != 3 || s.RecentRuns != 4 || s.RecentTransient != 2 {
+		t.Errorf("all 7 runs and 3 transient mismatches; from 350 on 4 runs (500, 600, 700 and the one at 400) and the 2 that started at 400 and 600: %+v", s)
 	}
 }

@@ -19,6 +19,7 @@ func stat(runs, errs int, firstAgo, lastMismatchAgo time.Duration, last string) 
 	s := state.ReplicaStat{Service: "gitea", Subject: "gitea.db", Kind: "sqlite", Runs: runs, Errors: errs, Matches: runs - errs, First: now0.Add(-firstAgo), LastVerdict: last}
 	if lastMismatchAgo > 0 {
 		s.LastMismatch = now0.Add(-lastMismatchAgo)
+		s.LastLasting = s.LastMismatch // a mismatch that did not go away at the next comparison
 		s.Mismatches = 1
 		s.Matches--
 	}
@@ -108,5 +109,43 @@ func TestTheBoundariesAreInclusive(t *testing.T) {
 	}
 	if e := Assess([]state.ReplicaStat{mk(800, window-time.Second)}, now0, window, iv)[0]; e.Ready {
 		t.Errorf("a second short of the window: %+v", e)
+	}
+}
+
+// A mismatch that went away at the next comparison is a live table that changed between the two copies, not a copy that is wrong: it does not restart the
+// clean stretch, but it is counted, and too many of them say the comparison is not holding still.
+func TestAMismatchThatWentAwayDoesNotRestartTheCleanStretch(t *testing.T) {
+	s := stat(2000, 0, 8*24*time.Hour, 0, state.VerdictMatch)
+	s.Mismatches, s.Matches, s.Transient = 3, s.Matches-3, 3
+	s.LastMismatch = now0.Add(-time.Hour) // the latest mismatch was an hour ago, and went away
+	e := assess(s, 5*time.Minute)
+	if !e.Ready || !e.CleanSince.Equal(s.First) {
+		t.Errorf("three transient mismatches in 2000 comparisons: %+v", e)
+	}
+	// the same, but the last one did not go away
+	s.LastLasting = s.LastMismatch
+	if e := assess(s, 5*time.Minute); e.Ready || !strings.Contains(e.Why, "clean for 60 min of 7 d") {
+		t.Errorf("a lasting mismatch an hour ago: %+v", e)
+	}
+	// more than 2% of the comparisons: not holding still
+	s = stat(2000, 0, 8*24*time.Hour, 0, state.VerdictMatch)
+	s.Mismatches, s.Matches, s.Transient = 41, s.Matches-41, 41
+	e = assess(s, 5*time.Minute)
+	if e.Ready || !strings.Contains(e.Why, "41 of 2000 comparisons were a mismatch that went away at the next one") {
+		t.Errorf("flapping: %+v", e)
+	}
+	// exactly 2% is allowed
+	s.Mismatches, s.Matches, s.Transient = 40, s.Matches+1, 40
+	if e := assess(s, 5*time.Minute); !e.Ready {
+		t.Errorf("2%% is allowed: %+v", e)
+	}
+}
+
+func TestTheDefaultWindowIsThreeDays(t *testing.T) {
+	if DefaultWindow != 72*time.Hour {
+		t.Errorf("the window the owner chose on 2026-10-21 is 72 hours: %v", DefaultWindow)
+	}
+	if got := (&Shadow{}).window(); got != DefaultWindow {
+		t.Errorf("the shadow uses it unless told otherwise: %v", got)
 	}
 }

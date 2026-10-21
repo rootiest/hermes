@@ -117,7 +117,7 @@ func TestACuredMismatchGoesAway(t *testing.T) {
 		t.Fatalf("%+v", f)
 	}
 	last := r.logs[len(r.logs)-1]
-	if !strings.Contains(last, "matches the standby (day 1 of 7)") {
+	if !strings.Contains(last, "matches the standby (day 1 of 3)") {
 		t.Errorf("%q", last)
 	}
 }
@@ -189,13 +189,13 @@ func TestACleanSubjectIsLoggedOncePerDay(t *testing.T) {
 	r.check()
 	r.run("gitea.db", state.VerdictMatch, "", 0)
 	r.check()
-	if len(r.logs) != 1 || r.logs[0] != "hermes: shadow: replica gitea (gitea.db) matches the standby (day 1 of 7)" {
+	if len(r.logs) != 1 || r.logs[0] != "hermes: shadow: replica gitea (gitea.db) matches the standby (day 1 of 3)" {
 		t.Fatalf("one line while nothing changes: %q", r.logs)
 	}
 	r.now = r.now.Add(24 * time.Hour)
 	r.run("gitea.db", state.VerdictMatch, "", 0)
 	r.check()
-	if len(r.logs) != 2 || !strings.Contains(r.logs[1], "(day 2 of 7)") {
+	if len(r.logs) != 2 || !strings.Contains(r.logs[1], "(day 2 of 3)") {
 		t.Fatalf("the next day is logged: %q", r.logs)
 	}
 }
@@ -273,7 +273,7 @@ func TestTheDayNeverPassesTheWindowEvenWhenTheSubjectIsNotReady(t *testing.T) {
 	}
 	r.run("gitea.db", state.VerdictMatch, "", time.Minute)
 	r.check()
-	if len(r.logs) != 1 || !strings.Contains(r.logs[0], "(day 7 of 7)") {
+	if len(r.logs) != 1 || !strings.Contains(r.logs[0], "(day 3 of 3)") {
 		t.Fatalf("%q", r.logs)
 	}
 }

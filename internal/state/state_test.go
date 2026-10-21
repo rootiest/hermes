@@ -500,10 +500,57 @@ func TestReplicaStatsPerSubject(t *testing.T) {
 	if !g.First.Equal(ts(100)) || !g.Last.Equal(ts(500)) || !g.LastMismatch.Equal(ts(300)) || g.LastVerdict != VerdictMatch {
 		t.Errorf("times: %+v", g)
 	}
-	if m := st[1]; m.Service != "memos" || !m.LastMismatch.IsZero() || m.Matches != 1 {
+	if g.Transient != 1 || !g.LastLasting.IsZero() {
+		t.Errorf("the mismatch at 300 went away at 500 (an error between does not settle it): %+v", g)
+	}
+	if m := st[1]; m.Service != "memos" || !m.LastMismatch.IsZero() || m.Matches != 1 || m.Transient != 0 || !m.LastLasting.IsZero() {
 		t.Errorf("a subject with no mismatch: %+v", m)
 	}
 	if all, _ := d.ReplicaStats(ctx, ts(0)); len(all) != 3 {
 		t.Errorf("all subjects: %+v", all)
+	}
+}
+
+// A mismatch is transient when the next comparison of the same subject (errors do not count) is a match, explained or installed; otherwise it is lasting.
+func TestReplicaStatsTellTransientMismatchesFromLastingOnes(t *testing.T) {
+	d, _ := open(t)
+	add := func(sub, verdict string, at int64) {
+		if _, err := d.RecordReplicaRun(ctx, ReplicaRun{Service: "svc", Subject: sub, Kind: "sqlite", Started: ts(at), Finished: ts(at + 1), Verdict: verdict}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// settled: match, mismatch, match
+	add("a", VerdictMatch, 100)
+	add("a", VerdictMismatch, 200)
+	add("a", VerdictMatch, 300)
+	// two mismatches in a row, then a match: the first never went away on its own, the second did
+	add("b", VerdictMismatch, 100)
+	add("b", VerdictMismatch, 200)
+	add("b", VerdictMatch, 300)
+	// the latest comparison is a mismatch with nothing after it yet
+	add("c", VerdictMatch, 100)
+	add("c", VerdictMismatch, 200)
+	// a mismatch followed only by errors has not gone away
+	add("d", VerdictMismatch, 100)
+	add("d", VerdictError, 200)
+	add("d", VerdictError, 300)
+	// explained and installed settle a mismatch too
+	add("e", VerdictMismatch, 100)
+	add("e", VerdictExplained, 200)
+	add("e", VerdictMismatch, 300)
+	add("e", VerdictInstalled, 400)
+	st, err := d.ReplicaStats(ctx, ts(0))
+	if err != nil || len(st) != 5 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	want := map[string]struct {
+		transient int
+		lasting   int64 // 0: none
+	}{"a": {1, 0}, "b": {1, 100}, "c": {0, 200}, "d": {0, 100}, "e": {2, 0}}
+	for _, s := range st {
+		w := want[s.Subject]
+		if s.Transient != w.transient || (w.lasting == 0) != s.LastLasting.IsZero() || (w.lasting != 0 && !s.LastLasting.Equal(ts(w.lasting))) {
+			t.Errorf("%s: transient %d (want %d), last lasting %v (want %d)", s.Subject, s.Transient, w.transient, s.LastLasting, w.lasting)
+		}
 	}
 }

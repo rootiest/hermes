@@ -367,7 +367,8 @@ func failoverCheck(args []string, stdout, stderr io.Writer) int {
 }
 
 // failoverReport is `hermes failover report`: the shadow's decisions against the bash watcher's, from the shadow's first event (or --since, if
-// later) on. The gate of M4c is a week of this exiting 0.
+// later) on. The gate of M4c is a week of this exiting 0. A drill group (manifest `drill: true`) has no bash watcher to agree with and is listed, not
+// compared; without a manifest it cannot be told apart, so it is compared like the rest (and the report says so).
 func failoverReport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("failover report", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -377,8 +378,19 @@ func failoverReport(args []string, stdout, stderr io.Writer) int {
 	home, _ := os.UserHomeDir()
 	bashLog := fs.String("bash-log", filepath.Join(home, "docker/failover/rev.log"), "the bash watcher's log")
 	tolerance := fs.Duration("tolerance", 2*time.Minute, "how far apart the same decision may be (the cron minute against Hermes's)")
+	manifestPath := fs.String("manifest", "", "the manifest, to tell drill groups (no bash watcher, not compared) from the rest (default: the host's installed one)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	drills := map[string]bool{}
+	if mp := firstNonEmpty(*manifestPath, defaultManifestPath()); mp == "" {
+		fmt.Fprintf(stderr, "hermes: warning: no manifest found (looked in %v), so drill groups cannot be told apart and are compared like the others\n", manifestSearch())
+	} else if m, err := loadManifest(mp); err != nil {
+		fmt.Fprintf(stderr, "hermes: warning: %v, so drill groups cannot be told apart and are compared like the others\n", err)
+	} else {
+		for name, g := range m.FailoverGroups {
+			drills[name] = g.Drill
+		}
 	}
 	if _, err := os.Stat(*statePath); err != nil {
 		fmt.Fprintf(stderr, "hermes: no state database at %s\n", *statePath)
@@ -432,6 +444,10 @@ func failoverReport(args []string, stdout, stderr io.Writer) int {
 	sort.Strings(groups)
 	code := 0
 	for _, g := range groups {
+		if drills[g] {
+			fmt.Fprintf(stdout, "group %s: a drill group, no bash watcher: not compared (%d shadow decisions)\n", g, len(shadow[g]))
+			continue
+		}
 		start := first[g]
 		if from.After(start) {
 			start = from
@@ -458,6 +474,16 @@ func failoverReport(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// firstNonEmpty returns the first argument that is not empty.
+func firstNonEmpty(vs ...string) string {
+	for _, v := range vs {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // newLender is the lending window of a host that is a backup of some group (docs/m4.md, M4d E3), nil on any other. What a crashed run left is

@@ -265,7 +265,11 @@ func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, h
 	if cs := s.StandbyContainers[self]; len(cs) > 0 {
 		in.InUse = func(ctx context.Context) (bool, error) { return anyRunning(ctx, cs) }
 	}
-	if slices.Contains(s.Live, self) {
+	// A live service is stopped around the replace and started again (ntfy on Atlas, whose container reads the file). Not one with a standby container
+	// here: its compose directory holds that container too (the hub's hub-support on Atlas, which must stay stopped unless Atlas is promoted, and is
+	// what InUse guards), so starting the directory again started it, every time a changed generation was installed (found 2026-10-22: the standby
+	// went stale because its own container was running), and the live part (hub-status) does not read the file.
+	if slices.Contains(s.Live, self) && len(s.StandbyContainers[self]) == 0 {
 		dir := filepath.Join(home, filepath.FromSlash(s.ComposeDir(self)))
 		var c executor.DockerCompose
 		in.Stop = func(ctx context.Context) error { return c.Stop(ctx, dir) }

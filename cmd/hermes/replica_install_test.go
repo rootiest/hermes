@@ -78,8 +78,15 @@ func TestHowAServiceIsInstalledOnThisHost(t *testing.T) {
 	if !in.Promoted() {
 		t.Error("present")
 	}
-	if in.InUse == nil || in.Stop == nil || in.Start == nil || in.Root {
-		t.Errorf("the hub runs live here with a standby container, and its file is ours: %+v", in)
+	if in.InUse == nil || in.Root {
+		t.Errorf("the hub has a standby container here, which holds the install while it runs, and its file is ours: %+v", in)
+	}
+	if in.Stop != nil || in.Start != nil {
+		t.Errorf("but its compose directory is not stopped and started around the install: that started the standby container (hub-support) on Atlas, 2026-10-22: %+v", in)
+	}
+	ntfy := manifest.Service{Compose: "docker/netfy", Live: []string{"atlas", "heracles"}}
+	if in = standbyInstall(m, "ntfy", ntfy, "atlas", home, sub); in.Stop == nil || in.Start == nil || in.InUse != nil {
+		t.Errorf("a live service with no standby container is still stopped around the replace (ntfy): %+v", in)
 	}
 	plain := manifest.Service{Compose: "docker/memos", Home: "atlas"}
 	in = standbyInstall(&manifest.Manifest{Hosts: map[string]manifest.Host{"heracles": {}}}, "memos", plain, "heracles", home, nil)

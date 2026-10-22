@@ -393,6 +393,9 @@ func TestStatusShowsTheLiveDecidersStateOnceAGroupIsTakenOver(t *testing.T) {
 	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "a", At: at, Kind: "checks", Detail: "http=up tailscale=up pool=healthy"})
 	cur, _ := json.Marshal(failover.State{})
 	db.SaveShadow(ctx, "a", cur, at)
+	// a drill group has no bash watcher and no shadow: it records drill events and its state is the drill runner's
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "d", At: at, Kind: "drill", Detail: "drill mode: the checks see the home as down"})
+	db.SaveShadow(ctx, "d", cur, at)
 	db.Close()
 	if err := failover.WriteTakeover(failover.TakeoverPath(dir, "b"), failover.Takeover{Since: at, By: "test"}); err != nil {
 		t.Fatal(err)
@@ -413,6 +416,9 @@ func TestStatusShowsTheLiveDecidersStateOnceAGroupIsTakenOver(t *testing.T) {
 	}
 	if l := rows["c"]; !strings.Contains(l, "hermes since 03:30") || !strings.Contains(l, "no run yet") {
 		t.Errorf("a group taken over and not run yet is listed, not hidden: %q", l)
+	}
+	if l := rows["d"]; !strings.Contains(l, "drill group") || strings.Contains(l, "bash") {
+		t.Errorf("a drill group is not called a bash-decided one: %q", l)
 	}
 	if l := rows["a"]; !strings.Contains(l, "bash (shadow") {
 		t.Errorf("a group its bash watcher decides says so: %q", l)

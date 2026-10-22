@@ -255,7 +255,7 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 // shadowStatus is one group's line of `hermes failover status`.
 type shadowStatus struct {
 	Group   string          `json:"group"`
-	Decider string          `json:"decider"`         // "bash": the bash watcher decides and this is the shadow's state as if it had acted; "hermes": taken over
+	Decider string          `json:"decider"`         // "bash": the bash watcher decides and this is the shadow's state as if it had acted; "hermes": taken over; "drill": a drill group
 	Since   *time.Time      `json:"since,omitempty"` // when Hermes took the group over
 	Updated time.Time       `json:"updated"`
 	State   json.RawMessage `json:"state,omitempty"`
@@ -271,10 +271,14 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 	}
 	seen := map[string]bool{}
 	lastChecks := map[string]string{}
+	drilled := map[string]bool{} // groups that have recorded drill events: a drill group, or a taken-over group that was drilled
 	for _, e := range evs {
 		seen[e.Group] = true
 		if e.Kind == "checks" {
 			lastChecks[e.Group] = e.Detail
+		}
+		if e.Kind == "drill" {
+			drilled[e.Group] = true
 		}
 	}
 	var groups []string
@@ -285,6 +289,9 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 	var out []shadowStatus
 	for _, g := range groups {
 		key, row := g, shadowStatus{Group: g, Decider: "bash"}
+		if drilled[g] {
+			row.Decider = "drill" // not taken over (below), and it has drilled: a drill group, whose state is its drill runner's, not a shadow's
+		}
 		tk, taken, err := failover.ReadTakeover(failover.TakeoverPath(dataDir, g))
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -324,6 +331,9 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 			}
 		}
 		decider, lastRun := "bash (shadow: would be)", s.Updated.Format("2006-01-02 15:04 UTC")
+		if s.Decider == "drill" {
+			decider = "drill group (drill mode only)"
+		}
 		if s.Decider == "hermes" {
 			decider = "hermes since " + s.Since.UTC().Format("15:04")
 			if s.State == nil {

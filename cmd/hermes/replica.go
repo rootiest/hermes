@@ -234,11 +234,33 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 // standby file that is not this user's (ntfy's user.db is root's) is replaced through the helper container.
 func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, home string, subjects []replicate.FallbackSubject) *replicate.StandbyInstall {
 	in := &replicate.StandbyInstall{}
+	// The host's promoted marker, and the marker of the group the service moves with when this host is that group's first backup: a drill group has a
+	// marker of its own (the bash scripts' one is never touched by a drill), and a drill promotion is a copy in use all the same.
+	var markers []string
 	if marker := m.Hosts[self].PromotedMarker; marker != "" {
-		if !filepath.IsAbs(marker) {
-			marker = filepath.Join(home, marker)
+		markers = append(markers, marker)
+	}
+	if g := m.Membership(id).Group; g != "" {
+		if fg := m.FailoverGroups[g]; len(fg.Backups) > 0 && fg.Backups[0] == self {
+			if marker := m.GroupMarker(g); marker != "" && !slices.Contains(markers, marker) {
+				markers = append(markers, marker)
+			}
 		}
-		in.Promoted = func() bool { _, err := os.Stat(marker); return err == nil }
+	}
+	if len(markers) > 0 {
+		for i, marker := range markers {
+			if !filepath.IsAbs(marker) {
+				markers[i] = filepath.Join(home, marker)
+			}
+		}
+		in.Promoted = func() bool {
+			for _, marker := range markers {
+				if _, err := os.Stat(marker); err == nil {
+					return true
+				}
+			}
+			return false
+		}
 	}
 	if cs := s.StandbyContainers[self]; len(cs) > 0 {
 		in.InUse = func(ctx context.Context) (bool, error) { return anyRunning(ctx, cs) }

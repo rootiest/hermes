@@ -115,6 +115,9 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 		Killed:  func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		Observe: probesFor(m, group, self, home).Observe,
 		PlansBuild: func() error {
+			if _, err := tokenFile(m, home)(); err != nil { // the plans pin and unpin the pool: a decider with no token could ask and never act
+				return fmt.Errorf("the Cloudflare token cannot be read: %w", err)
+			}
 			for _, k := range []failover.Kind{failover.KindPromote, failover.KindFailback} {
 				if _, err := plan(k); err != nil {
 					return fmt.Errorf("%s: %w", k, err)

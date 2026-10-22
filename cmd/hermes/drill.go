@@ -72,6 +72,9 @@ func (p groupPlans) backup() failback.Backup {
 	if p.m.Hosts[p.self].RAMMB > 0 {
 		steps.Room = failback.RoomCheck(p.m, p.group, p.self)
 	}
+	if p.m.Cloudflare != nil { // pin and unpin the group's pool: the decider's token needs Edit (the shadow's only reads)
+		steps.Pools = executor.CloudflarePools{Account: p.m.Cloudflare.Account, Token: tokenFile(p.m, p.home)}
+	}
 	return failback.Backup{M: p.m, Group: p.group, Self: p.self, HomeDir: p.home, Steps: steps, Lender: p.lender, UID: os.Getuid(), GID: os.Getgid(),
 		Asker: p.asker()}
 }

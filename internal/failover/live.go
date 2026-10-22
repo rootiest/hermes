@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -281,11 +282,22 @@ func (l *Live) reconcileQuiesced(ctx context.Context, st State) {
 // check).
 const LiveEvery = time.Minute
 
+// runSafely is RunOnce with a panic turned into an error: a bug in what the decider does (a plan's step) must not take the daemon down with it, and
+// restart it every few seconds into the same bug. The plan that was running is resumed at the next run, as after any failed run.
+func (l *Live) runSafely(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("a panic in the live decider (it is tried again next run): %v\n%s", r, debug.Stack())
+		}
+	}()
+	return l.RunOnce(ctx)
+}
+
 // Run runs every LiveEvery until ctx ends.
 func (l *Live) Run(ctx context.Context) {
 	failing := ""
 	for {
-		err := l.RunOnce(ctx)
+		err := l.runSafely(ctx)
 		switch {
 		case err != nil && err.Error() != failing:
 			failing = err.Error()

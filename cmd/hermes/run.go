@@ -152,6 +152,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	closeDrills := startDrills(ctx, m, self, home, notifier, lender)
 	defer closeDrills()
+	closeLive := startLive(ctx, m, self, home, notifier, lender)
+	defer closeLive()
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
 	}

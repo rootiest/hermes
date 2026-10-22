@@ -78,7 +78,7 @@ func TestOnlyTheDeciderThatIsTheFirstBackupRunsADrillGroup(t *testing.T) {
 		t.Errorf("only d: %v (d2 decided by %s)", got, m.Decider("d2"))
 	}
 	// the plans it runs are the real ones, built with this host's lending window and key
-	plans := drillPlans{m: m, group: "d", self: "heracles", home: "/h", lender: &replicate.Lender{}}
+	plans := groupPlans{m: m, group: "d", self: "heracles", home: "/h", lender: &replicate.Lender{}}
 	b := plans.backup()
 	if b.Steps.HTTP == nil || b.Steps.Compose == nil || b.Steps.Health == nil || b.Steps.Root == nil || b.Lender == nil || b.Asker == nil {
 		t.Fatalf("real steps: %+v", b)

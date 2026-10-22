@@ -20,6 +20,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
@@ -48,9 +49,9 @@ func sortedGroupNames(m *manifest.Manifest) []string {
 	return names
 }
 
-// drillPlans runs a drill group's promotion and failback on this host for real: the same plans and executor as a live group, with this host's
-// lending window and its key to ask the home to receive.
-type drillPlans struct {
+// groupPlans runs a group's promotion and failback on this host for real (a drill group's, or a live group's): the same plans and executor, with this
+// host's lending window and its key to ask the home to receive.
+type groupPlans struct {
 	m      *manifest.Manifest
 	group  string
 	self   string
@@ -60,7 +61,7 @@ type drillPlans struct {
 	runner *executor.Runner
 }
 
-func (p drillPlans) backup() failback.Backup {
+func (p groupPlans) backup() failback.Backup {
 	steps := &executor.Steps{Home: p.home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}, HTTP: executor.HTTPAt}
 	if p.m.Hosts[p.self].RAMMB > 0 {
 		steps.Room = failback.RoomCheck(p.m, p.group, p.self)
@@ -69,7 +70,7 @@ func (p drillPlans) backup() failback.Backup {
 		Asker: failback.HTTPAsker{URL: func(h string) string { return peerBase(p.m.Hosts[h]) }, Sign: p.sign, Client: &http.Client{Timeout: 30 * time.Second}}}
 }
 
-func (p drillPlans) run(ctx context.Context, build func(failback.Backup) (executor.Plan, error)) error {
+func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (executor.Plan, error)) error {
 	plan, err := build(p.backup())
 	if err != nil {
 		return err
@@ -82,6 +83,32 @@ func (p drillPlans) run(ctx context.Context, build func(failback.Backup) (execut
 		return fmt.Errorf("the plan ended %s: %v", res.Status, res.Err)
 	}
 	return nil
+}
+
+// groupActions are what a decider on this host does for real for a group: the requests with their signed buttons, the answers pressed, the plans
+// (which run here, on the group's first backup), the notices (at the severity severity gives) and the statuses Home Assistant clears its notification by.
+func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engine, lender *replicate.Lender, db *state.DB, k *hostkey.Key,
+	severity func(failover.Note) string) failover.Actions {
+	ch := approval.Channel{Notify: e.Send, DB: db, Group: name, Self: self}
+	killed := func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }
+	plans := groupPlans{m: m, group: name, self: self, home: home, lender: lender, sign: hostSigner(k, self),
+		runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf}}
+	return failover.Actions{
+		Ask:      ch.Send,
+		Answers:  ch.Answers,
+		Promote:  func(ctx context.Context) error { return plans.run(ctx, failback.PromotePlan) },
+		Failback: func(ctx context.Context) error { return plans.run(ctx, failback.FailbackPlan) },
+		Notify: func(n failover.Note) {
+			if _, err := e.Send(context.Background(), notify.Message{Source: self + "/failover", Severity: severity(n), Title: n.Title, Body: n.Body, Tags: n.Tags}); err != nil {
+				log.Printf("failover: group %s: %v", name, err)
+			}
+		},
+		Status: func(id, st string) {
+			if err := ch.Status(id, st); err != nil {
+				log.Printf("failover: group %s: status %s %s: %v", name, id, st, err)
+			}
+		},
+	}
 }
 
 // startDrills runs the drill groups this host decides (docs/m4.md, M4d E4e). A drill group is judged only in drill mode, which `hermes failover
@@ -105,29 +132,11 @@ func startDrills(ctx context.Context, m *manifest.Manifest, self, home string, e
 		log.Printf("drill: %v; drills are off", err)
 		return func() {}
 	}
-	killed := func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }
 	for _, name := range groups {
-		ch := approval.Channel{Notify: e.Send, DB: db, Group: name, Self: self}
-		plans := drillPlans{m: m, group: name, self: self, home: home, lender: lender, sign: hostSigner(k, self),
-			runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf}}
+		actions := groupActions(m, name, self, home, e, lender, db, k, func(failover.Note) string { return string(manifest.SeverityWarn) })
 		cfg := policyConfig(m, name)
 		cfg.Request, cfg.Failback = time.Minute, time.Minute // as drill.env: a drill does not wait the real three minutes
-		d := &failover.Drill{Group: name, Config: cfg, File: failover.DrillPath(dataDir(), name), DB: db, Logf: log.Printf, Do: failover.DrillActions{
-			Ask:      ch.Send,
-			Answers:  ch.Answers,
-			Promote:  func(ctx context.Context) error { return plans.run(ctx, failback.PromotePlan) },
-			Failback: func(ctx context.Context) error { return plans.run(ctx, failback.FailbackPlan) },
-			Notify: func(n failover.Note) {
-				if _, err := e.Send(context.Background(), notify.Message{Source: self + "/failover", Severity: string(manifest.SeverityWarn), Title: n.Title, Body: n.Body, Tags: n.Tags}); err != nil {
-					log.Printf("drill: group %s: %v", name, err)
-				}
-			},
-			Status: func(id, st string) {
-				if err := ch.Status(id, st); err != nil {
-					log.Printf("drill: group %s: status %s %s: %v", name, id, st, err)
-				}
-			},
-		}}
+		d := &failover.Drill{Group: name, Config: cfg, File: failover.DrillPath(dataDir(), name), DB: db, Logf: log.Printf, Do: actions}
 		log.Printf("drill: group %s is a drill group this host decides: `hermes failover drill start %s` turns drill mode on", name, name)
 		go d.Run(ctx)
 	}

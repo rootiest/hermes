@@ -377,7 +377,7 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 			}
 			if p.Status == state.PlanDone {
 				for _, f := range executor.DecodeDegraded(p.Error) {
-					fmt.Fprintf(stdout, "group %s: promoted, but %s is not started: %s\n", s.Group, strings.TrimPrefix(f.Step, "start "), f.Err)
+					fmt.Fprintf(stdout, "group %s: promoted, but %s is not started: %s\n", s.Group, failover.ServiceName(f.Step), f.Err)
 				}
 			}
 			break // the latest promotion only
@@ -674,6 +674,9 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 		if st.Commit {
 			mark = "   <- the point of no return"
 		}
+		if st.Optional {
+			mark += "   (if it fails the rest still run: the promotion ends degraded)"
+		}
 		undo := " "
 		if st.Undo != nil {
 			undo = "↺"
@@ -681,6 +684,12 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%3d %s %s%s\n", i+1, undo, st.Name, mark)
 	}
 	fmt.Fprintln(stdout, "↺: undone, newest first, when a later step fails before the point of no return")
+	for _, st := range p.Steps {
+		if st.Optional {
+			fmt.Fprintln(stdout, "After the point of no return a step that fails is recorded and the plan goes on; it ends done, promoted, with the services that did not start named and tried again (docs/m4.md, \"A degraded promotion\").")
+			break
+		}
+	}
 	if kind == failback.KindPromote && steps.Room != nil {
 		if r, err := failback.RoomOn(m, group, self); err == nil {
 			verdict := "fits"

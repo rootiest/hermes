@@ -428,3 +428,44 @@ func TestStatusShowsTheLiveDecidersStateOnceAGroupIsTakenOver(t *testing.T) {
 		t.Errorf("json says who decides: %d %s", code, out.String())
 	}
 }
+
+func TestStatusNamesTheServicesADegradedPromotionDidNotStart(t *testing.T) {
+	dir := t.TempDir()
+	sp := filepath.Join(dir, "state.db")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	at := time.Date(2026, 10, 22, 4, 6, 0, 0, time.UTC)
+	promoted, _ := json.Marshal(failover.State{Promoted: true})
+	db.SaveShadow(ctx, failover.LiveStateKey("a"), promoted, at)
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "a", At: at, Kind: "checks", Detail: "http=down tailscale=down pool=unhealthy"})
+	if err := db.CreatePlan(ctx, state.Plan{ID: "a-promote-1", Group: "a", Kind: "promote", Steps: []string{"x"}, Created: at}); err != nil {
+		t.Fatal(err)
+	}
+	degraded := `degraded: [{"step":"start docker/kutt","err":"failed to read dockerfile"}]`
+	if err := db.UpdatePlan(ctx, "a-promote-1", 1, state.PlanDone, degraded, at); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if err := failover.WriteTakeover(failover.TakeoverPath(dir, "a"), failover.Takeover{Since: at, By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"failover", "status", "--state", sp}, &out, &errb); code != 0 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "group a: promoted, but kutt is not started: failed to read dockerfile") {
+		t.Errorf("the service and why, under the table:\n%s\nstderr: %s", out.String(), errb.String())
+	}
+	// repaired (the list is empty again): nothing is said
+	db, _ = state.Open(sp)
+	db.UpdatePlan(ctx, "a-promote-1", 1, state.PlanDone, "", at)
+	db.Close()
+	out.Reset()
+	run([]string{"failover", "status", "--state", sp}, &out, &errb)
+	if strings.Contains(out.String(), "is not started") {
+		t.Errorf("a repaired promotion says nothing:\n%s", out.String())
+	}
+}

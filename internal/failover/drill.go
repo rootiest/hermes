@@ -100,11 +100,16 @@ func (d *DegradedPromotion) Error() string {
 // Repaired is what one repair of a degraded promotion did: the services it started, and the ones that still would not.
 type Repaired struct{ Started, Failed []string }
 
-// serviceNames makes a list of plan steps ("start docker/kutt") read as services.
+// ServiceName makes a plan step ("start docker/kutt") read as the service it starts ("kutt").
+func ServiceName(step string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(step, "start "), "docker/")
+}
+
+// serviceNames makes a list of plan steps read as services.
 func serviceNames(steps []string) string {
 	out := make([]string, len(steps))
 	for i, s := range steps {
-		out[i] = strings.TrimPrefix(strings.TrimPrefix(s, "start "), "docker/")
+		out[i] = ServiceName(s)
 	}
 	return strings.Join(out, ", ")
 }

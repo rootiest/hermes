@@ -418,3 +418,198 @@ func TestANamedPlanAskedAgainCarriesOnPastItsPointOfNoReturn(t *testing.T) {
 		t.Errorf("asked again, it goes on from the step that failed: %+v %v %v", res, err, w.did)
 	}
 }
+
+// tail is group A's promotion with its services after the point of no return optional, as failback.PromotePlan builds it.
+func tail(w *world) Plan {
+	commit := w.step("wait for pocket-id to be healthy", false)
+	commit.Commit = true
+	steps := []Step{w.step("pin the racknerd pool", true), w.step("start pocket-id", true), commit}
+	for _, svc := range []string{"gitea", "kutt", "memos", "vaultwarden"} {
+		st := w.step("start "+svc, false)
+		st.Optional = true
+		steps = append(steps, st)
+	}
+	return Plan{Group: "a", Kind: "promote", Steps: steps}
+}
+
+func TestAnOptionalStepThatFailsAfterThePointOfNoReturnDoesNotStopTheRest(t *testing.T) {
+	r, db := runner(t)
+	w := &world{fail: map[string]error{"start kutt": errors.New("failed to read dockerfile")}}
+	res, err := r.Run(context.Background(), tail(w))
+	if err != nil || res.Status != state.PlanDone || res.Err != nil {
+		t.Fatalf("a degraded plan is done: %+v %v", res, err)
+	}
+	if strings.Join(w.did, ",") != "pin the racknerd pool,start pocket-id,wait for pocket-id to be healthy,start gitea,start memos,start vaultwarden" {
+		t.Errorf("the services after kutt still started: %v", w.did)
+	}
+	if len(res.Degraded) != 1 || res.Degraded[0].Step != "start kutt" || !strings.Contains(res.Degraded[0].Err, "dockerfile") {
+		t.Errorf("the failure is named: %+v", res.Degraded)
+	}
+	p, _ := db.GetPlan(context.Background(), res.ID)
+	if p.Status != state.PlanDone || p.Done != 7 || len(DecodeDegraded(p.Error)) != 1 {
+		t.Errorf("recorded done, all seven steps counted, with the list: %+v", p)
+	}
+}
+
+func TestOptionalChangesNothingBeforeThePointOfNoReturn(t *testing.T) {
+	r, _ := runner(t)
+	w := &world{fail: map[string]error{"start pocket-id": errors.New("no image")}}
+	p := tail(w)
+	p.Steps[1].Optional = true // an optional step before the commit is still a failure that undoes the plan
+	res, err := r.Run(context.Background(), p)
+	if err != nil || res.Status != state.PlanUndone || len(res.Degraded) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if strings.Join(w.did, ",") != "pin the racknerd pool,undo pin the racknerd pool" {
+		t.Errorf("undone as always: %v", w.did)
+	}
+}
+
+func TestAStepThatIsNotOptionalStillEndsAPlanPastThePointOfNoReturn(t *testing.T) {
+	r, _ := runner(t)
+	w := &world{fail: map[string]error{"start memos": errors.New("boom")}}
+	p := tail(w)
+	for i := range p.Steps {
+		if p.Steps[i].Name == "start memos" {
+			p.Steps[i].Optional = false
+		}
+	}
+	res, _ := r.Run(context.Background(), p)
+	if res.Status != state.PlanFailed || res.Err == nil || !strings.HasSuffix(res.Err.Error(), pastNoReturn) {
+		t.Errorf("as before: %+v", res)
+	}
+	// and a NoReturn error from an optional step is not skipped either
+	w2 := &world{}
+	p2 := tail(w2)
+	bad := Step{Name: "start vaultwarden", Optional: true, Do: func(context.Context) error { return NoReturn(errors.New("the home serves")) }}
+	p2.Steps[len(p2.Steps)-1] = bad
+	r2, _ := runner(t)
+	if res, _ := r2.Run(context.Background(), p2); res.Status != state.PlanFailed {
+		t.Errorf("a NoReturn is never optional: %+v", res)
+	}
+}
+
+func TestAResumedPlanKeepsTheFailuresItAlreadyRecorded(t *testing.T) {
+	r, db := runner(t)
+	ctx := context.Background()
+	w := &world{}
+	p := tail(w)
+	// the plan died after step 5 (kutt failed, recorded), and is resumed
+	if err := db.CreatePlan(ctx, state.Plan{ID: "a-promote-x", Group: "a", Kind: "promote", Steps: p.Names(), Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdatePlan(ctx, "a-promote-x", 5, state.PlanRunning, encodeDegraded([]Failure{{Step: "start kutt", Err: "old failure"}}), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.ID = "a-promote-x"
+	res, err := r.Run(ctx, p)
+	if err != nil || res.Status != state.PlanDone || len(res.Degraded) != 1 || res.Degraded[0].Err != "old failure" {
+		t.Fatalf("the earlier failure is not forgotten: %+v %v", res, err)
+	}
+	if strings.Join(w.did, ",") != "start memos,start vaultwarden" {
+		t.Errorf("only the steps after the crash ran: %v", w.did)
+	}
+}
+
+func TestRepairRunsOnlyTheFailedStepsAndClearsWhatSucceeds(t *testing.T) {
+	r, db := runner(t)
+	ctx := context.Background()
+	w := &world{fail: map[string]error{"start kutt": errors.New("no dockerfile"), "start memos": errors.New("no network")}}
+	res, _ := r.Run(ctx, tail(w))
+	if len(res.Degraded) != 2 {
+		t.Fatalf("%+v", res)
+	}
+	w.did = nil
+	delete(w.fail, "start memos") // memos can start now; kutt still cannot
+	res, err := r.Repair(ctx, tail(w))
+	if err != nil || len(res.Degraded) != 1 || res.Degraded[0].Step != "start kutt" || !strings.Contains(res.Degraded[0].Err, "dockerfile") {
+		t.Fatalf("memos is repaired, kutt is not: %+v %v", res, err)
+	}
+	if strings.Join(w.did, ",") != "start memos" {
+		t.Errorf("only the failed steps were run again, and only the one that could: %v", w.did)
+	}
+	p, _ := db.GetPlan(ctx, res.ID)
+	if p.Status != state.PlanDone || len(DecodeDegraded(p.Error)) != 1 {
+		t.Errorf("the record keeps what is still failed: %+v", p)
+	}
+	delete(w.fail, "start kutt")
+	res, err = r.Repair(ctx, tail(w))
+	if err != nil || len(res.Degraded) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if p, _ := db.GetPlan(ctx, res.ID); p.Error != "" || p.Status != state.PlanDone {
+		t.Errorf("nothing left: the plan is no longer degraded: %+v", p)
+	}
+	if _, err := r.Repair(ctx, tail(w)); !errors.Is(err, ErrNothingToRepair) {
+		t.Errorf("nothing to repair now: %v", err)
+	}
+}
+
+func TestRepairRefusesWhatItCannotRepairSafely(t *testing.T) {
+	r, _ := runner(t)
+	ctx := context.Background()
+	w := &world{}
+	if _, err := r.Repair(ctx, tail(w)); !errors.Is(err, ErrNothingToRepair) {
+		t.Errorf("no plan at all: %v", err)
+	}
+	w.fail = map[string]error{"start kutt": errors.New("x")}
+	r.Run(ctx, tail(w))
+	other := tail(w)
+	other.Steps = other.Steps[:len(other.Steps)-1] // a manifest that changed since
+	if _, err := r.Repair(ctx, other); !errors.Is(err, ErrChanged) {
+		t.Errorf("other steps than the record: %v", err)
+	}
+	r.KillSwitch = func() bool { return true }
+	if _, err := r.Repair(ctx, tail(w)); !errors.Is(err, ErrKillSwitch) {
+		t.Errorf("the kill switch stops a repair too: %v", err)
+	}
+	// a failed plan is not repaired: that is for a person
+	r.KillSwitch = nil
+	r2, _ := runner(t)
+	w2 := &world{fail: map[string]error{"start gitea": errors.New("boom")}}
+	p := tail(w2)
+	p.Steps[3].Optional = false
+	r2.Run(ctx, p)
+	if _, err := r2.Repair(ctx, tail(w2)); !errors.Is(err, ErrNothingToRepair) {
+		t.Errorf("a failed plan is not a degraded one: %v", err)
+	}
+}
+
+func TestANamedPlanAskedAgainReportsItsDegradedEnd(t *testing.T) {
+	r, _ := runner(t)
+	w := &world{fail: map[string]error{"start kutt": errors.New("x")}}
+	p := tail(w)
+	p.ID, p.Named = "a-promote-named", true
+	if res, _ := r.Run(context.Background(), p); res.Status != state.PlanDone || len(res.Degraded) != 1 {
+		t.Fatalf("%+v", res)
+	}
+	res, err := r.Run(context.Background(), p)
+	if err != nil || res.Status != state.PlanDone || res.Err != nil || len(res.Degraded) != 1 {
+		t.Errorf("asked again: its end, degraded, not an error: %+v %v", res, err)
+	}
+}
+
+func TestAFailureIsStillRecordedAfterLaterStepsSucceedAndThePlanCrashes(t *testing.T) {
+	r, db := runner(t)
+	ctx := context.Background()
+	w := &world{fail: map[string]error{"start kutt": errors.New("no dockerfile")}}
+	p := tail(w)
+	last := len(p.Steps) - 1
+	crash := p.Steps[last]
+	p.Steps[last] = Step{Name: crash.Name, Optional: true, Do: func(context.Context) error { panic("the host died") }}
+	func() {
+		defer func() { _ = recover() }()
+		r.Run(ctx, p)
+	}()
+	running, _ := db.RunningPlan(ctx, "a")
+	if running == nil || running.Done != 6 || len(DecodeDegraded(running.Error)) != 1 {
+		t.Fatalf("after the crash the record still has kutt's failure although memos succeeded after it: %+v", running)
+	}
+	// resumed with a working last step: the plan ends done, still degraded by kutt
+	p.ID = running.ID
+	p.Steps[last] = crash
+	res, err := r.Run(ctx, p)
+	if err != nil || res.Status != state.PlanDone || len(res.Degraded) != 1 || res.Degraded[0].Step != "start kutt" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}

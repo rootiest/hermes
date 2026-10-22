@@ -34,7 +34,7 @@ func newLiveRig(t *testing.T) liveRig {
 	now := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
 	obs := Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
 	looked := 0
-	w := &drillWorld{answers: map[string][]Answer{}}
+	w := &drillWorld{answers: map[string][]Answer{}, now: func() time.Time { return now }}
 	l := &Live{Group: "b", Config: Config{Group: "b", Home: "Heracles", Backup: "Atlas", What: "the support desk"},
 		Observe: func(context.Context) Obs { looked++; return obs }, File: TakeoverPath(t.TempDir(), "b"), DB: db, Do: w.actions(),
 		Now: func() time.Time { return now }}
@@ -304,5 +304,154 @@ func TestAFailedFailbackInADrillIsAskedAgainAfterTwoMinutesNotAnHour(t *testing.
 	r.minutes(t, 2)
 	if len(r.w.asks) != asked+1 || r.w.asks[asked].Kind != KindFailback || !strings.HasPrefix(r.w.asks[asked].ID, "drill-") || r.w.asks[asked].ID == fb.ID {
 		t.Errorf("a drill asks again two minutes after the failure (not an hour), with a fresh drill request: %+v", r.w.asks[asked:])
+	}
+}
+
+// promotedDegraded runs the live decider to a promotion with the given services not started (the owner allows at once).
+func promotedDegraded(t *testing.T, failed ...string) liveRig {
+	t.Helper()
+	r := newLiveRig(t)
+	r.w.degraded = failed
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 1)
+	return r
+}
+
+func TestADegradedPromotionIsAPromotionAndIsToldToAPerson(t *testing.T) {
+	r := promotedDegraded(t, "start docker/kutt")
+	if r.w.promoted != 1 {
+		t.Fatalf("one promotion, not one tried again every run: %d", r.w.promoted)
+	}
+	raw, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil || !st.Promoted || st.Promote != nil {
+		t.Fatalf("the group is promoted for failback, the fence and the idle checks: %+v %v", st, err)
+	}
+	var told *Note
+	for i := range r.w.notes {
+		if strings.Contains(r.w.notes[i].Title, "did not start") {
+			told = &r.w.notes[i]
+		}
+		if strings.Contains(r.w.notes[i].Title, "blocked") {
+			t.Errorf("a degraded promotion is not a blocked failover: %q", r.w.notes[i].Title)
+		}
+	}
+	if told == nil || told.Priority != "high" || !strings.Contains(told.Title, "kutt") || strings.Contains(told.Title, "start docker/") {
+		t.Fatalf("a high-priority notice names the service, as a service: %+v", told)
+	}
+	evs, _ := r.l.DB.FailoverEvents(context.Background(), "b", time.Time{}, 100)
+	found := false
+	for _, e := range evs {
+		found = found || (e.Kind == "promote" && strings.Contains(e.Detail, "degraded: not started: kutt"))
+	}
+	if !found {
+		t.Error("the events say which service did not start")
+	}
+	if len(r.w.statuses) == 0 || !strings.HasSuffix(r.w.statuses[len(r.w.statuses)-1], "promoted") {
+		t.Errorf("Home Assistant is told it is promoted: %v", r.w.statuses)
+	}
+}
+
+func TestTheRepairOfADegradedPromotionBacksOffAndNagsThenStops(t *testing.T) {
+	r := promotedDegraded(t, "start docker/kutt")
+	r.w.repairDefault = Repaired{Failed: []string{"start docker/kutt"}}
+	start := *r.now
+	r.minutes(t, 40)
+	var gaps []time.Duration
+	for i := 1; i < len(r.w.repairCalls); i++ {
+		gaps = append(gaps, r.w.repairCalls[i].Sub(r.w.repairCalls[i-1]))
+	}
+	if len(r.w.repairCalls) < 5 || r.w.repairCalls[0].Sub(start) > 4*time.Minute {
+		t.Fatalf("it tries: %v", r.w.repairCalls)
+	}
+	for i := 1; i < len(gaps); i++ {
+		if gaps[i] < gaps[i-1] {
+			t.Errorf("the pause never shrinks: %v", gaps)
+		}
+	}
+	if gaps[len(gaps)-1] < 8*time.Minute || gaps[len(gaps)-1] > repairMax {
+		t.Errorf("it backs off towards %s: %v", repairMax, gaps)
+	}
+	nags := 0
+	for _, n := range r.w.notes {
+		if strings.Contains(n.Title, "did not start") && n.Priority == "high" {
+			nags++
+		}
+	}
+	if nags < 2 || nags > 3 {
+		t.Errorf("told at the promotion and reminded about every half hour, not every try: %d in 40 minutes", nags)
+	}
+	// it starts at last: told once more, and no repair is tried again
+	r.w.repairs, r.w.repairDefault = []Repaired{{Started: []string{"start docker/kutt"}}}, Repaired{}
+	r.minutes(t, 20)
+	calls := len(r.w.repairCalls)
+	r.minutes(t, 30)
+	started := 0
+	for _, n := range r.w.notes {
+		if strings.HasSuffix(n.Title, "kutt started") {
+			started++
+		}
+	}
+	if started != 1 {
+		t.Errorf("a person hears it is up, once: %d", started)
+	}
+	if len(r.w.repairCalls)-calls > 31 {
+		t.Errorf("nothing left to repair: it only looks, at most once a minute: %d", len(r.w.repairCalls)-calls)
+	}
+}
+
+func TestARepairIsOnlyTriedForAPromotedGroupWithNoFailbackOpen(t *testing.T) {
+	r := newLiveRig(t)
+	r.w.repairDefault = Repaired{Failed: []string{"start docker/kutt"}}
+	ctx := context.Background()
+	for name, st := range map[string]State{
+		"at home":                 {},
+		"a failback is open":      {Promoted: true, Failback: &Request{ID: "x"}},
+		"not promoted, a request": {Promote: &Request{ID: "x"}},
+	} {
+		r.l.repairNext = time.Time{}
+		r.l.repairDegraded(ctx, st)
+		if len(r.w.repairCalls) != 0 {
+			t.Fatalf("%s: no repair", name)
+		}
+	}
+	r.l.repairDegraded(ctx, State{Promoted: true})
+	if len(r.w.repairCalls) != 1 {
+		t.Errorf("a promoted group with nothing open is repaired: %d", len(r.w.repairCalls))
+	}
+	r.l.repairDegraded(ctx, State{Promoted: true}) // the back-off holds it off
+	if len(r.w.repairCalls) != 1 {
+		t.Errorf("and not again at once: %d", len(r.w.repairCalls))
+	}
+}
+
+func TestADegradedPromotionFailsBackLikeAnyOther(t *testing.T) {
+	r := promotedDegraded(t, "start docker/kutt")
+	r.w.repairDefault = Repaired{Failed: []string{"start docker/kutt"}}
+	*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy} // the home is back: a failback is asked for
+	r.minutes(t, 10)
+	var fb *Ask
+	for i := range r.w.asks {
+		if r.w.asks[i].Kind == KindFailback {
+			fb = &r.w.asks[i]
+		}
+	}
+	if fb == nil {
+		t.Fatalf("a failback is asked for: %+v", r.w.asks)
+	}
+	r.w.answers[fb.ID] = []Answer{{ID: fb.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 2)
+	if r.w.failed != 1 {
+		t.Errorf("the failback runs from a degraded promotion: %+v", r.w)
+	}
+	raw, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	var st State
+	json.Unmarshal(raw, &st)
+	if st.Promoted {
+		t.Errorf("and the group is at home: %+v", st)
 	}
 }

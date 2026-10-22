@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,6 +34,11 @@ type Step struct {
 	Undo func(context.Context) error
 	// Commit marks the point of no return: once it has succeeded, a later failure undoes nothing.
 	Commit bool
+	// Optional marks a step that may fail without ending the plan once the point of no return has passed (docs/m4.md, "A degraded promotion"): the
+	// failure is recorded in the plan, the steps after it still run, and the plan ends done with the list of what failed. One service that cannot
+	// start must not keep the services behind it down (found 2026-10-22: kutt failed and vaultwarden stayed down 14 minutes). Before the point of
+	// no return it changes nothing: a failure undoes the plan as for any step. A NoReturn error is never optional.
+	Optional bool
 	// Redo marks a step whose effect does not survive a restart of the host that runs the plan (the lending window lives in memory): a resumed
 	// plan runs it again before it goes on. It must be safe to run twice, as every step is.
 	Redo bool
@@ -124,6 +130,41 @@ type Result struct {
 	ID     string
 	Status string // state.PlanDone, PlanUndone or PlanFailed
 	Err    error  // the step's error (and an undo's, if one failed)
+	// Degraded are the optional steps that failed in a plan that is otherwise done: the plan ended, and Repair runs these again.
+	Degraded []Failure
+	// Repaired are the steps a Repair ran again that succeeded.
+	Repaired []string
+}
+
+// Failure is an optional step that failed.
+type Failure struct {
+	Step string `json:"step"`
+	Err  string `json:"err"`
+}
+
+// degradedPrefix starts the error text of a done plan with failed optional steps: the list is kept in the plan's own record (no schema of its
+// own), so a restart resumes with it and Repair finds it.
+const degradedPrefix = "degraded: "
+
+func encodeDegraded(f []Failure) string {
+	if len(f) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(f)
+	return degradedPrefix + string(b)
+}
+
+// DecodeDegraded is the failed optional steps a plan record's error text carries (nil when it carries none).
+func DecodeDegraded(errText string) []Failure {
+	rest, ok := strings.CutPrefix(errText, degradedPrefix)
+	if !ok {
+		return nil
+	}
+	var f []Failure
+	if json.Unmarshal([]byte(rest), &f) != nil {
+		return nil
+	}
+	return f
 }
 
 // Run runs a new plan (ID "") or resumes a running one (its recorded ID) to the end. It returns an error without running anything when the
@@ -158,6 +199,11 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			r.logf("plan %s: failed past its point of no return; carrying it on from step %d", rec.ID, rec.Done+1)
 			running = rec
 		case rec.Status != state.PlanRunning:
+			if rec.Status == state.PlanDone {
+				if d := DecodeDegraded(rec.Error); d != nil {
+					return Result{ID: rec.ID, Status: rec.Status, Degraded: d}, nil
+				}
+			}
 			var end error
 			if rec.Error != "" {
 				end = errors.New(rec.Error)
@@ -189,6 +235,10 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 	for _, s := range p.Steps[:start] {
 		committed = committed || s.Commit
 	}
+	var failures []Failure // optional steps that failed after the point of no return; a resumed plan keeps what its record says
+	if running != nil && start > 0 {
+		failures = DecodeDegraded(running.Error)
+	}
 	ctx = context.WithValue(ctx, planKey{}, p.ID)
 	for i, s := range p.Steps[:start] {
 		if !s.Redo {
@@ -211,6 +261,14 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 		s := p.Steps[i]
 		if err := s.Do(ctx); err != nil {
 			var nr noReturn
+			if s.Optional && committed && !errors.As(err, &nr) {
+				failures = append(failures, Failure{Step: s.Name, Err: err.Error()})
+				r.logf("plan %s: step %d (%s) failed and the plan goes on, degraded: %v", p.ID, i+1, s.Name, err)
+				if uerr := r.DB.UpdatePlan(ctx, p.ID, i+1, state.PlanRunning, encodeDegraded(failures), r.now()); uerr != nil {
+					return Result{ID: p.ID, Status: state.PlanRunning, Err: fmt.Errorf("recording step %d: %w", i+1, uerr)}, nil
+				}
+				continue
+			}
 			committed = committed || errors.As(err, &nr)
 			err = fmt.Errorf("step %d (%s): %w", i+1, s.Name, err)
 			r.logf("plan %s: %v", p.ID, err)
@@ -226,11 +284,18 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			return r.end(ctx, p, 0, state.PlanUndone, err)
 		}
 		committed = committed || s.Commit
-		if err := r.DB.UpdatePlan(ctx, p.ID, i+1, state.PlanRunning, "", r.now()); err != nil {
+		if err := r.DB.UpdatePlan(ctx, p.ID, i+1, state.PlanRunning, encodeDegraded(failures), r.now()); err != nil {
 			// the step is done but not recorded: stop here; a resume runs it again, which every step allows
 			return Result{ID: p.ID, Status: state.PlanRunning, Err: fmt.Errorf("recording step %d: %w", i+1, err)}, nil
 		}
 		r.logf("plan %s: step %d of %d done: %s", p.ID, i+1, len(p.Steps), s.Name)
+	}
+	if len(failures) > 0 {
+		if uerr := r.DB.UpdatePlan(ctx, p.ID, len(p.Steps), state.PlanDone, encodeDegraded(failures), r.now()); uerr != nil {
+			return Result{ID: p.ID, Status: state.PlanDone, Degraded: failures, Err: uerr}, nil
+		}
+		r.logf("plan %s: done, degraded: %d step(s) failed", p.ID, len(failures))
+		return Result{ID: p.ID, Status: state.PlanDone, Degraded: failures}, nil
 	}
 	return r.end(ctx, p, len(p.Steps), state.PlanDone, nil)
 }
@@ -274,6 +339,63 @@ func (r *Runner) Continue(ctx context.Context, p Plan) (Result, error) {
 		return r.Run(ctx, p)
 	}
 	return r.Run(ctx, p)
+}
+
+// ErrNothingToRepair is Repair's answer when the group's last plan of the kind is not a done plan with failed optional steps.
+var ErrNothingToRepair = errors.New("the last plan has no failed optional steps")
+
+// Repair runs again only the optional steps the group's last plan of p's kind failed (a degraded promotion: docs/m4.md), in the plan's order. A step
+// that succeeds leaves the list; one that fails again stays, with its new error. When none is left the plan is no longer degraded. p is built
+// afresh from the manifest and must have the steps the record has, as for a resume. Every step is safe to run twice, so a repair that is
+// interrupted is simply run again.
+func (r *Runner) Repair(ctx context.Context, p Plan) (Result, error) {
+	if r.KillSwitch != nil && r.KillSwitch() {
+		return Result{}, ErrKillSwitch
+	}
+	recent, err := r.DB.Plans(ctx, p.Group, 20)
+	if err != nil {
+		return Result{}, err
+	}
+	var last *state.Plan
+	for i := range recent {
+		if recent[i].Kind == p.Kind {
+			last = &recent[i]
+			break
+		}
+	}
+	if last == nil || last.Status != state.PlanDone {
+		return Result{}, ErrNothingToRepair
+	}
+	failed := DecodeDegraded(last.Error)
+	if len(failed) == 0 {
+		return Result{}, ErrNothingToRepair
+	}
+	if !slices.Equal(last.Steps, p.Names()) {
+		return Result{}, fmt.Errorf("%w: recorded %v, given %v", ErrChanged, last.Steps, p.Names())
+	}
+	byName := map[string]string{}
+	for _, f := range failed {
+		byName[f.Step] = f.Err
+	}
+	ctx = context.WithValue(ctx, planKey{}, last.ID)
+	var remaining []Failure
+	var repaired []string
+	for _, s := range p.Steps {
+		if _, bad := byName[s.Name]; !bad {
+			continue
+		}
+		if err := s.Do(ctx); err != nil {
+			r.logf("plan %s: repairing %s failed again: %v", last.ID, s.Name, err)
+			remaining = append(remaining, Failure{Step: s.Name, Err: err.Error()})
+			continue
+		}
+		repaired = append(repaired, s.Name)
+		r.logf("plan %s: repaired: %s", last.ID, s.Name)
+	}
+	if err := r.DB.UpdatePlan(ctx, last.ID, last.Done, state.PlanDone, encodeDegraded(remaining), r.now()); err != nil {
+		return Result{ID: last.ID, Status: state.PlanDone, Degraded: remaining, Repaired: repaired, Err: err}, nil
+	}
+	return Result{ID: last.ID, Status: state.PlanDone, Degraded: remaining, Repaired: repaired}, nil
 }
 
 func stepName(p Plan, i int) string {

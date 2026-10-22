@@ -127,6 +127,10 @@ type World struct {
 	// CrashIn crashes the decider before the CrashIn-th step its executor runs next (0: no crash); FailIn fails the decider's FailIn-th step once,
 	// HomeFailIn the home's receive's (plans.go).
 	CrashIn, FailIn, HomeFailIn int
+	// BrokenStep makes every start step of the decider's plans whose name contains it fail, until it is cleared (a service that cannot start: its image
+	// is missing); brokenLogged keeps the trace to one line a minute.
+	BrokenStep   string
+	brokenLogged int
 
 	plans *plans
 
@@ -391,6 +395,7 @@ func (w *World) decide() {
 		return
 	}
 	w.state = next
+	w.repair()
 }
 
 // effects is the world as the policy acts on it.

@@ -342,6 +342,15 @@ func (b Backup) startCopies(g manifest.FailoverGroup) []executor.Step {
 		}
 		steps = append(steps, st)
 	}
+	// Once a copy serves (the point of no return) the rest are independent: one that fails to start is recorded and the plan goes on (the old
+	// promote.sh looped over the services, so a broken one cost only itself), and the plan ends degraded with the list; Repair runs them again.
+	committed = false
+	for i := range steps {
+		if committed {
+			steps[i].Optional = true
+		}
+		committed = committed || steps[i].Commit
+	}
 	return steps
 }
 

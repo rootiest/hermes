@@ -24,18 +24,38 @@ type drillWorld struct {
 	promoted, failed int
 	promoteErr       error
 	failbackErr      error
+	degraded         []string   // Promote succeeds with these services not started
+	repairs          []Repaired // each repair answers the next of these, then repairDefault
+	repairDefault    Repaired
+	repairCalls      []time.Time
+	now              func() time.Time
 	unquiesce        func(context.Context, string) error
 }
 
 func (w *drillWorld) actions() Actions {
 	return Actions{
-		Ask:      func(a Ask) error { w.asks = append(w.asks, a); return nil },
-		Answers:  func(id string) []Answer { return w.answers[id] },
-		Promote:  func(context.Context) error { w.promoted++; return w.promoteErr },
+		Ask:     func(a Ask) error { w.asks = append(w.asks, a); return nil },
+		Answers: func(id string) []Answer { return w.answers[id] },
+		Promote: func(context.Context) error {
+			w.promoted++
+			if w.promoteErr == nil && len(w.degraded) > 0 {
+				return &DegradedPromotion{Failed: w.degraded}
+			}
+			return w.promoteErr
+		},
 		Failback: func(context.Context) error { w.failed++; return w.failbackErr },
 		Notify:   func(n Note) { w.notes = append(w.notes, n) },
 		Status:   func(id, st string) { w.statuses = append(w.statuses, id+" "+st) },
 
+		Repair: func(context.Context) (Repaired, error) {
+			w.repairCalls = append(w.repairCalls, w.now())
+			if len(w.repairs) == 0 {
+				return w.repairDefault, nil
+			}
+			r := w.repairs[0]
+			w.repairs = w.repairs[1:]
+			return r, nil
+		},
 		Unquiesce: w.unquiesce,
 	}
 }

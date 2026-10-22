@@ -121,3 +121,43 @@ func TestACrashAtEveryStepOfTheFailback(t *testing.T) {
 		return w, w.CrashIn
 	})
 }
+
+// A service that cannot start (its image is missing on the backup: 2026-10-22, kutt) costs only itself: the promotion is done and the group is
+// promoted, the others serve, and the failure is retried every minute (docs/m4.md, "A degraded promotion").
+func TestAServiceThatCannotStartCostsOnlyItself(t *testing.T) {
+	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	w.BrokenStep = "vaultwarden"
+	w.Run(30, at(5, crash("atlas")))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1 && w.Marker && w.Pinned, "promoted once, although a service did not start")
+	traced(t, w, w.Serving("gitea") == "heracles", "the services before the broken one serve")
+	traced(t, w, w.Serving("vaultwarden") == "", "the broken one does not")
+	traced(t, w, hasLine(w, "degraded: not started: start docker/vaultwarden") && countLines(w, "repair: still not started") >= 10, "told, and retried every minute")
+	traced(t, w, countLines(w, "FAIL: ") >= 2 && !hasLine(w, "promotion failed"), "not a failed promotion that is started again from the top")
+}
+
+func TestARepairedServiceStartsOnTheNextRetry(t *testing.T) {
+	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	w.BrokenStep = "vaultwarden"
+	w.Run(40, at(5, crash("atlas")), at(20, func(w *World) { w.BrokenStep = "" }))
+	clean(t, w)
+	traced(t, w, w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles", "started once it could")
+	traced(t, w, hasLine(w, "repair: everything the promotion could not start is started"), "and the repair says so")
+	traced(t, w, w.Promotions == 1, "without a second promotion")
+	n := countLines(w, "repair: ")
+	w.Run(60)
+	traced(t, w, countLines(w, "repair: ") == n, "and nothing is retried after it")
+}
+
+func TestAFailbackFromADegradedPromotionGoesHomeWithEverything(t *testing.T) {
+	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	w.BrokenStep = "vaultwarden"
+	w.Run(100, at(5, crash("atlas")), at(15, restore("atlas")))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1 && w.Failbacks == 1, "promoted degraded, and failed back once")
+	atHomeWithEverything(t, w)
+	traced(t, w, countLines(w, "repair: ") > 0 && !hasLine(w, "repair: everything"), "the broken service was never started on the backup")
+	n := countLines(w, "repair: ")
+	w.Run(130)
+	traced(t, w, countLines(w, "repair: ") == n, "no repair is attempted once the group is home")
+}

@@ -91,7 +91,35 @@ func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (execut
 	if res.Status != state.PlanDone {
 		return fmt.Errorf("the plan ended %s: %v", res.Status, res.Err)
 	}
+	if len(res.Degraded) > 0 { // done and promoted, but some services did not start
+		return &failover.DegradedPromotion{Failed: failureSteps(res.Degraded)}
+	}
 	return nil
+}
+
+func failureSteps(f []executor.Failure) []string {
+	out := make([]string, len(f))
+	for i, x := range f {
+		out[i] = x.Step
+	}
+	return out
+}
+
+// repair runs again the services the group's last promotion could not start (the plan's optional steps that failed), and says which started and
+// which still would not. The zero result and no error: there is nothing to repair.
+func (p groupPlans) repair(ctx context.Context) (failover.Repaired, error) {
+	plan, err := failback.PromotePlan(p.backup())
+	if err != nil {
+		return failover.Repaired{}, err
+	}
+	res, err := p.runner.Repair(ctx, plan)
+	if errors.Is(err, executor.ErrNothingToRepair) {
+		return failover.Repaired{}, nil
+	}
+	if err != nil {
+		return failover.Repaired{}, err
+	}
+	return failover.Repaired{Started: res.Repaired, Failed: failureSteps(res.Degraded)}, nil
 }
 
 // groupActions are what a decider on this host does for real for a group: the requests with their signed buttons, the answers pressed, the plans
@@ -107,6 +135,7 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 		Answers:  ch.Answers,
 		Promote:  func(ctx context.Context) error { return plans.run(ctx, failback.PromotePlan) },
 		Failback: func(ctx context.Context) error { return plans.run(ctx, failback.FailbackPlan) },
+		Repair:   plans.repair,
 		Unquiesce: func(ctx context.Context, ref string) error {
 			return failback.QuiesceHome(ctx, plans.asker(), m.FailoverGroups[name].Home, name, ref, true, 3*time.Second, 3*time.Minute)
 		},

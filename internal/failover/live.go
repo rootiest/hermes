@@ -205,7 +205,9 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	}
 	if on {
 		drilling = true
-		cfg.Request, cfg.Failback = time.Minute, time.Minute // as drill.env: a drill does not wait the real three minutes
+		// as drill.env: a drill does not wait the real three minutes, nor an hour to be asked again after a failback that failed (found in group A's
+		// first drill, 2026-10-22: the failback failed and the next ask was an hour away)
+		cfg.Request, cfg.Failback, cfg.Remind = time.Minute, time.Minute, 2*time.Minute
 		o = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
 		if mode.Home == DrillDown {
 			o = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}

@@ -147,7 +147,7 @@ func startDrills(ctx context.Context, m *manifest.Manifest, self, home string, e
 	for _, name := range groups {
 		actions := groupActions(m, name, self, home, e, lender, db, k, func(failover.Note) string { return string(manifest.SeverityWarn) })
 		cfg := policyConfig(m, name)
-		cfg.Request, cfg.Failback = time.Minute, time.Minute // as drill.env: a drill does not wait the real three minutes
+		cfg.Request, cfg.Failback, cfg.Remind = time.Minute, time.Minute, 2*time.Minute // as drill.env: a drill does not wait the real three minutes, nor an hour to be asked again
 		d := &failover.Drill{Group: name, Config: cfg, File: failover.DrillPath(dataDir(), name), DB: db, Logf: log.Printf, Do: actions}
 		log.Printf("drill: group %s is a drill group this host decides: `hermes failover drill start %s` turns drill mode on", name, name)
 		go d.Run(ctx)

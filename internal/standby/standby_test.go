@@ -346,7 +346,7 @@ func TestAnythingThatWouldPruneTheStandbyImagesFails(t *testing.T) {
 func TestImageReferencesAreNormalisedLikeDockers(t *testing.T) {
 	for in, want := range map[string]string{"nginx": "nginx:latest", "docker.io/library/nginx:1": "nginx:1", "docker.io/gitea/gitea:28": "gitea/gitea:28",
 		"ghcr.io/a/b": "ghcr.io/a/b:latest", "registry:5000/x": "registry:5000/x:latest", "x@sha256:abc": "x@sha256:abc", "": ""} {
-		if got := normalize(in); got != want {
+		if got := Normalize(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -161,5 +162,34 @@ func TestAGroupsPlansCanPinItsPool(t *testing.T) {
 	m.Cloudflare = nil
 	if p.backup().Steps.Pools != nil {
 		t.Error("and with no cloudflare block there is none to give")
+	}
+}
+
+func TestTheStandbyReporterTellsAndNeverStopsAPromotion(t *testing.T) {
+	var titles []string
+	var critical []bool
+	notify := func(title, body string, c bool) {
+		titles = append(titles, title+"|"+body)
+		critical = append(critical, c)
+	}
+	run := func(rep standby.Report, err error) func(context.Context) (standby.Report, error) {
+		return func(context.Context) (standby.Report, error) { return rep, err }
+	}
+	ctx := context.Background()
+	standbyReporter(run(standby.Report{}, nil), "a", "heracles", notify)(ctx)
+	if len(titles) != 0 {
+		t.Errorf("a ready standby says nothing: %v", titles)
+	}
+	standbyReporter(run(standby.Report{}, errors.New("docker is down")), "a", "heracles", notify)(ctx)
+	if len(titles) != 0 {
+		t.Errorf("a check that could not run is logged and does not stop anything: %v", titles)
+	}
+	standbyReporter(run(standby.Report{Results: []standby.Result{{Service: "kutt", Check: "image", Status: standby.Warn, Detail: "would be pulled"}}}, nil), "a", "heracles", notify)(ctx)
+	if len(titles) != 1 || critical[0] || !strings.Contains(titles[0], "kutt: image: would be pulled") {
+		t.Errorf("a warning is told, not critical: %v %v", titles, critical)
+	}
+	standbyReporter(run(standby.Report{Results: []standby.Result{{Service: "gitea", Check: "network", Status: standby.Fail, Detail: "hooks_net does not exist"}}}, nil), "a", "heracles", notify)(ctx)
+	if len(titles) != 2 || !critical[1] || !strings.Contains(titles[1], "FAIL gitea: network") || !strings.Contains(titles[1], "promotion goes on") {
+		t.Errorf("a failure is critical, names the service, and says the promotion goes on: %v %v", titles, critical)
 	}
 }

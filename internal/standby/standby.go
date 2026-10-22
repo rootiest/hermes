@@ -282,7 +282,7 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 	if ref == "" && s.Build != nil {
 		ref = cfg.Project + "-" + name // compose's tag for an image it builds and nobody named
 	}
-	ref = normalize(ref)
+	ref = Normalize(ref)
 	if ref == "" {
 		add(label, "image", Warn, "the service names no image and no build: nothing to check")
 		return
@@ -417,8 +417,8 @@ func (c *Checker) checkPrune(used map[string]string, add func(string, string, St
 	}
 }
 
-// normalize is an image reference as Docker lists it: a missing tag is :latest and a docker.io/ or library/ prefix is dropped.
-func normalize(ref string) string {
+// Normalize is an image reference as Docker lists it: a missing tag is :latest and a docker.io/ or library/ prefix is dropped.
+func Normalize(ref string) string {
 	if ref == "" || strings.Contains(ref, "@") {
 		return ref
 	}

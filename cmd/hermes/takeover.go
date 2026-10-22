@@ -125,6 +125,10 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 			}
 			return nil
 		},
+		Standby: func(ctx context.Context) ([]string, error) {
+			rep, err := standbyChecker(m, group, self, home, db).Run(ctx)
+			return rep.Problems(), err
+		},
 		Crontab: execCrontab{}, Flock: lockFile, DB: db, Backup: keepCrontab,
 	}, nil
 }

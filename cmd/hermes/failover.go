@@ -169,6 +169,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover status [--json]        each group this host decides: the shadow's state while its bash watcher decides, the live decider's once taken over
        hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
+       hermes failover check-standby [--json] <group>   whether this backup can start the group's services: compose files, external networks, images and
+                                       build contexts, version skew against the home, standby data, disk, prune (read-only; exit 1 on a failure)
        hermes failover takeover|handback [--check] <group>   Hermes decides the group instead of its bash watcher, or back (docs/m4.md, M4e): the
                                        watcher's cron line goes off and the takeover file on, or the reverse, with the watcher's lock held; refuses
                                        unless the group is idle. --check only says whether it can be done now.
@@ -204,6 +206,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverPlan(args, stdout, stderr)
 	case "ask":
 		return failoverAsk(args, stdout, stderr)
+	case "check-standby":
+		return failoverCheckStandby(args, stdout, stderr)
 	case "takeover", "handback":
 		return failoverTakeover(sub, args, stdout, stderr)
 	case "drill":

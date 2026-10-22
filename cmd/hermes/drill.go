@@ -25,6 +25,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -60,6 +61,7 @@ type groupPlans struct {
 	lender *replicate.Lender
 	sign   func(req *http.Request, body []byte, target string) error
 	runner *executor.Runner
+	report func(ctx context.Context) // the promotion's first step: the standby readiness check, told (nil: none)
 }
 
 // asker is how this host signs a request to the group's home.
@@ -75,7 +77,7 @@ func (p groupPlans) backup() failback.Backup {
 	if p.m.Cloudflare != nil { // pin and unpin the group's pool: the decider's token needs Edit (the shadow's only reads)
 		steps.Pools = executor.CloudflarePools{Account: p.m.Cloudflare.Account, Token: tokenFile(p.m, p.home)}
 	}
-	return failback.Backup{M: p.m, Group: p.group, Self: p.self, HomeDir: p.home, Steps: steps, Lender: p.lender, UID: os.Getuid(), GID: os.Getgid(),
+	return failback.Backup{M: p.m, Group: p.group, Self: p.self, HomeDir: p.home, Steps: steps, StandbyReport: p.report, Lender: p.lender, UID: os.Getuid(), GID: os.Getgid(),
 		Asker: p.asker()}
 }
 
@@ -130,6 +132,17 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 	killed := func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }
 	plans := groupPlans{m: m, group: name, self: self, home: home, lender: lender, sign: hostSigner(k, self),
 		runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf}}
+	plans.report = standbyReporter(func(ctx context.Context) (standby.Report, error) {
+		return standbyChecker(m, name, self, home, db).Run(ctx)
+	}, name, self, func(title, body string, critical bool) {
+		pri := "default"
+		if critical {
+			pri = "high"
+		}
+		if _, err := e.Send(context.Background(), notify.Message{Source: self + "/failover", Severity: severity(failover.Note{Title: title, Priority: pri}), Title: title, Body: body}); err != nil {
+			log.Printf("failover: group %s: %v", name, err)
+		}
+	})
 	return failover.Actions{
 		Ask:      ch.Send,
 		Answers:  ch.Answers,

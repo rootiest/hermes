@@ -292,3 +292,24 @@ func (r *handoverRig) plan(t *testing.T, status string) {
 		}
 	}
 }
+
+func TestATakeoverIsRefusedWhileTheStandbyIsNotReady(t *testing.T) {
+	r := newHandoverRig(t)
+	r.h.Standby = func(context.Context) ([]string, error) {
+		return []string{"gitea: network: external network hooks_net does not exist on heracles", "kutt/server: build: the image kutt-server:latest is neither on heracles nor buildable there"}, nil
+	}
+	err := r.h.Takeover(context.Background())
+	refused(t, err, "the standby is not ready: gitea: network: external network hooks_net")
+	if !strings.Contains(err.Error(), "kutt/server: build") {
+		t.Errorf("every failing service is named: %v", err)
+	}
+	if r.ct.writes != 0 {
+		t.Error("nothing was changed")
+	}
+	r.h.Standby = func(context.Context) ([]string, error) { return nil, errors.New("docker is not answering") }
+	refused(t, r.h.Takeover(context.Background()), "readiness check could not run")
+	r.h.Standby = func(context.Context) ([]string, error) { return nil, nil }
+	if err := r.h.Takeover(context.Background()); err != nil {
+		t.Errorf("a ready standby: %v", err)
+	}
+}

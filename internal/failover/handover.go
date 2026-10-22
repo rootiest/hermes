@@ -119,7 +119,9 @@ type Handover struct {
 	Killed     func() bool
 	Observe    func(context.Context) Obs
 	PlansBuild func() error // both the promote and the failback plan build from this manifest, on this host
-	Crontab    Crontab
+	// Standby is the standby readiness check (internal/standby): the failures that mean this backup cannot start the group's services. nil: none.
+	Standby func(context.Context) ([]string, error)
+	Crontab Crontab
 	// Flock takes the lock at path, waiting up to wait; ErrLockBusy when it cannot. The release puts it back.
 	Flock func(path string, wait time.Duration) (release func(), err error)
 	// RunLock is the live runner's lock file: a run holds it, so a handback waits for the run in progress and none starts meanwhile.
@@ -180,6 +182,15 @@ func (h *Handover) TakeoverProblems(ctx context.Context) []string {
 	if h.PlansBuild != nil {
 		if err := h.PlansBuild(); err != nil {
 			p = append(p, "a plan cannot be built: "+err.Error())
+		}
+	}
+	if h.Standby != nil {
+		if fails, err := h.Standby(ctx); err != nil {
+			p = append(p, "the standby readiness check could not run: "+err.Error())
+		} else {
+			for _, f := range fails {
+				p = append(p, "the standby is not ready: "+f)
+			}
 		}
 	}
 	if busy := BashBusy(h.Dir, h.Marker); len(busy) > 0 {

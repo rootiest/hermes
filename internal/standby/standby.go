@@ -1,0 +1,451 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package standby checks that a group's backup host can start the group's services before it has to (docs/m4.md, "The standby readiness check").
+// It is strictly read-only: it reads the compose files, Docker's lists, the disk, the replica records and the crontab, and starts nothing.
+//
+// Found in group A's first drill (2026-10-22): the promotion stalled on a Docker network Heracles did not have (hooks_net), on Kutt, which is built
+// from source and had neither build context nor image there, and had to pull Gitea's image while the group was down; and four services ran another
+// image than the home's. Each showed as a failed step mid-plan. This is the same list, asked on a quiet day.
+package standby
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+// Status is how a check came out.
+type Status string
+
+const (
+	OK   Status = "ok"
+	Warn Status = "warn" // it may work, slowly or in another version: a person should look
+	Fail Status = "fail" // it cannot work
+)
+
+// Result is one check of one service ("" for a check of the whole group or host).
+type Result struct {
+	Service string `json:"service,omitempty"`
+	Check   string `json:"check"` // compose, network, image, build, skew, data, disk, prune
+	Status  Status `json:"status"`
+	Detail  string `json:"detail"`
+}
+
+// Report is what a check found.
+type Report struct {
+	Group   string    `json:"group"`
+	Host    string    `json:"host"`
+	At      time.Time `json:"at"`
+	Results []Result  `json:"results"`
+}
+
+// With returns the results of the given status, in order.
+func (r Report) With(s Status) []Result {
+	var out []Result
+	for _, x := range r.Results {
+		if x.Status == s {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Ready is whether nothing failed (warnings do not make a standby unready).
+func (r Report) Ready() bool { return len(r.With(Fail)) == 0 }
+
+// Problems are the failed checks as one line each, for a refusal: "gitea: network hooks_net (external) does not exist".
+func (r Report) Problems() []string { return lines(r.With(Fail)) }
+
+// Warnings are the warnings as one line each.
+func (r Report) Warnings() []string { return lines(r.With(Warn)) }
+
+func lines(rs []Result) []string {
+	var out []string
+	for _, x := range rs {
+		where := x.Service
+		if where == "" {
+			where = "standby"
+		}
+		out = append(out, fmt.Sprintf("%s: %s: %s", where, x.Check, x.Detail))
+	}
+	return out
+}
+
+// Summary is the failures and warnings in a few lines, for a notice; "" when there is nothing to say.
+func (r Report) Summary() string {
+	var b strings.Builder
+	for _, l := range r.Problems() {
+		b.WriteString("FAIL " + l + "\n")
+	}
+	for _, l := range r.Warnings() {
+		b.WriteString("warn " + l + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// Compose is what `docker compose config --format json` says about a compose directory, reduced to what a promotion needs.
+type Compose struct {
+	Project  string
+	Services map[string]ComposeService
+	Networks map[string]ComposeNetwork
+}
+
+// ComposeService is one service of it.
+type ComposeService struct {
+	Image    string
+	Build    *ComposeBuild
+	Networks []string // the keys of the networks it joins
+}
+
+// ComposeBuild is a service's build: the context directory (absolute) and the Dockerfile in it.
+type ComposeBuild struct{ Context, Dockerfile string }
+
+// ComposeNetwork is a network the project declares.
+type ComposeNetwork struct {
+	Name     string
+	External bool
+}
+
+// Checker holds everything a check reads. Every source is injected: the real ones are in cmd/hermes, the tests use fakes.
+type Checker struct {
+	M     *manifest.Manifest
+	Group string
+	Self  string // the backup host this runs on
+	Home  string // its home directory: the manifest's compose directories are relative to it
+
+	Docker interface {
+		Images(context.Context) ([]dockeract.Image, error)
+		Networks(context.Context) ([]dockeract.Network, error)
+		RootDir(context.Context) (string, error)
+	}
+	// Compose reads a compose directory (an error: its files, an env_file or a variable is not right).
+	Compose func(ctx context.Context, dir string) (Compose, error)
+	// Stat is os.Stat unless a test sets it.
+	Stat func(string) (fs.FileInfo, error)
+	// FreeBytes is the free space on the filesystem that holds path.
+	FreeBytes func(path string) (uint64, error)
+	// Refreshed is when the standby copy of a service Hermes installs was last refreshed (a run that installed it or found it current), and how
+	// often it should be; ok false when there is no record.
+	Refreshed func(ctx context.Context, service string) (at time.Time, every time.Duration, ok bool, err error)
+	// HomeImages is the image ID the home runs for each image reference of the group's services (empty when it cannot be asked: the skew is then
+	// not judged). Optional.
+	HomeImages func(ctx context.Context) (map[string]string, error)
+	// Crontab is this user's crontab, to look for a prune that would remove the standby images. Optional.
+	Crontab func() (string, error)
+	Now     func() time.Time
+}
+
+func (c *Checker) now() time.Time {
+	if c.Now != nil {
+		return c.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (c *Checker) stat(p string) (fs.FileInfo, error) {
+	if c.Stat != nil {
+		return c.Stat(p)
+	}
+	return os.Stat(p)
+}
+
+func (c *Checker) abs(p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(c.Home, p)
+}
+
+// DefaultDiskLow is the free space under which the standby is not ready when the host sets no disk-guard.
+const DefaultDiskLow = 5 << 30
+
+// Run makes every check and returns the report. An error is a problem with the check itself (the group is unknown), not a finding.
+func (c *Checker) Run(ctx context.Context) (Report, error) {
+	g, ok := c.M.FailoverGroups[c.Group]
+	if !ok {
+		return Report{}, fmt.Errorf("no failover group %q", c.Group)
+	}
+	if len(g.Backups) == 0 || g.Backups[0] != c.Self {
+		return Report{}, fmt.Errorf("%s is not group %s's first backup: the promotion runs on %s", c.Self, c.Group, g.Backups[0])
+	}
+	rep := Report{Group: c.Group, Host: c.Self, At: c.now()}
+	add := func(service, check string, st Status, f string, a ...any) {
+		rep.Results = append(rep.Results, Result{Service: service, Check: check, Status: st, Detail: fmt.Sprintf(f, a...)})
+	}
+
+	images, err := c.Docker.Images(ctx)
+	if err != nil {
+		return rep, fmt.Errorf("listing images: %w", err)
+	}
+	nets, err := c.Docker.Networks(ctx)
+	if err != nil {
+		return rep, fmt.Errorf("listing networks: %w", err)
+	}
+	local := map[string]string{} // image reference -> ID
+	for _, im := range images {
+		for _, t := range im.Tags {
+			local[t] = im.ID
+		}
+	}
+	have := map[string]bool{}
+	for _, n := range nets {
+		have[n.Name] = true
+	}
+	var home map[string]string
+	if c.HomeImages != nil {
+		if h, err := c.HomeImages(ctx); err == nil {
+			home = h
+		} else {
+			add("", "skew", Warn, "the home could not be asked which images it runs (%v): version skew is not judged", err)
+		}
+	}
+
+	used := map[string]string{} // every image reference a standby service uses -> a service that does, for the prune check
+	for _, id := range c.M.GroupServices(c.Group) {
+		svc := c.M.Services[id]
+		dir := c.abs(svc.ComposeDir(c.Self))
+		var only []string // the compose services a promotion starts: a live service's standby containers, else all of them
+		if svc.Home == "" {
+			only = svc.StandbyContainers[c.Self]
+		}
+		if st, err := c.stat(dir); err != nil || !st.IsDir() {
+			add(id, "compose", Fail, "the compose directory %s is not on %s", dir, c.Self)
+			continue
+		}
+		cfg, err := c.Compose(ctx, dir)
+		if err != nil {
+			add(id, "compose", Fail, "docker compose cannot read %s: %v", dir, oneLine(err))
+			continue
+		}
+		add(id, "compose", OK, "%s reads", dir)
+		names := make([]string, 0, len(cfg.Services))
+		for n := range cfg.Services {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		if len(only) > 0 {
+			var keep []string
+			for _, want := range only {
+				if _, ok := cfg.Services[want]; ok {
+					keep = append(keep, want)
+				} else {
+					add(id, "compose", Fail, "the compose project has no service %q, which a promotion starts", want)
+				}
+			}
+			names = keep
+		}
+		seenNet := map[string]bool{}
+		for _, n := range names {
+			s := cfg.Services[n]
+			label := id
+			if n != id {
+				label = id + "/" + n
+			}
+			for _, key := range s.Networks {
+				def, ok := cfg.Networks[key]
+				name := key
+				if ok && def.Name != "" {
+					name = def.Name
+				}
+				if !ok || !def.External || seenNet[name] {
+					continue // compose creates the others itself
+				}
+				seenNet[name] = true
+				if have[name] {
+					add(label, "network", OK, "external network %s exists", name)
+				} else {
+					add(label, "network", Fail, "external network %s does not exist on %s: compose up would stop with 'declared as external, but could not be found'", name, c.Self)
+				}
+			}
+			c.checkImage(label, cfg, n, s, local, home, used, add)
+		}
+	}
+	c.checkData(ctx, add)
+	c.checkDisk(ctx, add)
+	c.checkPrune(used, add)
+	return rep, nil
+}
+
+// checkImage is the image of one compose service: present, or buildable, or neither; and the same as the home's.
+func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeService, local, home map[string]string, used map[string]string, add func(string, string, Status, string, ...any)) {
+	ref := s.Image
+	if ref == "" && s.Build != nil {
+		ref = cfg.Project + "-" + name // compose's tag for an image it builds and nobody named
+	}
+	ref = Normalize(ref)
+	if ref == "" {
+		add(label, "image", Warn, "the service names no image and no build: nothing to check")
+		return
+	}
+	used[ref] = label
+	id, present := local[ref]
+	switch {
+	case s.Build != nil:
+		ctxDir, dockerfile := s.Build.Context, s.Build.Dockerfile
+		if dockerfile == "" {
+			dockerfile = "Dockerfile"
+		}
+		buildable := false
+		if ctxDir != "" {
+			if st, err := c.stat(filepath.Join(ctxDir, dockerfile)); err == nil && !st.IsDir() {
+				buildable = true
+			}
+		}
+		switch {
+		case present:
+			add(label, "build", OK, "the built image %s is on %s", ref, c.Self)
+		case buildable:
+			add(label, "build", Warn, "the built image %s is not on %s: a promotion would build it (slow, memory-hungry, and a different image from the home's)", ref, c.Self)
+		default:
+			add(label, "build", Fail, "the image %s is built from source and is neither on %s nor buildable there (no %s in %s)", ref, c.Self, dockerfile, ctxDir)
+		}
+	case present:
+		add(label, "image", OK, "%s is on %s", ref, c.Self)
+	default:
+		add(label, "image", Warn, "%s is not on %s: a promotion would pull it while the group is down (slow, and the registry must be reachable)", ref, c.Self)
+	}
+	if homeID, ok := home[ref]; ok && present && homeID != "" && id != homeID {
+		add(label, "skew", Warn, "%s is another image here (%s) than on the home (%s): a promotion would run another build, and a newer version may migrate the data forward so the home cannot read it back (an image each host built itself from the same source always differs: ship one image to both, hermes #139)", ref, short(id), short(homeID))
+	}
+}
+
+// checkData is the standby copy of each service Hermes installs: refreshed lately.
+func (c *Checker) checkData(ctx context.Context, add func(string, string, Status, string, ...any)) {
+	if c.Refreshed == nil {
+		return
+	}
+	for _, id := range c.M.GroupServices(c.Group) {
+		svc := c.M.Services[id]
+		if svc.Replica == nil || !svc.Replica.Install {
+			continue
+		}
+		at, every, ok, err := c.Refreshed(ctx, id)
+		switch {
+		case err != nil:
+			add(id, "data", Warn, "the replica records could not be read: %v", err)
+		case !ok:
+			add(id, "data", Fail, "no record that Hermes has ever refreshed the standby copy")
+		default:
+			limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/m3.md)
+			if age := c.now().Sub(at); age > limit {
+				add(id, "data", Fail, "the standby copy was last refreshed %s ago (more than %s)", age.Round(time.Minute), limit)
+			} else {
+				add(id, "data", OK, "refreshed %s ago", age.Round(time.Second))
+			}
+		}
+	}
+}
+
+// checkDisk is free space under Docker's data directory: a promotion pulls and writes there, and the disk guard stops the runners below its mark.
+func (c *Checker) checkDisk(ctx context.Context, add func(string, string, Status, string, ...any)) {
+	if c.FreeBytes == nil {
+		return
+	}
+	root, err := c.Docker.RootDir(ctx)
+	if err != nil {
+		add("", "disk", Warn, "Docker's data directory is not known: %v", err)
+		return
+	}
+	low := int64(DefaultDiskLow)
+	if t := c.M.Hosts[c.Self].Maintenance; t != nil && t.DiskGuard != nil && t.DiskGuard.Low != "" {
+		if n, err := manifest.ParseSize(t.DiskGuard.Low); err == nil {
+			low = n
+		}
+	}
+	free, err := c.FreeBytes(root)
+	if err != nil {
+		add("", "disk", Warn, "free space on %s cannot be read: %v", root, err)
+		return
+	}
+	if int64(free) < low {
+		add("", "disk", Fail, "%s has %s free, under the %s a promotion needs (the disk guard's mark)", root, human(int64(free)), human(low))
+		return
+	}
+	add("", "disk", OK, "%s has %s free", root, human(int64(free)))
+}
+
+// checkPrune is whatever would remove the standby's images: Hermes's own prune task on this host, and a prune in its crontab.
+func (c *Checker) checkPrune(used map[string]string, add func(string, string, Status, string, ...any)) {
+	refs := make([]string, 0, len(used))
+	for r := range used {
+		refs = append(refs, r)
+	}
+	sort.Strings(refs)
+	danger := false
+	if t := c.M.Hosts[c.Self].Maintenance; t != nil && t.Prune != nil && t.Prune.Mode != manifest.ModeOff {
+		for _, ref := range refs {
+			repo := ref
+			if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+				repo = ref[:i]
+			}
+			for _, pat := range t.Prune.CIImageTags {
+				if ok, _ := path.Match(pat, repo); ok {
+					add(used[ref], "prune", Fail, "%s matches the prune task's ci_image_tags %q: it would be removed when no container uses it", ref, pat)
+					danger = true
+				}
+			}
+		}
+	}
+	if c.Crontab != nil {
+		ct, err := c.Crontab()
+		if err != nil {
+			add("", "prune", Warn, "the crontab cannot be read: %v", err)
+		}
+		for _, l := range strings.Split(ct, "\n") {
+			t := strings.TrimSpace(l)
+			if t == "" || strings.HasPrefix(t, "#") {
+				continue
+			}
+			if strings.Contains(t, "prune") && (strings.Contains(t, " -a") || strings.Contains(t, "--all")) && strings.Contains(t, "docker") {
+				add("", "prune", Fail, "a cron line removes every unused image, the standby's included (their containers are stopped by design): %s", t)
+				danger = true
+			}
+		}
+	}
+	if !danger {
+		add("", "prune", OK, "nothing in the prune task or the crontab would remove the standby images")
+	}
+}
+
+// Normalize is an image reference as Docker lists it: a missing tag is :latest and a docker.io/ or library/ prefix is dropped.
+func Normalize(ref string) string {
+	if ref == "" || strings.Contains(ref, "@") {
+		return ref
+	}
+	if i := strings.LastIndex(ref, ":"); i < 0 || i < strings.LastIndex(ref, "/") {
+		ref += ":latest"
+	}
+	ref = strings.TrimPrefix(ref, "docker.io/")
+	return strings.TrimPrefix(ref, "library/")
+}
+
+func short(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
+func human(n int64) string {
+	const gib = 1 << 30
+	return fmt.Sprintf("%.1f GiB", float64(n)/gib)
+}
+
+func oneLine(err error) string {
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	if len(s) > 220 {
+		s = s[:220] + "..."
+	}
+	return s
+}

@@ -572,3 +572,30 @@ func TestTheBackupAsksTheHomeToQuiesceAndWaits(t *testing.T) {
 		t.Errorf("never done: %v", err)
 	}
 }
+
+func TestThePromotionStartsByCheckingTheStandbyAndNeverStopsOnIt(t *testing.T) {
+	m := load(t, plansFleet)
+	b := Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}}
+	plain, err := PromotePlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(plain.Names(), "|"), "standby is ready") {
+		t.Error("no report, no step")
+	}
+	called := 0
+	b.StandbyReport = func(context.Context) { called++ }
+	p, err := PromotePlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Steps) != len(plain.Steps)+1 || !strings.Contains(p.Steps[0].Name, "check the standby is ready") {
+		t.Fatalf("one more step, the first: %v", p.Names())
+	}
+	if p.Steps[0].Commit || p.Steps[0].Optional || p.Steps[0].Undo != nil {
+		t.Errorf("a plain step before anything is touched: %+v", p.Steps[0])
+	}
+	if err := p.Steps[0].Do(context.Background()); err != nil || called != 1 {
+		t.Errorf("it reports and cannot fail: %v %d", err, called)
+	}
+}

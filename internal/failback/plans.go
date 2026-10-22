@@ -242,8 +242,11 @@ type Backup struct {
 	Steps   *executor.Steps
 	Lender  *replicate.Lender
 	Asker   Asker
-	UID     int // Hermes's user, for MakeReadable
-	GID     int
+	// StandbyReport makes the standby readiness check and records and tells what it found (docs/m4.md). It is the promotion's first step and it never
+	// stops the promotion: a promotion with a known gap (a service that cannot start) beats none. nil: no such step.
+	StandbyReport func(ctx context.Context)
+	UID           int // Hermes's user, for MakeReadable
+	GID           int
 	// waits (defaults: 20 tries 3 s apart for a container's health, 12 tries 5 s apart for a URL, 2 h for the lending window, 1 h for the
 	// home's receive, polled every 10 s)
 	HealthTries int
@@ -364,6 +367,12 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		return executor.Plan{}, err
 	}
 	var steps []executor.Step
+	if b.StandbyReport != nil {
+		steps = append(steps, executor.Step{Name: "check the standby is ready (told, and the promotion goes on)", Do: func(ctx context.Context) error {
+			b.StandbyReport(ctx)
+			return nil
+		}})
+	}
 	if b.Steps.Room != nil {
 		steps = append(steps, b.Steps.CheckRoom(b.M.GroupServices(b.Group)))
 	}

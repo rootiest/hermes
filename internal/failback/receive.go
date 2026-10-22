@@ -30,6 +30,24 @@ func ReceiveID(group, ref string) (string, error) {
 	return group + "-" + KindReceive + "-" + ref, nil
 }
 
+// The home's plans for a drill of a real group (docs/m4.md, M4e): stop the group's writers here before the drill, so the home and the promoted
+// backup never write at once, and start them again if the drill ends without a failback.
+const (
+	KindQuiesce   = "quiesce"
+	KindUnquiesce = "unquiesce"
+)
+
+// QuiesceID is the id of a quiesce or unquiesce plan for a backup's request, as ReceiveID is for a receive.
+func QuiesceID(group, kind, ref string) (string, error) {
+	if kind != KindQuiesce && kind != KindUnquiesce {
+		return "", fmt.Errorf("no such plan kind %q", kind)
+	}
+	if !refRE.MatchString(ref) {
+		return "", fmt.Errorf("a request must be named by a plan id, got %q", ref)
+	}
+	return group + "-" + kind + "-" + ref, nil
+}
+
 // Receive is what a receive plan is built from.
 type Receive struct {
 	M       *manifest.Manifest
@@ -109,15 +127,27 @@ func ReceivePlan(r Receive, id string) (executor.Plan, error) {
 		steps = append(steps, r.Steps.BackupData(paths, filepath.Join(r.HomeDir, ".hermes-failback", r.Group, "before-"+id+".tgz")))
 	}
 	steps = append(steps, Stage(r.Stager, r.M, r.Group, r.HomeDir), InstallStep(r.Steps.Root, r.Bin, r.M, r.Group, r.HomeDir))
+	steps = append(steps, startSteps(r, g.Home, rc, svcs, tries, every, true)...)
+	for _, j := range rc.PauseJobs {
+		steps = append(steps, r.Steps.ResumeJob(r.DataDir, j))
+	}
+	return executor.Plan{ID: id, Named: true, Group: r.Group, Kind: KindReceive, Steps: steps}, nil
+}
+
+// startSteps start the group's services on the home: the ones that go first, each waited for until healthy, then the rest. With commit the first
+// of them is the receive's point of no return (the home serves from it on).
+func startSteps(r Receive, home string, rc *manifest.GroupReceive, svcs []string, tries int, every time.Duration, commit bool) []executor.Step {
+	dir := func(id string) string { return r.M.Services[id].ComposeDir(home) }
+	var steps []executor.Step
 	first := map[string]bool{}
 	for i, f := range rc.StartFirst {
 		first[f.Service] = true
 		steps = append(steps, r.Steps.Start(dir(f.Service), rc.Containers[f.Service]...))
 		w := r.Steps.WaitHealthy(f.Healthy, tries, every)
-		w.Commit = i == 0
+		w.Commit = commit && i == 0
 		steps = append(steps, w)
 	}
-	committed := len(rc.StartFirst) > 0
+	committed := !commit || len(rc.StartFirst) > 0
 	for _, id := range svcs {
 		if first[id] {
 			continue
@@ -128,8 +158,35 @@ func ReceivePlan(r Receive, id string) (executor.Plan, error) {
 		}
 		steps = append(steps, st)
 	}
-	for _, j := range rc.PauseJobs {
-		steps = append(steps, r.Steps.ResumeJob(r.DataDir, j))
+	return steps
+}
+
+// QuiescePlan stops the group's services on the home, as the first steps of a receive do, and nothing else: the data stays as it is. A step that
+// fails starts the ones already stopped again.
+func QuiescePlan(r Receive, id string) (executor.Plan, error) {
+	g, ok := r.M.FailoverGroups[r.Group]
+	if !ok || g.Receive == nil {
+		return executor.Plan{}, fmt.Errorf("group %s has no receive block in the manifest", r.Group)
 	}
-	return executor.Plan{ID: id, Named: true, Group: r.Group, Kind: KindReceive, Steps: steps}, nil
+	var steps []executor.Step
+	for _, sid := range r.M.GroupServices(r.Group) {
+		steps = append(steps, r.Steps.Stop(r.M.Services[sid].ComposeDir(g.Home), g.Receive.Containers[sid]...))
+	}
+	return executor.Plan{ID: id, Named: true, Group: r.Group, Kind: KindQuiesce, Steps: steps}, nil
+}
+
+// UnquiescePlan starts the group's services on the home again, in a receive's order (the ones that go first, healthy, then the rest).
+func UnquiescePlan(r Receive, id string) (executor.Plan, error) {
+	g, ok := r.M.FailoverGroups[r.Group]
+	if !ok || g.Receive == nil {
+		return executor.Plan{}, fmt.Errorf("group %s has no receive block in the manifest", r.Group)
+	}
+	tries, every := r.HealthTries, r.HealthEvery
+	if tries <= 0 {
+		tries = 20
+	}
+	if every <= 0 {
+		every = 3 * time.Second
+	}
+	return executor.Plan{ID: id, Named: true, Group: r.Group, Kind: KindUnquiesce, Steps: startSteps(r, g.Home, g.Receive, r.M.GroupServices(r.Group), tries, every, false)}, nil
 }

@@ -172,8 +172,9 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover takeover|handback [--check] <group>   Hermes decides the group instead of its bash watcher, or back (docs/m4.md, M4e): the
                                        watcher's cron line goes off and the takeover file on, or the reverse, with the watcher's lock held; refuses
                                        unless the group is idle. --check only says whether it can be done now.
-       hermes failover drill [--for 60m] start|home|end <group>   drill mode for a drill group, on its decider: its home seen as down, then
-                                       healthy again; the real requests and plans follow (docs/m4.md, M4d E4e). It ends on its own after an hour.
+       hermes failover drill [--for 60m] start|home|end <group>   drill mode, on the group's decider: its home seen as down, then healthy again;
+                                       the real requests and plans follow (docs/m4.md, M4d E4e). A real group must be taken over first, and "start"
+                                       has its home stop its services. It ends on its own after an hour.
 
 The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.

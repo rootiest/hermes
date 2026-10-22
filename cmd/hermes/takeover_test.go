@@ -4,7 +4,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +16,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 func TestOneHoldsTheLockAndTheOtherWaitsOrGivesUp(t *testing.T) {
@@ -70,4 +75,68 @@ func TestWhatAHostMayTakeOver(t *testing.T) {
 	if _, err := handoverFor(m, "b", "atlas", home, nil); err == nil || !strings.Contains(err.Error(), "names no bash watcher") {
 		t.Errorf("a group with no watcher has nothing to take over from: %v", err)
 	}
+}
+
+const realDrillManifest = `
+version: 1
+hosts:
+  atlas: {nickname: Atlas, tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: m-rev}
+  heracles: {nickname: Heracles, tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: m}
+cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}
+failover_groups:
+  b: {home: heracles, backups: [atlas], check: {url: https://status.example.dev/healthz, pool: c5b93953785a240c953572b533e77c92}, watcher: {script: docker/failover/watch-rev.sh}, receive: {}}
+services:
+  hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}, failover: b}
+`
+
+func TestADrillOfARealGroupNeedsItTakenOverAndIdleAndStopsNothingOtherwise(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	mf := filepath.Join(home, "manifest.yaml")
+	if err := os.WriteFile(mf, []byte(realDrillManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := failoverDrill(append([]string{"--manifest", mf, "--host", "atlas"}, args...), &out, &errb)
+		return code, errb.String()
+	}
+	if code, msg := run("start", "b"); code != 1 || !strings.Contains(msg, "decided by its bash watcher") {
+		t.Errorf("not taken over: %d %q", code, msg)
+	}
+	if err := failover.WriteTakeover(failover.TakeoverPath(dataDir(), "b"), failover.Takeover{Since: time.Now(), By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	// promoted in the live state: not idle, and nothing is asked of the home
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(failover.State{Promoted: true})
+	if err := db.SaveShadow(context.Background(), failover.LiveStateKey("b"), b, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if code, msg := run("start", "b"); code != 1 || !strings.Contains(msg, "is not idle") || !strings.Contains(msg, "promoted") {
+		t.Errorf("promoted: %d %q", code, msg)
+	}
+	if _, on, _ := failover.ReadDrill(failover.DrillPath(dataDir(), "b")); on {
+		t.Error("no drill mode is written when the home could not be stopped")
+	}
+	if _, on, _ := failover.ReadQuiesced(failover.QuiescedPath(dataDir(), "b")); on {
+		t.Error("and nothing is recorded as stopped")
+	}
+	if code, msg := run("home", "b"); code != 1 || !strings.Contains(msg, "drill mode is not on") {
+		t.Errorf("home before start: %d %q", code, msg)
+	}
+	// a group on another host's decider, and a group with no watcher
+	if code, msg := runDrillAs(mf, "heracles", "start", "b"); code != 1 || !strings.Contains(msg, "is decided by atlas") {
+		t.Errorf("%d %q", code, msg)
+	}
+}
+
+func runDrillAs(mf, host string, args ...string) (int, string) {
+	var out, errb bytes.Buffer
+	code := failoverDrill(append([]string{"--manifest", mf, "--host", host}, args...), &out, &errb)
+	return code, errb.String()
 }

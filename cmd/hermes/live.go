@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -31,6 +32,9 @@ func liveGroups(m *manifest.Manifest, self string) []string {
 // liveSeverity is how a live decider's notices are sent: the ones the bash watchers sent at high priority (took over, blocked, a failback that
 // failed) are critical, so a maintenance window does not hold them; the rest are warnings.
 func liveSeverity(n failover.Note) string {
+	if strings.HasPrefix(n.Title, "DRILL: ") { // a drill of the group is never urgent
+		return string(manifest.SeverityWarn)
+	}
 	if n.Priority == "high" || n.Priority == "urgent" {
 		return string(manifest.SeverityCritical)
 	}
@@ -68,7 +72,7 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 			Do:        groupActions(m, name, self, home, e, lender, db, k, liveSeverity),
 			Marker:    func() bool { _, err := os.Stat(marker); return err == nil },
 			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
-			ReadyFile: failover.ReadyPath(dataDir(), name)}
+			ReadyFile: failover.ReadyPath(dataDir(), name), DrillFile: failover.DrillPath(dataDir(), name), QuiescedFile: failover.QuiescedPath(dataDir(), name)}
 		log.Printf("live: group %s: this host decides it for real once `hermes failover takeover %s` has taken it over; until then the shadow only records", name, name)
 		go l.Run(ctx)
 	}

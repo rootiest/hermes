@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,11 +77,19 @@ func startReceiver(ctx context.Context, m *manifest.Manifest, self, home string)
 	return r, func() { db.Close() }
 }
 
-// allowed checks that this host is group's home and caller one of its backups, and gives the plan's id.
-func (r *receiver) allowed(group, caller, ref string) (string, error) {
+// allowedCaller checks that this host is group's home and caller one of its backups.
+func (r *receiver) allowedCaller(group, caller string) error {
 	g, ok := r.m.FailoverGroups[group]
 	if !ok || g.Home != r.self || g.Receive == nil || !slices.Contains(g.Backups, caller) {
-		return "", fmt.Errorf("%w: %s is not a backup of a group %s receives", api.ErrNotAllowed, caller, r.self)
+		return fmt.Errorf("%w: %s is not a backup of a group %s receives", api.ErrNotAllowed, caller, r.self)
+	}
+	return nil
+}
+
+// allowed checks that, and gives the receive plan's id.
+func (r *receiver) allowed(group, caller, ref string) (string, error) {
+	if err := r.allowedCaller(group, caller); err != nil {
+		return "", err
 	}
 	return failback.ReceiveID(group, ref)
 }
@@ -101,6 +110,11 @@ func (r *receiver) Receive(group, caller, ref string) (api.ReceiveStatus, error)
 	if err != nil {
 		return api.ReceiveStatus{}, err
 	}
+	return r.start(id, fmt.Sprintf("%s asks for group %s's data", caller, group), func() (executor.Plan, error) { return r.plan(group, caller, id) })
+}
+
+// start runs the plan in the background unless it already runs here, and reports how it stands.
+func (r *receiver) start(id, why string, build func() (executor.Plan, error)) (api.ReceiveStatus, error) {
 	r.mu.Lock()
 	if r.active == nil {
 		r.active, r.refused = map[string]bool{}, map[string]string{}
@@ -112,14 +126,14 @@ func (r *receiver) Receive(group, caller, ref string) (api.ReceiveStatus, error)
 	}
 	r.mu.Unlock()
 	if start {
-		p, err := r.plan(group, caller, id)
+		p, err := build()
 		if err != nil {
 			r.mu.Lock()
 			delete(r.active, id)
 			r.mu.Unlock()
 			return api.ReceiveStatus{}, err
 		}
-		r.logf("hermes: receive: %s asks for group %s's data (%s)", caller, group, id)
+		r.logf("hermes: receive: %s (%s)", why, id)
 		go func() {
 			res, err := r.runner.Run(r.ctx, p)
 			r.mu.Lock()
@@ -137,6 +151,43 @@ func (r *receiver) Receive(group, caller, ref string) (api.ReceiveStatus, error)
 				r.logf("hermes: receive %s: %s", id, res.Status)
 			}
 		}()
+	}
+	return r.status(id)
+}
+
+// quiesceID is the id of the quiesce (or, with start, unquiesce) plan a backup asks for.
+func (r *receiver) quiesceID(group, caller, ref string, start bool) (string, error) {
+	if err := r.allowedCaller(group, caller); err != nil {
+		return "", err
+	}
+	kind := failback.KindQuiesce
+	if start {
+		kind = failback.KindUnquiesce
+	}
+	return failback.QuiesceID(group, kind, ref)
+}
+
+// Quiesce stops this host's services of the group (or starts them again) for a drill (docs/m4.md, M4e).
+func (r *receiver) Quiesce(group, caller, ref string, start bool) (api.ReceiveStatus, error) {
+	id, err := r.quiesceID(group, caller, ref, start)
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	build := failback.QuiescePlan
+	what := "stops"
+	if start {
+		build, what = failback.UnquiescePlan, "starts"
+	}
+	return r.start(id, fmt.Sprintf("%s asks this host to %s group %s's services (a drill)", caller, strings.TrimSuffix(what, "s"), group), func() (executor.Plan, error) {
+		return build(failback.Receive{M: r.m, Group: group, HomeDir: r.home, DataDir: r.dataDir, Bin: r.bin, Steps: r.steps}, id)
+	})
+}
+
+// QuiesceStatus reports it.
+func (r *receiver) QuiesceStatus(group, caller, ref string, start bool) (api.ReceiveStatus, error) {
+	id, err := r.quiesceID(group, caller, ref, start)
+	if err != nil {
+		return api.ReceiveStatus{}, err
 	}
 	return r.status(id)
 }

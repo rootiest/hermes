@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/approval"
@@ -61,13 +62,18 @@ type groupPlans struct {
 	runner *executor.Runner
 }
 
+// asker is how this host signs a request to the group's home.
+func (p groupPlans) asker() failback.HTTPAsker {
+	return failback.HTTPAsker{URL: func(h string) string { return peerBase(p.m.Hosts[h]) }, Sign: p.sign, Client: &http.Client{Timeout: 30 * time.Second}}
+}
+
 func (p groupPlans) backup() failback.Backup {
 	steps := &executor.Steps{Home: p.home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}, HTTP: executor.HTTPAt}
 	if p.m.Hosts[p.self].RAMMB > 0 {
 		steps.Room = failback.RoomCheck(p.m, p.group, p.self)
 	}
 	return failback.Backup{M: p.m, Group: p.group, Self: p.self, HomeDir: p.home, Steps: steps, Lender: p.lender, UID: os.Getuid(), GID: os.Getgid(),
-		Asker: failback.HTTPAsker{URL: func(h string) string { return peerBase(p.m.Hosts[h]) }, Sign: p.sign, Client: &http.Client{Timeout: 30 * time.Second}}}
+		Asker: p.asker()}
 }
 
 func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (executor.Plan, error)) error {
@@ -98,6 +104,9 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 		Answers:  ch.Answers,
 		Promote:  func(ctx context.Context) error { return plans.run(ctx, failback.PromotePlan) },
 		Failback: func(ctx context.Context) error { return plans.run(ctx, failback.FailbackPlan) },
+		Unquiesce: func(ctx context.Context, ref string) error {
+			return failback.QuiesceHome(ctx, plans.asker(), m.FailoverGroups[name].Home, name, ref, true, 3*time.Second, 3*time.Minute)
+		},
 		Notify: func(n failover.Note) {
 			if _, err := e.Send(context.Background(), notify.Message{Source: self + "/failover", Severity: severity(n), Title: n.Title, Body: n.Body, Tags: n.Tags}); err != nil {
 				log.Printf("failover: group %s: %v", name, err)
@@ -183,12 +192,20 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 	case !ok:
 		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
 		return 1
-	case !g.Drill:
-		fmt.Fprintf(stderr, "hermes: group %s is not a drill group (drill: true): drill mode is only for throwaway groups\n", group)
-		return 1
 	case m.Decider(group) != self:
 		fmt.Fprintf(stderr, "hermes: group %s is decided by %s: run this there\n", group, m.Decider(group))
 		return 1
+	case !g.Drill && g.Watcher == nil:
+		fmt.Fprintf(stderr, "hermes: group %s is not a drill group (drill: true) and names no bash watcher to take over from (failover_groups.%s.watcher): drill mode is for throwaway groups and groups Hermes decides\n", group, group)
+		return 1
+	}
+	home, _ := os.UserHomeDir()
+	if !g.Drill {
+		// a real group is drilled through its live decider, so it must be Hermes's to decide; start also has the home stop its writers
+		if _, on, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), group)); err != nil || !on {
+			fmt.Fprintf(stderr, "hermes: group %s is decided by its bash watcher: `hermes failover takeover %s` first (a drill of it runs on the live decider)\n", group, group)
+			return 1
+		}
 	}
 	file := failover.DrillPath(dataDir(), group)
 	cur, on, err := failover.ReadDrill(file)
@@ -200,6 +217,15 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 	on = on && now.Before(cur.Until)
 	switch verb {
 	case "start":
+		if !g.Drill {
+			if on {
+				fmt.Fprintf(stderr, "hermes: drill mode is already on for group %s (until %s UTC): `drill end` first\n", group, cur.Until.Format("15:04"))
+				return 1
+			}
+			if code := stopTheHome(m, group, self, home, stdout, stderr); code != 0 {
+				return code
+			}
+		}
 		err = failover.WriteDrill(file, failover.DrillMode{Home: failover.DrillDown, Until: now.Add(*dur)})
 		if err == nil {
 			fmt.Fprintf(stdout, "drill mode on for group %s until %s UTC: the checks see %s as down. A DRILL request comes in about a minute; Allow promotes on %s.\n",
@@ -218,7 +244,9 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 		if err = os.Remove(file); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
-		if err == nil {
+		if err == nil && !g.Drill {
+			fmt.Fprintf(stdout, "drill mode off for group %s: its real checks judge it again. If nothing was promoted, the live decider has %s start its services again within a minute; if it is promoted, it asks to fail it back (`hermes failover events -g %s`).\n", group, g.Home, group)
+		} else if err == nil {
 			fmt.Fprintf(stdout, "drill mode off for group %s; `hermes failover report` shows what the drill did.\n", group)
 		}
 	}
@@ -226,5 +254,50 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	return 0
+}
+
+// stopTheHome is the first step of a drill of a real group: the group must be idle for Hermes, and the home stops its services (the plan a receive
+// starts with), so that it and the promoted backup never write at once. The record that it did is what has them started again if the drill ends
+// with nothing promoted. A non-zero code says why not, with nothing stopped.
+func stopTheHome(m *manifest.Manifest, group, self, home string, stdout, stderr io.Writer) int {
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	h, err := handoverFor(m, group, self, home, db)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	ctx := context.Background()
+	if p := h.OpenProblems(ctx); len(p) > 0 {
+		fmt.Fprintf(stderr, "hermes: group %s is not idle: %s\n", group, strings.Join(p, "; "))
+		return 1
+	}
+	if _, on, err := failover.ReadQuiesced(failover.QuiescedPath(dataDir(), group)); err != nil || on {
+		fmt.Fprintf(stderr, "hermes: group %s's home is still recorded as stopped by an earlier drill: the live decider starts it again when no drill is on (%v)\n", group, err)
+		return 1
+	}
+	k := loadHostKey(m, self, defaultHostKey())
+	if k == nil {
+		fmt.Fprintln(stderr, "hermes: this host has no host key to ask the home with")
+		return 1
+	}
+	plans := groupPlans{m: m, group: group, self: self, home: home, sign: hostSigner(k, self)}
+	ref := "drill-q-" + time.Now().UTC().Format("20060102T150405")
+	g := m.FailoverGroups[group]
+	fmt.Fprintf(stdout, "asking %s to stop group %s's services (so nothing writes there during the drill)...\n", g.Home, group)
+	if err := failback.QuiesceHome(ctx, plans.asker(), g.Home, group, ref, false, 2*time.Second, 5*time.Minute); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v (a plan that failed started what it had stopped again; check %s)\n", err, g.Home)
+		return 1
+	}
+	if err := failover.WriteQuiesced(failover.QuiescedPath(dataDir(), group), failover.Quiesced{Since: time.Now().UTC(), Ref: ref}); err != nil {
+		fmt.Fprintf(stderr, "hermes: %s's services are stopped but this could not be recorded: %v (start them again by hand)\n", g.Home, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s's services for group %s are stopped (request %s).\n", g.Home, group, ref)
 	return 0
 }

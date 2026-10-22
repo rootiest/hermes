@@ -514,3 +514,61 @@ clear the promoted marker docker/failover/PROMOTED-DRILL`
 		t.Errorf("group a:\n%s", names(p))
 	}
 }
+
+// A fake home that quiesces: stop is done at the second look, and the ref names the plan.
+type stubQuiescer struct {
+	asked  []string
+	looks  int
+	status string
+}
+
+func (s *stubQuiescer) Quiesce(group, caller, ref string, start bool) (api.ReceiveStatus, error) {
+	s.asked = append(s.asked, group+" "+caller+" "+ref+" "+quiesceAction(start))
+	return api.ReceiveStatus{Plan: group + "-quiesce-" + ref, Status: "starting"}, nil
+}
+
+func (s *stubQuiescer) QuiesceStatus(group, caller, ref string, start bool) (api.ReceiveStatus, error) {
+	s.looks++
+	st := s.status
+	if st == "" && s.looks >= 2 {
+		st = state.PlanDone
+	} else if st == "" {
+		st = state.PlanRunning
+	}
+	return api.ReceiveStatus{Plan: group + "-quiesce-" + ref, Status: st, Error: "a step failed"}, nil
+}
+
+func TestTheBackupAsksTheHomeToQuiesceAndWaits(t *testing.T) {
+	k, err := hostkey.Generate(filepath.Join(t.TempDir(), "host.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := hostkey.ParsePublic(k.Public())
+	stub := &stubQuiescer{}
+	srv := httptest.NewServer((&api.Server{Auth: host{"heracles"}, Quiesce: stub,
+		Signed:   &hostkey.Verifier{Self: "atlas", Keys: func(h string) []ed25519.PublicKey { return map[string][]ed25519.PublicKey{"heracles": {pub}}[h] }},
+		HostKeys: func(h string) bool { return h == "heracles" }}).Handler())
+	defer srv.Close()
+	a := HTTPAsker{URL: func(string) string { return srv.URL },
+		Sign: func(req *http.Request, body []byte, target string) error {
+			return k.SignRequest(req, body, "heracles", target, time.Now())
+		}}
+	if err := QuiesceHome(context.Background(), a, "atlas", "a", "drill-q-1", false, time.Millisecond, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.asked) != 1 || stub.asked[0] != "a heracles drill-q-1 stop" || stub.looks < 2 {
+		t.Errorf("a signed stop, then looked at until done: %v %d", stub.asked, stub.looks)
+	}
+	if err := QuiesceHome(context.Background(), a, "atlas", "a", "drill-q-1", true, time.Millisecond, time.Second); err != nil || stub.asked[1] != "a heracles drill-q-1 start" {
+		t.Errorf("a start: %v %v", err, stub.asked)
+	}
+	// a plan that ended badly is an error; so is one that never ends
+	stub.status = state.PlanUndone
+	if err := QuiesceHome(context.Background(), a, "atlas", "a", "drill-q-2", false, time.Millisecond, time.Second); err == nil || !strings.Contains(err.Error(), "undone") {
+		t.Errorf("undone: %v", err)
+	}
+	stub.status = state.PlanRunning
+	if err := QuiesceHome(context.Background(), a, "atlas", "a", "drill-q-3", false, time.Millisecond, 20*time.Millisecond); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Errorf("never done: %v", err)
+	}
+}

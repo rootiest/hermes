@@ -156,6 +156,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeLive()
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
+		srv.Quiesce = recv
 	}
 	if act != nil { // nor a nil *actor
 		srv.Act = act

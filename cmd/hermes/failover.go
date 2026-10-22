@@ -166,7 +166,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 }
 
 const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>   the three checks of a group's home now (read-only; --second-opinion asks the witnesses)
-       hermes failover status [--json]        the shadow decider's state of each group this host decides
+       hermes failover status [--json]        each group this host decides: the shadow's state while its bash watcher decides, the live decider's once taken over
        hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
        hermes failover takeover|handback [--check] <group>   Hermes decides the group instead of its bash watcher, or back (docs/m4.md, M4e): the
@@ -249,17 +249,21 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		tw.Flush()
 		return 0
 	}
-	return failoverStatus(ctx, db, *asJSON, stdout, stderr)
+	return failoverStatus(ctx, db, filepath.Dir(*statePath), *asJSON, stdout, stderr)
 }
 
 // shadowStatus is one group's line of `hermes failover status`.
 type shadowStatus struct {
 	Group   string          `json:"group"`
+	Decider string          `json:"decider"`         // "bash": the bash watcher decides and this is the shadow's state as if it had acted; "hermes": taken over
+	Since   *time.Time      `json:"since,omitempty"` // when Hermes took the group over
 	Updated time.Time       `json:"updated"`
-	State   json.RawMessage `json:"state"`
+	State   json.RawMessage `json:"state,omitempty"`
 }
 
-func failoverStatus(ctx context.Context, db *state.DB, asJSON bool, stdout, stderr io.Writer) int {
+// failoverStatus lists each group this host judges: the shadow's state of a group its bash watcher decides, the live decider's of one that has been
+// taken over (the takeover file in dataDir), which is the group's real state.
+func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bool, stdout, stderr io.Writer) int {
 	evs, err := db.FailoverEvents(ctx, "", time.Time{}, 0)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -280,13 +284,23 @@ func failoverStatus(ctx context.Context, db *state.DB, asJSON bool, stdout, stde
 	sort.Strings(groups)
 	var out []shadowStatus
 	for _, g := range groups {
-		raw, updated, err := db.LoadShadow(ctx, g)
+		key, row := g, shadowStatus{Group: g, Decider: "bash"}
+		tk, taken, err := failover.ReadTakeover(failover.TakeoverPath(dataDir, g))
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
 			return 1
 		}
-		if raw != nil {
-			out = append(out, shadowStatus{Group: g, Updated: updated, State: raw})
+		if taken {
+			key, row.Decider, row.Since = failover.LiveStateKey(g), "hermes", &tk.Since
+		}
+		raw, updated, err := db.LoadShadow(ctx, key)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		if raw != nil || taken { // a group just taken over has no state until its first run
+			row.Updated, row.State = updated, raw
+			out = append(out, row)
 		}
 	}
 	if asJSON {
@@ -300,12 +314,21 @@ func failoverStatus(ctx context.Context, db *state.DB, asJSON bool, stdout, stde
 		return 1
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "GROUP\tWOULD BE\tSINCE\tOPEN REQUEST\tCHECKS\tLAST RUN")
+	fmt.Fprintln(tw, "GROUP\tDECIDER\tSTATE\tSINCE\tOPEN REQUEST\tCHECKS\tLAST RUN")
 	for _, s := range out {
 		var st failover.State
-		if err := json.Unmarshal(s.State, &st); err != nil {
-			fmt.Fprintf(stderr, "hermes: group %s: %v\n", s.Group, err)
-			return 1
+		if s.State != nil {
+			if err := json.Unmarshal(s.State, &st); err != nil {
+				fmt.Fprintf(stderr, "hermes: group %s: %v\n", s.Group, err)
+				return 1
+			}
+		}
+		decider, lastRun := "bash (shadow: would be)", s.Updated.Format("2006-01-02 15:04 UTC")
+		if s.Decider == "hermes" {
+			decider = "hermes since " + s.Since.UTC().Format("15:04")
+			if s.State == nil {
+				lastRun = "no run yet"
+			}
 		}
 		where, since, req := "at home", "-", "-"
 		if st.Promoted {
@@ -324,7 +347,7 @@ func failoverStatus(ctx context.Context, db *state.DB, asJSON bool, stdout, stde
 				}
 			}
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Group, where, since, req, lastChecks[s.Group], s.Updated.Format("2006-01-02 15:04 UTC"))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Group, decider, where, since, req, lastChecks[s.Group], lastRun)
 	}
 	tw.Flush()
 	return 0

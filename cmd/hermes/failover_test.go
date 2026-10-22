@@ -372,3 +372,53 @@ func TestFailoverReportDoesNotCompareDrillGroups(t *testing.T) {
 		t.Errorf("an unreadable manifest is a warning and the drill group is compared (fails): %d %s %s", code, out.String(), errb.String())
 	}
 }
+
+func TestStatusShowsTheLiveDecidersStateOnceAGroupIsTakenOver(t *testing.T) {
+	dir := t.TempDir()
+	sp := filepath.Join(dir, "state.db")
+	db, err := state.Open(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	at := time.Date(2026, 10, 22, 3, 30, 0, 0, time.UTC)
+	// the shadow's state, long out of date (it stopped at the takeover), and the live decider's, which is the real one
+	old, _ := json.Marshal(failover.State{DownSince: at.Add(-time.Hour)})
+	db.SaveShadow(ctx, "b", old, at.Add(-time.Minute))
+	live, _ := json.Marshal(failover.State{Promoted: true, UpSince: at.Add(10 * time.Minute)})
+	db.SaveShadow(ctx, failover.LiveStateKey("b"), live, at.Add(12*time.Minute))
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "b", At: at, Kind: "checks", Detail: "http=up tailscale=up pool=disabled"})
+	// a group taken over that has not run yet, and one still decided by its bash watcher
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "c", At: at, Kind: "checks", Detail: "http=up tailscale=up pool=healthy"})
+	db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: "a", At: at, Kind: "checks", Detail: "http=up tailscale=up pool=healthy"})
+	cur, _ := json.Marshal(failover.State{})
+	db.SaveShadow(ctx, "a", cur, at)
+	db.Close()
+	if err := failover.WriteTakeover(failover.TakeoverPath(dir, "b"), failover.Takeover{Since: at, By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := failover.WriteTakeover(failover.TakeoverPath(dir, "c"), failover.Takeover{Since: at, By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"failover", "status", "--state", sp}, &out, &errb); code != 0 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	rows := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n")[1:] {
+		rows[strings.Fields(l)[0]] = l
+	}
+	if l := rows["b"]; !strings.Contains(l, "hermes since 03:30") || !strings.Contains(l, "promoted") || !strings.Contains(l, "pool=disabled") || !strings.Contains(l, "2026-10-22 03:42 UTC") || strings.Contains(l, "home down since") {
+		t.Errorf("a taken-over group shows the live state (promoted, its last run), not the shadow's: %q", l)
+	}
+	if l := rows["c"]; !strings.Contains(l, "hermes since 03:30") || !strings.Contains(l, "no run yet") {
+		t.Errorf("a group taken over and not run yet is listed, not hidden: %q", l)
+	}
+	if l := rows["a"]; !strings.Contains(l, "bash (shadow") {
+		t.Errorf("a group its bash watcher decides says so: %q", l)
+	}
+	out.Reset()
+	if code := run([]string{"failover", "status", "--json", "--state", sp}, &out, &errb); code != 0 || !strings.Contains(out.String(), `"decider": "hermes"`) || !strings.Contains(out.String(), `"decider": "bash"`) {
+		t.Errorf("json says who decides: %d %s", code, out.String())
+	}
+}

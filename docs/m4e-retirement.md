@@ -46,12 +46,21 @@ Then by hand, each with a backup first (`cp -p file file.bak-<time>`), after sho
    `deploy/homeassistant/hermes-failover.yaml` replaced it.
 6. After a week with nothing missed: delete the archives (they hold tokens).
 
-## Phase 2: the boot guards (blocked on the fence)
+## Phase 2: the boot guards (the fence is built; drill it first)
 
-`boot-guard.sh a|b` runs once at boot: a home that reboots while its backup serves must not start its stale copies. Hermes's **continuous fence** (docs/m4.md,
-"Fencing and the boot guard") is modelled in the simulator and **not built** in the daemon. When it is, and has been drilled (reboot the home mid-promotion),
-retire `boot-guard.sh`, `lib-rev.sh`, the two `@reboot` lines, the `standby-sync*` keys and `mqtt.opts`'s last user, then the manifest's `promoted_marker`
-location can stay (Hermes reads it) or move.
+`boot-guard.sh a|b` runs once at boot: a home that reboots while its backup serves must not start its stale copies. Hermes's **continuous fence**
+(docs/m4.md, "Fencing and the boot guard") does that every 30 seconds and defaults to a dry run. To retire the guards:
+
+1. Deploy, and look at `hermes failover fence a` (on Atlas) and `b` (on Heracles) in the normal state: "the group is at home", no copies to stop.
+2. During a drill, with the home's services quiesced and the backup serving, the fence logs "would stop ..." only if copies run on the home
+   (`hermes failover events -g <group>`, kind `fence`). Start one by hand on the home to see it say so.
+3. Set `fence: on` for the group in the manifest, deploy, and drill again: **reboot the home mid-promotion** (the backup holds the group) and see
+   the home's copies stopped within a couple of minutes of the daemon starting, with a critical notice. Then fail back and see the fence leave the
+   home's copies alone once its receive has begun.
+4. Then retire `boot-guard.sh`, `lib-rev.sh`, the two `@reboot` lines, the `standby-sync*` keys and `mqtt.opts`'s last user, and the manifest's
+   `promoted_marker` location can stay (Hermes reads it) or move.
+
+Self-fencing (the split-tailnet stop and restart) is not in the daemon yet; the boot guard never did it either.
 
 ## Phase 3: the repositories and the manifest
 

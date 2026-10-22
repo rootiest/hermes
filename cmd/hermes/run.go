@@ -21,6 +21,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/probe"
@@ -156,6 +157,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeDrills()
 	closeLive := startLive(ctx, m, self, home, notifier, lender)
 	defer closeLive()
+	closeFence := startFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)
+	defer closeFence()
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
 		srv.Quiesce = recv

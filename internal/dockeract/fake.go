@@ -21,6 +21,7 @@ type Fake struct {
 	ImageList     []Image
 	ContainerList []Container
 	VolumeList    []Volume
+	NetworkList   []Network
 	Cache         []CacheRecord
 	Root          string                       // what RootDir answers
 	Now           func() time.Time             // default time.Now
@@ -75,6 +76,12 @@ func (f *Fake) Volumes(context.Context) ([]Volume, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]Volume(nil), f.VolumeList...), nil
+}
+
+func (f *Fake) Networks(context.Context) ([]Network, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Network(nil), f.NetworkList...), nil
 }
 
 func (f *Fake) BuildCache(context.Context) ([]CacheRecord, error) {
@@ -228,6 +235,25 @@ func (f *Fake) RemoveVolume(_ context.Context, name string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", ErrNotFound, name)
+}
+
+func (f *Fake) RemoveNetwork(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.Fail[f.call("RemoveNetwork %s", id)]; err != nil {
+		return err
+	}
+	for i, n := range f.NetworkList {
+		if n.ID != id {
+			continue
+		}
+		if len(n.Attached) > 0 {
+			return fmt.Errorf("%w: %s has active endpoints", ErrInUse, n.Name)
+		}
+		f.NetworkList = append(f.NetworkList[:i], f.NetworkList[i+1:]...)
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrNotFound, id)
 }
 
 func (f *Fake) PruneBuildCache(_ context.Context, olderThan time.Duration) (Pruned, error) {

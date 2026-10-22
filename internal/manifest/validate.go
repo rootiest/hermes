@@ -614,6 +614,7 @@ func validateCIVolumes(where string, c *CIVolumesConfig, add func(string, string
 	validateAge(where+".volumes_older_than", c.VolumesOlderThan, add)
 	validateAge(where+".containers_older_than", c.ContainersOlderThan, add)
 	validateAge(where+".anonymous_volumes_older_than", c.AnonymousVolumesOlderThan, add)
+	validateAge(where+".networks_older_than", c.NetworksOlderThan, add)
 }
 
 // validateTask checks the settings every maintenance task takes.

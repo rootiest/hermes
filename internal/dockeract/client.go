@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -51,7 +52,19 @@ type Container struct {
 	State   string // running, exited, created, ...
 	Created time.Time
 	Volumes []string // named volumes it mounts (the volume's name, for bind mounts nothing)
-	Labels  map[string]string
+	// Networks are the names of the networks it is configured on, in any state (a stopped container still names them).
+	Networks []string
+	Labels   map[string]string
+}
+
+// Network is a Docker network.
+type Network struct {
+	ID      string
+	Name    string
+	Driver  string
+	Created time.Time
+	// Attached are the IDs of the containers with an endpoint on it now (Docker's network inspect: the running ones).
+	Attached []string
 }
 
 // Volume is a local volume.
@@ -81,6 +94,8 @@ type API interface {
 	Images(ctx context.Context) ([]Image, error)
 	Containers(ctx context.Context) ([]Container, error)
 	Volumes(ctx context.Context) ([]Volume, error)
+	// Networks lists the networks with the containers attached to each (one inspect per network: there are a handful).
+	Networks(ctx context.Context) ([]Network, error)
 	BuildCache(ctx context.Context) ([]CacheRecord, error)
 	// RemoveImage removes an image reference: a repository:tag untags it (the image goes when it was the last tag), an ID removes the image.
 	RemoveImage(ctx context.Context, ref string) error
@@ -95,6 +110,8 @@ type API interface {
 	// RootDir is the Engine's data directory (/var/lib/docker): the filesystem that fills when images and volumes pile up.
 	RootDir(ctx context.Context) (string, error)
 	RemoveVolume(ctx context.Context, name string) error
+	// RemoveNetwork removes a network by ID, never forced: Docker refuses one with active endpoints (ErrInUse).
+	RemoveNetwork(ctx context.Context, id string) error
 	// PruneBuildCache removes unused build cache not used for olderThan.
 	PruneBuildCache(ctx context.Context, olderThan time.Duration) (Pruned, error)
 	// ReadFile reads one regular file from inside a container (running or stopped), at most max bytes: ErrNotFound if the container or the file is not
@@ -207,6 +224,9 @@ func (c *Client) Containers(ctx context.Context) ([]Container, error) {
 			Type string `json:"Type"`
 			Name string `json:"Name"`
 		} `json:"Mounts"`
+		NetworkSettings struct {
+			Networks map[string]json.RawMessage `json:"Networks"`
+		} `json:"NetworkSettings"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/containers/json", url.Values{"all": {"1"}}, &raw); err != nil {
 		return nil, err
@@ -222,6 +242,10 @@ func (c *Client) Containers(ctx context.Context) ([]Container, error) {
 				ct.Volumes = append(ct.Volumes, m.Name)
 			}
 		}
+		for name := range r.NetworkSettings.Networks {
+			ct.Networks = append(ct.Networks, name)
+		}
+		sort.Strings(ct.Networks)
 		out = append(out, ct)
 	}
 	return out, nil
@@ -243,6 +267,40 @@ func (c *Client) Volumes(ctx context.Context) ([]Volume, error) {
 	for _, v := range raw.Volumes {
 		created, _ := time.Parse(time.RFC3339Nano, v.CreatedAt) // a volume with no creation time is "now" to the age rules: never old enough
 		out = append(out, Volume{Name: v.Name, Created: created.UTC(), Driver: v.Driver})
+	}
+	return out, nil
+}
+
+// Networks lists the networks, each with the containers attached to it now.
+func (c *Client) Networks(ctx context.Context) ([]Network, error) {
+	var list []struct {
+		ID      string `json:"Id"`
+		Name    string `json:"Name"`
+		Driver  string `json:"Driver"`
+		Created string `json:"Created"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/networks", nil, &list); err != nil {
+		return nil, err
+	}
+	out := make([]Network, 0, len(list))
+	for _, n := range list {
+		created, _ := time.Parse(time.RFC3339Nano, n.Created) // no creation time is "now" to the age rules: never old enough
+		nw := Network{ID: n.ID, Name: n.Name, Driver: n.Driver, Created: created.UTC()}
+		// the list does not say what is attached (it depends on the Engine); an inspect does
+		var one struct {
+			Containers map[string]json.RawMessage `json:"Containers"`
+		}
+		if err := c.do(ctx, http.MethodGet, "/networks/"+n.ID, nil, &one); err != nil {
+			if errors.Is(err, ErrNotFound) { // removed since the list
+				continue
+			}
+			return nil, err
+		}
+		for id := range one.Containers {
+			nw.Attached = append(nw.Attached, id)
+		}
+		sort.Strings(nw.Attached)
+		out = append(out, nw)
 	}
 	return out, nil
 }
@@ -446,6 +504,19 @@ func (c *Client) RemoveVolume(ctx context.Context, name string) error {
 		return err
 	}
 	return c.do(ctx, http.MethodDelete, "/volumes/"+name, url.Values{"force": {"0"}}, nil)
+}
+
+// RemoveNetwork removes a network, never forced. Docker answers a network that still has endpoints with 403 ("has active endpoints") on current
+// Engines and 409 on older ones; both are ErrInUse.
+func (c *Client) RemoveNetwork(ctx context.Context, id string) error {
+	if err := validRef(id); err != nil {
+		return err
+	}
+	err := c.do(ctx, http.MethodDelete, "/networks/"+id, nil, nil)
+	if err != nil && !errors.Is(err, ErrInUse) && !errors.Is(err, ErrNotFound) && strings.Contains(err.Error(), "active endpoints") {
+		return fmt.Errorf("docker: DELETE /networks/%s: %w: %v", id, ErrInUse, err)
+	}
+	return err
 }
 
 // PruneBuildCache removes all unused build cache not used for olderThan (the equivalent of `docker builder prune -a --filter until=...`).

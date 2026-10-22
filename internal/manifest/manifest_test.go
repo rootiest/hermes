@@ -346,7 +346,7 @@ func TestPruneAndCIVolumesAndToolingImages(t *testing.T) {
 		"prune defaults":   `prune: {schedule: "sun 04:13"}`,
 		"prune everything": `prune: {mode: on, schedule: "sun 04:13", ci_image_tags: ["git.rootiest.dev/rootiest/*-ci", "git.rootiest.dev/other/ci-*"], dangling_images: false, build_cache_older_than: 72h}`,
 		"ci-volumes":       `ci-volumes: {schedule: "every 1h"}`,
-		"ci-volumes all":   `ci-volumes: {schedule: "every 1h", volumes_older_than: 6h, containers_older_than: 24h, anonymous_volumes_older_than: 48h}`,
+		"ci-volumes all":   `ci-volumes: {schedule: "every 1h", volumes_older_than: 6h, containers_older_than: 24h, anonymous_volumes_older_than: 48h, networks_older_than: 24h}`,
 		"both":             `prune: {schedule: "daily 03:00"}, ci-volumes: {schedule: "every 30m"}`,
 	}
 	for name, block := range valid {
@@ -366,6 +366,7 @@ func TestPruneAndCIVolumesAndToolingImages(t *testing.T) {
 		"cache age not a duration":  {`prune: {schedule: "every 1h", build_cache_older_than: week}`, "build_cache_older_than"},
 		"volumes age too small":     {`ci-volumes: {schedule: "every 1h", volumes_older_than: 30m}`, "volumes_older_than"},
 		"containers age bad":        {`ci-volumes: {schedule: "every 1h", containers_older_than: soon}`, "containers_older_than"},
+		"networks age bad":          {`ci-volumes: {schedule: "every 1h", networks_older_than: soon}`, "networks_older_than"},
 		"anonymous volumes age bad": {`ci-volumes: {schedule: "every 1h", anonymous_volumes_older_than: 5m}`, "anonymous_volumes_older_than"},
 		"ci-volumes bad mode":       {`ci-volumes: {schedule: "every 1h", mode: yes-please}`, "hosts.b.maintenance.ci-volumes.mode"},
 	}

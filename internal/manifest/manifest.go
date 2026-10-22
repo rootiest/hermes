@@ -155,12 +155,14 @@ type PruneConfig struct {
 }
 
 // CIVolumesConfig is the ci-volumes task. Volumes named GITEA-ACTIONS-TASK-* that no container references are removed once older than VolumesOlderThan.
-// The two further rules are off unless set, because they differ per host (Heracles's maintain.sh does both, Atlas's script neither).
+// The further rules are off unless set, because they differ per host (Heracles's maintain.sh does the first two, Atlas's script none; Heracles's
+// runner is the one that leaks job networks, each holding a /16 of Docker's address pool).
 type CIVolumesConfig struct {
 	TaskConfig                `yaml:",inline"`
 	VolumesOlderThan          string `yaml:"volumes_older_than,omitempty"`           // default 6h: a CI job older than that is not running
 	ContainersOlderThan       string `yaml:"containers_older_than,omitempty"`        // stopped containers named GITEA-ACTIONS-* older than this (off if empty)
 	AnonymousVolumesOlderThan string `yaml:"anonymous_volumes_older_than,omitempty"` // unreferenced volumes with a 64-hex name older than this (off if empty)
+	NetworksOlderThan         string `yaml:"networks_older_than,omitempty"`          // networks named GITEA-ACTIONS-* that no container is on, older than this (off if empty)
 }
 
 // DiskGuardConfig is the disk-guard task: it watches free space on the filesystem Docker keeps its data on and, under Low, stops the containers of the

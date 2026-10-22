@@ -522,3 +522,92 @@ func TestRealEngineArchive(t *testing.T) {
 	}
 	t.Logf("%d entries", n)
 }
+
+func TestNetworksAreListedWithWhatIsAttached(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/networks":
+			w.Write([]byte(`[{"Id":"n1","Name":"GITEA-ACTIONS-TASK-7-WORKFLOW-x-test-network","Driver":"bridge","Created":"2026-10-10T02:22:21.5Z"},
+				{"Id":"n2","Name":"caddy_net","Driver":"bridge","Created":"2026-09-01T00:00:00Z"},
+				{"Id":"gone","Name":"vanished","Driver":"bridge","Created":"2026-09-01T00:00:00Z"}]`))
+		case "/networks/n1":
+			w.Write([]byte(`{"Containers":{}}`))
+		case "/networks/n2":
+			w.Write([]byte(`{"Containers":{"zz":{"Name":"b"},"aa":{"Name":"a"}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound) // removed between the list and the inspect
+		}
+	})
+	got, err := e.c.Networks(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Name != "GITEA-ACTIONS-TASK-7-WORKFLOW-x-test-network" || len(got[0].Attached) != 0 ||
+		!got[0].Created.Equal(time.Date(2026, 10, 10, 2, 22, 21, 500000000, time.UTC)) {
+		t.Fatalf("the CI network, nothing attached, created when Docker says: %+v", got)
+	}
+	if got[1].Name != "caddy_net" || len(got[1].Attached) != 2 || got[1].Attached[0] != "aa" {
+		t.Errorf("attached containers, sorted: %+v", got[1])
+	}
+}
+
+func TestAContainerNamesTheNetworksItIsOn(t *testing.T) {
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[{"Id":"c1","Names":["/gitea"],"State":"exited","NetworkSettings":{"Networks":{"hooks_net":{},"caddy_net":{}}}},
+			{"Id":"c2","Names":["/lone"],"State":"running","NetworkSettings":{"Networks":{}}}]`))
+	})
+	cts, err := e.c.Containers(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cts) != 2 || strings.Join(cts[0].Networks, ",") != "caddy_net,hooks_net" || len(cts[1].Networks) != 0 {
+		t.Errorf("networks by name, sorted, in any state: %+v", cts)
+	}
+}
+
+func TestANetworkIsRemovedNeverForcedAndInUseIsTyped(t *testing.T) {
+	status := http.StatusNoContent
+	e := newEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		if status == http.StatusForbidden {
+			w.Write([]byte(`{"message":"error while removing network: network GITEA-ACTIONS-x has active endpoints"}`))
+		}
+	})
+	if err := e.c.RemoveNetwork(bg, "abc123"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.requests(); len(got) != 1 || got[0] != "DELETE /networks/abc123" {
+		t.Errorf("one DELETE, no force: %v", got)
+	}
+	status = http.StatusForbidden
+	if err := e.c.RemoveNetwork(bg, "abc123"); !errors.Is(err, ErrInUse) {
+		t.Errorf("403 with active endpoints is ErrInUse: %v", err)
+	}
+	status = http.StatusConflict
+	if err := e.c.RemoveNetwork(bg, "abc123"); !errors.Is(err, ErrInUse) {
+		t.Errorf("409 too: %v", err)
+	}
+	status = http.StatusNotFound
+	if err := e.c.RemoveNetwork(bg, "abc123"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("404: %v", err)
+	}
+	if err := e.c.RemoveNetwork(bg, "../x"); err == nil {
+		t.Error("an unusable id is refused before anything is sent")
+	}
+}
+
+func TestFakeNetworks(t *testing.T) {
+	f := &Fake{NetworkList: []Network{{ID: "a", Name: "idle"}, {ID: "b", Name: "busy", Attached: []string{"c1"}}}}
+	if err := f.RemoveNetwork(bg, "b"); !errors.Is(err, ErrInUse) {
+		t.Errorf("a network with an endpoint: %v", err)
+	}
+	if err := f.RemoveNetwork(bg, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RemoveNetwork(bg, "a"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("gone: %v", err)
+	}
+	if got, _ := f.Networks(bg); len(got) != 1 || got[0].Name != "busy" {
+		t.Errorf("%+v", got)
+	}
+}

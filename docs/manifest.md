@@ -106,8 +106,9 @@ What failed CI jobs leave behind (the runner removes a job's volume only after a
 | `volumes_older_than` | Volumes named `GITEA-ACTIONS-TASK-*` that no container references, older than this (default `6h`: a CI job older than that is not running) |
 | `containers_older_than` | Off unless set. Stopped containers named `GITEA-ACTIONS-*` older than this. Only those: a blanket container prune would remove a standby container, which is stopped by design |
 | `anonymous_volumes_older_than` | Off unless set. Volumes with a 64-hex name that no container references, older than this |
+| `networks_older_than` | Off unless set. Networks named `GITEA-ACTIONS-*` that nothing is on, older than this. A failed job leaves its network, and each holds a `/16` of Docker's address pool (Heracles had used all of `172.17`-`172.31` on 2026-10-22). Only those names; see [tasks.md](tasks.md#ci-volumes) |
 
-The last two differ per host on purpose (Heracles's `maintain.sh` does both, Atlas's `ci-prune.sh` neither), so they are data, not defaults.
+The last three differ per host on purpose (Heracles's `maintain.sh` does the first two, Atlas's `ci-prune.sh` none, and only Heracles's runner leaks networks), so they are data, not defaults.
 
 ### `disk-guard`
 

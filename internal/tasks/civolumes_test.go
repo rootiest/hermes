@@ -300,3 +300,162 @@ func TestForHostBuildsCIVolumes(t *testing.T) {
 		t.Errorf("%v %v", ids(plan), err)
 	}
 }
+
+// leakyHost is Heracles's engine as found on 2026-10-22: job networks nothing is on, holding the address pool, beside networks that must never go.
+func leakyHost() *dockeract.Fake {
+	return &dockeract.Fake{
+		Now: func() time.Time { return now0 },
+		NetworkList: []dockeract.Network{
+			{ID: "n-old", Name: "GITEA-ACTIONS-TASK-1836-WORKFLOW-CI-JOB-test-aa-test-network", Driver: "bridge", Created: ago(300)}, // the leak
+			{ID: "n-old2", Name: "GITEA-ACTIONS-TASK-1837-WORKFLOW-CI-JOB-test-bb-test-network", Driver: "bridge", Created: ago(280)},
+			{ID: "n-new", Name: "GITEA-ACTIONS-TASK-1900-WORKFLOW-CI-JOB-test-cc-test-network", Driver: "bridge", Created: ago(1)}, // a job may be starting
+			{ID: "n-busy", Name: "GITEA-ACTIONS-TASK-1901-WORKFLOW-CI-JOB-test-dd-test-network", Driver: "bridge", Created: ago(300), Attached: []string{"c-live"}},
+			{ID: "n-held", Name: "GITEA-ACTIONS-TASK-1902-WORKFLOW-CI-JOB-test-ee-test-network", Driver: "bridge", Created: ago(300)}, // a stopped, recent container is configured on it
+			{ID: "n-gone", Name: "GITEA-ACTIONS-TASK-1903-WORKFLOW-CI-JOB-test-ff-test-network", Driver: "bridge", Created: ago(300)}, // only an old stopped container is on it
+			{ID: "n-nodate", Name: "GITEA-ACTIONS-TASK-1904-WORKFLOW-CI-JOB-test-gg-test-network", Driver: "bridge"},                  // creation time unknown
+			{ID: "b", Name: "bridge", Driver: "bridge", Created: ago(5000)},                                                           // never
+			{ID: "h", Name: "hooks_net", Driver: "bridge", Created: ago(5000)},
+			{ID: "c", Name: "caddy_net", Driver: "bridge", Created: ago(5000)},
+			{ID: "d", Name: "dockge_default", Driver: "bridge", Created: ago(5000)},
+		},
+		ContainerList: []dockeract.Container{
+			{ID: "c-live", Name: "GITEA-ACTIONS-TASK-1901_job", State: "running", Created: ago(2)}, // the network's endpoint list is the only thing that says it is in use
+			{ID: "c-held", Name: "GITEA-ACTIONS-TASK-1902_job", State: "exited", Created: ago(2), Networks: []string{"GITEA-ACTIONS-TASK-1902-WORKFLOW-CI-JOB-test-ee-test-network"}},
+			{ID: "c-dead", Name: "GITEA-ACTIONS-TASK-1903_job", State: "exited", Created: ago(300), Networks: []string{"GITEA-ACTIONS-TASK-1903-WORKFLOW-CI-JOB-test-ff-test-network"}},
+			{ID: "c-hub", Name: "hub-support", State: "exited", Created: ago(500), Networks: []string{"hooks_net", "caddy_net"}},
+		},
+	}
+}
+
+func TestCINetworksArePlannedOnlyWhenAJobLeftThemBehind(t *testing.T) {
+	f := leakyHost()
+	plan, err := civ(f, CIVolumesSettings{Networks: 24 * time.Hour}).Plan(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"network GITEA-ACTIONS-TASK-1836-WORKFLOW-CI-JOB-test-aa-test-network",
+		"network GITEA-ACTIONS-TASK-1837-WORKFLOW-CI-JOB-test-bb-test-network",
+	}
+	if got := ids(plan); !reflect.DeepEqual(got, want) {
+		t.Fatalf("only the old networks nothing is on (not the young, the attached, the one a stopped container is configured on, the undated, bridge, hooks_net, caddy_net, dockge_default):\n%v", got)
+	}
+	if !strings.Contains(plan.Note, "2 job networks") || !strings.Contains(plan.Note, "left alone because a container") {
+		t.Errorf("the note counts them and what was left alone: %q", plan.Note)
+	}
+	if p, _ := civ(f, CIVolumesSettings{}).Plan(bg); len(p.Items) != 0 {
+		t.Errorf("the rule is off unless set: %v", ids(p))
+	}
+}
+
+func TestANetworkFreedByTheContainersRuleGoesInTheSameRun(t *testing.T) {
+	f := leakyHost()
+	plan, err := civ(f, CIVolumesSettings{Containers: 24 * time.Hour, Networks: 24 * time.Hour}).Plan(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ids(plan)
+	i, j := indexOf(got, "container GITEA-ACTIONS-TASK-1903_job"), indexOf(got, "network GITEA-ACTIONS-TASK-1903-WORKFLOW-CI-JOB-test-ff-test-network")
+	if i < 0 || j < 0 || i > j {
+		t.Fatalf("the old stopped job container is removed, then its network, in one plan: %v", got)
+	}
+	if indexOf(got, "network GITEA-ACTIONS-TASK-1902-WORKFLOW-CI-JOB-test-ee-test-network") >= 0 {
+		t.Errorf("a network a container that stays is configured on is not: %v", got)
+	}
+	out, err := civ(f, CIVolumesSettings{Containers: 24 * time.Hour, Networks: 24 * time.Hour}).Apply(bg, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, o := range out {
+		if o.State != state.ItemDone {
+			t.Errorf("%s: %+v", got[k], o)
+		}
+	}
+	left, _ := f.Networks(bg)
+	for _, n := range left {
+		if strings.HasPrefix(n.Name, "GITEA-ACTIONS-") && n.ID != "n-new" && n.ID != "n-busy" && n.ID != "n-held" && n.ID != "n-nodate" {
+			t.Errorf("a leaked network is still there: %s", n.Name)
+		}
+	}
+	if len(left) != 8 { // 11 networks less the three removed (n-old, n-old2, n-gone)
+		t.Errorf("%d networks left, want 8: %+v", len(left), left)
+	}
+}
+
+func indexOf(l []string, s string) int {
+	for i, x := range l {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestANetworkThatBecameBusyIsSkippedAtApply(t *testing.T) {
+	f := leakyHost()
+	set := CIVolumesSettings{Networks: 24 * time.Hour}
+	plan, _ := civ(f, set).Plan(bg)
+	// between the plan and the apply a job starts on the first network, and the second is removed by somebody else
+	for k := range f.NetworkList {
+		if f.NetworkList[k].ID == "n-old" {
+			f.NetworkList[k].Attached = []string{"c-new"}
+		}
+	}
+	// a created container is configured on the second one: no endpoint yet, so the engine would not refuse; only a look at the containers does
+	f.ContainerList = append(f.ContainerList, dockeract.Container{ID: "c-new2", Name: "GITEA-ACTIONS-TASK-1905_job", State: "created", Created: ago(0.1),
+		Networks: []string{"GITEA-ACTIONS-TASK-1837-WORKFLOW-CI-JOB-test-bb-test-network"}})
+	out, err := civ(f, set).Apply(bg, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out[0].State != state.ItemSkipped || out[1].State != state.ItemSkipped || !strings.Contains(out[1].Err, "a container is on it now") {
+		t.Errorf("busy now is skipped, not forced and not a failure: %+v", out)
+	}
+	if n, _ := f.Networks(bg); len(n) != 11 {
+		t.Errorf("nothing was removed: %d", len(n))
+	}
+	// and one somebody else removed is skipped as gone
+	f2 := leakyHost()
+	plan2, _ := civ(f2, set).Plan(bg)
+	f2.NetworkList = removeNet(f2.NetworkList, "n-old2")
+	out2, _ := civ(f2, set).Apply(bg, plan2)
+	if out2[0].State != state.ItemDone || out2[1].State != state.ItemSkipped || !strings.Contains(out2[1].Err, "gone") {
+		t.Errorf("gone is skipped: %+v", out2)
+	}
+}
+
+func removeNet(l []dockeract.Network, id string) []dockeract.Network {
+	var out []dockeract.Network
+	for _, n := range l {
+		if n.ID != id {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func TestAFailedNetworkRemovalIsReportedAndTheRestGoOn(t *testing.T) {
+	f := leakyHost()
+	f.Fail = map[string]error{"RemoveNetwork n-old": errors.New("docker said no")}
+	set := CIVolumesSettings{Networks: 24 * time.Hour}
+	plan, _ := civ(f, set).Plan(bg)
+	out, _ := civ(f, set).Apply(bg, plan)
+	if out[0].State != state.ItemFailed || !strings.Contains(out[0].Err, "docker said no") || out[1].State != state.ItemDone {
+		t.Errorf("the failure is the item's, the next one is still removed: %+v", out)
+	}
+}
+
+func TestOnlyCINetworksCanBeInAPlan(t *testing.T) {
+	c := civ(leakyHost(), CIVolumesSettings{Networks: 24 * time.Hour})
+	for _, name := range []string{"bridge", "hooks_net", "caddy_net", "host", "none", "act-runner_default", "gitea-actions-lower"} {
+		if c.closedSet(Item{Kind: "network", ID: name}) {
+			t.Errorf("%s is outside what ci-volumes may remove", name)
+		}
+	}
+	if !c.closedSet(Item{Kind: "network", ID: "GITEA-ACTIONS-TASK-1-WORKFLOW-x-test-network"}) {
+		t.Error("a job network is inside")
+	}
+	if civ(leakyHost(), CIVolumesSettings{}).closedSet(Item{Kind: "network", ID: "GITEA-ACTIONS-TASK-1"}) {
+		t.Error("with the rule off nothing is")
+	}
+}

@@ -303,3 +303,47 @@ func TestAReceiveFailsWhenTheWindowIsClosed(t *testing.T) {
 		t.Error("untouched")
 	}
 }
+
+func TestTheQuiesceAndUnquiescePlans(t *testing.T) {
+	m := load(t, receiveFleet)
+	r := Receive{M: m, Group: "a", HomeDir: "/home/r", DataDir: "/d", Bin: "/b", Steps: &executor.Steps{Home: "/home/r"}, Stager: &replicate.Stager{}}
+	q, err := QuiescePlan(r, "a-quiesce-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(q.Names(), "\n"); got != "stop docker/gitea (server)\nstop docker/pocket-id" {
+		t.Errorf("a quiesce stops what a receive stops, and nothing else (no data is touched):\n%s", got)
+	}
+	if q.Kind != KindQuiesce || !q.Named || q.ID != "a-quiesce-x" {
+		t.Errorf("%+v", q)
+	}
+	for _, s := range q.Steps {
+		if s.Undo == nil || s.Commit {
+			t.Errorf("%s: a failed quiesce starts the stopped ones again, and nothing is a point of no return", s.Name)
+		}
+	}
+	u, err := UnquiescePlan(r, "a-unquiesce-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(u.Names(), "\n"); got != "start docker/pocket-id\nwait for pocket-id to be healthy\nstart docker/gitea (server)" {
+		t.Errorf("the services that go first, healthy, then the rest:\n%s", got)
+	}
+	for _, s := range u.Steps {
+		if s.Commit {
+			t.Errorf("%s: starting the home's services again is not a point of no return", s.Name)
+		}
+	}
+	if _, err := QuiescePlan(Receive{M: load(t, fleet), Group: "a"}, "x"); err == nil {
+		t.Error("a group without a receive block cannot be quiesced")
+	}
+	if id, err := QuiesceID("a", KindQuiesce, "drill-q-1"); err != nil || id != "a-quiesce-drill-q-1" {
+		t.Errorf("%q %v", id, err)
+	}
+	if _, err := QuiesceID("a", "receive", "x"); err == nil {
+		t.Error("only a quiesce or an unquiesce")
+	}
+	if _, err := QuiesceID("a", KindQuiesce, "../x"); err == nil {
+		t.Error("a ref is a plain name")
+	}
+}

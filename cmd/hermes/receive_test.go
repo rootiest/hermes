@@ -132,3 +132,52 @@ func TestAReceiveThatCannotStartSaysWhy(t *testing.T) {
 	}
 	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "x1"); return st.Status == state.PlanDone })
 }
+
+type recCompose struct{ calls *[]string }
+
+func (c recCompose) Up(_ context.Context, dir string, svcs ...string) error {
+	*c.calls = append(*c.calls, "up "+filepath.Base(dir))
+	return nil
+}
+
+func (c recCompose) Stop(_ context.Context, dir string, svcs ...string) error {
+	*c.calls = append(*c.calls, "stop "+filepath.Base(dir))
+	return nil
+}
+
+func TestTheReceiverStopsAndStartsTheHomesServicesForADrill(t *testing.T) {
+	r, _ := testReceiver(t, "atlas", make(chan struct{}))
+	var calls []string
+	r.steps = &executor.Steps{Home: "/home/r", Compose: recCompose{&calls}}
+	st, err := r.Quiesce("a", "heracles", "drill-q-1", false)
+	if err != nil || st.Plan != "a-quiesce-drill-q-1" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	waitFor(t, func() bool {
+		st, _ := r.QuiesceStatus("a", "heracles", "drill-q-1", false)
+		return st.Status == state.PlanDone
+	})
+	if len(calls) != 1 || calls[0] != "stop gitea" {
+		t.Errorf("the home's services are stopped, nothing else: %v", calls)
+	}
+	// the stop and the start are different plans of the same ref
+	if st, _ := r.QuiesceStatus("a", "heracles", "drill-q-1", true); st.Status != "unknown" {
+		t.Errorf("not started yet: %+v", st)
+	}
+	if st, err = r.Quiesce("a", "heracles", "drill-q-1", true); err != nil || st.Plan != "a-unquiesce-drill-q-1" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	waitFor(t, func() bool {
+		st, _ := r.QuiesceStatus("a", "heracles", "drill-q-1", true)
+		return st.Status == state.PlanDone
+	})
+	if len(calls) != 2 || calls[1] != "up gitea" {
+		t.Errorf("and started again: %v", calls)
+	}
+	// only the group's backups, as a receive
+	for _, c := range []struct{ group, caller string }{{"a", "hestia"}, {"a", "atlas"}, {"b", "atlas"}, {"nope", "heracles"}} {
+		if _, err := r.Quiesce(c.group, c.caller, "x", false); !errors.Is(err, api.ErrNotAllowed) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}

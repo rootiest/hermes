@@ -81,6 +81,8 @@ type Actions struct {
 	Failback func(ctx context.Context) error
 	Notify   func(Note)
 	Status   func(id, status string)
+	// Unquiesce has the home start its services again after a drill stopped them, by the request ref (a live decider's; nil for a drill group).
+	Unquiesce func(ctx context.Context, ref string) error
 }
 
 // Drill is the live decider of a drill group (docs/m4.md, M4d E4e): the policy on the checks drill mode makes up, with real effects. Outside

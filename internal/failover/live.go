@@ -65,6 +65,47 @@ func WriteTakeover(path string, t Takeover) error {
 // ReadyPath is the file a live runner touches each run.
 func ReadyPath(dataDir, group string) string { return filepath.Join(dataDir, "live-"+group+".ready") }
 
+// Quiesced is the record that a drill stopped the home's services (docs/m4.md, M4e), by the request named Ref. While it is there and no drill is on and
+// the group is not promoted, the live runner has the home start them again: a drill that ends without a failback leaves nothing stopped.
+type Quiesced struct {
+	Since time.Time `json:"since"`
+	Ref   string    `json:"ref"`
+}
+
+// QuiescedPath is the quiesced file of a group.
+func QuiescedPath(dataDir, group string) string {
+	return filepath.Join(dataDir, "quiesced-"+group+".json")
+}
+
+// ReadQuiesced reads it; the bool is whether the home is quiesced.
+func ReadQuiesced(path string) (Quiesced, bool, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Quiesced{}, false, nil
+	}
+	if err != nil {
+		return Quiesced{}, false, err
+	}
+	var q Quiesced
+	if err := json.Unmarshal(b, &q); err != nil {
+		return Quiesced{}, false, fmt.Errorf("%s: %w", path, err)
+	}
+	return q, true, nil
+}
+
+// WriteQuiesced writes it (atomically).
+func WriteQuiesced(path string, q Quiesced) error {
+	b, err := json.Marshal(q)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 // LiveStateKey is where the live decider keeps its policy state: the shadow's is under the group's name, and its state is "as if it had acted",
 // so the live decider starts from nothing instead.
 func LiveStateKey(group string) string { return group + "@live" }
@@ -86,12 +127,19 @@ type Live struct {
 	// ReadyFile is touched by every run, taken over or not: `hermes failover takeover` reads it as the proof that this runner is there to take over
 	// (a host without its key, notifications or lending window has none, and a takeover would leave the group with no decider).
 	ReadyFile string
-	Now       func() time.Time
-	Logf      func(string, ...any)
+	// DrillFile is the group's drill mode file (DrillPath): while drill mode is on the checks are the made-up ones, the timings a drill's and the
+	// requests and notices marked as drills, but the state, the plans and the group's real markers are the live ones, so a drill that ends
+	// half-way leaves a promoted group for the live decider to fail back. "" for none.
+	DrillFile string
+	// QuiescedFile is QuiescedPath; with Do.Unquiesce the runner starts the home's services again (see Quiesced). "" for none.
+	QuiescedFile string
+	Now          func() time.Time
+	Logf         func(string, ...any)
 
 	lastObs    string
 	lastMarker *bool
 	wasLive    bool
+	lastDrill  string
 }
 
 func (l *Live) now() time.Time {
@@ -148,7 +196,27 @@ func (l *Live) RunOnce(ctx context.Context) error {
 			return fmt.Errorf("live state of group %s: %w", l.Group, err)
 		}
 	}
-	o := l.Observe(ctx)
+	cfg, drilling := l.Config, false
+	var o Obs
+	mode, on, err := l.drillMode(ctx)
+	if err != nil {
+		return err
+	}
+	if on {
+		drilling = true
+		cfg.Request, cfg.Failback = time.Minute, time.Minute // as drill.env: a drill does not wait the real three minutes
+		o = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+		if mode.Home == DrillDown {
+			o = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+		}
+		if mode.Home != l.lastDrill {
+			l.lastDrill = mode.Home
+			l.record(ctx, "drill", fmt.Sprintf("drill mode: the checks see the home as %s (until %s UTC)", mode.Home, mode.Until.UTC().Format("15:04")))
+		}
+	} else {
+		l.lastDrill = ""
+		o = l.Observe(ctx)
+	}
 	if txt := o.String(); txt != l.lastObs {
 		l.lastObs = txt
 		l.record(ctx, "checks", txt)
@@ -159,12 +227,54 @@ func (l *Live) RunOnce(ctx context.Context) error {
 			l.record(ctx, "marker", map[bool]string{true: "the group's promoted marker is set", false: "the group's promoted marker is not set"}[m])
 		}
 	}
-	next := Step(l.Config, st, o, l.now(), &liveEffects{l: l, ctx: ctx})
+	next := Step(cfg, st, o, l.now(), &liveEffects{l: l, ctx: ctx, drill: drilling})
+	if !drilling {
+		l.reconcileQuiesced(ctx, next)
+	}
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
 	return l.DB.SaveShadow(ctx, LiveStateKey(l.Group), b, l.now())
+}
+
+// drillMode reads the group's drill mode; one that has expired is removed.
+func (l *Live) drillMode(ctx context.Context) (DrillMode, bool, error) {
+	if l.DrillFile == "" {
+		return DrillMode{}, false, nil
+	}
+	mode, on, err := ReadDrill(l.DrillFile)
+	if err != nil {
+		return DrillMode{}, false, err
+	}
+	if on && !l.now().Before(mode.Until) {
+		_ = os.Remove(l.DrillFile)
+		l.record(ctx, "drill", "drill mode expired: the real checks judge the group again")
+		on = false
+	}
+	return mode, on, nil
+}
+
+// reconcileQuiesced has the home start its services again when a drill stopped them and nothing is going to bring them back: the group is not
+// promoted and no promotion is asked for. (A promoted group is brought home by its failback, whose receive starts them.)
+func (l *Live) reconcileQuiesced(ctx context.Context, st State) {
+	if l.QuiescedFile == "" || l.Do.Unquiesce == nil || st.Promoted || st.Promote != nil {
+		return
+	}
+	q, on, err := ReadQuiesced(l.QuiescedFile)
+	if err != nil {
+		l.record(ctx, "drill", "the quiesced file cannot be read: "+err.Error())
+		return
+	}
+	if !on {
+		return
+	}
+	if err := l.Do.Unquiesce(ctx, q.Ref); err != nil {
+		l.record(ctx, "drill", "starting the home's services again failed (it is tried again next run): "+err.Error())
+		return
+	}
+	_ = os.Remove(l.QuiescedFile)
+	l.record(ctx, "drill", "the home's services are started again")
 }
 
 // LiveEvery is how often the live decider runs: once a minute, as the bash watchers did and the shadow does (the policy counts runs for the blind
@@ -195,17 +305,24 @@ func (l *Live) Run(ctx context.Context) {
 
 // liveEffects are a live decider's effects: real.
 type liveEffects struct {
-	l   *Live
-	ctx context.Context
+	l     *Live
+	ctx   context.Context
+	drill bool // drill mode is on: what is sent says so, and its requests are named like a drill's
 }
 
 func (e *liveEffects) NewID() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
+	if e.drill {
+		return "drill-" + hex.EncodeToString(b)
+	}
 	return hex.EncodeToString(b)
 }
 
 func (e *liveEffects) Ask(a Ask) error {
+	if e.drill {
+		a.Title = drillTitle(a.Title)
+	}
 	err := e.l.Do.Ask(a)
 	detail := fmt.Sprintf("asked: %s (request %s, %d min)", a.Kind, a.ID, a.Mins)
 	if err != nil {
@@ -232,6 +349,9 @@ func (e *liveEffects) act(kind Kind, do func(context.Context) error) error {
 }
 
 func (e *liveEffects) Notify(n Note) {
+	if e.drill {
+		n.Title = drillTitle(n.Title)
+	}
 	e.l.Do.Notify(n)
 	e.l.record(e.ctx, "notify", n.Title)
 }

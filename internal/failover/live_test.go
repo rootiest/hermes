@@ -5,6 +5,9 @@ package failover
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,5 +138,113 @@ func TestTheShadowStopsWhenTheGroupIsTakenOver(t *testing.T) {
 	paused = true
 	if err := s.RunOnce(context.Background()); err != nil || looked != 1 {
 		t.Fatalf("taken over: the shadow makes no check: %v %d", err, looked)
+	}
+}
+
+func TestADrillOfALiveGroupUsesTheLiveStateAndMarksWhatItSends(t *testing.T) {
+	r := newLiveRig(t)
+	r.l.DrillFile = DrillPath(t.TempDir(), "b")
+	r.takeover(t)
+	r.minutes(t, 2)
+	looked := *r.looked
+	if err := WriteDrill(r.l.DrillFile, DrillMode{Home: DrillDown, Until: r.now.Add(DrillFor)}); err != nil {
+		t.Fatal(err)
+	}
+	r.minutes(t, 3) // the real checks say the home is up; the drill's say down, and a drill asks after a minute
+	if *r.looked != looked {
+		t.Error("in drill mode the real checks are not made")
+	}
+	if len(r.w.asks) == 0 || !strings.HasPrefix(r.w.asks[0].Title, "DRILL: ") || !strings.HasPrefix(r.w.asks[0].ID, "drill-") {
+		t.Fatalf("a drill's request is marked as one, and named like one: %+v", r.w.asks)
+	}
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 1)
+	if r.w.promoted != 1 {
+		t.Fatalf("Allow promotes, for real: %+v", r.w)
+	}
+	if len(r.w.notes) == 0 {
+		t.Fatal("the promotion is told")
+	}
+	for _, n := range r.w.notes {
+		if !strings.HasPrefix(n.Title, "DRILL: ") {
+			t.Errorf("every notice of a drill says so: %q", n.Title)
+		}
+	}
+	// the drill ends (or expires) with the group promoted: the live state is promoted, so the real decider takes it from here
+	if err := os.Remove(r.l.DrillFile); err != nil {
+		t.Fatal(err)
+	}
+	r.minutes(t, 1)
+	raw, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	var st State
+	if err := json.Unmarshal(raw, &st); err != nil || !st.Promoted {
+		t.Fatalf("the group stays promoted in the live state: %+v %v", st, err)
+	}
+	if *r.looked <= looked {
+		t.Error("and the real checks are made again")
+	}
+}
+
+func TestTheHomesServicesAreStartedAgainWhenADrillEndsUnpromoted(t *testing.T) {
+	r := newLiveRig(t)
+	dir := t.TempDir()
+	r.l.DrillFile, r.l.QuiescedFile = DrillPath(dir, "b"), QuiescedPath(dir, "b")
+	var started []string
+	failing := true
+	r.w.unquiesce = func(_ context.Context, ref string) error {
+		started = append(started, ref)
+		if failing {
+			return errors.New("the home does not answer")
+		}
+		return nil
+	}
+	r.l.Do = r.w.actions()
+	r.takeover(t)
+	WriteQuiesced(r.l.QuiescedFile, Quiesced{Since: *r.now, Ref: "drill-q-1"})
+	WriteDrill(r.l.DrillFile, DrillMode{Home: DrillDown, Until: r.now.Add(10 * time.Minute)})
+	r.minutes(t, 1)
+	if len(started) != 0 {
+		t.Fatalf("while a drill is on the home stays stopped: %v", started)
+	}
+	os.Remove(r.l.DrillFile)
+	r.minutes(t, 1)
+	if len(started) != 1 || started[0] != "drill-q-1" {
+		t.Fatalf("a drill that ended with nothing promoted: the home's services are started again, by the request that stopped them: %v", started)
+	}
+	if _, on, _ := ReadQuiesced(r.l.QuiescedFile); !on {
+		t.Error("a failure leaves the record, so it is tried again")
+	}
+	failing = false
+	r.minutes(t, 1)
+	if len(started) != 2 {
+		t.Fatalf("tried again: %v", started)
+	}
+	if _, on, _ := ReadQuiesced(r.l.QuiescedFile); on {
+		t.Error("done: the record is gone")
+	}
+	r.minutes(t, 2)
+	if len(started) != 2 {
+		t.Errorf("and not asked again: %v", started)
+	}
+}
+
+func TestAPromotedGroupIsNotQuiescedBackUp(t *testing.T) {
+	r := newLiveRig(t)
+	dir := t.TempDir()
+	r.l.QuiescedFile = QuiescedPath(dir, "b")
+	started := 0
+	r.w.unquiesce = func(context.Context, string) error { started++; return nil }
+	r.l.Do = r.w.actions()
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 1)
+	WriteQuiesced(r.l.QuiescedFile, Quiesced{Since: *r.now, Ref: "q"})
+	r.minutes(t, 3)
+	if started != 0 {
+		t.Errorf("while the group is promoted its failback brings the home up, not this: %d", started)
 	}
 }

@@ -122,3 +122,66 @@ func TestTheReceiveStatus(t *testing.T) {
 		t.Errorf("a host that receives nothing: %d", rec.Code)
 	}
 }
+
+type fakeQuiescer struct{ asked []string }
+
+func (f *fakeQuiescer) Quiesce(group, caller, ref string, start bool) (ReceiveStatus, error) {
+	f.asked = append(f.asked, group+" "+caller+" "+ref+" "+map[bool]string{false: "stop", true: "start"}[start])
+	if caller != "alpha" {
+		return ReceiveStatus{}, ErrNotAllowed
+	}
+	return ReceiveStatus{Plan: group + "-quiesce-" + ref, Status: "starting"}, nil
+}
+
+func (f *fakeQuiescer) QuiesceStatus(group, caller, ref string, start bool) (ReceiveStatus, error) {
+	if caller != "alpha" {
+		return ReceiveStatus{}, ErrNotAllowed
+	}
+	return ReceiveStatus{Plan: group + "-quiesce-" + ref, Status: "running"}, nil
+}
+
+func TestTheQuiesceRequestIsSignedAndAsksForAStopOrAStart(t *testing.T) {
+	k, pub := keyFor(t)
+	s, _ := signedServer(t, map[string][]ed25519.PublicKey{"alpha": {pub}})
+	f := &fakeQuiescer{}
+	s.Quiesce = f
+	post := func(s *Server, body string, signed bool) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/failover/quiesce", strings.NewReader(body))
+		if signed {
+			k.SignRequest(req, []byte(body), "alpha", "beta", time.Now())
+		}
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := post(s, `{"group":"a","ref":"q1","action":"stop"}`, true); rec.Code != http.StatusAccepted || len(f.asked) != 1 || f.asked[0] != "a alpha q1 stop" {
+		t.Fatalf("a signed stop: %d %s %v", rec.Code, rec.Body, f.asked)
+	}
+	if rec := post(s, `{"group":"a","ref":"q1","action":"start"}`, true); rec.Code != http.StatusAccepted || f.asked[1] != "a alpha q1 start" {
+		t.Fatalf("a signed start: %d %v", rec.Code, f.asked)
+	}
+	if rec := post(s, `{"group":"a","ref":"q1","action":"stop"}`, false); rec.Code == http.StatusAccepted || len(f.asked) != 2 {
+		t.Errorf("unsigned: %d", rec.Code)
+	}
+	for _, b := range []string{`{"group":"a","ref":"q1"}`, `{"group":"a","ref":"q1","action":"restart"}`, `{"group":"a","ref":"q1","action":"stop","x":1}`} {
+		if rec := post(s, b, true); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", b, rec.Code)
+		}
+	}
+	s2, _ := signedServer(t, map[string][]ed25519.PublicKey{"alpha": {pub}})
+	if rec := post(s2, `{"group":"a","ref":"q1","action":"stop"}`, true); rec.Code != http.StatusForbidden {
+		t.Errorf("a host that quiesces nothing: %d", rec.Code)
+	}
+	// the status
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	if rec := get("/v1/failover/quiesce/a/q1?action=stop"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "running") {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := get("/v1/failover/quiesce/a/q1"); rec.Code != http.StatusBadRequest {
+		t.Errorf("no action: %d", rec.Code)
+	}
+}

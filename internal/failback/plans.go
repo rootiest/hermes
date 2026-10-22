@@ -22,6 +22,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // Plan kinds of the first backup.
@@ -85,6 +86,67 @@ func (a HTTPAsker) Status(ctx context.Context, home, group, ref string) (api.Rec
 		return api.ReceiveStatus{}, err
 	}
 	return a.do(req)
+}
+
+// Quiesce is the signed POST that has the home stop (start false) or start (start true) the group's services, for a drill of a real group.
+func (a HTTPAsker) Quiesce(ctx context.Context, home, group, ref string, start bool) (api.ReceiveStatus, error) {
+	body, _ := json.Marshal(map[string]string{"group": group, "ref": ref, "action": quiesceAction(start)})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.URL(home)+"/v1/failover/quiesce", bytes.NewReader(body))
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := a.Sign(req, body, home); err != nil {
+		return api.ReceiveStatus{}, fmt.Errorf("signing the request: %w", err)
+	}
+	return a.do(req)
+}
+
+// QuiesceStatus is the GET.
+func (a HTTPAsker) QuiesceStatus(ctx context.Context, home, group, ref string, start bool) (api.ReceiveStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL(home)+"/v1/failover/quiesce/"+url.PathEscape(group)+"/"+url.PathEscape(ref)+"?action="+quiesceAction(start), nil)
+	if err != nil {
+		return api.ReceiveStatus{}, err
+	}
+	return a.do(req)
+}
+
+func quiesceAction(start bool) string {
+	if start {
+		return "start"
+	}
+	return "stop"
+}
+
+// Quiescer is what asking a home to stop or start the group's services needs: HTTPAsker.
+type Quiescer interface {
+	Quiesce(ctx context.Context, home, group, ref string, start bool) (api.ReceiveStatus, error)
+	QuiesceStatus(ctx context.Context, home, group, ref string, start bool) (api.ReceiveStatus, error)
+}
+
+// QuiesceHome asks the home to stop (or start) the group's services, named by ref, and waits for it to say done. A request asked again with the
+// same ref is the same plan, so this is safe to repeat. Anything but done within wait is an error (an undone plan started what it had stopped again).
+func QuiesceHome(ctx context.Context, q Quiescer, home, group, ref string, start bool, every, wait time.Duration) error {
+	st, err := q.Quiesce(ctx, home, group, ref, start)
+	for waited := time.Duration(0); ; waited += every {
+		switch {
+		case err != nil:
+			return fmt.Errorf("asking %s: %w", home, err)
+		case st.Status == state.PlanDone:
+			return nil
+		case st.Status == state.PlanUndone || st.Status == state.PlanFailed || st.Status == "refused":
+			return fmt.Errorf("%s: the plan %s ended %s: %s", home, st.Plan, st.Status, st.Error)
+		}
+		if waited >= wait {
+			return fmt.Errorf("%s: the plan %s was still %s after %s", home, st.Plan, st.Status, wait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(every):
+		}
+		st, err = q.QuiesceStatus(ctx, home, group, ref, start)
+	}
 }
 
 // TailnetURL is a host's API on its tailnet address.

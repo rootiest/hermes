@@ -235,7 +235,7 @@ func (h *Handover) Takeover(ctx context.Context) error {
 	return nil
 }
 
-// HandbackProblems are the reasons a handback cannot happen now: Hermes has something open for the group.
+// HandbackProblems are the reasons a handback cannot happen now: the group is not taken over, or Hermes has something open for it.
 func (h *Handover) HandbackProblems(ctx context.Context) []string {
 	var p []string
 	if _, on, err := ReadTakeover(h.File); err != nil {
@@ -243,6 +243,13 @@ func (h *Handover) HandbackProblems(ctx context.Context) []string {
 	} else if !on {
 		p = append(p, "group "+h.Group+" is not taken over")
 	}
+	return append(p, h.OpenProblems(ctx)...)
+}
+
+// OpenProblems are the reasons the group is not idle for Hermes: it is promoted or a request is open or the home is down in the live state, a plan is
+// running or failed, or the promoted marker is set. A handback and a drill of the group both need none.
+func (h *Handover) OpenProblems(ctx context.Context) []string {
+	var p []string
 	if h.DB != nil {
 		raw, _, err := h.DB.LoadShadow(ctx, LiveStateKey(h.Group))
 		if err != nil {

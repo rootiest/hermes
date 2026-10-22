@@ -193,6 +193,7 @@ A failover group is a home host and its ordered backups whose services move toge
 |---|---|
 | `home` | The host the group's services normally run on. Not standalone |
 | `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted |
+| `watcher` | The group's bash watcher on its decider, for `hermes failover takeover` and `handback` (docs/m4.md, M4e): `{script: docker/failover/watch-rev.sh, lock: .watch.lock}`. The script is the one its cron line runs and its state files are in its directory; `lock` is the file it holds with `flock` while it runs (default `.watch.lock`; `watch-fwd.sh`'s is `.watch-fwd.lock`). A drill group has none |
 | `notes` | Free text |
 
 A service joins a group with `failover: <group>`:

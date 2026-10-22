@@ -65,8 +65,10 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 		}
 		l := &failover.Live{Group: name, Config: policyConfig(m, name), Observe: probesFor(m, name, self, home).Observe,
 			File: failover.TakeoverPath(dataDir(), name), DB: db, Logf: log.Printf,
-			Do:     groupActions(m, name, self, home, e, lender, db, k, liveSeverity),
-			Marker: func() bool { _, err := os.Stat(marker); return err == nil }}
+			Do:        groupActions(m, name, self, home, e, lender, db, k, liveSeverity),
+			Marker:    func() bool { _, err := os.Stat(marker); return err == nil },
+			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
+			ReadyFile: failover.ReadyPath(dataDir(), name)}
 		log.Printf("live: group %s: this host decides it for real once `hermes failover takeover %s` has taken it over; until then the shadow only records", name, name)
 		go l.Run(ctx)
 	}

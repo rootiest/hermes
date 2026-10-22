@@ -74,6 +74,10 @@ down, or cut off from every peer, raises none (its other alerts do). A peer that
 5. **If the restart or either check fails it rolls back**: `current` goes back to the previous release, the old manifest is restored, the service is
    restarted. A failed first install stops the service (nothing was running before).
 6. Keeps the three newest releases (never removing `current` or `previous`).
+7. Says what it ended on, for both the binary and the manifest: `install: f2b658a is running (was f2b658a)` and
+   `install: manifest 03df634437a5 is in place (was aefa0042fbcb)` (`(unchanged)` when the manifest was the one already in use). The manifest's 12
+   characters are the start of the SHA-256 of the installed `~/.config/hermes/manifest.yaml`, the same ones `deploy.sh` prints when it signs the
+   manifest, so a host that did not take the deploy shows a different one.
 
 ```
 ~/.local/share/hermes/releases/<version>/hermes   current -> releases/<version>   previous -> releases/<older>

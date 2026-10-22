@@ -61,6 +61,11 @@ prev=""
 [ -L "$ROOT/current" ] && prev=$(readlink "$ROOT/current")
 had_manifest=0
 manifest_changed=0
+# The manifest in use before this install, to say at the end what it became (the same 12 characters of its SHA-256 that deploy.sh prints when it signs it).
+staged_manifest=0
+[ -f "$STAGE/manifest.yaml" ] && staged_manifest=1
+prev_sum=""
+[ -f "$CONFIG/manifest.yaml" ] && prev_sum=$(sha256sum "$CONFIG/manifest.yaml" | cut -c1-12)
 
 mkdir -p "$ROOT/releases/$VERSION"
 cp -f "$STAGE/hermes" "$ROOT/releases/$VERSION/hermes.new"
@@ -191,6 +196,14 @@ if [ "$(dirname -- "$STAGE")" = "$ROOT/staging" ]; then
 fi
 
 say "install: $VERSION is running${prev:+ (was ${prev#releases/})}"
+if [ "$staged_manifest" = 1 ]; then
+  now_sum=$(sha256sum "$CONFIG/manifest.yaml" | cut -c1-12)
+  if [ "$now_sum" = "$prev_sum" ]; then
+    say "install: manifest $now_sum is in place (unchanged)"
+  else
+    say "install: manifest $now_sum is in place (was ${prev_sum:-none})"
+  fi
+fi
 if [ "$("$LOGINCTL" show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != yes ]; then
   say "ACTION NEEDED on $(hostname): lingering is off, so Hermes stops when the last login ends and does not start at boot."
   say "ACTION NEEDED: sudo loginctl enable-linger $(id -un)"

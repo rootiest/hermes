@@ -203,6 +203,9 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   echo t6 > "$T/health"; echo yes > "$T/linger"; rm -f "$T/pages"
   out=$(install_release t6 "$T/good.yaml") && r=0 || r=$?
   check "with no owner keys an unsigned manifest is installed, and the installer says it was not checked" grep -q 'signature is not checked' <<<"$out"
+  check "and says which manifest is in place" grep -q "install: manifest $(sha256sum "$T/good.yaml" | cut -c1-12) is in place" <<<"$out"
+  out=$(install_release t6 "$T/good.yaml") && r=0 || r=$?
+  check "installing the same manifest again says it is unchanged" grep -q "install: manifest $(sha256sum "$T/good.yaml" | cut -c1-12) is in place (unchanged)" <<<"$out"
 
   cp "$T/owner.pub" "$T/config/owner.keys"
   printf 'version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\n  c: {tailnet: 100.64.0.3, role: worker}\n' > "$T/three.yaml"
@@ -222,6 +225,7 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
   check "a manifest the owner signed is installed" test "$r" = 0
   check "and says who signed it" grep -q 'install: manifest ok: signed by SHA256:.*(owner)' <<<"$out"
+  check "and which manifest replaced which" grep -q "install: manifest $(sha256sum "$T/three.yaml" | cut -c1-12) is in place (was $(sha256sum "$T/good.yaml" | cut -c1-12))" <<<"$out"
   check "with its signature" cmp -s "$T/three.yaml.sig" "$T/config/manifest.yaml.sig"
   check "and the daemon's own check passes on what was installed" env HOME="$T/fakehome" "$H" manifest verify --owner-keys "$T/config/owner.keys" "$T/config/manifest.yaml" >/dev/null
 

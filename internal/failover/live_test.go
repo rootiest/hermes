@@ -248,3 +248,23 @@ func TestAPromotedGroupIsNotQuiescedBackUp(t *testing.T) {
 		t.Errorf("while the group is promoted its failback brings the home up, not this: %d", started)
 	}
 }
+
+func TestAPanicInTheLiveDeciderIsAnErrorNotACrash(t *testing.T) {
+	r := newLiveRig(t)
+	r.takeover(t)
+	boom := true
+	r.l.Observe = func(context.Context) Obs {
+		if boom {
+			panic("nil pointer dereference")
+		}
+		return Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+	}
+	err := r.l.runSafely(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "a panic in the live decider") || !strings.Contains(err.Error(), "nil pointer dereference") {
+		t.Fatalf("%v", err)
+	}
+	boom = false
+	if err := r.l.runSafely(context.Background()); err != nil {
+		t.Errorf("the next run is a normal one: %v", err)
+	}
+}

@@ -76,20 +76,35 @@ func (s *Steps) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// ErrNoPools is what a pin or an unpin says when this host was given no way to reach Cloudflare: a plan that needs one fails (and undoes what it did)
+// rather than dereferencing nothing in the daemon.
+var ErrNoPools = errors.New("this host has no Cloudflare access for pools (the manifest's cloudflare block and the decider's token)")
+
+// setEnabled switches a pool, or fails with ErrNoPools.
+func (s *Steps) setEnabled(ctx context.Context, pool string, enabled bool) error {
+	if s.Pools == nil {
+		return ErrNoPools
+	}
+	return s.Pools.SetEnabled(ctx, pool, enabled)
+}
+
 // Pin disables the pool (promote-rev.sh, watch-fwd.sh's do_promote: first, so a recovering home cannot take traffic back); undone by enabling it.
 func (s *Steps) Pin(pool, name string) Step {
 	return Step{Name: "pin the " + name + " pool",
-		Do:   func(ctx context.Context) error { return s.Pools.SetEnabled(ctx, pool, false) },
-		Undo: func(ctx context.Context) error { return s.Pools.SetEnabled(ctx, pool, true) }}
+		Do:   func(ctx context.Context) error { return s.setEnabled(ctx, pool, false) },
+		Undo: func(ctx context.Context) error { return s.setEnabled(ctx, pool, true) }}
 }
 
 // Unpin enables the pool again, three times five seconds apart as failback-*.sh; undone by disabling it.
 func (s *Steps) Unpin(pool, name string) Step {
 	return Step{Name: "unpin the " + name + " pool",
 		Do: func(ctx context.Context) error {
+			if s.Pools == nil {
+				return ErrNoPools // not three tries with a pause between
+			}
 			var err error
 			for i := 0; i < 3; i++ {
-				if err = s.Pools.SetEnabled(ctx, pool, true); err == nil {
+				if err = s.setEnabled(ctx, pool, true); err == nil {
 					return nil
 				}
 				if i < 2 {
@@ -100,7 +115,7 @@ func (s *Steps) Unpin(pool, name string) Step {
 			}
 			return err
 		},
-		Undo: func(ctx context.Context) error { return s.Pools.SetEnabled(ctx, pool, false) }}
+		Undo: func(ctx context.Context) error { return s.setEnabled(ctx, pool, false) }}
 }
 
 // SetMarker creates the promoted marker (the boot guards, the pulls and the heartbeats read it); undone by removing it.

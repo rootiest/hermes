@@ -200,3 +200,21 @@ func TestHTTPAtKeepsTheName(t *testing.T) {
 		t.Errorf("a redirect is an answer, not followed, the name kept: %d %v %q", code, err, host)
 	}
 }
+
+func TestAPinWithNoCloudflareAccessFailsInsteadOfPanicking(t *testing.T) {
+	s := &Steps{Home: "/h"}
+	for _, st := range []Step{s.Pin("c5b9", "heracles"), s.Unpin("c5b9", "heracles")} {
+		start := time.Now()
+		if err := st.Do(context.Background()); !errors.Is(err, ErrNoPools) {
+			t.Errorf("%s: %v", st.Name, err)
+		}
+		if st.Undo != nil {
+			if err := st.Undo(context.Background()); !errors.Is(err, ErrNoPools) {
+				t.Errorf("undo of %s: %v", st.Name, err)
+			}
+		}
+		if time.Since(start) > time.Second {
+			t.Errorf("%s waited: an unpin with nothing to unpin with does not try three times", st.Name)
+		}
+	}
+}

@@ -140,3 +140,26 @@ func runDrillAs(mf, host string, args ...string) (int, string) {
 	code := failoverDrill(append([]string{"--manifest", mf, "--host", host}, args...), &out, &errb)
 	return code, errb.String()
 }
+
+func TestAGroupsPlansCanPinItsPool(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(realDrillManifest))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := groupPlans{m: m, group: "b", self: "atlas", home: t.TempDir()}
+	st := p.backup().Steps
+	// everything a promotion or a failback calls on: the simulator builds its own Steps, so only this catches one the daemon leaves out
+	if st.Compose == nil || st.Health == nil || st.HTTP == nil || st.Root == nil {
+		t.Errorf("a real decider's steps need Docker (compose, health, the helper container) and an HTTP check: %+v", st)
+	}
+	if st.Pools == nil {
+		t.Error("a decider's plans pin and unpin the pool through Cloudflare: without it the first promotion panicked (2026-10-22)")
+	}
+	m.Cloudflare = nil
+	if p.backup().Steps.Pools != nil {
+		t.Error("and with no cloudflare block there is none to give")
+	}
+}

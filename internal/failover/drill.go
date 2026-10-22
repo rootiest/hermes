@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -160,11 +161,21 @@ func (d *Drill) RunOnce(ctx context.Context) error {
 // DrillEvery is how often a drill runs: often enough that a press acts within half a minute.
 const DrillEvery = 30 * time.Second
 
+// runSafely is RunOnce with a panic turned into an error, as the live decider's.
+func (d *Drill) runSafely(ctx context.Context) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("a panic in the drill runner (it is tried again next run): %v\n%s", r, debug.Stack())
+		}
+	}()
+	return d.RunOnce(ctx)
+}
+
 // Run runs every DrillEvery until ctx ends.
 func (d *Drill) Run(ctx context.Context) {
 	failing := ""
 	for {
-		err := d.RunOnce(ctx)
+		err := d.runSafely(ctx)
 		switch {
 		case err != nil && err.Error() != failing:
 			failing = err.Error()

@@ -141,6 +141,10 @@ type Live struct {
 	lastMarker *bool
 	wasLive    bool
 	lastDrill  string
+	// the repair of a degraded promotion (docs/m4.md): when it may next try, how many times it has failed since, and when a person was last told
+	repairNext, lastNagged time.Time
+	repairTries            int
+	degradedAt             time.Time
 }
 
 func (l *Live) now() time.Time {
@@ -234,11 +238,57 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	if !drilling {
 		l.reconcileQuiesced(ctx, next)
 	}
+	l.repairDegraded(ctx, next)
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
 	return l.DB.SaveShadow(ctx, LiveStateKey(l.Group), b, l.now())
+}
+
+// RepairEvery is how soon the first repair of a degraded promotion is tried, and the pause it doubles from.
+const RepairEvery = time.Minute
+
+// repairMax is the longest pause between repairs, and how often a person is reminded that services are still down.
+const repairMax, nagEvery = 15 * time.Minute, 30 * time.Minute
+
+// repairDegraded runs again the services a degraded promotion could not start, while the group is promoted and no failback is under way: only the
+// failed ones, with back-off (a minute, doubling to 15), and a person is reminded every half hour while any is down. A failback does not wait for
+// it: the services that did not start are not running on the backup, and the failback stops what it finds.
+func (l *Live) repairDegraded(ctx context.Context, st State) {
+	if l.Do.Repair == nil || !st.Promoted || st.Failback != nil || l.now().Before(l.repairNext) {
+		return
+	}
+	r, err := l.Do.Repair(ctx)
+	switch {
+	case err != nil:
+		l.record(ctx, "repair", "repairing the services a degraded promotion did not start failed: "+err.Error())
+	case len(r.Started) > 0 || len(r.Failed) > 0:
+		if len(r.Started) > 0 {
+			l.record(ctx, "repair", "started: "+serviceNames(r.Started))
+			l.Do.Notify(Note{Title: l.Config.Backup + ": " + serviceNames(r.Started) + " started", Priority: "default", Tags: []string{"white_check_mark"},
+				Body: "The services the promotion could not start are being brought up."})
+		}
+		if len(r.Failed) == 0 {
+			l.record(ctx, "repair", "everything the promotion could not start is started")
+			l.repairTries, l.repairNext = 0, time.Time{}
+			return
+		}
+		l.record(ctx, "repair", "still not started: "+serviceNames(r.Failed))
+		if l.now().Sub(l.lastNagged) >= nagEvery {
+			l.lastNagged = l.now()
+			l.Do.Notify(degradedNote(l.Config.Backup, l.Config.What, r.Failed))
+		}
+	default: // nothing to repair
+		l.repairTries, l.repairNext = 0, l.now().Add(RepairEvery)
+		return
+	}
+	l.repairTries++
+	pause := RepairEvery << min(l.repairTries, 5)
+	if pause > repairMax {
+		pause = repairMax
+	}
+	l.repairNext = l.now().Add(pause)
 }
 
 // drillMode reads the group's drill mode; one that has expired is removed.
@@ -355,6 +405,17 @@ func (e *liveEffects) Failback() error { return e.act(KindFailback, e.l.Do.Failb
 func (e *liveEffects) act(kind Kind, do func(context.Context) error) error {
 	e.l.record(e.ctx, string(kind), "running the "+string(kind)+" plan")
 	if err := do(e.ctx); err != nil {
+		var dp *DegradedPromotion
+		if errors.As(err, &dp) {
+			// Done, and promoted: failback, the fence and the idle checks must see a promoted group. What did not start is told to a person, and the
+			// repair loop (RunOnce) tries it again.
+			e.l.record(e.ctx, string(kind), "the "+string(kind)+" plan is done, degraded: not started: "+serviceNames(dp.Failed))
+			e.l.Do.Notify(degradedNote(e.l.Config.Backup, e.l.Config.What, dp.Failed))
+			e.l.degradedAt, e.l.repairTries = e.l.now(), 0
+			e.l.repairNext, e.l.lastNagged = e.l.now().Add(RepairEvery), e.l.now()
+			e.l.record(e.ctx, "notify", "degraded: "+serviceNames(dp.Failed))
+			return nil
+		}
 		e.l.record(e.ctx, string(kind), "the "+string(kind)+" plan failed: "+err.Error())
 		return err
 	}

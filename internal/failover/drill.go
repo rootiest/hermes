@@ -82,8 +82,37 @@ type Actions struct {
 	Failback func(ctx context.Context) error
 	Notify   func(Note)
 	Status   func(id, status string)
+	// Repair runs again the services a degraded promotion could not start; the zero Repaired and a nil error when there is nothing to repair. nil: a
+	// decider that never repairs (a drill group).
+	Repair func(ctx context.Context) (Repaired, error)
 	// Unquiesce has the home start its services again after a drill stopped them, by the request ref (a live decider's; nil for a drill group).
 	Unquiesce func(ctx context.Context, ref string) error
+}
+
+// DegradedPromotion is what Actions.Promote returns for a promotion that is done but could not start some services (docs/m4.md, "A degraded
+// promotion"): the group is promoted, so the policy does not see a failure, and a person is told which services are down.
+type DegradedPromotion struct{ Failed []string }
+
+func (d *DegradedPromotion) Error() string {
+	return "promoted, but not started: " + strings.Join(d.Failed, ", ")
+}
+
+// Repaired is what one repair of a degraded promotion did: the services it started, and the ones that still would not.
+type Repaired struct{ Started, Failed []string }
+
+// serviceNames makes a list of plan steps ("start docker/kutt") read as services.
+func serviceNames(steps []string) string {
+	out := make([]string, len(steps))
+	for i, s := range steps {
+		out[i] = strings.TrimPrefix(strings.TrimPrefix(s, "start "), "docker/")
+	}
+	return strings.Join(out, ", ")
+}
+
+// degradedNote is the notice a degraded promotion sends: high priority, so it reaches a person.
+func degradedNote(backup, what string, failed []string) Note {
+	return Note{Title: backup + " took over " + what + ", but " + serviceNames(failed) + " did not start", Priority: "high", Tags: []string{"warning"},
+		Body: fmt.Sprintf("%s is serving the rest. Not started: %s. Hermes tries them again every minute or so (then less often) and says when they are up; `hermes failover events` has the reason.", backup, serviceNames(failed))}
 }
 
 // Drill is the live decider of a drill group (docs/m4.md, M4d E4e): the policy on the checks drill mode makes up, with real effects. Outside
@@ -234,6 +263,11 @@ func (e *drillEffects) Failback() error { return e.act(KindFailback, e.d.Do.Fail
 func (e *drillEffects) act(kind Kind, do func(context.Context) error) error {
 	e.d.record(e.ctx, string(kind), "running the "+string(kind)+" plan")
 	if err := do(e.ctx); err != nil {
+		var dp *DegradedPromotion
+		if errors.As(err, &dp) { // done: promoted, with some services not started
+			e.d.record(e.ctx, string(kind), "the "+string(kind)+" plan is done, degraded: not started: "+serviceNames(dp.Failed))
+			return nil
+		}
 		e.d.record(e.ctx, string(kind), "the "+string(kind)+" plan failed: "+err.Error())
 		return err
 	}

@@ -360,6 +360,29 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Group, decider, where, since, req, lastChecks[s.Group], lastRun)
 	}
 	tw.Flush()
+	// a promotion that is done but could not start some services (docs/m4.md, "A degraded promotion"): said under the table, since it is the thing
+	// a person has to act on
+	for _, s := range out {
+		var st failover.State
+		if s.State == nil || json.Unmarshal(s.State, &st) != nil || !st.Promoted {
+			continue
+		}
+		plans, err := db.Plans(ctx, s.Group, 20)
+		if err != nil {
+			continue
+		}
+		for _, p := range plans {
+			if p.Kind != failback.KindPromote {
+				continue
+			}
+			if p.Status == state.PlanDone {
+				for _, f := range executor.DecodeDegraded(p.Error) {
+					fmt.Fprintf(stdout, "group %s: promoted, but %s is not started: %s\n", s.Group, strings.TrimPrefix(f.Step, "start "), f.Err)
+				}
+			}
+			break // the latest promotion only
+		}
+	}
 	return 0
 }
 

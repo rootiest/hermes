@@ -133,6 +133,13 @@ func (w *World) guard(p executor.Plan, home bool) executor.Plan {
 					panic(crashed{})
 				}
 			}
+			if !home && w.BrokenStep != "" && strings.HasPrefix(name, "start ") && strings.Contains(name, w.BrokenStep) {
+				if w.brokenLogged != w.Minute {
+					w.brokenLogged = w.Minute
+					w.logf("FAIL: %s fails (it is broken)", name)
+				}
+				return errors.New("broken")
+			}
 			n := &w.FailIn
 			if home {
 				n = &w.HomeFailIn
@@ -151,18 +158,60 @@ func (w *World) guard(p executor.Plan, home bool) executor.Plan {
 	return p
 }
 
+// buildPlan is the decider's plan of kind, built from the manifest as the decider builds it.
+func (w *World) buildPlan(kind string) (executor.Plan, error) {
+	p := w.plans
+	b := failback.Backup{M: p.m, Group: p.group, Self: w.c.Backup, HomeDir: p.deciderSteps.Home, Steps: p.deciderSteps, Lender: p.lender,
+		Asker: asker{w}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute}
+	if kind == failback.KindPromote {
+		return failback.PromotePlan(b)
+	}
+	return failback.FailbackPlan(b)
+}
+
+// repair is the decider's minute-by-minute repair of a degraded promotion (docs/m4.md): while the group is promoted and no failback is under
+// way, the optional steps the promotion failed are run again.
+func (w *World) repair() {
+	p := w.plans
+	if !w.Hosts[w.c.Decider].Up || !w.state.Promoted || w.state.Failback != nil {
+		return
+	}
+	plan, err := w.buildPlan(failback.KindPromote)
+	if err != nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(crashed); !ok {
+				panic(r)
+			}
+		}
+	}()
+	res, err := (&executor.Runner{DB: p.deciderDB, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Repair(context.Background(), w.guard(plan, false))
+	switch {
+	case errors.Is(err, executor.ErrNothingToRepair):
+	case err != nil:
+		w.logf("repair: %v", err)
+	case len(res.Degraded) > 0:
+		w.logf("repair: still not started: %s", degradedNames(res.Degraded))
+	default:
+		w.logf("repair: everything the promotion could not start is started")
+	}
+}
+
+func degradedNames(f []executor.Failure) string {
+	var names []string
+	for _, x := range f {
+		names = append(names, x.Step)
+	}
+	return strings.Join(names, ", ")
+}
+
 // runPlan builds the decider's plan of kind, resumes the one a crash interrupted, and runs it.
 func (w *World) runPlan(kind string) (err error) {
 	p := w.plans
 	defer w.syncMarker()
-	b := failback.Backup{M: p.m, Group: p.group, Self: w.c.Backup, HomeDir: p.deciderSteps.Home, Steps: p.deciderSteps, Lender: p.lender,
-		Asker: asker{w}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute}
-	var plan executor.Plan
-	if kind == failback.KindPromote {
-		plan, err = failback.PromotePlan(b)
-	} else {
-		plan, err = failback.FailbackPlan(b)
-	}
+	plan, err := w.buildPlan(kind)
 	if err != nil {
 		return err
 	}
@@ -188,6 +237,9 @@ func (w *World) runPlan(kind string) (err error) {
 	if res.Status != state.PlanDone {
 		w.logf("the %s plan ended %s: %v", kind, res.Status, res.Err)
 		return fmt.Errorf("%s: %w", res.Status, res.Err)
+	}
+	if len(res.Degraded) > 0 { // done, and promoted: the policy does not see it as a failure, the repair loop picks the rest up
+		w.logf("the %s plan is done, degraded: not started: %s", kind, degradedNames(res.Degraded))
 	}
 	return nil
 }

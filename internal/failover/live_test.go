@@ -268,3 +268,41 @@ func TestAPanicInTheLiveDeciderIsAnErrorNotACrash(t *testing.T) {
 		t.Errorf("the next run is a normal one: %v", err)
 	}
 }
+
+func TestAFailedFailbackInADrillIsAskedAgainAfterTwoMinutesNotAnHour(t *testing.T) {
+	r := newLiveRig(t)
+	r.l.DrillFile = DrillPath(t.TempDir(), "b")
+	r.takeover(t)
+	WriteDrill(r.l.DrillFile, DrillMode{Home: DrillDown, Until: r.now.Add(DrillFor)})
+	r.minutes(t, 3)
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 1)
+	WriteDrill(r.l.DrillFile, DrillMode{Home: DrillUp, Until: r.now.Add(DrillFor)})
+	r.minutes(t, 3)
+	var fb *Ask
+	for i := range r.w.asks {
+		if r.w.asks[i].Kind == KindFailback {
+			fb = &r.w.asks[i]
+		}
+	}
+	if fb == nil {
+		t.Fatalf("the failback is asked for: %+v", r.w.asks)
+	}
+	r.w.failbackErr = errors.New("lending memos: attempt to write a readonly database")
+	r.w.answers[fb.ID] = []Answer{{ID: fb.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 1)
+	if r.w.failed != 1 {
+		t.Fatalf("the failback was tried: %+v", r.w)
+	}
+	asked := len(r.w.asks)
+	r.minutes(t, 1)
+	if len(r.w.asks) != asked {
+		t.Fatal("not at once")
+	}
+	r.w.failbackErr = nil
+	r.minutes(t, 2)
+	if len(r.w.asks) != asked+1 || r.w.asks[asked].Kind != KindFailback || !strings.HasPrefix(r.w.asks[asked].ID, "drill-") || r.w.asks[asked].ID == fb.ID {
+		t.Errorf("a drill asks again two minutes after the failure (not an hour), with a fresh drill request: %+v", r.w.asks[asked:])
+	}
+}

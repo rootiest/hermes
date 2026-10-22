@@ -23,6 +23,7 @@ type drillWorld struct {
 	answers          map[string][]Answer
 	promoted, failed int
 	promoteErr       error
+	failbackErr      error
 	unquiesce        func(context.Context, string) error
 }
 
@@ -31,7 +32,7 @@ func (w *drillWorld) actions() Actions {
 		Ask:      func(a Ask) error { w.asks = append(w.asks, a); return nil },
 		Answers:  func(id string) []Answer { return w.answers[id] },
 		Promote:  func(context.Context) error { w.promoted++; return w.promoteErr },
-		Failback: func(context.Context) error { w.failed++; return nil },
+		Failback: func(context.Context) error { w.failed++; return w.failbackErr },
 		Notify:   func(n Note) { w.notes = append(w.notes, n) },
 		Status:   func(id, st string) { w.statuses = append(w.statuses, id+" "+st) },
 

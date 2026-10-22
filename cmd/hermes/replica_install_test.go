@@ -88,6 +88,31 @@ func TestHowAServiceIsInstalledOnThisHost(t *testing.T) {
 	}
 }
 
+func TestADrillGroupsMarkerHoldsTheInstallToo(t *testing.T) {
+	home := t.TempDir()
+	m := &manifest.Manifest{
+		Hosts: map[string]manifest.Host{"heracles": {PromotedMarker: "docker/standby/PROMOTED"}},
+		FailoverGroups: map[string]manifest.FailoverGroup{
+			"d": {Home: "atlas", Backups: []string{"heracles"}, Drill: true, Marker: "docker/standby/PROMOTED-DRILL"},
+		},
+		Services: map[string]manifest.Service{"drill": {Compose: "docker/drill", Home: "atlas", Failover: "d"}},
+	}
+	in := standbyInstall(m, "drill", m.Services["drill"], "heracles", home, nil)
+	if in.Promoted == nil || in.Promoted() {
+		t.Fatal("the host's marker and the group's are watched, and both absent")
+	}
+	os.MkdirAll(filepath.Join(home, "docker/standby"), 0o755)
+	os.WriteFile(filepath.Join(home, "docker/standby/PROMOTED-DRILL"), nil, 0o644)
+	if !in.Promoted() {
+		t.Error("the drill group is promoted: its copy serves, nothing is installed over it")
+	}
+	// on the group's home the marker is not the host's to read
+	in = standbyInstall(m, "drill", m.Services["drill"], "atlas", home, nil)
+	if in.Promoted != nil {
+		t.Error("only the first backup keeps the group's marker")
+	}
+}
+
 func TestTheHelperHandsAStandbyTreeBack(t *testing.T) {
 	d := t.TempDir()
 	os.MkdirAll(filepath.Join(d, "sub"), 0o755)

@@ -62,6 +62,9 @@ func WriteTakeover(path string, t Takeover) error {
 	return os.Rename(tmp, path)
 }
 
+// ReadyPath is the file a live runner touches each run.
+func ReadyPath(dataDir, group string) string { return filepath.Join(dataDir, "live-"+group+".ready") }
+
 // LiveStateKey is where the live decider keeps its policy state: the shadow's is under the group's name, and its state is "as if it had acted",
 // so the live decider starts from nothing instead.
 func LiveStateKey(group string) string { return group + "@live" }
@@ -77,8 +80,14 @@ type Live struct {
 	Do      Actions
 	// Marker says whether the group's promoted marker is set (this host is the group's first backup); nil when it cannot read it.
 	Marker func() bool
-	Now    func() time.Time
-	Logf   func(string, ...any)
+	// Lock takes the run lock (a handback holds it to wait for a run in progress, and to keep the next from starting); ErrLockBusy when it is held,
+	// and the run is then skipped. nil: no lock.
+	Lock func() (release func(), err error)
+	// ReadyFile is touched by every run, taken over or not: `hermes failover takeover` reads it as the proof that this runner is there to take over
+	// (a host without its key, notifications or lending window has none, and a takeover would leave the group with no decider).
+	ReadyFile string
+	Now       func() time.Time
+	Logf      func(string, ...any)
 
 	lastObs    string
 	lastMarker *bool
@@ -103,6 +112,19 @@ func (l *Live) record(ctx context.Context, kind, detail string) {
 
 // RunOnce is one run: the takeover read, the checks, the policy, the state saved. A group that is not taken over is not judged.
 func (l *Live) RunOnce(ctx context.Context) error {
+	if l.Lock != nil {
+		release, err := l.Lock()
+		if errors.Is(err, ErrLockBusy) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	if l.ReadyFile != "" {
+		_ = os.WriteFile(l.ReadyFile, []byte(l.now().Format(time.RFC3339)), 0o600)
+	}
 	tk, on, err := ReadTakeover(l.File)
 	if err != nil {
 		return err

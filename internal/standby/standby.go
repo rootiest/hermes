@@ -315,7 +315,7 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 		add(label, "image", Warn, "%s is not on %s: a promotion would pull it while the group is down (slow, and the registry must be reachable)", ref, c.Self)
 	}
 	if homeID, ok := home[ref]; ok && present && homeID != "" && id != homeID {
-		add(label, "skew", Warn, "%s is another image here (%s) than on the home (%s): a promotion would run a different version, and may migrate the data forward so the home cannot read it back", ref, short(id), short(homeID))
+		add(label, "skew", Warn, "%s is another image here (%s) than on the home (%s): a promotion would run another build, and a newer version may migrate the data forward so the home cannot read it back (an image each host built itself from the same source always differs: ship one image to both, hermes #139)", ref, short(id), short(homeID))
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
@@ -191,5 +192,51 @@ func TestTheStandbyReporterTellsAndNeverStopsAPromotion(t *testing.T) {
 	standbyReporter(run(standby.Report{Results: []standby.Result{{Service: "gitea", Check: "network", Status: standby.Fail, Detail: "hooks_net does not exist"}}}, nil), "a", "heracles", notify)(ctx)
 	if len(titles) != 2 || !critical[1] || !strings.Contains(titles[1], "FAIL gitea: network") || !strings.Contains(titles[1], "promotion goes on") {
 		t.Errorf("a failure is critical, names the service, and says the promotion goes on: %v %v", titles, critical)
+	}
+}
+
+func TestTheStandingStandbyCheckBecomesDriftFindingsAndClearsWhenFixed(t *testing.T) {
+	reports := make(chan standby.Report, 4)
+	runs := make(chan struct{}, 8)
+	w := &standbyWatch{latest: map[string]standby.Report{}, groups: []string{"a"}, every: time.Millisecond, first: time.Millisecond,
+		run: func(context.Context, string) (standby.Report, error) {
+			runs <- struct{}{}
+			select {
+			case r := <-reports:
+				return r, nil
+			default:
+				return standby.Report{}, errors.New("nothing more")
+			}
+		}}
+	reports <- standby.Report{Group: "a", Results: []standby.Result{
+		{Service: "gitea", Check: "network", Status: standby.OK, Detail: "fine"},
+		{Service: "gitea", Check: "network", Status: standby.Fail, Detail: "external network hooks_net does not exist on heracles"},
+		{Service: "kutt/server", Check: "build", Status: standby.Warn, Detail: "would build"},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	<-runs
+	var got []catalog.Drift
+	for i := 0; i < 200 && len(got) == 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+		got = w.drift()
+	}
+	if len(got) != 2 {
+		t.Fatalf("a failure and a caveat, nothing for the ok: %+v", got)
+	}
+	if got[0].Severity != catalog.Warn || got[0].Code != "standby-not-ready" || got[0].Service != "gitea" || !strings.Contains(got[0].Message, "hooks_net") || !strings.Contains(got[0].Message, "group a") {
+		t.Errorf("a failing check is a warning naming the service: %+v", got[0])
+	}
+	if got[1].Severity != catalog.Info || got[1].Code != "standby-caveat" || got[1].Service != "kutt" {
+		t.Errorf("a caveat is information, under the manifest's service: %+v", got[1])
+	}
+	// fixed: the next run is clean and the findings go
+	reports <- standby.Report{Group: "a", Results: []standby.Result{{Service: "gitea", Check: "network", Status: standby.OK, Detail: "fine"}}}
+	for i := 0; i < 400 && len(w.drift()) != 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if d := w.drift(); len(d) != 0 {
+		t.Errorf("a clean report clears the findings: %+v", d)
 	}
 }

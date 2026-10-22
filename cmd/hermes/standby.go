@@ -12,7 +12,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -193,4 +195,110 @@ func standbyReporter(run func(context.Context) (standby.Report, error), group, s
 		title := fmt.Sprintf("%s may not be able to start every service of group %s", self, group)
 		notify(title, sum+"\n\nThe promotion goes on: a promotion with a known gap beats none. `hermes failover check-standby "+group+"` shows the table.", len(rep.With(standby.Fail)) > 0)
 	}
+}
+
+// standbyWatch is the standing report-only run of the readiness check (docs/m4.md): the first backup of each real group makes it every half hour, so
+// a standby that drifts out of readiness is found on a quiet day, as drift findings (the status page shows them), not in an outage.
+type standbyWatch struct {
+	mu     sync.Mutex
+	latest map[string]standby.Report // by group
+	groups []string
+	run    func(ctx context.Context, group string) (standby.Report, error)
+	every  time.Duration
+	first  time.Duration // before the first run; 2 minutes unless set
+	logf   func(string, ...any)
+}
+
+// standbyWatchEvery is how often the standing check runs.
+const standbyWatchEvery = 30 * time.Minute
+
+// drift is the findings of the latest reports: a failing check is a warning, a caveat (version skew, an image that would be pulled) is information.
+func (w *standbyWatch) drift() []catalog.Drift {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []catalog.Drift
+	for _, g := range w.groups {
+		for _, r := range w.latest[g].Results {
+			sev, code := catalog.Info, "standby-caveat"
+			switch r.Status {
+			case standby.Fail:
+				sev, code = catalog.Warn, "standby-not-ready"
+			case standby.Warn:
+			default:
+				continue
+			}
+			svc := r.Service
+			if i := strings.Index(svc, "/"); i >= 0 {
+				svc = svc[:i] // the manifest's service, not its compose service
+			}
+			out = append(out, catalog.Drift{Severity: sev, Code: code, Service: svc,
+				Message: fmt.Sprintf("group %s's standby is not ready (%s): %s", g, r.Check, r.Detail)})
+		}
+	}
+	return out
+}
+
+// Run checks every group now and then every w.every until ctx ends.
+func (w *standbyWatch) Run(ctx context.Context) {
+	first := w.first
+	if first == 0 {
+		first = 2 * time.Minute // the daemon has just started: let the catalog and the replica records settle first
+	}
+	timer := time.NewTimer(first)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		for _, g := range w.groups {
+			rep, err := w.run(ctx, g)
+			if err != nil {
+				if w.logf != nil {
+					w.logf("standby: group %s: the standing readiness check could not run: %v", g, err)
+				}
+				continue
+			}
+			w.mu.Lock()
+			prev := w.latest[g].Summary()
+			w.latest[g] = rep
+			w.mu.Unlock()
+			if sum := rep.Summary(); sum != prev && w.logf != nil {
+				if sum == "" {
+					w.logf("standby: group %s is ready to promote", g)
+				} else {
+					w.logf("standby: group %s:\n%s", g, sum)
+				}
+			}
+		}
+		timer.Reset(w.every)
+	}
+}
+
+// startStandbyWatch runs the standing check for each real group this host is the first backup of; the drift it returns is nil on any other host.
+func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home string) (drift func() []catalog.Drift, closeFn func()) {
+	var groups []string
+	for name, g := range m.FailoverGroups {
+		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == self {
+			groups = append(groups, name)
+		}
+	}
+	if len(groups) == 0 {
+		return nil, func() {}
+	}
+	sort.Strings(groups)
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		log.Printf("standby: the standing readiness check is off: %v", err)
+		return nil, func() {}
+	}
+	w := &standbyWatch{latest: map[string]standby.Report{}, groups: groups, every: standbyWatchEvery, logf: log.Printf,
+		run: func(ctx context.Context, g string) (standby.Report, error) {
+			return standbyChecker(m, g, self, home, db).Run(ctx)
+		}}
+	wctx, cancel := context.WithCancel(ctx)
+	go w.Run(wctx)
+	log.Printf("standby: checking that this host can start groups %v every %s (docs/m4.md, the standby readiness check)", groups, standbyWatchEvery)
+	return w.drift, func() { cancel(); db.Close() }
 }

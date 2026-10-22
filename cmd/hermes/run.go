@@ -96,10 +96,12 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	replicaOwner := startReplicaOwner(ctx, m, self, home, o.docker)
 	replicaDrift, replicaProblems, closeReplica := startReplicaFallback(ctx, m, self, home)
 	defer closeReplica()
+	standbyDrift, closeStandby := startStandbyWatch(ctx, m, self, home)
+	defer closeStandby()
 
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
-		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift),
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift),
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()

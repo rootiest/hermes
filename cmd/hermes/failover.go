@@ -140,7 +140,9 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 	for _, name := range groups {
 		g := m.FailoverGroups[name]
 		p := probesFor(m, name, self, home)
-		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf, Plan: shadowPlan(m, name, self, home)}
+		taken := failover.TakeoverPath(dataDir(), name)
+		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf, Plan: shadowPlan(m, name, self, home),
+			Paused: func() bool { _, on, _ := failover.ReadTakeover(taken); return on }} // taken over: the live decider judges it
 		if b := g.Backups[0]; b == self {
 			marker := m.GroupMarker(name)
 			if !filepath.IsAbs(marker) {

@@ -27,8 +27,10 @@ type Shadow struct {
 	// Plan builds the plan this host would run for a promotion or a failback and describes it (docs/m4.md, M4d, E4); nil: the decision is
 	// recorded without one. A plan that cannot be built fails the shadow's promotion or failback, as it would fail a real one.
 	Plan func(kind Kind) (string, error)
-	Now  func() time.Time
-	Logf func(string, ...any)
+	// Paused says the group has been taken over (docs/m4.md, M4e): the live decider judges it now, and the shadow records nothing; nil: never.
+	Paused func() bool
+	Now    func() time.Time
+	Logf   func(string, ...any)
 
 	lastObs    string
 	lastMarker *bool
@@ -55,6 +57,10 @@ func (s *Shadow) record(ctx context.Context, kind, detail string) {
 
 // RunOnce is one run: the checks, the policy, the state saved.
 func (s *Shadow) RunOnce(ctx context.Context) error {
+	if s.Paused != nil && s.Paused() {
+		s.lastObs, s.lastMarker = "", nil
+		return nil
+	}
 	var st State
 	raw, _, err := s.DB.LoadShadow(ctx, s.Group)
 	if err != nil {

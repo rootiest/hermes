@@ -73,8 +73,8 @@ func WriteDrill(path string, d DrillMode) error {
 	return os.Rename(tmp, path)
 }
 
-// DrillActions are what a drill does for real: the requests with their buttons, the answers pressed, the plans, the notes and the statuses.
-type DrillActions struct {
+// Actions are what a drill or a live decider does for real: the requests with their buttons, the answers pressed, the plans, the notes and the statuses.
+type Actions struct {
 	Ask      func(Ask) error
 	Answers  func(id string) []Answer
 	Promote  func(ctx context.Context) error
@@ -90,7 +90,7 @@ type Drill struct {
 	Config Config
 	File   string // DrillPath
 	DB     *state.DB
-	Do     DrillActions
+	Do     Actions
 	Now    func() time.Time
 	Logf   func(string, ...any)
 

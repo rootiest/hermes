@@ -25,8 +25,8 @@ type drillWorld struct {
 	promoteErr       error
 }
 
-func (w *drillWorld) actions() DrillActions {
-	return DrillActions{
+func (w *drillWorld) actions() Actions {
+	return Actions{
 		Ask:      func(a Ask) error { w.asks = append(w.asks, a); return nil },
 		Answers:  func(id string) []Answer { return w.answers[id] },
 		Promote:  func(context.Context) error { w.promoted++; return w.promoteErr },

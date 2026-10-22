@@ -1,0 +1,74 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"log"
+	"os"
+	"path/filepath"
+
+	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+// liveGroups are the real groups this host can decide for real once they are taken over (docs/m4.md, M4e): it decides them and is their first
+// backup, where the plans run (asking another host to run them is not built).
+func liveGroups(m *manifest.Manifest, self string) []string {
+	var out []string
+	for _, name := range shadowGroups(m, self) {
+		if g := m.FailoverGroups[name]; len(g.Backups) > 0 && g.Backups[0] == self {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// liveSeverity is how a live decider's notices are sent: the ones the bash watchers sent at high priority (took over, blocked, a failback that
+// failed) are critical, so a maintenance window does not hold them; the rest are warnings.
+func liveSeverity(n failover.Note) string {
+	if n.Priority == "high" || n.Priority == "urgent" {
+		return string(manifest.SeverityCritical)
+	}
+	return string(manifest.SeverityWarn)
+}
+
+// startLive runs the live decider of each real group this host decides and is the first backup of. A group is judged only once `hermes failover
+// takeover` has taken it over from its bash watcher (the takeover file); until then the runner does nothing and the shadow keeps recording.
+func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine, lender *replicate.Lender) func() {
+	groups := liveGroups(m, self)
+	if len(groups) == 0 {
+		return func() {}
+	}
+	if e == nil || lender == nil {
+		log.Printf("live: this host decides %v but has no notifications or no lending window: it cannot take them over", groups)
+		return func() {}
+	}
+	k := loadHostKey(m, self, defaultHostKey())
+	if k == nil {
+		log.Printf("live: this host decides %v but has no host key to ask the home to receive: it cannot take them over", groups)
+		return func() {}
+	}
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		log.Printf("live: %v; it cannot take groups over", err)
+		return func() {}
+	}
+	for _, name := range groups {
+		marker := m.GroupMarker(name)
+		if !filepath.IsAbs(marker) {
+			marker = filepath.Join(home, marker)
+		}
+		l := &failover.Live{Group: name, Config: policyConfig(m, name), Observe: probesFor(m, name, self, home).Observe,
+			File: failover.TakeoverPath(dataDir(), name), DB: db, Logf: log.Printf,
+			Do:     groupActions(m, name, self, home, e, lender, db, k, liveSeverity),
+			Marker: func() bool { _, err := os.Stat(marker); return err == nil }}
+		log.Printf("live: group %s: this host decides it for real once `hermes failover takeover %s` has taken it over; until then the shadow only records", name, name)
+		go l.Run(ctx)
+	}
+	return func() { db.Close() }
+}

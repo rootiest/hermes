@@ -95,6 +95,10 @@ type Host struct {
 	Maintenance    *Maintenance     `yaml:"maintenance,omitempty"`     // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
 	Jobs           map[string]Job   `yaml:"jobs,omitempty"`            // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
 	Notify         *Notify          `yaml:"notify,omitempty"`          // where this host finds its notification credentials (and, as a stopgap, the witness's ntfy_env for the icon digest)
+	// MaintenancePages is the folder of this host's Caddy maintenance switch (a file named after a site's `import errors <name>` puts up its
+	// maintenance page; relative to the home directory). An update of a service here puts the service's page up while it is recreated
+	// (docs/m4.md, "Updating the home"); unset, it puts up none.
+	MaintenancePages string `yaml:"maintenance_pages,omitempty"`
 }
 
 // Notify is where a host finds its notification credentials. No credential enters the manifest. Secrets names the mode-0600 YAML file with the secrets

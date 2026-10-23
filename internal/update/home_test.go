@@ -1,0 +1,229 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package update
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+)
+
+func TestTheHomesPlanSaysWhatEachServiceGets(t *testing.T) {
+	uses := []standby.Use{
+		{Service: "pocket-id", Compose: "pocket-id", Ref: "ghcr.io/pocket-id/pocket-id:v2"},
+		{Service: "gitea", Compose: "gitea", Ref: "gitea/gitea:28"},
+		{Service: "memos", Compose: "memos", Ref: "neosmemo/memos:stable"},
+		{Service: "opengist", Compose: "opengist", Ref: "thomiceli/opengist:latest"},
+		{Service: "kutt", Compose: "server", Ref: "kutt-server:latest", Built: true},
+		{Service: "portainer", Compose: "portainer", Ref: "portainer/portainer-ce:lts"},
+		{Service: "tinyauth", Compose: "tinyauth", Ref: "ghcr.io/tinyauthapp/tinyauth:v5"},
+	}
+	running := map[string]Running{
+		"pocket-id": {Container: "pocket-id", ImageID: "sha256:p1", Digests: []string{"ghcr.io/pocket-id/pocket-id@sha256:p1"}, Healthy: true, State: "running"},
+		"gitea":     {Container: "gitea", ImageID: "sha256:g1", Digests: []string{"gitea/gitea@sha256:g1"}, Healthy: true, State: "running"},
+		"memos":     {Container: "memos", ImageID: "sha256:m1", Digests: []string{"neosmemo/memos@sha256:m1"}, State: "running"},
+		"opengist":  {Container: "opengist", ImageID: "sha256:o1", Digests: []string{"thomiceli/opengist@sha256:o1"}, State: "running"},
+		"portainer": {Container: "portainer", ImageID: "sha256:x1", Digests: []string{"portainer/portainer-ce@sha256:x1"}, State: "exited"},
+		"tinyauth":  {Container: "tinyauth", ImageID: "sha256:t1", Digests: []string{"ghcr.io/tinyauthapp/tinyauth@sha256:t1"}, Healthy: true, State: "running"},
+	}
+	remote := map[string]string{
+		"ghcr.io/pocket-id/pocket-id:v2":  "ghcr.io/pocket-id/pocket-id@sha256:p2",
+		"gitea/gitea:28":                  "docker.io/gitea/gitea@sha256:g2",
+		"neosmemo/memos:stable":           "docker.io/neosmemo/memos@sha256:m2",
+		"thomiceli/opengist:latest":       "docker.io/thomiceli/opengist@sha256:o2",
+		"ghcr.io/tinyauthapp/tinyauth:v5": "ghcr.io/tinyauthapp/tinyauth@sha256:t1",
+	}
+	h := &HomePlanner{Group: "a", Self: "atlas",
+		Uses:    func(context.Context) ([]standby.Use, []standby.Result, error) { return uses, nil, nil },
+		Running: func(_ context.Context, _, compose string) (Running, error) { return running[compose], nil },
+		Remote: func(_ context.Context, ref string) (string, error) {
+			if r, ok := remote[ref]; ok {
+				return r, nil
+			}
+			return "", errors.New("no such manifest")
+		},
+		Locked: func(s string) string {
+			if s == "gitea" {
+				return "gitea/gitea:28"
+			}
+			return ""
+		},
+		HealthHTTP: func(s string) string {
+			if s == "memos" {
+				return "https://notes.example/healthz"
+			}
+			return ""
+		},
+		Paths: func(s string) []string { return []string{"docker/" + s + "/data"} },
+	}
+	p, err := h.Plan(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HomeItem{}
+	for _, it := range p.Items {
+		got[it.Service] = it
+	}
+	want := map[string]string{"pocket-id": HomeUpdate, "gitea": HomeLocked, "memos": HomeUpdate, "opengist": HomeNoHealth, "kutt": HomeBuilt,
+		"portainer": HomeStopped, "tinyauth": HomeCurrent}
+	for s, a := range want {
+		if got[s].Action != a {
+			t.Errorf("%s: %s (%s), want %s", s, got[s].Action, got[s].Detail, a)
+		}
+	}
+	if got["pocket-id"].Health != "docker" || got["memos"].Health != "https://notes.example/healthz" || got["pocket-id"].From != "ghcr.io/pocket-id/pocket-id@sha256:p2" {
+		t.Errorf("an update knows how to tell it worked and what it pulls: %+v %+v", got["pocket-id"], got["memos"])
+	}
+	if len(got["pocket-id"].Paths) != 1 || got["pocket-id"].OldID != "sha256:p1" {
+		t.Errorf("and what it rolls back to: %+v", got["pocket-id"])
+	}
+	// named, a locked service is updated within its tag; naming limits the plan
+	p, err = h.Plan(context.Background(), []string{"gitea"})
+	if err != nil || len(p.Items) != 1 || p.Items[0].Action != HomeUpdate {
+		t.Errorf("gitea named: %v %+v", err, p.Items)
+	}
+	if _, err := h.Plan(context.Background(), []string{"nope"}); err == nil {
+		t.Error("a service that is not in the group is an error")
+	}
+}
+
+// fakeDocker is the home's Docker for a plan: tags, pulls, compose and health, recording what was done in order.
+type fakeDocker struct {
+	log     []string
+	tags    map[string]string // ref -> image ID
+	healthy bool              // whether the new version becomes healthy
+	running string            // the image ID the container runs
+}
+
+func (f *fakeDocker) Up(_ context.Context, dir string, services ...string) error {
+	f.running = f.tags["gitea/gitea:28"]
+	f.log = append(f.log, "up "+f.running)
+	return nil
+}
+func (f *fakeDocker) Stop(_ context.Context, dir string, services ...string) error {
+	f.log = append(f.log, "stop")
+	return nil
+}
+
+type fakeRoot struct{ log *[]string }
+
+var archiveName = regexp.MustCompile(`tar czf /b/'([^']+)'\.tmp`)
+
+func (r fakeRoot) Run(_ context.Context, mounts []executor.Mount, script string) error {
+	switch {
+	case strings.Contains(script, "tar czf"):
+		*r.log = append(*r.log, "backup")
+		name := archiveName.FindStringSubmatch(script)[1] // the archive it writes, which the restore needs to find
+		for _, m := range mounts {
+			if m.Container == "/b" {
+				return os.WriteFile(filepath.Join(m.Host, name), []byte("x"), 0o600)
+			}
+		}
+	case strings.Contains(script, "tar xzpf"):
+		*r.log = append(*r.log, "restore")
+	}
+	return nil
+}
+
+func updaterFor(t *testing.T, f *fakeDocker, pages string) (Updater, *executor.Runner) {
+	t.Helper()
+	home := t.TempDir()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	steps := &executor.Steps{Home: home, Compose: f, Root: fakeRoot{&f.log},
+		Health: func(context.Context, string) (string, error) {
+			if f.healthy && f.running == "sha256:new" {
+				return "healthy", nil
+			}
+			return "unhealthy", nil
+		},
+		Sleep: func(context.Context, time.Duration) error { return nil }}
+	u := Updater{Group: "a", HomeDir: home, Steps: steps, Pages: pages, HealthTries: 3,
+		Pull: func(_ context.Context, from string) error { f.log = append(f.log, "pull "+from); return nil },
+		Tag: func(_ context.Context, image, ref string) error {
+			if image == "gitea/gitea@sha256:new" {
+				image = "sha256:new"
+			}
+			f.tags[ref] = image
+			f.log = append(f.log, "tag "+ref+"="+image)
+			return nil
+		}}
+	return u, &executor.Runner{DB: db}
+}
+
+var giteaItem = HomeItem{Service: "gitea", Compose: "gitea", Dir: "docker/gitea", Ref: "gitea/gitea:28", Container: "gitea", OldID: "sha256:old",
+	From: "gitea/gitea@sha256:new", Health: "docker", Paths: []string{"docker/gitea/data/gitea/gitea.db"}, Action: HomeUpdate}
+
+func TestAnUpdateRecreatesTheServiceOnTheNewImage(t *testing.T) {
+	f := &fakeDocker{tags: map[string]string{"gitea/gitea:28": "sha256:old"}, healthy: true, running: "sha256:old"}
+	pages := t.TempDir()
+	u, r := updaterFor(t, f, pages)
+	res, err := r.Run(context.Background(), u.PlanFor("update-a-gitea-1", giteaItem))
+	if err != nil || res.Status != state.PlanDone {
+		t.Fatalf("%v %+v", err, res)
+	}
+	want := "tag gitea/gitea:hermes-prev=sha256:old,pull gitea/gitea@sha256:new,stop,backup,tag gitea/gitea:28=sha256:new,up sha256:new"
+	if got := strings.Join(f.log, ","); got != want {
+		t.Errorf("the steps:\n got %s\nwant %s", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(pages, "gitea")); err == nil {
+		t.Error("the maintenance page is down at the end")
+	}
+	if _, err := os.Stat(u.Archive("update-a-gitea-1")); err != nil {
+		t.Errorf("the data from before is kept: %v", err)
+	}
+}
+
+func TestAnUpdateThatIsNotHealthyRollsBack(t *testing.T) {
+	f := &fakeDocker{tags: map[string]string{"gitea/gitea:28": "sha256:old"}, healthy: false, running: "sha256:old"}
+	pages := t.TempDir()
+	u, r := updaterFor(t, f, pages)
+	res, err := r.Run(context.Background(), u.PlanFor("update-a-gitea-2", giteaItem))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != state.PlanUndone {
+		t.Fatalf("an unhealthy new version is undone: %+v", res)
+	}
+	// stop the new version, point the tag back, restore the data, start the old version
+	want := "up sha256:new,stop,tag gitea/gitea:28=sha256:old,restore,up sha256:old"
+	if got := strings.Join(f.log, ","); !strings.HasSuffix(got, want) {
+		t.Errorf("the rollback:\n got %s\nwant ...%s", got, want)
+	}
+	if f.running != "sha256:old" {
+		t.Error("the old version runs again")
+	}
+	if _, err := os.Stat(filepath.Join(pages, "gitea")); err == nil {
+		t.Error("the maintenance page is down after the rollback")
+	}
+}
+
+func TestAnUpdateWithAHealthURLTakesThePageDownFirst(t *testing.T) {
+	f := &fakeDocker{tags: map[string]string{"gitea/gitea:28": "sha256:old"}, running: "sha256:old"}
+	pages := t.TempDir()
+	u, _ := updaterFor(t, f, pages)
+	it := giteaItem
+	it.Health = "https://notes.example/healthz"
+	names := u.PlanFor("update-a-memos-1", it).Names()
+	joined := strings.Join(names, " | ")
+	if !strings.Contains(joined, "take down gitea's maintenance page | wait for https://notes.example/healthz") {
+		t.Errorf("the page is down before a health check through Caddy: %s", joined)
+	}
+	u.Pages = ""
+	if strings.Contains(strings.Join(u.PlanFor("x", it).Names(), " "), "maintenance") {
+		t.Error("a host with no maintenance folder puts up no page")
+	}
+}

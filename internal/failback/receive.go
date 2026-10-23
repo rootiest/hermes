@@ -67,25 +67,32 @@ type Receive struct {
 // in no_archive only the databases.
 func ArchivePaths(m *manifest.Manifest, group string) []string {
 	var out []string
+	for _, id := range m.GroupServices(group) {
+		out = append(out, ServiceArchivePaths(m, group, id)...)
+	}
+	return out
+}
+
+// ServiceArchivePaths are ArchivePaths of one service of the group (an update archives the one service it recreates).
+func ServiceArchivePaths(m *manifest.Manifest, group, id string) []string {
 	var skip []string
 	if g := m.FailoverGroups[group]; g.Receive != nil {
 		skip = g.Receive.NoArchive
 	}
-	for _, id := range m.GroupServices(group) {
-		data := m.Services[id].Data
-		for i, d := range data {
-			if d.Kind == "files" && slices.Contains(skip, id) {
-				continue
+	var out []string
+	data := m.Services[id].Data
+	for i, d := range data {
+		if d.Kind == "files" && slices.Contains(skip, id) {
+			continue
+		}
+		inside := false
+		for j, o := range data {
+			if _, ok := under(filepath.Clean(o.Path), d.Path); ok && j != i && o.Kind == "files" && !slices.Contains(skip, id) {
+				inside = true
 			}
-			inside := false
-			for j, o := range data {
-				if _, ok := under(filepath.Clean(o.Path), d.Path); ok && j != i && o.Kind == "files" && !slices.Contains(skip, id) {
-					inside = true
-				}
-			}
-			if !inside {
-				out = append(out, filepath.Clean(d.Path))
-			}
+		}
+		if !inside {
+			out = append(out, filepath.Clean(d.Path))
 		}
 	}
 	return out

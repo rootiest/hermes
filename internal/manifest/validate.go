@@ -191,6 +191,11 @@ func (m *Manifest) Validate() error {
 				add(where+".promoted_marker", "%v", err)
 			}
 		}
+		if h.MaintenancePages != "" {
+			if err := checkDirPath(h.MaintenancePages); err != nil {
+				add(where+".maintenance_pages", "%v", err)
+			}
+		}
 		for _, u := range h.Units {
 			if !unitRE.MatchString(u) {
 				add(where+".units", "not a unit name: %q", u)

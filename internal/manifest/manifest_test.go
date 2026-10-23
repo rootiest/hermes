@@ -210,7 +210,7 @@ func TestHeartbeatFields(t *testing.T) {
 	ok := parse(t, `
 version: 1
 hosts:
-  a: {tailnet: 100.64.0.1, role: witness, heartbeat_port: 8098, promoted_marker: docker/failover/PROMOTED-REV, units: [act_runner, "docker.service"]}
+  a: {tailnet: 100.64.0.1, role: witness, heartbeat_port: 8098, promoted_marker: docker/failover/PROMOTED-REV, maintenance_pages: docker/caddy/errors/maintenance, units: [act_runner, "docker.service"]}
   b: {tailnet: 100.64.0.2, role: worker}
 services:
   hub: {compose: docker/hub, live: [a, b], standby_containers: {a: [hub-support]}, paused_when_promoted: true, watch: ignore}
@@ -227,6 +227,9 @@ services:
 		},
 		"unclean marker": func(s string) string {
 			return strings.Replace(s, "role: worker", "role: worker, promoted_marker: ../x", 1)
+		},
+		"unclean maintenance pages": func(s string) string {
+			return strings.Replace(s, "role: worker", "role: worker, maintenance_pages: docker/../../x", 1)
 		},
 		"bad unit":                  func(s string) string { return strings.Replace(s, "role: worker", "role: worker, units: [\"a b\"]", 1) },
 		"bad watch":                 func(s string) string { return s + "    watch: always\n" },

@@ -358,7 +358,7 @@ func (b Backup) startCopies(g manifest.FailoverGroup) []executor.Step {
 }
 
 // PromotePlan is the first backup's promotion (promote.sh, promote-rev.sh): pin the home's pool first (a recovering home cannot take traffic back
-// before its data is brought up to date), set the promoted marker (the pulls stop overwriting the copies), stop what must not run while it
+// before its data is brought up to date; with no pool, point the group's DNS target here instead), set the promoted marker (the pulls stop overwriting the copies), stop what must not run while it
 // serves (the CI runner), start the copies. Once the first copy is healthy it serves: the point of no return.
 func PromotePlan(b Backup) (executor.Plan, error) {
 	b = b.defaults()
@@ -376,8 +376,14 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	if b.Steps.Room != nil {
 		steps = append(steps, b.Steps.CheckRoom(b.M.GroupServices(b.Group)))
 	}
-	if p := pool(g); p != "" {
+	target, home, here := b.M.DNS.GroupTarget(b.Group), b.M.Hosts[g.Home].Public, b.M.Hosts[b.Self].Public
+	p := pool(g)
+	if p != "" {
 		steps = append(steps, b.Steps.Pin(p, g.Home))
+	}
+	if target != "" && p == "" {
+		// with no pool, the group's target is what routes (docs/flip.md, step 4): pointed first, as the pin was, and undone by pointing it home
+		steps = append(steps, b.Steps.PointTarget(target, here, b.Self, home))
 	}
 	steps = append(steps, b.Steps.SetMarker(b.M.GroupMarker(b.Group)))
 	if g.Promote != nil {
@@ -386,6 +392,13 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		}
 	}
 	steps = append(steps, b.startCopies(g)...)
+	if target != "" && p != "" {
+		// while a load balancer answers for the target, the pin routes and the record only follows (for when the load balancer goes): last, and
+		// a failure is the plan's to report, not to undo the promotion for
+		st := b.Steps.PointTarget(target, here, b.Self, "")
+		st.Optional = true
+		steps = append(steps, st)
+	}
 	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps}, nil
 }
 
@@ -449,8 +462,15 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 		steps = append(steps, b.Steps.WaitHTTP(v.URL, public, ok, b.HTTPTries, b.HTTPEvery))
 	}
 	steps = append(steps, EndLend(b.Lender))
-	if p := pool(g); p != "" {
+	p := pool(g)
+	if p != "" {
 		steps = append(steps, b.Steps.Unpin(p, g.Home))
+	}
+	if target := b.M.DNS.GroupTarget(b.Group); target != "" {
+		// the group's target home again: what routes when there is no pool; with one, the record only follows, and a failure is reported
+		st := b.Steps.PointTarget(target, public, g.Home, "")
+		st.Optional = p != ""
+		steps = append(steps, st)
 	}
 	steps = append(steps, b.Steps.ClearMarker(b.M.GroupMarker(b.Group)))
 	if g.Promote != nil {

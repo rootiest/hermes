@@ -599,3 +599,47 @@ func TestThePromotionStartsByCheckingTheStandbyAndNeverStopsOnIt(t *testing.T) {
 		t.Errorf("it reports and cannot fail: %v %d", err, called)
 	}
 }
+
+// docs/flip.md, step 4: a group with a DNS target points it in its plans. While the group has a pool the pin routes and the record only follows:
+// last and optional, so a DNS failure never undoes a promotion. With no pool the target is what routes: pointed where the pin was, undone by
+// pointing it home, and required in the failback.
+func TestThePlansPointTheGroupsTarget(t *testing.T) {
+	dns := "dns:\n  targets: [{name: racknerd.example.dev, group: a}, {name: edge2.example.dev, group: b}]\n  default: racknerd.example.dev\n"
+	m := load(t, plansFleet+dns)
+	b := Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}}
+	p, err := PromotePlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := p.Steps[len(p.Steps)-1]
+	if !strings.HasPrefix(names(p), "pin the atlas pool\n") || last.Name != "point racknerd.example.dev at heracles" || !last.Optional || last.Undo != nil {
+		t.Errorf("with a pool the record follows, last and optional:\n%s", names(p))
+	}
+	f, err := FailbackPlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(f); !strings.Contains(got, "unpin the atlas pool\npoint racknerd.example.dev at atlas\nclear the promoted marker") {
+		t.Errorf("failback with a pool:\n%s", got)
+	}
+
+	nopool := strings.Replace(plansFleet, ", pool: f15a7c0dc359306842f7b06d06e9638c", "", 1)
+	m = load(t, nopool+dns)
+	b.M = m
+	if pool(m.FailoverGroups["a"]) != "" {
+		t.Fatal("the fixture still has a pool")
+	}
+	p, err = PromotePlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(p); !strings.HasPrefix(got, "point racknerd.example.dev at heracles\nset the promoted marker") || p.Steps[0].Undo == nil {
+		t.Errorf("with no pool the target routes, first and undoable:\n%s", got)
+	}
+	f, _ = FailbackPlan(b)
+	for _, s := range f.Steps {
+		if s.Name == "point racknerd.example.dev at atlas" && s.Optional {
+			t.Error("with no pool, pointing the target home is required")
+		}
+	}
+}

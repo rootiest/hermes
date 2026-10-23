@@ -47,3 +47,28 @@ func TestEdgeIsAWitnessViewOfTheManifestsOwnURL(t *testing.T) {
 		t.Errorf("a device: %d, want 403", rec.Code)
 	}
 }
+
+func TestEdgeOfAGroupIsTheHomeAtItsPublicAddress(t *testing.T) {
+	s := newServer(t, asHost{}, true)
+	b := s.Manifest.Hosts["beta"]
+	b.Public = "192.0.2.2"
+	s.Manifest.Hosts["beta"] = b
+	s.Manifest.FailoverGroups = map[string]manifest.FailoverGroup{"a": {Home: "beta", Backups: []string{"alpha"}, Check: &manifest.GroupCheck{URL: "https://git.example.dev/"}}}
+	var fetched []string
+	s.GroupCheck = func(_ context.Context, u, public string) (bool, string) {
+		fetched = append(fetched, u+"@"+public)
+		return true, "502 Bad Gateway"
+	}
+	rec := get(t, s, "/v1/edge?group=a")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"group": "a"`) || !strings.Contains(rec.Body.String(), `"edge": "beta"`) ||
+		!strings.Contains(rec.Body.String(), `"serves": true`) || strings.Join(fetched, " ") != "https://git.example.dev/@192.0.2.2" {
+		t.Fatalf("%d %s %v", rec.Code, rec.Body.String(), fetched)
+	}
+	if rec := get(t, s, "/v1/edge?group=z"); rec.Code != http.StatusBadRequest {
+		t.Errorf("an unknown group: %d", rec.Code)
+	}
+	s.GroupCheck = nil
+	if rec := get(t, s, "/v1/edge?group=a"); rec.Code != http.StatusNotImplemented {
+		t.Errorf("no GroupCheck: %d", rec.Code)
+	}
+}

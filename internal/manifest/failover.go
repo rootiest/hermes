@@ -263,13 +263,14 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 			if u, err := url.Parse(c.URL); err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" {
 				add(where+".check.url", "must be an https:// URL on the default port, got %q", c.URL)
 			}
-			if !hex32RE.MatchString(c.Pool) && !(g.Drill && c.Pool == "") {
-				add(where+".check.pool", "must be a Cloudflare pool id (32 hex digits), got %q", c.Pool)
+			// a group whose DNS target routes it (docs/flip.md, step 4) needs no pool, nor does a drill group
+			if !hex32RE.MatchString(c.Pool) && !(c.Pool == "" && (g.Drill || m.DNS.GroupTarget(name) != "")) {
+				add(where+".check.pool", "must be a Cloudflare pool id (32 hex digits), got %q (or leave it out when a dns target follows the group)", c.Pool)
 			}
 			if m.Hosts[g.Home].Public == "" {
 				add(where+".check", "the home %q has no public address to probe", g.Home)
 			}
-			if m.Cloudflare == nil {
+			if m.Cloudflare == nil && c.Pool != "" {
 				add(where+".check", "needs the top-level cloudflare block (the account of the pool)")
 			}
 		}

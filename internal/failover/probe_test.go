@@ -80,7 +80,7 @@ func TestObserveMakesTheThreeChecks(t *testing.T) {
 		Ping: func(_ context.Context, a string) error {
 			return map[bool]error{true: nil, false: errors.New("x")}[a == "100.64.0.1"]
 		},
-		Token: func() (string, error) { return "", errors.New("none") }}
+		Pool: "f15a7c0dc359306842f7b06d06e9638c", Token: func() (string, error) { return "", errors.New("none") }}
 	o := p.Observe(context.Background())
 	if o.HTTP != Down || o.Tailscale != Up || o.Pool != PoolUnknown || o.String() != "http=down tailscale=up pool=unknown" {
 		t.Errorf("%+v %s", o, o)
@@ -91,8 +91,8 @@ func TestTheSecondOpinion(t *testing.T) {
 	answers := map[string]any{}
 	var asked atomic.Int32
 	p := &Probes{URL: "https://example.invalid/", Public: "192.0.2.1", HTTPTimeout: 50 * time.Millisecond, Tailnet: "100.64.0.1",
-		Ping:      func(context.Context, string) error { return errors.New("no reply") },
-		Token:     func() (string, error) { return "", errors.New("none") },
+		Ping: func(context.Context, string) error { return errors.New("no reply") },
+		Pool: "f15a7c0dc359306842f7b06d06e9638c", Token: func() (string, error) { return "", errors.New("none") },
 		Witnesses: []string{"iolaus", "hestia", "prometheus"},
 		AskWitness: func(_ context.Context, w string) (bool, error) {
 			asked.Add(1)
@@ -114,5 +114,47 @@ func TestTheSecondOpinion(t *testing.T) {
 	p.Ping = func(context.Context, string) error { return nil }
 	if o := p.Observe(ctx); o.Tailscale != Up || o.Opinion != "" || asked.Load() != 0 {
 		t.Errorf("its own ping works: nobody is asked: %s, %d asked", o, asked.Load())
+	}
+}
+
+// docs/flip.md, step 4: every witness is asked for its view of the home at its public address. Beside a pool it is only recorded; with no pool it
+// is the third check, read as the pool's health: one witness with an answer is up, every answering one without is down, none answering unknown.
+func TestTheWitnessesEdgeCheckTakesThePoolsPlace(t *testing.T) {
+	views := map[string]any{}
+	p := &Probes{URL: "https://example.invalid/", Public: "192.0.2.1", HTTPTimeout: 50 * time.Millisecond, Tailnet: "100.64.0.1",
+		Ping:      func(context.Context, string) error { return errors.New("no reply") },
+		Witnesses: []string{"hestia", "iolaus"},
+		AskEdge: func(_ context.Context, w string) (bool, string, error) {
+			if err, ok := views[w].(error); ok {
+				return false, "", err
+			}
+			if views[w] == true {
+				return true, "502 Bad Gateway", nil
+			}
+			return false, "no answer", nil
+		}}
+	ctx := context.Background()
+	for _, c := range []struct {
+		views map[string]any
+		pool  Pool
+		str   string
+	}{
+		{map[string]any{"hestia": true, "iolaus": false}, PoolHealthy, "http=down tailscale=down edge=up"},
+		{map[string]any{"hestia": false, "iolaus": errors.New("timeout")}, PoolUnhealthy, "http=down tailscale=down edge=down (hestia: no answer; iolaus: no opinion)"},
+		{map[string]any{"hestia": errors.New("x"), "iolaus": errors.New("y")}, PoolUnknown, "http=down tailscale=down edge=unknown (hestia: no opinion; iolaus: no opinion)"},
+	} {
+		views = c.views
+		if o := p.Observe(ctx); o.Pool != c.pool || !o.NoPool || o.String() != c.str {
+			t.Errorf("%v: %v %q", c.views, o.Pool, o.String())
+		}
+	}
+	p.Pool, p.Token = "f15a7c0dc359306842f7b06d06e9638c", func() (string, error) { return "", errors.New("none") }
+	views = map[string]any{"hestia": false, "iolaus": false}
+	if o := p.Observe(ctx); o.Pool != PoolUnknown || o.NoPool || o.Edge != Down || o.String() != "http=down tailscale=down pool=unknown edge=down (hestia: no answer; iolaus: no answer)" {
+		t.Errorf("beside a pool the edge is recorded, the pool decides: %v %q", o.Pool, o.String())
+	}
+	p.Held = func() bool { return true }
+	if o := p.Observe(ctx); !o.Held || !strings.HasSuffix(o.String(), " held") {
+		t.Errorf("the hold: %q", o.String())
 	}
 }

@@ -83,7 +83,7 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 		return nil, fmt.Errorf("group %s is decided by %s: run this there", group, m.Decider(group))
 	case len(g.Backups) == 0 || g.Backups[0] != self:
 		return nil, fmt.Errorf("group %s's plans run on %s, not here", group, g.Backups[0])
-	case g.Check == nil || m.Cloudflare == nil:
+	case g.Check == nil || (m.Cloudflare == nil && g.Check.Pool != ""):
 		return nil, fmt.Errorf("group %s has no check: Hermes could not judge it", group)
 	}
 	plan := shadowPlan(m, group, self, home)
@@ -93,8 +93,15 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 		Killed:  func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		Observe: probesFor(m, group, self, home).Observe,
 		PlansBuild: func() error {
-			if _, err := tokenFile(m, home)(); err != nil { // the plans pin and unpin the pool: a decider with no token could ask and never act
-				return fmt.Errorf("the Cloudflare token cannot be read: %w", err)
+			if g.Check.Pool != "" { // the plans pin and unpin the pool: a decider with no token could ask and never act
+				if _, err := tokenFile(m, home)(); err != nil {
+					return fmt.Errorf("the Cloudflare token cannot be read: %w", err)
+				}
+			}
+			if g.Check.Pool == "" && m.DNS.GroupTarget(group) != "" { // with no pool the target routes: the plans must be able to point it
+				if _, err := edgeTokenFile(m, home)(); err != nil {
+					return fmt.Errorf("the DNS token cannot be read: %w", err)
+				}
 			}
 			for _, k := range []failover.Kind{failover.KindPromote, failover.KindFailback} {
 				if _, err := plan(k); err != nil {

@@ -21,9 +21,22 @@ const FetchTimeout = 10 * time.Second
 // Serves fetches a live target's check URL at one host's public address (curl --resolve: the name stays, for TLS and Host) and says whether that
 // edge serves: an answer under 400. Redirects are not followed, so a 3xx counts.
 func Serves(ctx context.Context, check, public string) (bool, string) {
+	code, status := fetch(ctx, check, public)
+	return code > 0 && code < 400, status
+}
+
+// Answers fetches a group's check URL at its home's public address and says whether anything answered at all, a 5xx too: the failover checks'
+// http (a home that answers is alive; docs/m4.md, "The checks"), seen from a witness.
+func Answers(ctx context.Context, check, public string) (bool, string) {
+	code, status := fetch(ctx, check, public)
+	return code > 0, status
+}
+
+// fetch is one GET of url at public:443, its status code (0 when nothing answered) and how it reads.
+func fetch(ctx context.Context, check, public string) (int, string) {
 	u, err := url.Parse(check)
 	if err != nil {
-		return false, err.Error()
+		return 0, err.Error()
 	}
 	dialer := &net.Dialer{Timeout: FetchTimeout}
 	tr := &http.Transport{
@@ -37,15 +50,15 @@ func Serves(ctx context.Context, check, public string) (bool, string) {
 	c := &http.Client{Transport: tr, Timeout: FetchTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, check, nil)
 	if err != nil {
-		return false, err.Error()
+		return 0, err.Error()
 	}
 	req.Header.Set("User-Agent", "hermes-edge-check")
 	resp, err := c.Do(req)
 	if err != nil {
-		return false, "no answer"
+		return 0, "no answer"
 	}
 	resp.Body.Close()
-	return resp.StatusCode < 400, resp.Status
+	return resp.StatusCode, resp.Status
 }
 
 // ARecord is the A record of a target name, and its zone's id. found is false when there is none; more than one is an error (a target holds one

@@ -24,6 +24,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/schedule"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
 // daemonStandbyChecker is standbyChecker for the daemon, which runs with NoNewPrivileges: the setgid crontab command is refused there, so an
@@ -67,10 +68,27 @@ func standbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB
 	return c
 }
 
-// homeImages asks the group's home which image each of the group's services runs (its /v1/services, the catalog's view of what is running): the
-// image reference and its ID, so the backup can tell that it holds another one.
+// homeImages asks the group's home which image each of the group's services runs: the image reference and its ID, so the backup can tell that it
+// holds another one.
 func homeImages(m *manifest.Manifest, home, group string) func(context.Context) (map[string]string, error) {
+	set := homeImageSet(m, home, group)
 	return func(ctx context.Context) (map[string]string, error) {
+		h, err := set(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]string, len(h))
+		for ref, im := range h {
+			out[ref] = im.ID
+		}
+		return out, nil
+	}
+}
+
+// homeImageSet asks the group's home which image each of the group's services runs (its /v1/services, the catalog's view of what is running): the
+// image reference, its ID and the registry digests it was pulled as.
+func homeImageSet(m *manifest.Manifest, home, group string) func(context.Context) (map[string]update.HomeImage, error) {
+	return func(ctx context.Context) (map[string]update.HomeImage, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(m.Hosts[home])+"/v1/services", nil)
 		if err != nil {
 			return nil, err
@@ -91,14 +109,14 @@ func homeImages(m *manifest.Manifest, home, group string) func(context.Context) 
 		for _, id := range m.GroupServices(group) {
 			inGroup[id] = true
 		}
-		out := map[string]string{}
+		out := map[string]update.HomeImage{}
 		for _, s := range svcs {
 			if !inGroup[s.ID] {
 				continue
 			}
 			for _, ct := range s.Containers {
 				if ct.Image != "" && ct.ImageID != "" && !strings.HasPrefix(ct.Image, "sha256:") { // a container started by image ID has no reference to compare
-					out[standby.Normalize(ct.Image)] = ct.ImageID
+					out[standby.Normalize(ct.Image)] = update.HomeImage{ID: ct.ImageID, Digests: ct.ImageDigests}
 				}
 			}
 		}

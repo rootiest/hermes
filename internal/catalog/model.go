@@ -65,9 +65,10 @@ type Container struct {
 	Name         string     `json:"name"`
 	Image        string     `json:"image"`
 	ImageID      string     `json:"image_id"`
-	State        string     `json:"state"`            // running, exited, ...
-	Health       string     `json:"health,omitempty"` // healthy, unhealthy, starting
-	Restart      string     `json:"restart"`          // restart policy
+	ImageDigests []string   `json:"image_digests,omitempty"` // the repository@sha256 references its image was pulled as (none: built or loaded here)
+	State        string     `json:"state"`                   // running, exited, ...
+	Health       string     `json:"health,omitempty"`        // healthy, unhealthy, starting
+	Restart      string     `json:"restart"`                 // restart policy
 	StartedAt    *time.Time `json:"started_at,omitempty"`
 	MemBytes     uint64     `json:"mem_bytes,omitempty"`
 	MemLimit     uint64     `json:"mem_limit,omitempty"` // 0 = none

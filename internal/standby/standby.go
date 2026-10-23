@@ -214,7 +214,36 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 		}
 	}
 
-	used := map[string]string{} // every image reference a standby service uses -> a service that does, for the prune check
+	used := map[string]string{}  // every image reference a standby service uses -> a service that does, for the prune check
+	seenNet := map[string]bool{} // by compose project
+	c.walk(ctx, add, func(id, label string, cfg Compose, n string, s ComposeService) {
+		for _, key := range s.Networks {
+			def, ok := cfg.Networks[key]
+			name := key
+			if ok && def.Name != "" {
+				name = def.Name
+			}
+			if !ok || !def.External || seenNet[id+"\x00"+name] {
+				continue // compose creates the others itself
+			}
+			seenNet[id+"\x00"+name] = true
+			if have[name] {
+				add(label, "network", OK, "external network %s exists", name)
+			} else {
+				add(label, "network", Fail, "external network %s does not exist on %s: compose up would stop with 'declared as external, but could not be found'", name, c.Self)
+			}
+		}
+		c.checkImage(label, cfg, n, s, local, home, used, add)
+	})
+	c.checkData(ctx, add)
+	c.checkDisk(ctx, add)
+	c.checkPrune(used, add)
+	return rep, nil
+}
+
+// walk visits each compose service a promotion would start on this standby, in order, with its manifest service id and its label ("id" or
+// "id/compose service"). What keeps a service from being read is added as a failed compose check.
+func (c *Checker) walk(ctx context.Context, add func(string, string, Status, string, ...any), visit func(id, label string, cfg Compose, name string, s ComposeService)) {
 	for _, id := range c.M.GroupServices(c.Group) {
 		svc := c.M.Services[id]
 		dir := c.abs(svc.ComposeDir(c.Self))
@@ -248,45 +277,60 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 			}
 			names = keep
 		}
-		seenNet := map[string]bool{}
 		for _, n := range names {
-			s := cfg.Services[n]
 			label := id
 			if n != id {
 				label = id + "/" + n
 			}
-			for _, key := range s.Networks {
-				def, ok := cfg.Networks[key]
-				name := key
-				if ok && def.Name != "" {
-					name = def.Name
-				}
-				if !ok || !def.External || seenNet[name] {
-					continue // compose creates the others itself
-				}
-				seenNet[name] = true
-				if have[name] {
-					add(label, "network", OK, "external network %s exists", name)
-				} else {
-					add(label, "network", Fail, "external network %s does not exist on %s: compose up would stop with 'declared as external, but could not be found'", name, c.Self)
-				}
-			}
-			c.checkImage(label, cfg, n, s, local, home, used, add)
+			visit(id, label, cfg, n, cfg.Services[n])
 		}
 	}
-	c.checkData(ctx, add)
-	c.checkDisk(ctx, add)
-	c.checkPrune(used, add)
-	return rep, nil
 }
 
-// checkImage is the image of one compose service: present, or buildable, or neither; and the same as the home's.
-func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeService, local, home map[string]string, used map[string]string, add func(string, string, Status, string, ...any)) {
+// Use is one image a promotion would start on this standby.
+type Use struct {
+	Label string // the manifest's service, or service/compose service
+	Ref   string // as Docker lists it (Normalize)
+	Built bool   // compose builds it from source: no registry has it
+}
+
+// Uses are the images a promotion would start here, one per reference (the first service that uses it names it), and the services whose compose
+// project cannot be read (as failed results), so that a caller acting on the images knows what it did not see.
+func (c *Checker) Uses(ctx context.Context) ([]Use, []Result, error) {
+	if _, ok := c.M.FailoverGroups[c.Group]; !ok {
+		return nil, nil, fmt.Errorf("no failover group %q", c.Group)
+	}
+	var unread []Result
+	add := func(service, check string, st Status, f string, a ...any) {
+		if st == Fail {
+			unread = append(unread, Result{Service: service, Check: check, Status: st, Detail: fmt.Sprintf(f, a...)})
+		}
+	}
+	var out []Use
+	seen := map[string]bool{}
+	c.walk(ctx, add, func(_, label string, cfg Compose, n string, s ComposeService) {
+		ref := imageRef(cfg, n, s)
+		if ref == "" || seen[ref] {
+			return
+		}
+		seen[ref] = true
+		out = append(out, Use{Label: label, Ref: ref, Built: s.Build != nil})
+	})
+	return out, unread, nil
+}
+
+// imageRef is the image a compose service runs, as Docker lists it ("" when it names none).
+func imageRef(cfg Compose, name string, s ComposeService) string {
 	ref := s.Image
 	if ref == "" && s.Build != nil {
 		ref = cfg.Project + "-" + name // compose's tag for an image it builds and nobody named
 	}
-	ref = Normalize(ref)
+	return Normalize(ref)
+}
+
+// checkImage is the image of one compose service: present, or buildable, or neither; and the same as the home's.
+func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeService, local, home map[string]string, used map[string]string, add func(string, string, Status, string, ...any)) {
+	ref := imageRef(cfg, name, s)
 	if ref == "" {
 		add(label, "image", Warn, "the service names no image and no build: nothing to check")
 		return
@@ -319,7 +363,7 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 		add(label, "image", Warn, "%s is not on %s: a promotion would pull it while the group is down (slow, and the registry must be reachable)", ref, c.Self)
 	}
 	if homeID, ok := home[ref]; ok && present && homeID != "" && id != homeID {
-		add(label, "skew", Warn, "%s is another image here (%s) than on the home (%s): a promotion would run another build, and a newer version may migrate the data forward so the home cannot read it back (an image each host built itself from the same source always differs: ship one image to both, hermes #139)", ref, short(id), short(homeID))
+		add(label, "skew", Warn, "%s is another image here (%s) than on the home (%s): a promotion would run another build, and a newer version may migrate the data forward so the home cannot read it back (`hermes update services --sync-standby %s` pulls the home's; an image each host built itself always differs: ship one image to both)", ref, short(id), short(homeID), c.Group)
 	}
 }
 

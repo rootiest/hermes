@@ -119,6 +119,24 @@ func (d *Docker) ContainerIDs(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// RepoDigests is each local image's repository@sha256 references by image ID: what it was pulled as, so a peer can pull exactly it.
+func (d *Docker) RepoDigests(ctx context.Context) (map[string][]string, error) {
+	var items []struct {
+		ID          string   `json:"Id"`
+		RepoDigests []string `json:"RepoDigests"`
+	}
+	if err := d.get(ctx, "/images/json", &items); err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, it := range items {
+		if len(it.RepoDigests) > 0 {
+			out[it.ID] = it.RepoDigests
+		}
+	}
+	return out, nil
+}
+
 func (d *Docker) inspect(ctx context.Context, id string) (*dockerInspect, error) {
 	var c dockerInspect
 	if err := d.get(ctx, "/containers/"+id+"/json", &c); err != nil {

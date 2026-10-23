@@ -91,7 +91,7 @@ Built one pull request at a time, each useful alone.
 | **Ma** | The window file (`internal/maintenance`), `hermes maintenance on\|off\|status\|active`, the engine's hold and the `held` status, what `off` prints | built (2026-10-21) |
 | **Mb** | The LiveSync check reads the file (obsidian-livesync), and `tests/test-monitor-maintenance.sh` | built (2026-10-21); not deployed to Atlas and Heracles until its pull request is merged |
 | **Mc** | The end of a window announced: the daemon notices an expired window and sends one `notice` with what it held, so a window that ran out is not silent | planned |
-| **Md** | A heartbeat page, `/maintenance`, so the status page on the witness can show a host as in maintenance and hold its own alerts about it (rootiest-hub) | planned |
+| **Md** | A heartbeat page, `/maintenance`, so the status page on the witness can show a host as in maintenance and hold its own alerts about it (rootiest-hub). It also lists the drills a host decides and the plans they run ([heartbeat.md](heartbeat.md#what-maintenance-reports)) | built (2026-10-23); the status page reads it since rootiest-hub #101 |
 | **Me** | The other bash alert paths use the same gate until they move to `hermes notify` ([notify.md](notify.md), Slices) | planned |
 | **Mf** | `make deploy` opens a short window on the host it is installing on | planned; to be decided, because a deploy that fails inside its own window hides that failure |
 

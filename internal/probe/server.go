@@ -43,16 +43,25 @@ type Server struct {
 	// Extra adds lines to /problems that do not come from the scan: what Hermes's own tasks report (a tripped disk guard). It is asked on every request, so it
 	// must be cheap, and its lines are shown even when the scan is stale or Docker does not answer (a full disk matters most then).
 	Extra func(context.Context) []string
-	Now   func() time.Time
+	// Planned supplies the lines of /maintenance (see Planned.Lines); nil: the page is empty.
+	Planned func(context.Context) []string
+	Now     func() time.Time
 }
 
-// Handler returns the handler for /, /problems, /vitals, /checks and, later, /backup/.
+// Handler returns the handler for /, /problems, /vitals, /checks, /maintenance and /backup/.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /problems", s.problems)
 	mux.HandleFunc("GET /vitals", s.vitals)
+	mux.HandleFunc("GET /maintenance", func(w http.ResponseWriter, r *http.Request) {
+		if s.Planned == nil {
+			text(w, nil)
+			return
+		}
+		text(w, s.Planned(r.Context()))
+	})
 	mux.HandleFunc("GET /checks", func(w http.ResponseWriter, r *http.Request) {
 		if s.Checks == nil {
 			text(w, nil)

@@ -15,6 +15,7 @@ heartbeat they replace (it logs `heartbeat pages on <addr>`):
 | `/problems` | one line per container or unit that should be running and is not, sorted; empty when all is well |
 | `/vitals` | `beat <epoch>` (the scan loop's clock), then `mem_avail_pct`, `swap_used_pct`, `psi_some`, `psi_full`, `temp`, `load <1m> <cores>`, `disk_used_pct`, each left out when its source is missing |
 | `/checks` | the host's `checks` (Zigbee2MQTT, Thread border router, Matter server), one line each: `<id> up <n>ms <detail>` (the response time, rounded up to at least 1, which the status page charts) or `<id> down <why>`; empty when there are none or the results are over five minutes old |
+| `/maintenance` | what is planned on this host, for the status page to hold its alerts for: [below](#what-maintenance-reports). Empty when nothing is |
 | `/backup/<id>.json` | the backup reports in the host's `backups`, passed on as they are |
 
 A backup report is accepted when it is JSON with a numeric `last_backup_epoch`. A file that is missing or being rewritten is replaced by the last good copy, so a stopped backup job goes stale on the status page instead of vanishing; an id that was never readable answers 404.
@@ -39,6 +40,23 @@ standby copies of group B or of a drill group on the same host (2026-10-23: `Con
 | `report heartbeat stale (...)` | no successful scan for five minutes (and then nothing else is said) |
 
 A host in a [maintenance window](maintenance.md) reports its problems here exactly as before: this page says what is wrong, not whether anyone minds.
+
+### What `/maintenance` reports
+
+One line each, times in epoch seconds, sorted by kind. Everything it reads ends by itself, a source it cannot read is left out, and the page is empty when nothing is planned
+(a host with no heartbeat port serves no page; the status page reads a 404 as "nothing planned"). The status page (rootiest-hub, "Planned windows") quiets what these lines
+cover until the time given, and never past two hours from first seeing one.
+
+| Line | When |
+|---|---|
+| `window <until> <reason...>` | this host's [maintenance window](maintenance.md) is open |
+| `drill <group> <until> <phase>` | drill mode is on for the group and **this host decides it** (the drill file's `until`; `phase` is its `home`: `down` while the home is judged down, `up` once `drill home` has been run) |
+| `move <group> <promote\|failback> <until>` | the group is in drill mode **and** one of its plans is running on this host. Plans have no deadline of their own, so it is listed for 30 minutes from the plan's start |
+| `scope <group> <host> <container>` | for each group named by a `drill` line: the containers of the group's services (this host's scan), once for the group's home and once for its first backup, whose compose directories are the same |
+
+A `move` is only ever listed during a drill: a promotion the live decider makes for a real failure, or a plan a person runs outside a drill, is not planned and is never
+listed, so the status page cannot mute a failover that is really happening. The quiesce record has no end time and adds no line; the drill file's `until` bounds it.
+A host that is not a group's decider lists nothing for it (the drill file is only on the decider: Heracles for group A, Atlas for group B).
 
 ## Commands
 

@@ -38,7 +38,7 @@ Then by hand, each with a backup first (`cp -p file file.bak-<time>`), after sho
 1. **`authorized_keys`**: remove the forced-command keys of the retired failback, by comment: `failover-trigger@racknerd-2` on Atlas (`command=".../failback-recv-fwd.sh"`),
    `failover-trigger@rootiest-racknerd` on Heracles (`command=".../.standby-rev/failback-recv.sh"`). Keep `standby-sync*`, `caddy-sync@racknerd-2`, `livesync-backup@hestia`.
 2. **The crontab**: delete the dead comment lines (`#cutover-a`, `#cutover-b`, `#takeover a|b`, `#REPLACED-BY-watch-fwd#`). Keep `@reboot ... boot-guard.sh`.
-3. **MQTT**: delete the broker user `failover` (the watchers' client; its password sat in `mqtt.opts` on the command line, and was printed once in a session
+3. **MQTT**: `scripts/retire-mqtt-failover-user.sh` (run as root on **Hestia**, whose Mosquitto the watchers used: `sudo bash -s [-- --apply] < scripts/retire-mqtt-failover-user.sh`; dry run first, backs the files up, reloads with SIGHUP so Zigbee does not blink) deletes the broker user `failover` (the watchers' client; its password sat in `mqtt.opts` on the command line, and was printed once in a session
    on 2026-10-22 while surveying: another reason to remove it, not rotate), and the retired `failover-reply` topic's ACL (docs/m4.md decision 4).
 4. **Cloudflare**: the watchers' `CF_TOKEN` (`failover/rev.env` on Atlas, `standby/cf.env` on Heracles) is retired with them (docs/m4.md decision 3): revoke it
    in the dashboard, after checking each decider's own Hermes token still verifies (`hermes failover takeover --check`).

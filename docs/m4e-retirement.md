@@ -20,11 +20,11 @@ All of: the 24-hour watch is over (group B 2026-10-23 03:30 UTC, group A 03:59 U
 `watch-*.sh --check`; `hermes failover status` shows both groups `at home`, decided by `hermes`; `hermes failover check-standby <group>` is clean on
 each backup; no promotion or drill is open. After Phase 1 there is **no handback**: the bash watchers are gone (restore the archive first).
 
-**Where it stands (2026-10-23).** Phase 1 and Phase 2 are applied on both hosts. Phase 1: the watchers and the old pull are archived
+**Where it stands (2026-10-23).** Phases 1 and 2 are applied on both hosts; Phase 3 is the repositories (below). Phase 1: the watchers and the old pull are archived
 (Atlas `retired-bash-failover/20261023T035127Z`, Heracles `.../20261023T035928Z`), the `failover-trigger@` keys and the dead crontab comments are
 gone, the broker user `failover` is deleted on Hestia, both watcher Cloudflare tokens are revoked, and the three bash-era Home Assistant
 automations are deleted. Phase 2: the boot guards, `lib-rev.sh`, both `@reboot` lines and the `standby-sync*` keys are retired
-(`.../20261023T072027Z-boot-guards` on each). Left: deleting the archives after a week (hermes #161, 2026-10-30) and Phase 3.
+(`.../20261023T072027Z-boot-guards` on each). Left: deleting the archives and the leftovers after a week (hermes #161, 2026-10-30).
 
 ## Phase 1: archive the watchers and the old pull (reversible)
 
@@ -88,14 +88,26 @@ line back (it never overwrites a file, and adds a line only once).
 
 Self-fencing (the split-tailnet stop and restart) is not in the daemon yet; the boot guard never did it either.
 
-## Phase 3: the repositories and the manifest
+## Phase 3: the repositories and the manifest (2026-10-23)
 
-- **rootiest-hub**: `deploy/failover/` (the scripts above, `drill-a.sh`, `drill-b.sh`, `install.sh`, `setup-*.sh`, `homeassistant-failover.yaml`), `tests/test-failover-rev.sh`
-  and its CI entry (`tests/run-tests.sh`), and `docs/failover.md` (replace with a pointer to hermes `docs/m4.md`). Keep what Phase 2 still needs until then.
-- **hermes**: `takeover`/`handback` need the watcher's script; once it is gone `handback` has nothing to put back. Decide whether to keep them as the
-  record of the hand-over or remove them with the manifest's `failover_groups.<g>.watcher` keys. Mark M4e done in docs/m4.md.
-- **rootiest-infra manifest**: the `installed_stamp: docker/standby/LAST_SNAPSHOT` / `docker/failover/LAST_SNAPSHOT` guards (Hermes refuses to install
-  within 15 minutes of the old pull's stamp; with no old pull they only cost a stat), the `watcher:` keys, and the notes naming the scripts.
+- **rootiest-hub** (#104): `deploy/failover/` and `deploy/standby/` are removed, and so is `tests/test-failover-rev.sh` with its line in
+  `tests/run-tests.sh`. The one live file, Heracles's Portainer override (it bind-mounts `standby-data/`, which Hermes's replica fills), moves to
+  `deploy/portainer/heracles-override.yaml`. `docs/failover.md` now points to `docs/m4.md` and keeps what is still true for the hub: its groups,
+  hosts, DNS (`edge2.rootiest.dev`) and the Hestia broker's IPv6 note.
+- **hermes**: a takeover only switches Hermes on. Its checks are the ones that say Hermes can decide the group: the live decider runs, the home is
+  healthy, the plans build, the standby is ready (no image skew), and no marker is set. `handback` is removed, because there is no watcher to hand
+  back to. A real group's drill needs it taken over, not a watcher. The manifest's `failover_groups.<g>.watcher` key is refused as an unknown field.
+- **rootiest-infra**:
+  - the `watcher:` keys and the `installed_stamp: .../LAST_SNAPSHOT` guards are removed (the old pull that wrote the stamps is gone);
+  - the notes and comments that named the bash scripts are reworded;
+  - `failback-rsync` and `standby-sqlite` (the bash helpers' images) leave `tooling_images`.
+
+  This manifest validates with Hermes both before and after the hermes change, so the order is infra, then hermes, then a deploy. A deploy
+  of the new Hermes with the old manifest is refused by its own manifest check.
+
+After the deploy, by hand (hermes #161, with the archives): the `LAST_SNAPSHOT` files (`docker/standby/` on Heracles, `docker/failover/` on Atlas),
+the `failback-rsync` and `standby-sqlite` images, and `~/.local/share/hermes/crontab.before-takeover-*`. The marker directories stay: Hermes sets
+the promoted markers there.
 
 ## Undoing it
 

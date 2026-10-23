@@ -1,7 +1,7 @@
 # M4f: the Gitea pilot
 
 Status: **plan**, 2026-10-23. Decided by the owner that day: Prometheus serves Gitea **itself** (its own Caddy and git SSH, reached through a DNS
-target of its own), **Heracles** is the backup, and the move waits only for group A's drill (hermes #175), not for the old plan's benchmark or
+target of its own), **Heracles** is the backup for now (Atlas later), and the move waits only for group A's drill (hermes #175), not for the old plan's benchmark or
 Mattermost's two weeks.
 
 The paused plan (rootiest-ai-private `AGENTS/plans/2026-10-16-gitea-move.md`, #55) kept `git.rootiest.dev` on the Atlas and Heracles edges and had
@@ -96,8 +96,8 @@ A drill of group C (start, home, end): Gitea to Heracles and back, `edge3` follo
 
 - **Split brain** (Gitea's push mirrors): the copy on Prometheus is `restart: "no"` until the move; the move stops the home before it starts the
   target; the fence and self-fence cover group C as A.
-- **Heracles's room**: 1,667 MB after the margin, group A's services counted when A is promoted onto it. Group C's Gitea (900 MB budget) and group
-  A promoted at once might not fit: the room check refuses rather than overloads, and says so.
+- **Heracles's room**: not a new risk. Group A without Gitea plus group C's Gitea is the same set that fails over to Heracles today, and it fits.
+  Heracles is the backup for now to keep the pilot simple; group C's backup is meant to become **Atlas** later (the owner, 2026-10-23).
 - **Disk**: Heracles 9.5 GB free with the copy it already holds; Prometheus 74 GB.
 - **The first replica to Prometheus** (7 GB over the tailnet): its own run, watched.
 - **Certificates on Prometheus**: DNS challenge with its own token, checked before the move.

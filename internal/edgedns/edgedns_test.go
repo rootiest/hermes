@@ -139,3 +139,78 @@ func TestATargetsRecordIsReadAndPointed(t *testing.T) {
 		t.Fatalf("writes: %v", got)
 	}
 }
+
+func TestResolveFollowsCNAMEsWildcardsAndLoadBalancers(t *testing.T) {
+	zones := []Zone{{ID: "z1", Name: "example.dev", LoadBalancers: map[string]string{"racknerd.example.dev": "lb1"}, Records: []Record{
+		{Type: "A", Name: "racknerd.example.dev", Content: "192.0.2.1"},
+		{Type: "A", Name: "live.example.dev", Content: "192.0.2.1"},
+		{Type: "CNAME", Name: "git.example.dev", Content: "racknerd.example.dev"},
+		{Type: "CNAME", Name: "*.example.dev", Content: "racknerd.example.dev"},
+		{Type: "CNAME", Name: "loop.example.dev", Content: "loop.example.dev"},
+	}}}
+	for name, want := range map[string]string{
+		"git.example.dev":  "192.0.2.1 git.example.dev > racknerd.example.dev (load balancer)",
+		"new.example.dev":  "192.0.2.1 new.example.dev (by *.example.dev) > *.example.dev > racknerd.example.dev (load balancer)",
+		"live.example.dev": "192.0.2.1 live.example.dev",
+		"x.other.dev":      " x.other.dev (outside the zones)",
+	} {
+		addr, via := Resolve(zones, name)
+		if got := addr + " " + via; got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	if addr, via := Resolve(zones, "loop.example.dev"); addr != "" || !strings.HasSuffix(via, "(too many hops)") {
+		t.Errorf("a loop: %q %q", addr, via)
+	}
+}
+
+func TestStepsMakeTargetsFirstAndSayWhatMoves(t *testing.T) {
+	zones := []Zone{{ID: "z1", Name: "example.dev", LoadBalancers: map[string]string{"edge2.example.dev": "lb2"}, Records: []Record{
+		{ID: "r1", Type: "A", Name: "racknerd.example.dev", Content: "192.0.2.1", TTL: 300},
+		{ID: "r2", Type: "A", Name: "edge2.example.dev", Content: "192.0.2.2"},
+		{ID: "r3", Type: "CNAME", Name: "git.example.dev", Content: "racknerd.example.dev", TTL: 1},
+		{ID: "r4", Type: "CNAME", Name: "ntfy.example.dev", Content: "racknerd.example.dev", TTL: 1},
+		{ID: "r5", Type: "A", Name: "odd.example.dev", Content: "192.0.2.9"},
+	}}}
+	wants := []Want{
+		{Name: "racknerd.example.dev", Type: "A", Content: []string{"192.0.2.1"}},
+		{Name: "edge2.example.dev", Type: "A", Content: []string{"192.0.2.2"}},
+		{Name: "live.example.dev", Type: "A", Content: []string{"192.0.2.1", "192.0.2.2"}},
+		{Name: "live2.example.dev", Type: "A", Content: []string{"192.0.2.2", "192.0.2.1"}},
+		{Name: "git.example.dev", Type: "CNAME", Content: []string{"live.example.dev"}},
+		{Name: "ntfy.example.dev", Type: "CNAME", Content: []string{"live2.example.dev"}},
+		{Name: "new.example.dev", Type: "CNAME", Content: []string{"live.example.dev"}},
+		{Name: "odd.example.dev", Type: "CNAME", Content: []string{"live.example.dev"}},
+	}
+	steps := Steps(zones, Plan(zones, wants), wants, 60)
+	var got []string
+	for _, s := range steps {
+		line := s.Name + " " + s.Do + " " + s.After.Content
+		if s.Moves() {
+			line += " MOVES " + s.From + ">" + s.To
+		}
+		got = append(got, line)
+	}
+	// racknerd is already right: no step at all
+	exp := strings.Join([]string{
+		"edge2.example.dev skip 192.0.2.2",
+		"live.example.dev create 192.0.2.1",
+		"live2.example.dev create 192.0.2.2",
+		"git.example.dev repoint live.example.dev",
+		"ntfy.example.dev repoint live2.example.dev MOVES 192.0.2.1>192.0.2.2",
+		"new.example.dev create live.example.dev",
+		"odd.example.dev skip live.example.dev",
+	}, "\n")
+	if strings.Join(got, "\n") != exp {
+		t.Fatalf("steps:\n%s\nwant:\n%s", strings.Join(got, "\n"), exp)
+	}
+	if s := steps[1]; s.After.TTL != 60 || s.After.Type != "A" {
+		t.Errorf("a target is made with the targets' TTL: %+v", s.After)
+	}
+	if s := steps[3]; s.Before == nil || s.Before.Content != "racknerd.example.dev" || s.After.ID != "r3" || s.After.TTL != 1 {
+		t.Errorf("a repoint keeps the record and its TTL, and what it was: %+v %+v", s.Before, s.After)
+	}
+	if s := steps[6]; !strings.Contains(s.Why, "A 192.0.2.9") {
+		t.Errorf("a name of another type is left to a person: %q", s.Why)
+	}
+}

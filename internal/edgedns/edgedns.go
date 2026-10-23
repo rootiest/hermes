@@ -142,6 +142,9 @@ type Item struct {
 	Want   string `json:"want"`             // "CNAME live.rootiest.dev", "A 192.0.2.1", or the choice of a live target
 	Now    string `json:"now"`
 	Action string `json:"action"`
+	// Zone and Have are the name's zone and the A, AAAA and CNAME records it has now (for an apply).
+	Zone string   `json:"-"`
+	Have []Record `json:"-"`
 }
 
 // Want is what the manifest wants for one name.
@@ -177,7 +180,7 @@ func Plan(zones []Zone, wants []Want) []Item {
 				}
 			}
 		}
-		it.Now = strings.Join(now, ", ")
+		it.Now, it.Zone, it.Have = strings.Join(now, ", "), z.ID, have
 		_, lb := z.LoadBalancers[w.Name]
 		switch {
 		case len(have) == 0 && !lb:

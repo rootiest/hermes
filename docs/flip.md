@@ -1,6 +1,6 @@
 # The flip: public DNS without Cloudflare's load balancers
 
-Status: **steps 1 to 3 done** (the manifest model and `hermes dns plan`; the live decider, on and drilled; `hermes dns apply`, applied), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
+Status: **steps 1 to 3 done** (the manifest model and `hermes dns plan`; the live decider, on and drilled; `hermes dns apply`, applied); **step 4 built**, the groups still on their pools, 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
 replace Cloudflare Load Balancing with plain DNS records that Hermes points itself. DNS stays on Cloudflare's free tier, so its uptime is unchanged.
 This removes the \$5 base and the per-query charge on load-balanced names (\$7.50 for 2026-10-09 to 2026-10-20), and the limit on origins, which
 opens moving Gitea to Prometheus in a group of its own and a third tier (docs/m4.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
@@ -62,7 +62,18 @@ API Key is never on a host.
    (2 min 3 s down) and back at Atlas at 18:45:15 (10 min 17 s up), with a notice each time. A first try, before the exclude, had the sync copy
    the missing file to Heracles too: with no host up the decider rightly left the target where it was. To drill again: move the file aside on
    Atlas, wait for the move, put it back.
-4. **The groups' flip:** the promotion's "pin the home's pool" becomes "point the group's target at the backup", the failback's "unpin" becomes
-   "point it home", each undoable. The pool-health check becomes a witness check (Prometheus, Hestia, Iolaus fetch the home's check URL at its
-   public address). "A disabled pool means a person is in charge" becomes a hold file. Shadow first, then a drill of each group.
+4. **The groups' flip**, in two parts.
+   - **4a, built (beside the pools):** every run the decider asks the witnesses (every host but the home and itself: Prometheus, Hestia,
+     Iolaus) with `GET /v1/edge?group=<g>` whether anything answers them for the group's check URL at the home's public address, as its own
+     http check (a 5xx too). It is recorded beside the pool in the checks events (`edge=up|down|unknown`, each witness's answer when not up),
+     to be compared with the pool before it takes the pool's place. **`hermes failover hold <group> <why>`** (on the decider) is a person in
+     charge, as a pool someone disabled: nothing is promoted, failed back or asked, promoted or not, until `hermes failover release <group>`;
+     the file is `~/.local/share/hermes/failover-hold-<group>.json`. The plans **point the group's target** too: while a load balancer answers
+     for it the pin routes and the record only follows (the promotion's last step, the failback's after the unpin, optional: a DNS failure is
+     reported, never undoes a promotion), so it is right when the load balancer goes.
+   - **4b, built, used once a group's `check.pool` is left out** (allowed when a dns target follows the group): the witnesses' view is the
+     third check, read as the pool's health was (one witness with an answer up, every answering one without down, none answering unknown: the
+     "blind" counter, then the notice); the target is pointed where the pin was (before the marker, undone by pointing it home) and home again
+     where the unpin was (required); the self-fence reads the target (at the home: no promotion began; elsewhere: one did); takeover needs the
+     witnesses' view healthy and the decider's DNS token. Then a drill of each group, which moves its services for real.
 5. **Delete the five load balancers.** Each has its plain record under it now; those take over.

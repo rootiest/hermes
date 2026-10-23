@@ -65,6 +65,15 @@ type Obs struct {
 	// Opinion is what the witnesses said when the decider's own ping failed (the second opinion; empty when none was asked). The policy does not
 	// read it: a witness that reaches the home has already made Tailscale Up.
 	Opinion string
+	// Edge is the witnesses' view of the home's check URL at its public address (docs/flip.md, step 4), when HasEdge; EdgeViews is each one's.
+	// Beside a pool it is only recorded; a group with none decides on it (NoPool, below).
+	Edge      Check
+	EdgeViews string
+	HasEdge   bool
+	// Held is the group's hold file (hermes failover hold): a person is in charge, as with a pool someone disabled.
+	Held bool
+	// NoPool is a group without a pool: Pool is then the witnesses' view (Edge) read as a pool's health, so the policy is unchanged.
+	NoPool bool
 }
 
 // Kind is what a request asks about.
@@ -198,6 +207,15 @@ func (m *machine) logf(f string, a ...any) { m.fx.Log(fmt.Sprintf(f, a...)) }
 func mins(d time.Duration) int { return int(d / time.Minute) }
 
 func (m *machine) step(o Obs) {
+	if o.Held {
+		// a person is in charge (hermes failover hold): nothing is started, asked or counted, promoted or not, as with a pool someone disabled
+		if m.s.Promoted {
+			m.clearFailback()
+		} else {
+			m.clearPromote()
+		}
+		return
+	}
 	if m.s.Promoted {
 		// the pool is pinned on purpose, so Cloudflare's view is irrelevant: watch for the home coming back
 		m.stepPromoted(o.HTTP == Up && o.Tailscale == Up)
@@ -207,8 +225,13 @@ func (m *machine) step(o Obs) {
 		m.s.CFFails++
 		if m.s.CFFails >= BlindAfter && (m.s.BlindAt.IsZero() || m.now.Sub(m.s.BlindAt) >= BlindEvery) {
 			m.s.BlindAt = m.now
-			m.fx.Notify(Note{Title: m.c.Backup + " watcher is blind", Priority: "default", Body: fmt.Sprintf("The Cloudflare pool check has failed %d runs in a row "+
-				"(token revoked, expired or IP filtered?). Automatic failover of %s cannot fire until fixed.", m.s.CFFails, m.c.What)})
+			body := fmt.Sprintf("The Cloudflare pool check has failed %d runs in a row (token revoked, expired or IP filtered?). "+
+				"Automatic failover of %s cannot fire until fixed.", m.s.CFFails, m.c.What)
+			if o.NoPool {
+				body = fmt.Sprintf("No witness has answered for %d runs in a row (their Hermes down, or the tailnet?). Automatic failover of %s "+
+					"cannot fire until one does.", m.s.CFFails, m.c.What)
+			}
+			m.fx.Notify(Note{Title: m.c.Backup + " watcher is blind", Priority: "default", Body: body})
 		}
 	} else {
 		m.s.CFFails = 0

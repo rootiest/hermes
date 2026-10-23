@@ -330,3 +330,32 @@ func TestSelfFenceComesBeforeTheEarliestPromotion(t *testing.T) {
 		}
 	}
 }
+
+// docs/flip.md, step 4: the hold file takes the disabled pool's place. A held group is a person's: no promotion while it is held, however long
+// the home is down, and no failback while it is promoted; once released it starts counting afresh.
+func TestAHeldGroupIsAPersonsWhetherPromotedOrNot(t *testing.T) {
+	w := newWorld(t)
+	held := Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy, Held: true}
+	w.down()
+	w.min(3)
+	w.down()
+	expect(t, "a request was open", w.s.Promote != nil, true)
+	w.run(false, held)
+	expect(t, "the hold drops it", w.promoteCleared(), true)
+	for i := 0; i < 60; i++ {
+		w.min(1)
+		w.run(false, held)
+	}
+	expect(t, "nothing promoted while held", w.promotes, 0)
+	expect(t, "the blind counter is not fed", w.s.CFFails, 0)
+	w.down()
+	expect(t, "released, the outage starts afresh", w.s.DownSince.Equal(w.now), true)
+
+	p := newWorld(t)
+	for i := 0; i < 30; i++ {
+		p.run(true, Obs{HTTP: Up, Tailscale: Up, Held: true})
+		p.min(1)
+	}
+	expect(t, "no failback asked while held", p.failbackCleared(), true)
+	expect(t, "nothing failed back", p.failbacks, 0)
+}

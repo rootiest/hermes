@@ -37,6 +37,10 @@ func (s *Server) edge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only a host may ask about an edge"})
 		return
 	}
+	if group := r.URL.Query().Get("group"); group != "" {
+		s.groupEdge(w, r, group)
+		return
+	}
 	target, host := r.URL.Query().Get("target"), r.URL.Query().Get("host")
 	t, known := s.Manifest.DNS.Target(target)
 	if !known || len(t.Hosts) == 0 || !slices.Contains(t.Hosts, host) {
@@ -47,7 +51,26 @@ func (s *Server) edge(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "this host checks no edges"})
 		return
 	}
-	key := target + " " + host
+	s.edgeAnswer(w, r, "target:"+target+" "+host, s.EdgeCheck, t.Check, s.Manifest.Hosts[host].Public, map[string]any{"target": target, "edge": host})
+}
+
+// groupEdge is a witness's view of a failover group's home (docs/flip.md, step 4): whether anything answers this host for the group's check URL at
+// the home's public address, as the decider's own http check (a 5xx too). The URL and the address are this host's manifest's.
+func (s *Server) groupEdge(w http.ResponseWriter, r *http.Request, group string) {
+	g, known := s.Manifest.FailoverGroups[group]
+	if !known || g.Check == nil || s.Manifest.Hosts[g.Home].Public == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "group must be a failover group of the manifest with a check"})
+		return
+	}
+	if s.GroupCheck == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "this host checks no group's home"})
+		return
+	}
+	s.edgeAnswer(w, r, "group:"+group, s.GroupCheck, g.Check.URL, s.Manifest.Hosts[g.Home].Public, map[string]any{"group": group, "edge": g.Home})
+}
+
+// edgeAnswer fetches (or reuses for 20 s) one check and answers with it and what it was about.
+func (s *Server) edgeAnswer(w http.ResponseWriter, r *http.Request, key string, check EdgeChecker, u, public string, about map[string]any) {
 	s.edgeMu.mu.Lock()
 	if s.edgeMu.last == nil {
 		s.edgeMu.last = map[string]edgeResult{}
@@ -55,11 +78,15 @@ func (s *Server) edge(w http.ResponseWriter, r *http.Request) {
 	res, cached := s.edgeMu.last[key]
 	s.edgeMu.mu.Unlock()
 	if !cached || time.Since(res.at) > reachCache {
-		serves, status := s.EdgeCheck(r.Context(), t.Check, s.Manifest.Hosts[host].Public)
+		serves, status := check(r.Context(), u, public)
 		res = edgeResult{at: time.Now(), serves: serves, status: status}
 		s.edgeMu.mu.Lock()
 		s.edgeMu.last[key] = res
 		s.edgeMu.mu.Unlock()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"host": s.Self, "target": target, "edge": host, "serves": res.serves, "status": res.status, "at": res.at.UTC()})
+	out := map[string]any{"host": s.Self, "serves": res.serves, "status": res.status, "at": res.at.UTC()}
+	for k, v := range about {
+		out[k] = v
+	}
+	writeJSON(w, http.StatusOK, out)
 }

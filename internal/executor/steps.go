@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/edgedns"
 )
 
 // The steps a plan is made of (docs/m4.md, M4d, E2), each the Go form of a line of the bash scripts (rootiest-hub deploy/failover, deploy/standby).
@@ -34,11 +36,18 @@ type Pools interface {
 	SetEnabled(ctx context.Context, pool string, enabled bool) error
 }
 
+// DNS reads and points a target name's A record (docs/flip.md): Address is where it points now ("" with no record).
+type DNS interface {
+	Address(ctx context.Context, name string) (string, error)
+	Point(ctx context.Context, name, addr string) error
+}
+
 // Steps makes steps for one host.
 type Steps struct {
 	Home    string // the promoted marker and the compose directories are relative to it
 	Compose Compose
 	Pools   Pools
+	DNS     DNS
 	// Health is a container's health status (healthy, starting, unhealthy, or "" with none).
 	Health func(ctx context.Context, container string) (string, error)
 	// HTTP fetches a URL at a fixed address (curl --resolve) and returns the status; 0 with an error when nothing answered.
@@ -116,6 +125,52 @@ func (s *Steps) Unpin(pool, name string) Step {
 			return err
 		},
 		Undo: func(ctx context.Context) error { return s.setEnabled(ctx, pool, false) }}
+}
+
+// ErrNoDNS is what pointing a target says when this host was given no way to reach Cloudflare's DNS (the manifest's dns section and the host's
+// DNS token).
+var ErrNoDNS = errors.New("this host has no Cloudflare DNS access (the manifest's dns section and this host's DNS token)")
+
+// PointTarget points a group's target name at a host (docs/flip.md, step 4) and reads it back; undone by pointing it at back (the home, for a
+// promotion): an address the plan knows, not one remembered, so an undo after a restart puts the same thing back.
+func (s *Steps) PointTarget(target, addr, host, back string) Step {
+	point := func(ctx context.Context, addr string) error {
+		if s.DNS == nil {
+			return ErrNoDNS
+		}
+		if addr == "" {
+			return fmt.Errorf("no address to point %s at (the host has no public address in the manifest)", target)
+		}
+		now, err := s.DNS.Address(ctx, target)
+		if err != nil {
+			return err
+		}
+		if now == addr {
+			return nil
+		}
+		if err := s.DNS.Point(ctx, target, addr); err != nil {
+			return err
+		}
+		got, err := s.DNS.Address(ctx, target)
+		if err == nil && got == addr {
+			return nil
+		}
+		// a failed step's own Undo is never run: put back what was there, so the plan's undo of the steps before is the whole of it
+		if now != "" {
+			if rerr := s.DNS.Point(ctx, target, now); rerr != nil {
+				return fmt.Errorf("%s: the change could not be read back (%v), and pointing it back at %s failed: %w", target, err, now, rerr)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("reading %s back: %w (pointed back at %s)", target, err, now)
+		}
+		return fmt.Errorf("%s points at %q after the change, not %s (pointed back at %s)", target, got, addr, now)
+	}
+	st := Step{Name: "point " + target + " at " + host, Do: func(ctx context.Context) error { return point(ctx, addr) }}
+	if back != "" {
+		st.Undo = func(ctx context.Context) error { return point(ctx, back) }
+	}
+	return st
 }
 
 // SetMarker creates the promoted marker (the boot guards, the pulls and the heartbeats read it); undone by removing it.
@@ -348,4 +403,49 @@ func (c CloudflarePools) SetEnabled(ctx context.Context, pool string, enabled bo
 		return fmt.Errorf("cloudflare says the pool is enabled=%v, not %v", *v.Result.Enabled, enabled)
 	}
 	return nil
+}
+
+// CloudflareDNS is DNS through Cloudflare's API with the host's DNS token (read afresh each time), the targets' TTL and their records not proxied.
+type CloudflareDNS struct {
+	Token func() (string, error)
+	TTL   int
+	Base  string // default the real API (tests)
+}
+
+func (c CloudflareDNS) client() (*edgedns.Client, error) {
+	tok, err := c.Token()
+	if err != nil {
+		return nil, fmt.Errorf("the DNS token: %w", err)
+	}
+	return &edgedns.Client{Token: tok, Base: c.Base}, nil
+}
+
+// Address is the address the target's A record holds ("" with none).
+func (c CloudflareDNS) Address(ctx context.Context, name string) (string, error) {
+	cl, err := c.client()
+	if err != nil {
+		return "", err
+	}
+	_, rec, found, err := cl.ARecord(ctx, name)
+	if err != nil || !found {
+		return "", err
+	}
+	return rec.Content, nil
+}
+
+// Point sets the target's A record to addr (making it when there is none).
+func (c CloudflareDNS) Point(ctx context.Context, name, addr string) error {
+	cl, err := c.client()
+	if err != nil {
+		return err
+	}
+	zone, rec, found, err := cl.ARecord(ctx, name)
+	if err != nil {
+		return err
+	}
+	id := ""
+	if found {
+		id = rec.ID
+	}
+	return cl.PointA(ctx, zone, id, name, addr, c.TTL)
 }

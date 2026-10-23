@@ -31,6 +31,8 @@ type Server struct {
 	Reach Reacher
 	// EdgeCheck fetches a live target's check at an edge for GET /v1/edge, a witness's view (docs/flip.md, step 2); nil: this host gives none.
 	EdgeCheck EdgeChecker
+	// GroupCheck fetches a failover group's check at its home for GET /v1/edge?group=, a witness's view (docs/flip.md, step 4); nil: none.
+	GroupCheck EdgeChecker
 	// Placement reports who serves each failover group (docs/m4.md, M4a); nil on a host whose manifest has no groups.
 	Placement func(context.Context) (any, error)
 	// Icons reports the host's icon targets and what is wrong with them (docs/m2.md, M2e); nil if the host does not track icons.

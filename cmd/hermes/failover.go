@@ -37,7 +37,8 @@ import (
 func shadowGroups(m *manifest.Manifest, self string) []string {
 	var out []string
 	for name, g := range m.FailoverGroups {
-		if g.Check != nil && !g.Drill && m.Cloudflare != nil && m.Decider(name) == self { // a drill group is the drill runner's, never judged on real checks
+		// a drill group is the drill runner's, never judged on real checks; a group with a pool needs the cloudflare block (one without, the witnesses)
+		if g.Check != nil && !g.Drill && (m.Cloudflare != nil || g.Check.Pool == "") && m.Decider(name) == self {
 			out = append(out, name)
 		}
 	}
@@ -47,7 +48,10 @@ func shadowGroups(m *manifest.Manifest, self string) []string {
 
 // tokenFile reads the host's Cloudflare token afresh each time, so that a new one is used without a restart.
 func tokenFile(m *manifest.Manifest, home string) func() (string, error) {
-	p := m.Cloudflare.Token
+	p := ""
+	if m.Cloudflare != nil {
+		p = m.Cloudflare.Token
+	}
 	if p == "" {
 		p = manifest.DefaultCloudflareToken
 	}
@@ -71,8 +75,10 @@ var peerBase = func(h manifest.Host) string {
 // probesFor are a group's three checks as its decider (self) makes them, with the other hosts as witnesses for the second opinion.
 func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
 	g := m.FailoverGroups[name]
-	p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet,
-		Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: tokenFile(m, home)}
+	p := &failover.Probes{URL: g.Check.URL, Public: m.Hosts[g.Home].Public, Tailnet: m.Hosts[g.Home].Tailnet, Pool: g.Check.Pool, Token: tokenFile(m, home)}
+	if m.Cloudflare != nil {
+		p.Account = m.Cloudflare.Account
+	}
 	for h := range m.Hosts {
 		if h != g.Home && h != self {
 			p.Witnesses = append(p.Witnesses, h)
@@ -106,6 +112,34 @@ func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
 		}
 		return v.Reachable, nil
 	}
+	p.AskEdge = func(ctx context.Context, w string) (bool, string, error) {
+		u := peerBase(m.Hosts[w]) + "/v1/edge?group=" + url.QueryEscape(name)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return false, "", err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return false, "", err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return false, "", fmt.Errorf("answered %s", resp.Status)
+		}
+		var v struct {
+			Host, Group, Edge string
+			Serves            bool
+			Status            string
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+			return false, "", err
+		}
+		if v.Host != w || v.Group != name || v.Edge != g.Home {
+			return false, "", fmt.Errorf("answered for %s about group %s at %s", v.Host, v.Group, v.Edge)
+		}
+		return v.Serves, v.Status, nil
+	}
+	p.Held = func() bool { _, held := readHold(name); return held }
 	return p
 }
 
@@ -134,7 +168,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 		return func() {}
 	}
 	token := tokenFile(m, home)
-	if _, err := token(); err != nil {
+	if _, err := token(); err != nil && m.Cloudflare != nil {
 		log.Printf("shadow: no Cloudflare token (%v): the pool check will read as unknown", err)
 	}
 	for _, name := range groups {
@@ -150,8 +184,12 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 			}
 			s.Marker = func() bool { _, err := os.Stat(marker); return err == nil }
 		}
-		log.Printf("shadow: deciding group %s in dry-run (checks %s at %s, tailnet %s with %v as witnesses, pool %s); nothing is sent or done",
-			name, g.Check.URL, m.Hosts[g.Home].Public, m.Hosts[g.Home].Tailnet, p.Witnesses, g.Check.Pool)
+		third := "pool " + g.Check.Pool + ", the witnesses' view recorded beside it"
+		if g.Check.Pool == "" {
+			third = "no pool: the witnesses' view of it is the third check"
+		}
+		log.Printf("shadow: deciding group %s in dry-run (checks %s at %s, tailnet %s with %v as witnesses, %s); nothing is sent or done",
+			name, g.Check.URL, m.Hosts[g.Home].Public, m.Hosts[g.Home].Tailnet, p.Witnesses, third)
 		// the plans are built now as well as when the policy decides: a manifest they cannot be built from shows at the deploy, not in an outage
 		for _, k := range []failover.Kind{failover.KindPromote, failover.KindFailback} {
 			if d, err := s.Plan(k); err != nil {
@@ -180,6 +218,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
                                        (read-only; the daemon's fence is failover_groups.<g>.fence: off, dry-run (default) or on)
        hermes failover self-fence <group>     what the home's self-fence sees now: the internet, its decider (and what it says of the group),
                                        the pool when fenced, and what it would decide (read-only)
+       hermes failover hold <group> <why...>  a person is in charge of the group (on its decider): nothing is promoted or failed back until
+                                       hermes failover release <group>; the hold file takes the disabled pool's place (docs/flip.md, step 4)
 
 The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.
@@ -219,6 +259,10 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverFence(args, stdout, stderr)
 	case "self-fence":
 		return failoverSelfFence(args, stdout, stderr)
+	case "hold":
+		return failoverHold(args, stdout, stderr)
+	case "release":
+		return failoverRelease(args, stdout, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":
@@ -430,7 +474,7 @@ func failoverCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	g, ok := m.FailoverGroups[rest[0]]
-	if !ok || g.Check == nil || m.Cloudflare == nil {
+	if !ok || g.Check == nil {
 		fmt.Fprintf(stderr, "hermes: group %q has no check in the manifest\n", rest[0])
 		return 1
 	}

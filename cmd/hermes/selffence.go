@@ -198,8 +198,16 @@ func selfFenceLook(m *manifest.Manifest, group, home string) func(ctx context.Co
 	g := m.FailoverGroups[group]
 	decider := m.Decider(group)
 	var probes *failover.Probes
-	if g.Check != nil && m.Cloudflare != nil {
+	if g.Check != nil && g.Check.Pool != "" && m.Cloudflare != nil {
 		probes = &failover.Probes{Account: m.Cloudflare.Account, Pool: g.Check.Pool, Token: tokenFile(m, home)}
+	}
+	// with no pool, the group's DNS target says the same (docs/flip.md, step 4): at the home, no promotion began; anywhere else, it did
+	var target string
+	var dns executor.DNS
+	if g.Check != nil && g.Check.Pool == "" {
+		if target = m.DNS.GroupTarget(group); target != "" {
+			dns = executor.CloudflareDNS{Token: edgeTokenFile(m, home), TTL: m.DNS.TargetTTL()}
+		}
 	}
 	client := &http.Client{Timeout: 5 * time.Second}
 	return func(ctx context.Context, needPool bool) selffence.Facts {
@@ -216,6 +224,12 @@ func selfFenceLook(m *manifest.Manifest, group, home string) func(ctx context.Co
 			}
 		}()
 		wg.Wait()
+		if needPool && f.Internet && dns != nil {
+			if addr, err := dns.Address(ctx, target); err == nil && addr != "" {
+				pinned := addr != m.Hosts[g.Home].Public
+				f.PoolPinned = &pinned
+			}
+		}
 		if needPool && f.Internet && probes != nil {
 			switch probes.ReadPool(ctx) {
 			case failover.PoolDisabled:

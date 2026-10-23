@@ -77,6 +77,9 @@ func (p groupPlans) backup() failback.Backup {
 	if p.m.Cloudflare != nil { // pin and unpin the group's pool: the decider's token needs Edit (the shadow's only reads)
 		steps.Pools = executor.CloudflarePools{Account: p.m.Cloudflare.Account, Token: tokenFile(p.m, p.home)}
 	}
+	if p.m.DNS != nil { // point the group's target (docs/flip.md, step 4) with this host's DNS token
+		steps.DNS = executor.CloudflareDNS{Token: edgeTokenFile(p.m, p.home), TTL: p.m.DNS.TargetTTL()}
+	}
 	return failback.Backup{M: p.m, Group: p.group, Self: p.self, HomeDir: p.home, Steps: steps, StandbyReport: p.report, Lender: p.lender, UID: os.Getuid(), GID: os.Getgid(),
 		Asker: p.asker()}
 }

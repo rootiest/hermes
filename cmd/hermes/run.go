@@ -185,6 +185,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)
+	srv.GroupCheck = edgedns.Answers   // and of a failover group's home (step 4)
 	lender := newLender(m, self)
 	if lender != nil { // a nil *Lender in the interface would not be nil
 		srv.Lend = lender

@@ -6,9 +6,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -208,5 +210,69 @@ devices:
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the daemon must stop")
+	}
+}
+
+func TestAStateDatabaseThatLostItsFilesEndsTheDaemonAndTellsTheOwner(t *testing.T) {
+	var title, body string
+	var ended error
+	onStateLost([]string{"state.db-shm", "state.db-wal"}, "heracles", func(ti, b string) { title, body = ti, b }, func(err error) { ended = err })
+	if !errors.Is(ended, errStateLost) {
+		t.Errorf("the daemon ends with the cause: %v", ended)
+	}
+	if !strings.Contains(title, "heracles") || !strings.Contains(body, "state.db-shm, state.db-wal") || !strings.Contains(body, "restarting") {
+		t.Errorf("the notice names the host and the files: %q %q", title, body)
+	}
+	// the cause comes back out of a cancelled context as the daemon's error, a plain cancel does not
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errStateLost)
+	if !errors.Is(context.Cause(ctx), errStateLost) {
+		t.Error("cause")
+	}
+}
+
+// The whole path: a daemon whose state database loses its WAL (deleted under it, as on Heracles on 2026-10-23) notices, ends with the cause and
+// closes cleanly, so that the unit restarts it.
+func TestRunDaemonEndsWhenItsStateDatabaseLosesItsFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	old := stateWatchEvery
+	stateWatchEvery = 50 * time.Millisecond
+	defer func() { stateWatchEvery = old }()
+	mf := filepath.Join(dir, "m.yaml")
+	if err := os.WriteFile(mf, []byte(daemonManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runDaemon(context.Background(), runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon did not start listening")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("a healthy daemon ended: %v", err)
+	case <-time.After(300 * time.Millisecond): // several looks, nothing lost
+	}
+	wal := defaultStatePath() + "-wal"
+	if _, err := os.Stat(wal); err != nil {
+		t.Skipf("the daemon holds no state database here: %v", err)
+	}
+	if err := os.Remove(wal); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, errStateLost) {
+			t.Errorf("it should end with the cause: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon did not notice its WAL was gone")
 	}
 }

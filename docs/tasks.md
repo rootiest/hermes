@@ -6,6 +6,8 @@ What Hermes does on a schedule on one host, how to look at it and how to stop it
 ## State
 
 Each host keeps its own history in one SQLite file, `~/.local/share/hermes/state.db` (mode 0600, in Hermes's data directory, which also holds the releases and is created by the deploy). It is history, not configuration: the manifest stays the
+
+**The state watchdog.** Once a minute the daemon looks at its own open files (`/proc/self/fd`) for `state.db`, `-wal`, `-shm` or `-journal` that are open but deleted. A daemon in that state keeps working, but what it writes (plans, events, notifications, the decider's saved state) goes to a file nobody else can read and that is gone when it exits, with no error anywhere; it happened on Heracles on 2026-10-23, in the middle of a failback, from a cause that was not found. On finding one the daemon logs it, sends a critical notice, and ends with an error: its deferred closes write the database back, and the unit's `Restart=always` starts it again on the file that is on disk. A plan that was open resumes, as after any restart. `hermes failover status` and the other commands read the file, so they would have shown the frozen state; do not use the `sqlite3` tool on a running host's `state.db`.
 source of intent, and the file can be deleted without losing a decision (the next run recreates it). It holds:
 
 - `task_runs`: one row per run of a task: task, the mode it actually ran in, whether it applied anything, start and finish, status (`ok`, `failed`, `timeout`, `panic`), a summary, the

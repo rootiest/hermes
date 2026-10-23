@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,7 +25,10 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/probe"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 type runOptions struct {
@@ -60,6 +64,8 @@ func runDaemonCmd(args []string, stdout, stderr io.Writer) int {
 
 // runDaemon serves until ctx ends. ready, if not nil, receives the address once the API is listening.
 func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	if o.manifest == "" {
 		if o.manifest = defaultManifestPath(); o.manifest == "" {
 			return fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
@@ -114,6 +120,18 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeTasks()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
+	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
+		onStateLost(files, self, func(title, body string) {
+			if notifier == nil {
+				return
+			}
+			nctx, ncancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer ncancel()
+			if _, err := notifier.Send(nctx, notify.Message{Source: self + "/state", Severity: string(manifest.SeverityCritical), Title: title, Body: body}); err != nil {
+				log.Printf("state: notifying: %v", err)
+			}
+		}, cancel)
+	}}).Run(ctx)
 	placementStatus, closePlacement := startPlacement(ctx, m, self, home)
 	defer closePlacement()
 	closeShadow := startShadow(ctx, m, self, home)
@@ -212,8 +230,26 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)
+		if cause := context.Cause(ctx); errors.Is(cause, errStateLost) {
+			return cause // the deferred closes write the database's WAL back; the service restarts
+		}
 		return nil
 	}
+}
+
+// stateWatchEvery is how often the daemon looks for its state database having lost its files (a test shortens it).
+var stateWatchEvery = state.WatchdogEvery
+
+// errStateLost ends the daemon when its state database has lost its files (state.Watchdog): it exits, which closes the database cleanly (the WAL it
+// holds is written back into state.db), and the unit's Restart=always starts it again on the file that is on disk.
+var errStateLost = errors.New("the state database's files were deleted under the daemon")
+
+// onStateLost tells the owner and ends the daemon.
+func onStateLost(files []string, self string, send func(title, body string), end func(error)) {
+	log.Printf("state: files of the state database are open here but no longer on disk (%s): what this daemon writes is not reaching state.db. Shutting down so the service restarts on the file that is there", strings.Join(files, ", "))
+	send(self+"'s state database lost its files; Hermes is restarting",
+		fmt.Sprintf("%s's Hermes held %s open although they were deleted, so plans, events and notifications were not being saved to state.db. It is restarting (a clean shutdown writes what it held back into the database); nothing is needed unless it happens again, and then it needs looking at.", self, strings.Join(files, ", ")))
+	end(errStateLost)
 }
 
 // listenRetry binds addr, retrying while the address does not exist yet: at boot the tailnet address can appear after Hermes starts

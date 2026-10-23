@@ -106,6 +106,7 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 		}
 	}
 
+	digests, _ := d.RepoDigests(ctx) // best effort: without them a peer cannot pull exactly this image, and says so
 	byKey := map[string]*Service{}
 	var order []string
 	for _, r := range results {
@@ -113,6 +114,7 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 			continue
 		}
 		c := toContainer(r.insp, r.mem)
+		c.ImageDigests = digests[c.ImageID]
 		key, svc := serviceFor(r.insp)
 		s, ok := byKey[key]
 		if !ok {

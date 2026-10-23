@@ -52,6 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runPlacement(args[1:], stdout, stderr)
 	case "keys":
 		return runKeys(args[1:], stdout, stderr)
+	case "update":
+		return runUpdate(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -80,6 +82,7 @@ Commands:
   failover status|events     the shadow decider: what it sees and would do, in dry-run (docs/m4.md, M4c)
   placement [--json]         who serves each failover group, as this host last heard it (docs/m4.md)
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
+  update services <group>    whether the standby holds its home's images; --sync-standby pulls them (docs/m4.md)
   notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)
   maintenance on|off|status  hold this host's notifications below critical during planned work; ends by itself (docs/maintenance.md)
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)

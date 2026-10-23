@@ -216,9 +216,9 @@ services:
 		t.Fatal(err)
 	}
 	now := time.Now()
-	// svc.db: four days, but only a handful of the 72 comparisons an hourly schedule gives in the 3-day window: the schedule was not kept.
+	// svc.db: four days (the oldest a minute inside the report's 4-day query: exactly on its edge, times kept in whole seconds made it flaky), but only a handful of the 72 comparisons an hourly schedule gives in the 3-day window: the schedule was not kept.
 	for i := 0; i < 4; i++ {
-		db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "svc", Subject: "svc.db", Kind: "sqlite", Started: now.Add(-time.Duration(4-i) * 24 * time.Hour), Finished: now, Verdict: state.VerdictMatch})
+		db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "svc", Subject: "svc.db", Kind: "sqlite", Started: now.Add(-time.Duration(4-i)*24*time.Hour + time.Minute), Finished: now, Verdict: state.VerdictMatch})
 	}
 	// A subject the manifest does not declare (any more) is left out.
 	db.RecordReplicaRun(t.Context(), state.ReplicaRun{Service: "gone", Subject: "gone.db", Kind: "sqlite", Started: now, Finished: now, Verdict: state.VerdictMatch})

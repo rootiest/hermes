@@ -89,6 +89,15 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	text(w, []string{state})
 }
 
+// rules are the rules /problems is judged by now.
+func (s *Server) rules() Rules {
+	r := Rules{Self: s.Self, Manifest: s.Manifest, Promoted: s.promoted()}
+	if s.Manifest != nil {
+		r.GroupPromoted = GroupPromotedFunc(s.Manifest, s.Self, s.Home)
+	}
+	return r
+}
+
 func (s *Server) promoted() bool {
 	if s.Manifest == nil {
 		return false
@@ -136,7 +145,7 @@ func (s *Server) problems(w http.ResponseWriter, r *http.Request) {
 		text(w, s.withExtra(r, lines))
 		return
 	}
-	text(w, s.withExtra(r, Problems(v.Snapshot, Rules{Self: s.Self, Manifest: s.Manifest, Promoted: s.promoted()})))
+	text(w, s.withExtra(r, Problems(v.Snapshot, s.rules())))
 }
 
 func (s *Server) vitals(w http.ResponseWriter, r *http.Request) {

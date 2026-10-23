@@ -240,15 +240,12 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 	case m.Decider(group) != self:
 		fmt.Fprintf(stderr, "hermes: group %s is decided by %s: run this there\n", group, m.Decider(group))
 		return 1
-	case !g.Drill && g.Watcher == nil:
-		fmt.Fprintf(stderr, "hermes: group %s is not a drill group (drill: true) and names no bash watcher to take over from (failover_groups.%s.watcher): drill mode is for throwaway groups and groups Hermes decides\n", group, group)
-		return 1
 	}
 	home, _ := os.UserHomeDir()
 	if !g.Drill {
 		// a real group is drilled through its live decider, so it must be Hermes's to decide; start also has the home stop its writers
 		if _, on, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), group)); err != nil || !on {
-			fmt.Fprintf(stderr, "hermes: group %s is decided by its bash watcher: `hermes failover takeover %s` first (a drill of it runs on the live decider)\n", group, group)
+			fmt.Fprintf(stderr, "hermes: Hermes does not decide group %s yet: `hermes failover takeover %s` first (a drill of it runs on the live decider)\n", group, group)
 			return 1
 		}
 	}

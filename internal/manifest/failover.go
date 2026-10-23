@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 )
 
 // FailoverGroup is the unit that fails over and back (docs/m4.md): a home host and its ordered backups. Its services move together, and a person allows
@@ -28,33 +27,12 @@ type FailoverGroup struct {
 	// real but only in drill mode, on simulated checks, and the shadow and the placement leave it alone. It needs its own Marker, so the bash
 	// scripts' promoted marker on the first backup is never touched, and may have no check (or a check with no pool: nothing is pinned).
 	Drill bool `yaml:"drill,omitempty"`
-	// Watcher is the group's bash watcher on its decider (docs/m4.md, M4e): what `hermes failover takeover` switches off, and hands back to on
-	// `handback`. Without one the group has nothing to take over from.
-	Watcher *GroupWatcher `yaml:"watcher,omitempty"`
 	// Fence is what the group's home does when the backup holds the group and its own copies run (docs/m4.md, "The fence"): "dry-run" (the default)
 	// says what it would stop, "on" stops them, "off" does nothing. A drill group has no fence.
 	Fence string `yaml:"fence,omitempty"`
 	// Marker is the group's own promoted marker on the first backup (a path like a host's promoted_marker); without it the group uses its first
 	// backup's promoted_marker, which can then speak for that one group only.
 	Marker string `yaml:"marker,omitempty"`
-}
-
-// GroupWatcher is a bash watcher of a failover group: its cron line is the one that runs Script, its state files are in Script's directory, and it
-// holds Lock (a file name in that directory) with flock while it runs.
-type GroupWatcher struct {
-	Script string `yaml:"script"`         // relative to the decider's home directory, or absolute: watch-rev.sh
-	Lock   string `yaml:"lock,omitempty"` // default .watch.lock (watch-fwd.sh's is .watch-fwd.lock)
-}
-
-// DefaultWatcherLock is the lock file name of a watcher that names none.
-const DefaultWatcherLock = ".watch.lock"
-
-// LockName is the watcher's lock file name.
-func (w GroupWatcher) LockName() string {
-	if w.Lock != "" {
-		return w.Lock
-	}
-	return DefaultWatcherLock
 }
 
 // GroupMarker is the file on the first backup whose existence means the group is promoted: the group's own marker, or the first backup's.
@@ -379,17 +357,6 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 				add(where+".marker", "is group %s's marker too: each group needs its own", other)
 			}
 			ownMarker[k] = name
-		}
-		if w := g.Watcher; w != nil {
-			if err := checkDirPath(w.Script); err != nil {
-				add(where+".watcher.script", "%v", err)
-			}
-			if l := w.LockName(); l == "." || l == ".." || strings.ContainsAny(l, "/\\") {
-				add(where+".watcher.lock", "must be a file name in the watcher's directory, got %q", l)
-			}
-			if g.Drill {
-				add(where+".watcher", "a drill group has no bash watcher")
-			}
 		}
 		switch g.Fence {
 		case "", "off", "dry-run", "on":

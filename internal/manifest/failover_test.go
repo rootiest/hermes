@@ -297,37 +297,20 @@ services:
 	}
 }
 
-func TestAGroupsBashWatcher(t *testing.T) {
+// The bash watchers are retired (docs/m4e-retirement.md, Phase 3): a group's watcher key is refused, as any unknown field is, so a manifest that
+// still names one is caught by `hermes manifest check` and the deploy, not silently ignored.
+func TestAGroupsBashWatcherIsRetired(t *testing.T) {
 	const fleet = `version: 1
 hosts:
   atlas: {tailnet: 100.64.0.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
   heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
 failover_groups:
-  a: {home: atlas, backups: [heracles], watcher: {script: docker/failover/watch-fwd.sh, lock: .watch-fwd.lock}}
   b: {home: heracles, backups: [atlas], watcher: {script: docker/failover/watch-rev.sh}}
 services:
-  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
   hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}, failover: b}
 `
-	m := parse(t, fleet)
-	if err := m.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if w := m.FailoverGroups["a"].Watcher; w == nil || w.LockName() != ".watch-fwd.lock" {
-		t.Errorf("group a's lock: %+v", w)
-	}
-	if w := m.FailoverGroups["b"].Watcher; w == nil || w.LockName() != ".watch.lock" {
-		t.Errorf("a watcher with no lock named takes the default: %+v", w)
-	}
-	for name, c := range map[string]struct{ from, to, want string }{
-		"a script outside home": {"script: docker/failover/watch-rev.sh", "script: ../watch-rev.sh", "failover_groups.b.watcher.script"},
-		"a lock with a path":    {"lock: .watch-fwd.lock", "lock: ../x", "failover_groups.a.watcher.lock"},
-		"no script":             {"watcher: {script: docker/failover/watch-rev.sh}", "watcher: {lock: .watch.lock}", "failover_groups.b.watcher.script"},
-	} {
-		err := parse(t, strings.Replace(fleet, c.from, c.to, 1)).Validate()
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v", name, err)
-		}
+	if _, err := Parse(strings.NewReader(fleet)); err == nil || !strings.Contains(err.Error(), "watcher") {
+		t.Errorf("a watcher key is refused: %v", err)
 	}
 }
 

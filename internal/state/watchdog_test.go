@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
@@ -80,14 +81,18 @@ func TestTheWatchdogSaysSoOnceAndStops(t *testing.T) {
 	path := filepath.Join(db, "state.db")
 	real, _ := filepath.EvalSymlinks(db)
 	dir := fds(t, real+"/state.db")
-	var calls [][]string
-	w := &Watchdog{Path: path, FdDir: dir, Every: 5 * time.Millisecond, OnLost: func(f []string) { calls = append(calls, f) }}
+	var (
+		mu    sync.Mutex
+		saved [][]string
+	)
+	w := &Watchdog{Path: path, FdDir: dir, Every: 5 * time.Millisecond, OnLost: func(f []string) { mu.Lock(); saved = append(saved, f); mu.Unlock() }}
+	got := func() [][]string { mu.Lock(); defer mu.Unlock(); return append([][]string(nil), saved...) }
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan struct{})
 	go func() { w.Run(ctx); close(done) }()
 	time.Sleep(40 * time.Millisecond)
-	if len(calls) != 0 {
+	if calls := got(); len(calls) != 0 {
 		t.Fatalf("nothing is lost yet: %v", calls)
 	}
 	if err := os.Symlink(real+"/state.db-wal (deleted)", filepath.Join(dir, "9")); err != nil {
@@ -98,7 +103,7 @@ func TestTheWatchdogSaysSoOnceAndStops(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("it did not stop once it found it")
 	}
-	if len(calls) != 1 || !reflect.DeepEqual(calls[0], []string{"state.db-wal"}) {
+	if calls := got(); len(calls) != 1 || !reflect.DeepEqual(calls[0], []string{"state.db-wal"}) {
 		t.Errorf("told once: %v", calls)
 	}
 }

@@ -400,11 +400,12 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 		hosts := append([]string{g.Home}, g.Backups...)
 		switch {
 		case s.Home != "":
-			// a home service: the group's home, and its fallbacks are the group's backups in the same order (they say where its copy is kept)
+			// a home service: the group's home, and its fallbacks start with the group's backups in the same order (they say where its copy is
+			// kept). More after them are copies the group never promotes to: a planned move's target (docs/m4f.md, P1)
 			if s.Home != g.Home {
 				add(where, "group %s's home is %s, the service's is %s", s.Failover, g.Home, s.Home)
-			} else if !slices.Equal(s.Fallbacks, g.Backups) {
-				add(where, "the service's fallbacks %v must be group %s's backups %v", s.Fallbacks, s.Failover, g.Backups)
+			} else if len(s.Fallbacks) < len(g.Backups) || !slices.Equal(s.Fallbacks[:len(g.Backups)], g.Backups) {
+				add(where, "the service's fallbacks %v must start with group %s's backups %v", s.Fallbacks, s.Failover, g.Backups)
 			}
 		default:
 			// a live service (the hub): it runs on every host of the group, and what moves is its standby containers on the backups

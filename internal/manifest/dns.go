@@ -5,6 +5,7 @@ package manifest
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -37,6 +38,19 @@ type DNSTarget struct {
 	// so that it sees them both from outside).
 	Hosts   []string `yaml:"hosts,omitempty"`
 	Decider string   `yaml:"decider,omitempty"`
+	// Check is the https URL a live target's decider (and the witnesses) fetch at each of its hosts' public address: a route Caddy answers for
+	// every edge alike, so that it says whether that edge serves. Up is an answer under 400 within 10 s.
+	Check string `yaml:"check,omitempty"`
+	// Mode is what a live target's decider does: on (moves the record), dry-run (says what it would do; the default) or off (does not watch).
+	Mode string `yaml:"mode,omitempty"`
+}
+
+// LiveMode is a live target's mode (dry-run when the manifest says nothing).
+func (t DNSTarget) LiveMode() string {
+	if t.Mode == "" {
+		return ModeDryRun
+	}
+	return t.Mode
 }
 
 // DefaultDNSToken is the DNS token's file when the manifest names none; DefaultDNSTTL the targets' TTL.
@@ -187,8 +201,8 @@ func (m *Manifest) validateDNS(add func(string, string, ...any)) {
 					}
 				}
 			}
-			if t.Decider != "" {
-				add(where+".decider", "a group's target is moved by the group's decider")
+			if t.Decider != "" || t.Check != "" || t.Mode != "" {
+				add(where, "a group's target is moved by the group's decider: it takes no decider, check or mode")
 			}
 		default:
 			for _, h := range t.Hosts {
@@ -205,6 +219,14 @@ func (m *Manifest) validateDNS(add func(string, string, ...any)) {
 				if h == t.Decider {
 					add(where+".decider", "%s is one of the hosts it would move the target between: the decider must see them from outside", h)
 				}
+			}
+			if u, err := url.Parse(t.Check); err != nil || u.Scheme != "https" || u.Host == "" || u.Port() != "" {
+				add(where+".check", "a live target needs an https:// URL on the default port, got %q", t.Check)
+			}
+			switch t.Mode {
+			case "", ModeOff, ModeDryRun, ModeOn:
+			default:
+				add(where+".mode", "must be off, dry-run or on, got %q", t.Mode)
 			}
 		}
 	}

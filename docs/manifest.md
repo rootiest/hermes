@@ -193,7 +193,7 @@ CNAME to a target; only the targets' A records change.
 
 | Field | |
 |---|---|
-| `targets` | Each `{name, group}` (it points at that failover group's owner, moved by the group's promotion and failback) or `{name, hosts, decider}` (a live target: the first healthy of these edge hosts, moved by the decider, a host that is not one of them). Every group host and live host needs a `public` address |
+| `targets` | Each `{name, group}` (it points at that failover group's owner, moved by the group's promotion and failback) or `{name, hosts, decider, check, mode}` (a live target: the first healthy of these edge hosts, moved by the decider, a host that is not one of them). `check` is the https URL fetched at each host's public address (up: an answer under 400); `mode` is `on`, `dry-run` (the default: it says what it would do) or `off`. Every group host and live host needs a `public` address |
 | `default` | The target of a name in no group (a live service's, a route Caddy serves itself) |
 | `names` | The public names that are not a service's `edge.hostnames`: apexes, the wildcard, routes |
 | `overrides` | `{name: target}`, when a name must not follow its rule (the hub's status page is live while its support desk follows group B) |

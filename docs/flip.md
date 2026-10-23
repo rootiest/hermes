@@ -1,6 +1,6 @@
 # The flip: public DNS without Cloudflare's load balancers
 
-Status: **step 1 built** (the manifest model and `hermes dns plan`, read-only), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
+Status: **steps 1 and 2 built** (the manifest model and `hermes dns plan`, read-only; the live decider, in dry-run), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
 replace Cloudflare Load Balancing with plain DNS records that Hermes points itself. DNS stays on Cloudflare's free tier, so its uptime is unchanged.
 This removes the \$5 base and the per-query charge on load-balanced names (\$7.50 for 2026-10-09 to 2026-10-20), and the limit on origins, which
 opens moving Gitea to Prometheus in a group of its own and a third tier (docs/m4.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
@@ -35,12 +35,19 @@ API Key is never on a host.
 
 1. **Built:** the manifest's `dns` section and `hermes dns plan` (the zones against the manifest: ok, create, repoint, under a load balancer).
    Read-only. On a workstation it takes `HERMES_CF_DNS_TOKEN`. The first run, 2026-10-23: 50 names, 10 ok, 5 to create, 30 to repoint, 5 under
-   a load balancer. `edge2.rootiest.dev` has **no** A record under its load balancer: one must be made before that load balancer goes.
-2. **The live decider** on Prometheus: it checks each edge's HTTPS from outside (with the witnesses), moves a live target off an edge that has
-   failed for 2 minutes, and back to the preferred one after it has been healthy for 10. It runs in dry-run first.
+   a load balancer. `edge2.rootiest.dev` had no A record under its load balancer; it and the live targets' A records were made the same day
+   (12 ok, 3 to create: `ai`, `drill` and `livesync`, which the wildcard answers for now).
+2. **Built: the live decider** (`internal/edgelive`, pure, and `cmd/hermes/edgelive.go`). Every 30 s the target's decider fetches its `check` at
+   each host's public address; when it gets no answer under 400 it asks the witnesses (every other host that is not one of the target's) with
+   `GET /v1/edge`, and one that gets an answer makes the host up. It moves the target off the host it points at once that host has been down for
+   2 minutes, to the first other host that is up now, and back to a more preferred host once that one has been up for 10. It never moves to a
+   host that is not up in this look, so a decider cut off from the internet (every host down) leaves the target where it is. `mode: dry-run`
+   (the default) says what it would do, once per change, in its log and `hermes failover events -g dns:<target>`; `on` points the record and
+   notifies (warn). `hermes dns live` shows what it sees and would decide now, read-only, from any host. The checks: `live` fetches
+   `https://pages.rootiest.fyi/` (files Caddy serves itself), `live2` ntfy's `/v1/health`.
 3. **`hermes dns apply`** (owner-run, dry-run by default): create the live targets at their preferred host, repoint the names. Then drill the
    live decider.
 4. **The groups' flip:** the promotion's "pin the home's pool" becomes "point the group's target at the backup", the failback's "unpin" becomes
    "point it home", each undoable. The pool-health check becomes a witness check (Prometheus, Hestia, Iolaus fetch the home's check URL at its
    public address). "A disabled pool means a person is in charge" becomes a hold file. Shadow first, then a drill of each group.
-5. **Delete the five load balancers** (after `edge2`'s A record is made). The plain records under them take over.
+5. **Delete the five load balancers.** Each has its plain record under it now; those take over.

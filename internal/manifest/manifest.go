@@ -48,6 +48,8 @@ type Manifest struct {
 	FailoverGroups map[string]FailoverGroup `yaml:"failover_groups,omitempty"`
 	// Cloudflare is the account whose load balancer pools the failover checks read (docs/m4.md, M4c).
 	Cloudflare *Cloudflare `yaml:"cloudflare,omitempty"`
+	// DNS is how Hermes points the public names at the hosts itself (docs/flip.md), in place of Cloudflare's load balancers.
+	DNS *DNS `yaml:"dns,omitempty"`
 	// Notifiers are the ways to reach the owner (addresses and secret names only) and Notifications the routing and limits over them: the notification
 	// function of docs/notify.md.
 	Notifiers     map[string]Notifier `yaml:"notifiers,omitempty"`

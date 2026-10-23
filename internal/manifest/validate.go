@@ -343,6 +343,7 @@ func (m *Manifest) Validate() error {
 		}
 	}
 	m.validateFailover(add)
+	m.validateDNS(add)
 	if len(p) == 0 {
 		return nil
 	}

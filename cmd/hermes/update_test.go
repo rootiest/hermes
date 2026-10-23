@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -156,5 +157,30 @@ func TestAnUpdateThatNeverStartedIsNotResumed(t *testing.T) {
 	}
 	if _, err := os.Stat(pendingPath("a")); err == nil || strings.Contains(out.String(), "carrying on") {
 		t.Error("the file is dropped and nothing is carried on")
+	}
+}
+
+// The home's daily report: a service with a newer image is an info finding until it is updated; nothing else is.
+func TestTheHomesDailyReportIsAnInfoFindingPerUpdate(t *testing.T) {
+	plan := update.HomePlan{Items: []update.HomeItem{{Service: "portainer", Action: update.HomeUpdate, Detail: "the registry has a newer image for portainer/portainer-ce:lts"},
+		{Service: "gitea", Action: update.HomeCurrent}, {Service: "kutt", Action: update.HomeBuilt}}}
+	w := &updateWatch{latest: map[string]update.HomePlan{}, groups: []string{"a"}, every: time.Hour, first: time.Millisecond,
+		plan: func(context.Context, string) (update.HomePlan, error) { return plan, nil }}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	var d []catalog.Drift
+	for i := 0; i < 1000 && len(d) == 0; i++ {
+		time.Sleep(time.Millisecond)
+		d = w.drift()
+	}
+	if len(d) != 1 || d[0].Code != "update-available" || d[0].Severity != catalog.Info || d[0].Service != "portainer" || !strings.Contains(d[0].Message, "--home a") {
+		t.Fatalf("one info finding for the one update: %+v", d)
+	}
+	w.mu.Lock()
+	w.latest["a"] = update.HomePlan{Items: []update.HomeItem{{Service: "portainer", Action: update.HomeCurrent}}} // the next day's, after the update
+	w.mu.Unlock()
+	if d := w.drift(); len(d) != 0 {
+		t.Errorf("updated, the finding goes: %+v", d)
 	}
 }

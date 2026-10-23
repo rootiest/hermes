@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
@@ -79,7 +80,7 @@ func Drifts(snap *Snapshot, m *manifest.Manifest, self string) []Drift {
 			if ms.VersionLock != nil && len(live) > 0 {
 				ok := false
 				for _, c := range live {
-					if c.Image == ms.VersionLock.Image {
+					if lockHolds(c, ms.VersionLock.Image) {
 						ok = true
 					}
 				}
@@ -197,4 +198,22 @@ func nonlocalBindDrift(snap *Snapshot) (Drift, bool) {
 		}
 	}
 	return Drift{}, false
+}
+
+// lockHolds says whether a container runs what a version_lock pins: the same reference, or, for a lock on a digest (repository@sha256:...), an
+// image that was pulled as that digest (the container names its tag; hermes update services converges on the digest).
+func lockHolds(c Container, lock string) bool {
+	if c.Image == lock {
+		return true
+	}
+	i := strings.Index(lock, "@")
+	if i < 0 {
+		return false
+	}
+	for _, d := range c.ImageDigests {
+		if j := strings.Index(d, "@"); j >= 0 && d[j:] == lock[i:] && strings.TrimPrefix(d[:j], "docker.io/") == strings.TrimPrefix(strings.TrimPrefix(lock[:i], "docker.io/"), "library/") {
+			return true
+		}
+	}
+	return false
 }

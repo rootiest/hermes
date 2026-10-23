@@ -233,6 +233,21 @@ type standbyWatch struct {
 	every  time.Duration
 	first  time.Duration // before the first run; 2 minutes unless set
 	logf   func(string, ...any)
+	// notify tells the owner when the standby comes to run other images than the home (nil: nobody), once per change.
+	notify func(title, body string)
+	self   string
+	homeOf func(group string) string
+}
+
+// skewOf is the skew lines of a report, the version differences a promotion would meet.
+func skewOf(rep standby.Report) string {
+	var b strings.Builder
+	for _, r := range rep.With(standby.Warn) {
+		if r.Check == "skew" {
+			b.WriteString(r.Service + ": " + r.Detail + "\n")
+		}
+	}
+	return b.String()
 }
 
 // standbyWatchEvery is how often the standing check runs.
@@ -287,9 +302,14 @@ func (w *standbyWatch) Run(ctx context.Context) {
 				continue
 			}
 			w.mu.Lock()
-			prev := w.latest[g].Summary()
+			prev, prevSkew := w.latest[g].Summary(), skewOf(w.latest[g])
 			w.latest[g] = rep
 			w.mu.Unlock()
+			if sk := skewOf(rep); sk != "" && sk != prevSkew && w.notify != nil {
+				home := w.homeOf(g)
+				w.notify(fmt.Sprintf("%s runs other images than %s for group %s", w.self, home, g),
+					sk+"\nA promotion would start them, and a newer version may migrate the data so that "+home+" cannot read it back. `hermes update services --sync-standby "+g+"` on "+w.self+" pulls "+home+"'s.")
+			}
 			if sum := rep.Summary(); sum != prev && w.logf != nil {
 				if sum == "" {
 					w.logf("standby: group %s is ready to promote", g)
@@ -303,7 +323,7 @@ func (w *standbyWatch) Run(ctx context.Context) {
 }
 
 // startStandbyWatch runs the standing check for each real group this host is the first backup of; the drift it returns is nil on any other host.
-func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home string) (drift func() []catalog.Drift, closeFn func()) {
+func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home string, notify func(title, body string)) (drift func() []catalog.Drift, closeFn func()) {
 	var groups []string
 	for name, g := range m.FailoverGroups {
 		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == self {
@@ -319,7 +339,8 @@ func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home str
 		log.Printf("standby: the standing readiness check is off: %v", err)
 		return nil, func() {}
 	}
-	w := &standbyWatch{latest: map[string]standby.Report{}, groups: groups, every: standbyWatchEvery, logf: log.Printf,
+	w := &standbyWatch{latest: map[string]standby.Report{}, groups: groups, every: standbyWatchEvery, logf: log.Printf, notify: notify, self: self,
+		homeOf: func(g string) string { return m.FailoverGroups[g].Home },
 		run: func(ctx context.Context, g string) (standby.Report, error) {
 			return daemonStandbyChecker(m, g, self, home, db).Run(ctx)
 		}}

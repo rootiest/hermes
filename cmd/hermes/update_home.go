@@ -10,14 +10,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
@@ -363,4 +367,85 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	fmt.Fprintf(w, "\n%d services: %d to update, %d current, %d held, %d built here, %d stopped, %d without a health check, %d unknown.\n", len(p.Items),
 		p.Count(update.HomeUpdate), p.Count(update.HomeCurrent), p.Count(update.HomeLocked), p.Count(update.HomeBuilt), p.Count(update.HomeStopped),
 		p.Count(update.HomeNoHealth), p.Count(update.HomeUnknown))
+}
+
+// updateWatch is the standing report-only run of the home's plan (docs/m4.md, "Updating the home"): each real group's home asks the registry once a
+// day, and a service it could update is an info finding (update-available) until it is updated. It pulls and changes nothing, and tells no one
+// more than the finding: when to update is the owner's decision.
+type updateWatch struct {
+	mu     sync.Mutex
+	latest map[string]update.HomePlan // by group
+	groups []string
+	plan   func(ctx context.Context, group string) (update.HomePlan, error)
+	every  time.Duration
+	first  time.Duration
+	logf   func(string, ...any)
+}
+
+// updateWatchEvery is how often the homes ask the registry.
+const updateWatchEvery = 24 * time.Hour
+
+func (w *updateWatch) drift() []catalog.Drift {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []catalog.Drift
+	for _, g := range w.groups {
+		for _, it := range w.latest[g].Items {
+			if it.Action == update.HomeUpdate {
+				out = append(out, catalog.Drift{Severity: catalog.Info, Code: "update-available", Service: it.Service,
+					Message: fmt.Sprintf("group %s: %s (`hermes update services --home %s` shows the plan)", g, it.Detail, g)})
+			}
+		}
+	}
+	return out
+}
+
+// Run asks after w.first and then every w.every until ctx ends.
+func (w *updateWatch) Run(ctx context.Context) {
+	timer := time.NewTimer(w.first)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		for _, g := range w.groups {
+			p, err := w.plan(ctx, g)
+			if err != nil {
+				if w.logf != nil {
+					w.logf("update: group %s: the registry could not be asked: %v", g, err)
+				}
+				continue
+			}
+			w.mu.Lock()
+			w.latest[g] = p
+			w.mu.Unlock()
+			if n := p.Count(update.HomeUpdate); n > 0 && w.logf != nil {
+				w.logf("update: group %s: %d services have a newer image (hermes update services --home %s)", g, n, g)
+			}
+		}
+		timer.Reset(w.every)
+	}
+}
+
+// startUpdateWatch runs the daily report for each real group this host is the home of; the drift it returns is nil on any other host.
+func startUpdateWatch(ctx context.Context, m *manifest.Manifest, self, home string) func() []catalog.Drift {
+	var groups []string
+	for name, g := range m.FailoverGroups {
+		if !g.Drill && g.Home == self {
+			groups = append(groups, name)
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	sort.Strings(groups)
+	w := &updateWatch{latest: map[string]update.HomePlan{}, groups: groups, every: updateWatchEvery, first: 10 * time.Minute, logf: log.Printf,
+		plan: func(ctx context.Context, g string) (update.HomePlan, error) {
+			return homePlanner(m, g, self, home).Plan(ctx, nil)
+		}}
+	go w.Run(ctx)
+	log.Printf("update: asking the registry for newer images of groups %v every %s (report only)", groups, updateWatchEvery)
+	return w.drift
 }

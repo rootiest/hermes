@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -238,5 +239,59 @@ func TestTheStandingStandbyCheckBecomesDriftFindingsAndClearsWhenFixed(t *testin
 	}
 	if d := w.drift(); len(d) != 0 {
 		t.Errorf("a clean report clears the findings: %+v", d)
+	}
+}
+
+// A takeover is refused while the standby runs other images than the home (nothing is down, so it is synced first); other warnings do not refuse.
+func TestATakeoverRefusesImageSkew(t *testing.T) {
+	rep := standby.Report{Results: []standby.Result{
+		{Service: "gitea", Check: "network", Status: standby.Fail, Detail: "hooks_net does not exist"},
+		{Service: "pocket-id", Check: "skew", Status: standby.Warn, Detail: "another image here"},
+		{Service: "kutt", Check: "image", Status: standby.Warn, Detail: "would be pulled"},
+	}}
+	got := strings.Join(takeoverProblems(rep, "a"), "\n")
+	if !strings.Contains(got, "gitea: network") || !strings.Contains(got, "pocket-id: skew") || !strings.Contains(got, "--sync-standby a") || strings.Contains(got, "kutt") {
+		t.Errorf("failures and skew refuse, other warnings do not:\n%s", got)
+	}
+}
+
+// The standing check tells the owner when the standby comes to run other images than the home, once per change, not every half hour.
+func TestTheStandingCheckTellsOfSkewOncePerChange(t *testing.T) {
+	skew := func(d string) standby.Report {
+		return standby.Report{Group: "a", Results: []standby.Result{{Service: "pocket-id", Check: "skew", Status: standby.Warn, Detail: d}}}
+	}
+	reports := make(chan standby.Report, 8)
+	for _, r := range []standby.Report{skew("one"), skew("one"), skew("two"), {Group: "a"}, skew("two")} {
+		reports <- r
+	}
+	var mu sync.Mutex
+	var told []string
+	done := make(chan struct{})
+	w := &standbyWatch{latest: map[string]standby.Report{}, groups: []string{"a"}, every: time.Millisecond, first: time.Millisecond, self: "heracles",
+		homeOf: func(string) string { return "atlas" },
+		notify: func(title, body string) { mu.Lock(); told = append(told, title+" | "+body); mu.Unlock() },
+		run: func(context.Context, string) (standby.Report, error) {
+			select {
+			case r := <-reports:
+				return r, nil
+			default:
+				select {
+				case <-done:
+				default:
+					close(done)
+				}
+				return standby.Report{}, errors.New("nothing more")
+			}
+		}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	<-done
+	cancel()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) != 3 || !strings.Contains(told[0], "heracles runs other images than atlas for group a") || !strings.Contains(told[0], "--sync-standby a") ||
+		!strings.Contains(told[1], "two") || !strings.Contains(told[2], "two") {
+		t.Errorf("told when it appears, when it changes, and when it comes back after a clean run:\n%s", strings.Join(told, "\n"))
 	}
 }

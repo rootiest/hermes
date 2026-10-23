@@ -157,7 +157,10 @@ func TailscalePing(ctx context.Context, addr string) error {
 	return exec.CommandContext(ctx, "tailscale", "ping", "-c", "2", "--timeout", "5s", addr).Run()
 }
 
-// pool reads the pool as watch-*.sh does: "true false" (enabled, unhealthy) is down, a disabled pool means a human is in charge, anything that
+// ReadPool is the pool as Cloudflare says it is now (PoolDisabled: pinned), for a home's self-fence (internal/selffence).
+func (p *Probes) ReadPool(ctx context.Context) Pool { return p.pool(ctx) }
+
+// pool reads the pool as watch-*.sh did: "true false" (enabled, unhealthy) is down, a disabled pool means a human is in charge, anything that
 // cannot be read is unknown, and everything else is healthy.
 func (p *Probes) pool(ctx context.Context) Pool {
 	tok, err := p.Token()

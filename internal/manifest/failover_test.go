@@ -342,3 +342,27 @@ services:
 		t.Errorf("a drill group: %v", err)
 	}
 }
+
+func TestAGroupsSelfFenceMode(t *testing.T) {
+	const fleet = `version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+failover_groups:
+  a: {home: atlas, backups: [heracles], self_fence: on}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+`
+	for _, mode := range []string{"on", "off", "dry-run"} {
+		if err := parse(t, strings.Replace(fleet, "self_fence: on", "self_fence: "+mode, 1)).Validate(); err != nil {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
+	if err := parse(t, strings.Replace(fleet, "self_fence: on", "self_fence: yes", 1)).Validate(); err == nil || !strings.Contains(err.Error(), "failover_groups.a.self_fence") {
+		t.Errorf("an unknown mode: %v", err)
+	}
+	drill := strings.Replace(fleet, "self_fence: on}", "self_fence: on, drill: true, marker: docker/failover/PROMOTED-DRILL}", 1)
+	if err := parse(t, drill).Validate(); err == nil || !strings.Contains(err.Error(), "a drill group has no self-fence") {
+		t.Errorf("a drill group: %v", err)
+	}
+}

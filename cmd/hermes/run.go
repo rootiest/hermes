@@ -193,6 +193,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeLive()
 	closeFence := startFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)
 	defer closeFence()
+	closeSelfFence := startSelfFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)
+	defer closeSelfFence()
 	if recv != nil { // nor a nil *receiver
 		srv.Receive = recv
 		srv.Quiesce = recv

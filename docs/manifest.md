@@ -196,6 +196,7 @@ A failover group is a home host and its ordered backups whose services move toge
 | `home` | The host the group's services normally run on. Not standalone |
 | `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted |
 | `fence` | What the group's home does when its backup holds the group and its own copies run (docs/m4.md, "Fencing and the boot guard"): `dry-run` (the default: says what it would stop, stops nothing), `on` (stops them, tells the owner at critical) or `off`. `hermes failover fence <group>` shows what it sees. A drill group has none |
+| `self_fence` | What the group's home does when it sees neither the internet nor its decider (docs/m4.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
 | `notes` | Free text |
 
 A service joins a group with `failover: <group>`:

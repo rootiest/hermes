@@ -19,6 +19,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
+	"git.rootiest.dev/rootiest/hermes/internal/selffence"
 )
 
 // Client is the name of the owner's own device in the network (it writes to the home over the tailnet, as a git push to Atlas by its tailnet name).
@@ -116,10 +117,9 @@ type World struct {
 
 	lastAction time.Time // the last completed promotion or failback: requests before it are spent
 
-	isolatedSince time.Time      // the home has seen neither the internet nor its decider since
-	selfFenced    bool           // the home stopped its copies because it was isolated
-	fencedEpoch   int64          // the epoch it saw when it did
-	promotedFrom  map[string]int // the backup's newest write when it was promoted, per service
+	selfFenceSt  selffence.State // the home's self-fence
+	ownerSince   time.Time       // since when the decider has had the group's present owner (the marker last changed)
+	promotedFrom map[string]int  // the backup's newest write when it was promoted, per service
 	// Unreplicated counts, per service, the writes the home took after the backup's last pull and before the promotion: the price of asynchronous
 	// copies. They are not lost: they stay on the home's disk and a failback keeps that copy aside before it moves the backup's data home.
 	Unreplicated map[string]int
@@ -269,40 +269,43 @@ func (w *World) fence() {
 	}
 }
 
-// selfFence is the home's agent stopping its own copies when it has seen neither the internet nor its decider for failover.SelfFenceAfter: the
-// backup may be promoted soon after, and a copy someone can still reach (over the tailnet) must not take writes then. It starts them again only when
-// it can tell that the group has not moved: from its decider (the same epoch, no marker), or, when the decider cannot be reached, from Cloudflare
-// (the pool is not pinned, and pinning is the first step of a promotion). Otherwise the ordinary fencing keeps them stopped.
+// selfFence is the home's agent stopping its own copies when it has seen neither the internet nor its decider for failover.SelfFenceAfter, and
+// starting them again once it can tell the group has not moved: the policy is selffence.Decide, the daemon's own.
 func (w *World) selfFence() {
 	home := w.Hosts[w.c.Home]
 	if w.c.NoSelfFence || !home.Up {
-		w.isolatedSince = time.Time{}
+		w.selfFenceSt.IsolatedSince = time.Time{}
 		return
 	}
 	sees := w.tailnet(w.c.Home, w.c.Decider)
-	if home.Internet || sees {
-		w.isolatedSince = time.Time{}
-		unmoved := (sees && !w.Marker && w.Epoch == w.fencedEpoch) || (home.Internet && !w.CFDown && !w.Pinned)
-		if w.selfFenced && unmoved {
-			w.selfFenced = false
-			for _, s := range w.c.Services {
-				home.Copies[s].Running = true
-			}
-			w.logf("self-fence: %s is back and the group has not moved: it starts its copies", w.c.Home)
+	f := selffence.Facts{Now: w.Now, Internet: home.Internet, Decider: sees}
+	if sees {
+		owner := w.c.Home
+		if w.Marker {
+			owner = w.c.Backup
 		}
-		return
+		f.Placement = &selffence.Placement{Owner: owner, Since: w.ownerSince, Marker: w.Marker}
 	}
-	if w.isolatedSince.IsZero() {
-		w.isolatedSince = w.Now
+	if home.Internet && !w.CFDown {
+		pinned := w.Pinned
+		f.PoolPinned = &pinned
 	}
-	if w.selfFenced || w.Now.Sub(w.isolatedSince) < failover.SelfFenceAfter(w.c.Policy) {
-		return
+	var act selffence.Action
+	w.selfFenceSt, act, _ = selffence.Decide(w.selfFenceSt, f, w.c.Home, failover.SelfFenceAfter(w.c.Policy))
+	switch act {
+	case selffence.Stop:
+		for _, s := range w.c.Services {
+			home.Copies[s].Running = false
+		}
+		w.logf("self-fence: %s has seen neither the internet nor its decider for %s: it stops its copies", w.c.Home, w.Now.Sub(w.selfFenceSt.From))
+	case selffence.Start:
+		for _, s := range w.c.Services {
+			home.Copies[s].Running = true
+		}
+		w.logf("self-fence: %s is back and the group has not moved: it starts its copies", w.c.Home)
+	case selffence.Release:
+		w.logf("self-fence: %s is back and the group moved: its copies are the fence's and the failback's", w.c.Home)
 	}
-	w.selfFenced, w.fencedEpoch = true, w.Epoch
-	for _, s := range w.c.Services {
-		home.Copies[s].Running = false
-	}
-	w.logf("self-fence: %s has seen neither the internet nor its decider for %s: it stops its copies", w.c.Home, w.Now.Sub(w.isolatedSince))
 }
 
 // serving is the copy the public reaches through Cloudflare, if any.

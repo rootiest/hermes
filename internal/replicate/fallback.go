@@ -127,13 +127,18 @@ func (f *Fallback) Run(ctx context.Context) {
 	}
 }
 
-// Tick looks at every service once.
-func (f *Fallback) Tick(ctx context.Context) {
+// initMaps makes the per-service memory the first time it is needed: by the daemon's first tick, or a sync by hand (which has no tick).
+func (f *Fallback) initMaps() {
 	f.mu.Lock()
 	if f.done == nil {
 		f.done, f.errAt, f.waiting, f.compared = map[string]string{}, map[string]time.Time{}, map[string]waitState{}, map[string]time.Time{}
 	}
 	f.mu.Unlock()
+}
+
+// Tick looks at every service once.
+func (f *Fallback) Tick(ctx context.Context) {
+	f.initMaps()
 	for _, s := range f.Services {
 		if ctx.Err() != nil {
 			return

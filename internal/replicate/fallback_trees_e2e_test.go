@@ -586,3 +586,14 @@ func TestAnOldCopyThatDoesNotKeepModesIsComparedWithoutThemWhenTheManifestSaysSo
 		}
 	}
 }
+
+// A sync by hand runs with no tick before it: its first error is recorded, not a panic (2026-10-23: a nil map, on Gitea's first copy to Prometheus).
+func TestASyncByHandBeforeAnyTickRecordsItsError(t *testing.T) {
+	w := newTreeWorld(t, manifest.ModeOn)
+	w.fb.Services[0].MaxBytes = 100
+	w.put(w.src, "big", strings.Repeat("x", 500), time.Hour)
+	run, err := w.fb.SyncTree(bg, "svc", "data", replicate.TreeOptions{Apply: true})
+	if err == nil || run.Verdict != state.VerdictError || !strings.Contains(err.Error(), "--large") {
+		t.Fatalf("%+v %v", run, err)
+	}
+}

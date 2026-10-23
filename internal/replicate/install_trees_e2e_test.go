@@ -4,6 +4,7 @@
 package replicate_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,5 +134,37 @@ func TestAFileThatCannotBeWrittenMakesTheInstallAnError(t *testing.T) {
 	r := w.runs()
 	if len(r) != 1 || r[0].Verdict != state.VerdictError || !strings.Contains(r[0].Summary, "1 failed") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// The daemon's refusal says to run `hermes replicate sync ... --apply --large` by hand: for a service Hermes installs, that sync is the install
+// (2026-10-23: it only compared, into Hermes's own copy, and Gitea's first copy to Prometheus was never installed). It still waits for what the
+// daemon waits for: a running standby container.
+func TestASyncByHandInstallsAFirstCopyOverTheBound(t *testing.T) {
+	w := installTreeWorld(t)
+	w.fb.Services[0].MaxBytes = 3
+	w.put(w.src, "big.txt", "0123456789", time.Hour)
+	w.generation("S2")
+	if _, err := os.Stat(filepath.Join(w.old, "big.txt")); !os.IsNotExist(err) {
+		t.Fatal("the daemon installs nothing over the bound")
+	}
+	if _, err := w.fb.SyncTree(bg, "svc", "data", replicate.TreeOptions{Apply: true}); err == nil || !strings.Contains(err.Error(), "--large") {
+		t.Errorf("without --large: %v", err)
+	}
+	running := true
+	w.fb.Services[0].Install.InUse = func(context.Context) (bool, error) { return running, nil }
+	if _, err := w.fb.SyncTree(bg, "svc", "data", replicate.TreeOptions{Apply: true, Large: true}); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("the standby container running: %v", err)
+	}
+	running = false
+	run, err := w.fb.SyncTree(bg, "svc", "data", replicate.TreeOptions{Apply: true, Large: true})
+	if err != nil || run.Verdict != state.VerdictInstalled {
+		t.Fatalf("%+v %v", run, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(w.old, "big.txt")); string(b) != "0123456789" {
+		t.Errorf("installed: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(w.fb.Dir, "svc", "tree-data", "big.txt")); !os.IsNotExist(err) {
+		t.Error("an install by hand goes into the standby, not into a comparison copy")
 	}
 }

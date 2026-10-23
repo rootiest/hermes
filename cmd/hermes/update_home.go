@@ -1,0 +1,366 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
+)
+
+// pendingUpdate is the service an --apply is updating, kept beside the state database from before its plan starts until it ends, so that an
+// interrupted update is resumed as it was planned (the plan's steps name the images; planned again, they would name others).
+type pendingUpdate struct {
+	ID   string          `json:"id"`
+	Item update.HomeItem `json:"item"`
+}
+
+func pendingPath(group string) string { return filepath.Join(dataDir(), "update-"+group+".json") }
+
+// updateHome is `hermes update services --home <group>` on the group's home: what the registry has for its services now, and with --apply the
+// update of each, one at a time (docs/m4.md, "Updating the home").
+func updateHome(m *manifest.Manifest, group, self, statePath string, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
+	g := m.FailoverGroups[group]
+	switch {
+	case g.Drill:
+		fmt.Fprintf(stderr, "hermes: group %s is a drill group: it has no services to update\n", group)
+		return 1
+	case g.Home != self:
+		fmt.Fprintf(stderr, "hermes: %s is not group %s's home: run this on %s\n", self, group, g.Home)
+		return 1
+	}
+	home, _ := os.UserHomeDir()
+	db, err := state.Open(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	ctx := context.Background()
+	u := homeUpdater(m, group, self, home)
+	runner := &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
+	record := func(detail string) {
+		_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
+	}
+	if apply {
+		// an update a crash interrupted is carried on first, as it was planned
+		if code := resumeUpdate(ctx, m, group, self, u, runner, record, stdout, stderr); code != 0 {
+			return code
+		}
+		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
+			for _, p := range problems {
+				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
+			}
+			return 1
+		}
+	}
+	plan, err := homePlanner(m, group, self, home).Plan(ctx, only)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	if asJSON && !apply {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(plan)
+		return 0
+	}
+	printHomePlan(stdout, plan)
+	if !apply {
+		if n := plan.Count(update.HomeUpdate); n > 0 {
+			fmt.Fprintf(stdout, "Nothing was changed: `hermes update services --home --apply %s` updates %d, one at a time.\n", group, n)
+		} else {
+			fmt.Fprintln(stdout, "Nothing was changed.")
+		}
+		return 0
+	}
+	if plan.Count(update.HomeUpdate) == 0 {
+		fmt.Fprintln(stdout, "Nothing to update.")
+		return 0
+	}
+	opened := false
+	if st, _ := maintenance.Read(defaultMaintenancePath(), time.Now()); !st.Active {
+		if _, err := maintenance.Open(defaultMaintenancePath(), time.Now(), 30*time.Minute, "updating group "+group+"'s services"); err == nil {
+			opened = true
+		}
+	}
+	defer func() {
+		if opened {
+			_ = maintenance.Close(defaultMaintenancePath())
+		}
+	}()
+	for _, it := range plan.Items {
+		if it.Action != update.HomeUpdate {
+			continue
+		}
+		id := "update-" + group + "-" + it.Service + "-" + time.Now().UTC().Format("20060102T150405")
+		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingUpdate{ID: id, Item: it}, stdout, stderr); code != 0 {
+			return code
+		}
+	}
+	fmt.Fprintf(stdout, "group %s: every update is done and %s follows.\n", group, g.Backups[0])
+	return 0
+}
+
+// resumeUpdate carries on an update that was interrupted (its record says running), or forgets one that ended.
+func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), stdout, stderr io.Writer) int {
+	b, err := os.ReadFile(pendingPath(group))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	var p pendingUpdate
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %s cannot be read (%v): look at it, and remove it once nothing is half-updated\n", pendingPath(group), err)
+		return 1
+	}
+	if rec, err := runner.DB.GetPlan(ctx, p.ID); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	} else if rec == nil {
+		_ = os.Remove(pendingPath(group)) // its plan never started: it is planned afresh, after the checks
+		return 0
+	}
+	fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", p.Item.Service, p.ID)
+	return runUpdate1(ctx, m, group, self, u, runner, record, p, stdout, stderr)
+}
+
+// runUpdate1 updates one service and, when it is healthy, has the standby follow it. A non-zero code stops the run.
+func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), p pendingUpdate, stdout, stderr io.Writer) int {
+	it := p.Item
+	b, _ := json.Marshal(p)
+	if err := os.WriteFile(pendingPath(group), b, 0o600); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "updating %s: %s -> %s\n", it.Service, update.Short(it.OldID), it.From)
+	res, err := runner.Run(ctx, u.PlanFor(p.ID, it))
+	if err != nil {
+		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
+			_ = os.Remove(pendingPath(group)) // refused before it started (the kill switch, a receive running): nothing to carry on
+		}
+		fmt.Fprintf(stderr, "hermes: %s: %v\n", it.Service, err)
+		return 1
+	}
+	_ = os.Remove(pendingPath(group))
+	switch res.Status {
+	case state.PlanDone:
+		record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", it.Service, it.From, update.Short(it.OldID), u.Archive(p.ID)))
+		fmt.Fprintf(stdout, "%s is healthy on %s\n", it.Service, it.From)
+	case state.PlanUndone:
+		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", it.Service, it.From, res.Err))
+		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
+			it.Service, res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
+		return 1
+	default:
+		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", it.Service, it.From, res.Err))
+		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", it.Service, res.Err, it.Service, p.ID)
+		return 1
+	}
+	backup := m.FailoverGroups[group].Backups[0]
+	fmt.Fprintf(stdout, "asking %s to follow...\n", backup)
+	sp, err := askBackupToSync(ctx, m, self, backup, group)
+	if err != nil {
+		record(fmt.Sprintf("%s did not follow the update of %s: %v", backup, it.Service, err))
+		fmt.Fprintf(stderr, "hermes: %s is updated here, but %s did not follow (%v): run `hermes update services --sync-standby %s` there before anything else\n", it.Service, backup, err, group)
+		return 1
+	}
+	if sp.Count(update.Failed) > 0 {
+		fmt.Fprintf(stderr, "hermes: %s is updated here, but %s could not pull every image:\n", it.Service, backup)
+		printUpdatePlan(stderr, sp, true)
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s follows: %d synced, %d already matched\n", backup, sp.Count(update.Synced), sp.Count(update.Match))
+	return 0
+}
+
+// askBackupToSync is the signed POST /v1/update/sync to the group's first backup; it answers once its pulls are done.
+func askBackupToSync(ctx context.Context, m *manifest.Manifest, self, backup, group string) (update.Plan, error) {
+	var sp update.Plan
+	k := loadHostKey(m, self, defaultHostKey())
+	if k == nil {
+		return sp, errors.New("this host has no host key to ask with")
+	}
+	body, _ := json.Marshal(map[string]string{"group": group})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peerBase(m.Hosts[backup])+"/v1/update/sync", bytes.NewReader(body))
+	if err != nil {
+		return sp, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if err := hostSigner(k, self)(req, body, backup); err != nil {
+		return sp, err
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
+	if err != nil {
+		return sp, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return sp, fmt.Errorf("%s answered %s: %s", backup, resp.Status, strings.TrimSpace(string(b)))
+	}
+	return sp, json.Unmarshal(b, &sp)
+}
+
+// homeProblems are the reasons the home must not update now: the kill switch, a group that is promoted (the backup serves: the home's copies are
+// stopped), a plan of the group running here (a receive), or one that failed and needs a person.
+func homeProblems(ctx context.Context, group, self string, db *state.DB) []string {
+	var p []string
+	if _, err := os.Stat(defaultKillSwitch()); err == nil {
+		p = append(p, "the kill switch is set")
+	}
+	if places, err := db.Placements(ctx); err != nil {
+		p = append(p, err.Error())
+	} else if pl, ok := places[group]; ok && pl.Owner != "" && pl.Owner != self {
+		p = append(p, "the group is promoted ("+pl.Owner+" serves it): fail it back first")
+	}
+	if run, err := db.RunningPlan(ctx, group); err != nil {
+		p = append(p, err.Error())
+	} else if run != nil {
+		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
+	}
+	if plans, err := db.Plans(ctx, group, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
+		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
+	}
+	return p
+}
+
+// homePlanner is the home's plan over the real compose, Docker and registry.
+func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePlanner {
+	c := &standby.Checker{M: m, Group: group, Self: self, Home: home, Compose: standby.ComposeCLI}
+	d := dockeract.New(dockeract.DefaultSocket)
+	return &update.HomePlanner{Group: group, Self: self, Uses: c.Uses,
+		Running: func(ctx context.Context, dir, compose string) (update.Running, error) {
+			return runningOf(ctx, d, dir, compose)
+		},
+		Remote: remoteDigest,
+		Locked: func(s string) string {
+			if l := m.Services[s].VersionLock; l != nil {
+				return l.Image
+			}
+			return ""
+		},
+		HealthHTTP: func(s string) string { return m.Services[s].Health.HTTP },
+		Paths:      func(s string) []string { return failback.ServiceArchivePaths(m, group, s) },
+	}
+}
+
+// homeUpdater makes the plans over the real Docker, compose, helper container and Caddy maintenance folder.
+func homeUpdater(m *manifest.Manifest, group, self, home string) update.Updater {
+	h := m.Hosts[self]
+	u := update.Updater{Group: group, HomeDir: home, Public: h.Public,
+		Steps: &executor.Steps{Home: home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}, HTTP: executor.HTTPAt},
+		Pull: func(ctx context.Context, from string) error {
+			return dockerCLI(ctx, 15*time.Minute, "pull", "-q", from)
+		},
+		Tag: func(ctx context.Context, image, ref string) error {
+			return dockerCLI(ctx, 30*time.Second, "tag", image, ref)
+		},
+	}
+	if h.MaintenancePages != "" {
+		u.Pages = absUnder(home, h.MaintenancePages)
+	}
+	return u
+}
+
+// runningOf is the container of a compose service and its image: `docker compose ps -a -q`, then the container and the image.
+func runningOf(ctx context.Context, d *dockeract.Client, dir, compose string) (update.Running, error) {
+	var r update.Running
+	cmd := exec.CommandContext(ctx, "docker", "compose", "ps", "-a", "-q", compose)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return r, fmt.Errorf("docker compose ps in %s: %w", dir, err)
+	}
+	id := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
+	if id == "" {
+		return r, nil // not created
+	}
+	out, err = exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.Name}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}yes{{end}}", id).Output()
+	if err != nil {
+		return r, fmt.Errorf("docker inspect %s: %w", id, err)
+	}
+	f := strings.Split(strings.TrimSpace(string(out)), "|")
+	if len(f) != 4 {
+		return r, fmt.Errorf("docker inspect %s: %q", id, out)
+	}
+	r.Container, r.ImageID, r.State, r.Healthy = strings.TrimPrefix(f[0], "/"), f[1], f[2], f[3] == "yes"
+	ims, err := d.Images(ctx)
+	if err != nil {
+		return r, err
+	}
+	for _, im := range ims {
+		if im.ID == r.ImageID {
+			r.Digests = im.Digests
+		}
+	}
+	if v, err := exec.CommandContext(ctx, "docker", "image", "inspect", "-f", `{{index .Config.Labels "org.opencontainers.image.version"}}`, r.ImageID).Output(); err == nil {
+		r.Version = strings.TrimSpace(string(v))
+	}
+	return r, nil
+}
+
+// remoteDigest asks the registry what a tag points at now, without pulling (`docker buildx imagetools inspect`): repository@sha256:...
+func remoteDigest(ctx context.Context, ref string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(errb.String()))
+	}
+	var man struct {
+		Digest string `json:"digest"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &man); err != nil || !strings.HasPrefix(man.Digest, "sha256:") {
+		return "", fmt.Errorf("imagetools inspect %s: no digest in %q", ref, strings.TrimSpace(out.String()))
+	}
+	repo := ref
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo + "@" + man.Digest, nil
+}
+
+func printHomePlan(w io.Writer, p update.HomePlan) {
+	fmt.Fprintf(w, "group %s: the home %s against the registry\n", p.Group, p.Home)
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "SERVICE\tIMAGE\tRUNS\tVERSION\tACTION\tDETAIL")
+	for _, it := range p.Items {
+		v := it.Version
+		if v == "" {
+			v = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", it.Service, it.Ref, update.Short(it.OldID), v, strings.ToUpper(it.Action), it.Detail)
+	}
+	tw.Flush()
+	for _, u := range p.Unread {
+		fmt.Fprintf(w, "not read: %s\n", u)
+	}
+	fmt.Fprintf(w, "\n%d services: %d to update, %d current, %d held, %d built here, %d stopped, %d without a health check, %d unknown.\n", len(p.Items),
+		p.Count(update.HomeUpdate), p.Count(update.HomeCurrent), p.Count(update.HomeLocked), p.Count(update.HomeBuilt), p.Count(update.HomeStopped),
+		p.Count(update.HomeNoHealth), p.Count(update.HomeUnknown))
+}

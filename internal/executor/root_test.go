@@ -99,6 +99,56 @@ func TestBackupData(t *testing.T) {
 	}
 }
 
+// The undo of an update: what the new version wrote is moved aside and the archive taken before it is back, a second time too.
+func TestRestoreDataPutsTheArchiveBack(t *testing.T) {
+	home := t.TempDir()
+	write := func(f, body string) {
+		os.MkdirAll(filepath.Join(home, filepath.Dir(f)), 0o755)
+		os.WriteFile(filepath.Join(home, f), []byte(body), 0o644)
+	}
+	write("docker/pocket-id/data/pocket-id.db", "schema 1")
+	write("docker/pocket-id/data/uploads/a.png", "a")
+	lr := &localRoot{}
+	s := &Steps{Home: home, Root: lr}
+	archive := filepath.Join(t.TempDir(), "update-a", "before.tgz")
+	paths := []string{"docker/pocket-id/data"}
+	if err := s.BackupData(paths, archive).Do(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// the new version migrates the database and adds a file
+	write("docker/pocket-id/data/pocket-id.db", "schema 2")
+	write("docker/pocket-id/data/pocket-id.db-wal", "wal of schema 2")
+	write("docker/pocket-id/data/new.txt", "new")
+	restore := s.RestoreData(paths, archive, "20261023T0500")
+	for i := 0; i < 2; i++ {
+		if err := restore.Do(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(f string) string { b, _ := os.ReadFile(filepath.Join(home, f)); return string(b) }
+	if read("docker/pocket-id/data/pocket-id.db") != "schema 1" || read("docker/pocket-id/data/uploads/a.png") != "a" {
+		t.Error("the archived data is back")
+	}
+	for _, f := range []string{"docker/pocket-id/data/new.txt", "docker/pocket-id/data/pocket-id.db-wal"} {
+		if _, err := os.Stat(filepath.Join(home, f)); err == nil {
+			t.Errorf("%s is from the new version: it is not left in the restored data", f)
+		}
+	}
+	// the second run moved the first restore aside, so the aside copy is the restored data; a person still has the archive
+	if read("docker/pocket-id/data.hermes-undone-20261023T0500/pocket-id.db") != "schema 1" {
+		t.Error("the data in the way is kept aside, not deleted")
+	}
+	if m := lr.mounts[len(lr.mounts)-1]; m[0].ReadOnly || !m[1].ReadOnly {
+		t.Errorf("the home is written, the archive only read: %+v", m)
+	}
+	if err := s.RestoreData(paths, filepath.Join(t.TempDir(), "none.tgz"), "x").Do(context.Background()); err == nil {
+		t.Error("no archive: nothing is moved aside")
+	}
+	if _, err := os.Stat(filepath.Join(home, "docker/pocket-id/data")); err != nil {
+		t.Error("a missing archive leaves the data where it is")
+	}
+}
+
 func TestPauseAndResumeAJob(t *testing.T) {
 	data := t.TempDir()
 	s := &Steps{}

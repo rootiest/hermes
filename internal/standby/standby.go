@@ -289,13 +289,17 @@ func (c *Checker) walk(ctx context.Context, add func(string, string, Status, str
 
 // Use is one image a promotion would start on this standby.
 type Use struct {
-	Label string // the manifest's service, or service/compose service
-	Ref   string // as Docker lists it (Normalize)
-	Built bool   // compose builds it from source: no registry has it
+	Label   string // the manifest's service, or service/compose service
+	Service string // the manifest's service
+	Compose string // the compose service
+	Dir     string // its compose directory (absolute)
+	Ref     string // as Docker lists it (Normalize)
+	Built   bool   // compose builds it from source: no registry has it
 }
 
-// Uses are the images a promotion would start here, one per reference (the first service that uses it names it), and the services whose compose
-// project cannot be read (as failed results), so that a caller acting on the images knows what it did not see.
+// Uses are the images a promotion would start here (with Self the home instead: the images the home's services run), one per reference (the first
+// service that uses it names it), and the services whose compose project cannot be read (as failed results), so that a caller acting on the images
+// knows what it did not see.
 func (c *Checker) Uses(ctx context.Context) ([]Use, []Result, error) {
 	if _, ok := c.M.FailoverGroups[c.Group]; !ok {
 		return nil, nil, fmt.Errorf("no failover group %q", c.Group)
@@ -308,13 +312,13 @@ func (c *Checker) Uses(ctx context.Context) ([]Use, []Result, error) {
 	}
 	var out []Use
 	seen := map[string]bool{}
-	c.walk(ctx, add, func(_, label string, cfg Compose, n string, s ComposeService) {
+	c.walk(ctx, add, func(id, label string, cfg Compose, n string, s ComposeService) {
 		ref := imageRef(cfg, n, s)
 		if ref == "" || seen[ref] {
 			return
 		}
 		seen[ref] = true
-		out = append(out, Use{Label: label, Ref: ref, Built: s.Build != nil})
+		out = append(out, Use{Label: label, Service: id, Compose: n, Dir: c.abs(c.M.Services[id].ComposeDir(c.Self)), Ref: ref, Built: s.Build != nil})
 	})
 	return out, unread, nil
 }

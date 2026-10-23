@@ -10,12 +10,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -24,7 +26,8 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
-const updateUsage = "usage: hermes update services [--sync-standby] [--json] [--manifest FILE] [--host H] [--state FILE] <group>   (on the group's first backup)"
+const updateUsage = `usage: hermes update services [--sync-standby] [--json] [--manifest FILE] [--host H] [--state FILE] <group>   (on the group's first backup)
+       hermes update services --home [--apply] [--service S,...] [--json] [--manifest FILE] [--host H] [--state FILE] <group>   (on the group's home)`
 
 // runUpdate is `hermes update ...`.
 func runUpdate(args []string, stdout, stderr io.Writer) int {
@@ -45,10 +48,13 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	statePath := fs.String("state", defaultStatePath(), "state database")
 	sync := fs.Bool("sync-standby", false, "pull the home's images here (by registry digest) and tag them as the compose files name them")
 	asJSON := fs.Bool("json", false, "print the plan as JSON")
+	homeSide := fs.Bool("home", false, "on the group's home: whether the registry has newer images for its services; with --apply, update them")
+	apply := fs.Bool("apply", false, "with --home: update each service, one at a time, health-checked, rolled back on failure, the standby synced after each")
+	only := fs.String("service", "", "with --home: only these services (comma-separated); a service version_lock holds is updated only when named")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if fs.NArg() != 1 {
+	if fs.NArg() != 1 || (*homeSide && *sync) || (*apply && !*homeSide) || (*only != "" && !*homeSide) {
 		fmt.Fprintln(stderr, updateUsage)
 		return 2
 	}
@@ -62,6 +68,12 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	case !ok:
 		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
 		return 1
+	case *homeSide:
+		var names []string
+		if *only != "" {
+			names = strings.Split(*only, ",")
+		}
+		return updateHome(m, group, self, *statePath, names, *apply, *asJSON, stdout, stderr)
 	case len(g.Backups) == 0 || g.Backups[0] != self:
 		fmt.Fprintf(stderr, "hermes: %s is not group %s's first backup: run this on %s\n", self, group, g.Backups[0])
 		return 1
@@ -74,29 +86,22 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	}
 	defer db.Close()
 	ctx := context.Background()
+	var plan update.Plan
 	if *sync {
-		if problems := syncProblems(ctx, m, group, home, db); len(problems) > 0 {
+		var problems []string
+		plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db)
+		if len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
 			}
 			return 1
 		}
+	} else {
+		plan, err = standbySyncer(m, group, self, home).Plan(ctx)
 	}
-	s := standbySyncer(m, group, self, home)
-	plan, err := s.Plan(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
-	}
-	if *sync {
-		record := func(it update.Item) {
-			_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update",
-				Detail: fmt.Sprintf("%s %s: %s", it.Action, it.Ref, it.Detail)})
-		}
-		if plan, err = s.Apply(ctx, plan, record); err != nil {
-			fmt.Fprintf(stderr, "hermes: %v\n", err)
-			return 1
-		}
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -109,6 +114,62 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// syncStandbyNow is the sync of a group's standby here, as `--sync-standby` and the home's update (POST /v1/update/sync) ask for: nothing when the
+// group is not idle (the problems say why), else the pulls, each recorded as a failover event.
+func syncStandbyNow(ctx context.Context, m *manifest.Manifest, group, self, home string, db *state.DB) (update.Plan, []string, error) {
+	if problems := syncProblems(ctx, m, group, home, db); len(problems) > 0 {
+		return update.Plan{}, problems, nil
+	}
+	s := standbySyncer(m, group, self, home)
+	plan, err := s.Plan(ctx)
+	if err != nil {
+		return plan, nil, err
+	}
+	record := func(it update.Item) {
+		_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update",
+			Detail: fmt.Sprintf("%s %s: %s", it.Action, it.Ref, it.Detail)})
+	}
+	plan, err = s.Apply(ctx, plan, record)
+	return plan, nil, err
+}
+
+// daemonSyncer is the first backup's side of POST /v1/update/sync: the group's home asks it to follow an update.
+type daemonSyncer struct {
+	m          *manifest.Manifest
+	self, home string
+}
+
+func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string) (json.RawMessage, error) {
+	g, ok := d.m.FailoverGroups[group]
+	if !ok || g.Drill || g.Home != caller || len(g.Backups) == 0 || g.Backups[0] != d.self {
+		return nil, api.ErrNotAllowed
+	}
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	plan, problems, err := syncStandbyNow(ctx, d.m, group, d.self, d.home, db)
+	switch {
+	case len(problems) > 0:
+		return nil, fmt.Errorf("group %s: not now: %s", group, strings.Join(problems, "; "))
+	case err != nil:
+		return nil, err
+	}
+	log.Printf("update: group %s's standby follows %s: %d synced, %d failed, %d match", group, caller, plan.Count(update.Synced), plan.Count(update.Failed), plan.Count(update.Match))
+	return json.Marshal(plan)
+}
+
+// firstBackupOfAny says whether self is the first backup of a real group (it then answers POST /v1/update/sync).
+func firstBackupOfAny(m *manifest.Manifest, self string) bool {
+	for _, g := range m.FailoverGroups {
+		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == self {
+			return true
+		}
+	}
+	return false
 }
 
 // syncProblems are the reasons a sync must not run now: the kill switch, a drill, or a group that is not idle (promoted, a request open, a plan

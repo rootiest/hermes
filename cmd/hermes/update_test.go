@@ -6,14 +6,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
 const updateManifest = `version: 1
@@ -71,5 +76,85 @@ func TestUpdateServicesRunsOnTheFirstBackupOnly(t *testing.T) {
 	}
 	if code := run([]string{"update"}, &out, &errb); code != 2 {
 		t.Errorf("usage: %d", code)
+	}
+}
+
+// The home updates only when nothing else holds the group: not while it is promoted, nor while a receive runs here, nor under the kill switch.
+func TestTheHomeUpdatesOnlyAnIdleGroup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ctx := context.Background()
+	db, err := state.Open(filepath.Join(home, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if p := homeProblems(ctx, "a", "atlas", db); len(p) != 0 {
+		t.Fatalf("an idle group: %v", p)
+	}
+	db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "heracles", Epoch: 2, Since: time.Now()})
+	db.CreatePlan(ctx, state.Plan{ID: "r1", Group: "a", Kind: "receive", Steps: []string{"x"}, Created: time.Now()})
+	os.MkdirAll(filepath.Join(home, ".config", "hermes"), 0o700)
+	os.WriteFile(defaultKillSwitch(), nil, 0o600)
+	got := strings.Join(homeProblems(ctx, "a", "atlas", db), "; ")
+	for _, want := range []string{"kill switch", "promoted (heracles serves it)", "plan r1 (receive) is running"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is not among the reasons: %s", want, got)
+		}
+	}
+}
+
+func TestUpdateServicesHomeRunsOnTheHomeOnly(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	mf := filepath.Join(dir, "m.yaml")
+	os.WriteFile(mf, []byte(updateManifest), 0o600)
+	var out, errb bytes.Buffer
+	if code := run([]string{"update", "services", "--home", "--manifest", mf, "--host", "heracles", "a"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "run this on atlas") {
+		t.Errorf("on the backup: %d %q", code, errb.String())
+	}
+	for _, args := range [][]string{{"--apply", "a"}, {"--service", "gitea", "a"}, {"--home", "--sync-standby", "a"}} {
+		if code := run(append([]string{"update", "services", "--manifest", mf}, args...), &out, &errb); code != 2 {
+			t.Errorf("%v: %d", args, code)
+		}
+	}
+}
+
+// The backup follows only its group's home, and only for a group it is the first backup of.
+func TestTheDaemonSyncsOnlyForTheGroupsHome(t *testing.T) {
+	m, err := loadManifestFromString(updateManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := daemonSyncer{m: m, self: "heracles", home: t.TempDir()}
+	for _, c := range [][2]string{{"a", "heracles"}, {"zz", "atlas"}} {
+		if _, err := d.SyncStandby(context.Background(), c[0], c[1]); !errors.Is(err, api.ErrNotAllowed) {
+			t.Errorf("group %s from %s: %v", c[0], c[1], err)
+		}
+	}
+	if _, err := (daemonSyncer{m: m, self: "atlas"}).SyncStandby(context.Background(), "a", "atlas"); !errors.Is(err, api.ErrNotAllowed) {
+		t.Errorf("the home is not its own backup: %v", err)
+	}
+	if !firstBackupOfAny(m, "heracles") || firstBackupOfAny(m, "atlas") {
+		t.Error("only a first backup answers a sync")
+	}
+}
+
+// A saved update whose plan never started (refused by the kill switch, say) is dropped, not resumed past the checks.
+func TestAnUpdateThatNeverStartedIsNotResumed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m, _ := loadManifestFromString(updateManifest)
+	db, _ := state.Open(filepath.Join(home, "state.db"))
+	defer db.Close()
+	os.MkdirAll(dataDir(), 0o700)
+	b, _ := json.Marshal(pendingUpdate{ID: "update-a-gitea-x", Item: update.HomeItem{Service: "gitea"}})
+	os.WriteFile(pendingPath("a"), b, 0o600)
+	var out, errb bytes.Buffer
+	if code := resumeUpdate(context.Background(), m, "a", "atlas", update.Updater{}, &executor.Runner{DB: db}, func(string) {}, &out, &errb); code != 0 {
+		t.Fatalf("%d %s", code, errb.String())
+	}
+	if _, err := os.Stat(pendingPath("a")); err == nil || strings.Contains(out.String(), "carrying on") {
+		t.Error("the file is dropped and nothing is carried on")
 	}
 }

@@ -1,0 +1,275 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package update
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
+)
+
+// What the home's plan says about one service (docs/m4.md, "Updating the home").
+const (
+	HomeUpdate   = "update"   // the registry has another image for the tag: --apply recreates the service on it
+	HomeCurrent  = "current"  // the home runs what the tag points at
+	HomeLocked   = "locked"   // version_lock holds it: updated only when named with --service
+	HomeBuilt    = "built"    // built from source here: shipped by its own script, not pulled
+	HomeStopped  = "stopped"  // not running here: an update starts nothing
+	HomeNoHealth = "nohealth" // no way to tell it is healthy after the update: it needs a healthcheck or the manifest's health.http
+	HomeUnknown  = "unknown"  // the registry or Docker could not be asked
+)
+
+// Running is what the home runs for one compose service.
+type Running struct {
+	Container string
+	ImageID   string
+	Digests   []string // repository@sha256 references of the image
+	Version   string   // its org.opencontainers.image.version label
+	Healthy   bool     // the container has a Docker healthcheck
+	State     string   // running, exited, ...
+}
+
+// HomeItem is one service of the home's plan, and everything an update of it needs, so that an interrupted update is rebuilt as it was.
+type HomeItem struct {
+	Service   string   `json:"service"`
+	Compose   string   `json:"compose"`
+	Dir       string   `json:"dir"`
+	Ref       string   `json:"ref"`
+	Container string   `json:"container,omitempty"`
+	OldID     string   `json:"old_id,omitempty"`
+	Version   string   `json:"version,omitempty"`
+	From      string   `json:"from,omitempty"`   // the registry's repository@sha256 for the tag now
+	Health    string   `json:"health,omitempty"` // "docker", or the URL of the manifest's health.http
+	Paths     []string `json:"paths,omitempty"`  // the data archived before the update (relative to the home directory)
+	Action    string   `json:"action"`
+	Detail    string   `json:"detail"`
+}
+
+// HomePlan is the home's plan.
+type HomePlan struct {
+	Group  string     `json:"group"`
+	Home   string     `json:"home"`
+	Items  []HomeItem `json:"items"`
+	Unread []string   `json:"unread,omitempty"`
+}
+
+// Count is how many items have the action.
+func (p HomePlan) Count(action string) int {
+	n := 0
+	for _, it := range p.Items {
+		if it.Action == action {
+			n++
+		}
+	}
+	return n
+}
+
+// HomePlanner makes the home's plan. Every source is injected: the real ones are in cmd/hermes, the tests use fakes.
+type HomePlanner struct {
+	Group, Self string
+	// Uses are the images the home's services run (standby.Checker.Uses with Self the home).
+	Uses func(ctx context.Context) ([]standby.Use, []standby.Result, error)
+	// Running is the container of a compose service in dir and its image.
+	Running func(ctx context.Context, dir, compose string) (Running, error)
+	// Remote is the registry's repository@sha256 reference for a tag now, without pulling it.
+	Remote func(ctx context.Context, ref string) (string, error)
+	// Locked is the version_lock of a service ("" when it has none); HealthHTTP its manifest's health.http; Paths the data an update archives.
+	Locked     func(service string) string
+	HealthHTTP func(service string) string
+	Paths      func(service string) []string
+}
+
+// Plan compares each image the home runs with what its tag points at in the registry now. It pulls nothing and changes nothing. only, when not
+// empty, limits it to those services; a locked service is updated only when it is named there.
+func (h *HomePlanner) Plan(ctx context.Context, only []string) (HomePlan, error) {
+	p := HomePlan{Group: h.Group, Home: h.Self}
+	uses, unread, err := h.Uses(ctx)
+	if err != nil {
+		return p, err
+	}
+	for _, r := range unread {
+		p.Unread = append(p.Unread, r.Service+": "+r.Detail)
+	}
+	named := map[string]bool{}
+	for _, s := range only {
+		named[s] = true
+	}
+	for _, u := range uses {
+		if len(only) > 0 && !named[u.Service] {
+			continue
+		}
+		it := HomeItem{Service: u.Service, Compose: u.Compose, Dir: u.Dir, Ref: u.Ref}
+		h.judge(ctx, u, named[u.Service], &it)
+		p.Items = append(p.Items, it)
+	}
+	for _, s := range only {
+		found := false
+		for _, it := range p.Items {
+			found = found || it.Service == s
+		}
+		if !found {
+			return p, fmt.Errorf("group %s has no service %q with an image here", h.Group, s)
+		}
+	}
+	return p, nil
+}
+
+func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *HomeItem) {
+	if u.Built {
+		it.Action, it.Detail = HomeBuilt, "built from source here: ship it with its own script (rootiest-hub deploy/ship.sh, ship-kutt-image.sh)"
+		return
+	}
+	run, err := h.Running(ctx, u.Dir, u.Compose)
+	if err != nil {
+		it.Action, it.Detail = HomeUnknown, "its container: "+oneLine(err)
+		return
+	}
+	it.Container, it.OldID, it.Version = run.Container, run.ImageID, run.Version
+	if run.State != "running" {
+		it.Action, it.Detail = HomeStopped, fmt.Sprintf("%s is %s here: an update starts nothing", run.Container, orNone(run.State))
+		return
+	}
+	from, err := h.Remote(ctx, u.Ref)
+	if err != nil {
+		it.Action, it.Detail = HomeUnknown, "the registry: "+oneLine(err)
+		return
+	}
+	it.From = from
+	if sameDigest(from, run.Digests) {
+		it.Action, it.Detail = HomeCurrent, "the tag points at the image that runs"
+		return
+	}
+	if lock := h.Locked(u.Service); lock != "" && !named {
+		it.Action, it.Detail = HomeLocked, fmt.Sprintf("held by version_lock %s: name it with --service %s to update it within the tag", lock, u.Service)
+		return
+	}
+	switch url := h.HealthHTTP(u.Service); {
+	case run.Healthy:
+		it.Health = "docker"
+	case strings.Contains(url, "{host}"):
+		it.Action, it.Detail = HomeNoHealth, "its health.http names {host}: an update probes a public URL at the home's public address, through Caddy (give it one)"
+		return
+	case url != "":
+		it.Health = url
+	default:
+		it.Action, it.Detail = HomeNoHealth, "it has no Docker healthcheck and the manifest gives it no health.http: there is no way to tell the new version works"
+		return
+	}
+	it.Paths = h.Paths(u.Service)
+	it.Action, it.Detail = HomeUpdate, "the registry has a newer image for "+u.Ref
+}
+
+// sameDigest says whether the registry's repository@sha256 is one the image was pulled as (the sha256 part, the repository as Docker lists it).
+func sameDigest(from string, digests []string) bool {
+	i := strings.Index(from, "@")
+	if i < 0 {
+		return false
+	}
+	d := digestFor(standby.Normalize(from[:i]), digests)
+	return d != "" && strings.HasSuffix(d, from[i:])
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "not created"
+	}
+	return s
+}
+
+// Updater makes the plan that updates one service on the home.
+type Updater struct {
+	Group   string
+	HomeDir string
+	Steps   *executor.Steps
+	// Pull fetches an image by its repository@sha256; Tag names an image (by ID or reference) as ref.
+	Pull func(ctx context.Context, from string) error
+	Tag  func(ctx context.Context, image, ref string) error
+	// Pages is the Caddy maintenance folder (absolute; "" for none): a file named after the service puts its maintenance page up.
+	Pages string
+	// Public is the home's public address: a health.http URL is fetched there, through Caddy (as a failback's verify is).
+	Public      string
+	HealthTries int
+	HealthEvery time.Duration
+}
+
+// Archive is where an update of a service keeps its data from before (under the home directory, beside the receive's archives).
+func (u Updater) Archive(planID string) string {
+	return filepath.Join(u.HomeDir, ".hermes-update", u.Group, planID+".tgz")
+}
+
+// PlanFor is the plan of one service's update. Its undo is the rollback: a failure before the new version is healthy stops it, points the tag at
+// the old image again, restores the data archived before it (the new version may have migrated it), starts the old version and takes the
+// maintenance page down. Once the new version is healthy (the commit) nothing is undone.
+func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
+	s := u.Steps
+	repo := it.Ref
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	prev := repo + ":hermes-prev"
+	archive := u.Archive(id)
+	stamp := strings.TrimPrefix(id, "update-")
+	steps := []executor.Step{
+		{Name: "keep " + it.Service + "'s image " + Short(it.OldID) + " as " + prev, Do: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, prev) }},
+		{Name: "pull " + it.From, Do: func(ctx context.Context) error { return u.Pull(ctx, it.From) }},
+	}
+	if u.Pages != "" {
+		page := filepath.Join(u.Pages, it.Service)
+		steps = append(steps, executor.Step{Name: "put up " + it.Service + "'s maintenance page",
+			Do:   func(context.Context) error { return writePage(page, "Updating "+it.Service+"… back in a minute") },
+			Undo: func(context.Context) error { return removePage(page) }})
+	}
+	steps = append(steps, s.Stop(it.Dir, it.Compose)) // its undo starts the old version, on the restored data
+	if len(it.Paths) > 0 {
+		backup := s.BackupData(it.Paths, archive)
+		backup.Undo = s.RestoreData(it.Paths, archive, stamp).Do
+		steps = append(steps, backup)
+	}
+	steps = append(steps,
+		executor.Step{Name: "point " + it.Ref + " at " + it.From,
+			Do:   func(ctx context.Context) error { return u.Tag(ctx, it.From, it.Ref) },
+			Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, it.Ref) }},
+		s.Start(it.Dir, it.Compose))
+	if u.Pages != "" {
+		// down before the health wait: a health.http goes through Caddy, which would answer with the page
+		page := filepath.Join(u.Pages, it.Service)
+		steps = append(steps, executor.Step{Name: "take down " + it.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
+	}
+	wait := u.waitHealthy(it)
+	wait.Commit = true
+	steps = append(steps, wait)
+	return executor.Plan{ID: id, Named: true, Group: u.Group, Kind: "update", Steps: steps}
+}
+
+func (u Updater) waitHealthy(it HomeItem) executor.Step {
+	tries, every := u.HealthTries, u.HealthEvery
+	if tries == 0 {
+		tries, every = 60, 5*time.Second
+	}
+	if it.Health == "docker" {
+		return u.Steps.WaitHealthy(it.Container, tries, every)
+	}
+	return u.Steps.WaitHTTP(it.Health, u.Public, executor.Is200, tries, every)
+}
+
+func writePage(p, text string) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(text+"\n"), 0o644)
+}
+
+func removePage(p string) error {
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}

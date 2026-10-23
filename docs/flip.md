@@ -1,6 +1,6 @@
 # The flip: public DNS without Cloudflare's load balancers
 
-Status: **steps 1 to 3 built** (the manifest model and `hermes dns plan`, read-only; the live decider, in dry-run; `hermes dns apply`), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
+Status: **steps 1 to 3 done** (the manifest model and `hermes dns plan`; the live decider, on and drilled; `hermes dns apply`, applied), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
 replace Cloudflare Load Balancing with plain DNS records that Hermes points itself. DNS stays on Cloudflare's free tier, so its uptime is unchanged.
 This removes the \$5 base and the per-query charge on load-balanced names (\$7.50 for 2026-10-09 to 2026-10-20), and the limit on origins, which
 opens moving Gitea to Prometheus in a group of its own and a third tier (docs/m4.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
@@ -52,8 +52,16 @@ API Key is never on a host.
    to another address** unless `--allow-moves`; `--only` takes some names. Before each change it writes a journal
    (`~/.local/share/hermes/dns-apply/apply-<time>.json`); `hermes dns apply --restore <journal> --yes` undoes what was done, last first. The
    first dry run, 2026-10-23: 33 changes (3 creates, 30 repoints), 5 skipped under load balancers, and one move it refused: `molly.rootiest.dev`,
-   overridden to `live2` (Heracles first) though MollySocket runs only on Atlas; the override was dropped, so it follows `live`. Then drill the
-   live decider.
+   overridden to `live2` (Heracles first) though MollySocket runs only on Atlas; the override was dropped, so it follows `live`. **Applied
+   2026-10-23** in two passes (the 3 new names, then the 30 repoints; journals on Prometheus): 45 ok, 5 under load balancers, every name
+   answered from the same address and with the same HTTPS status as before. The live decider went `on` the same day.
+
+   **Drilled 2026-10-23** with `drill-live.rootiest.dev`, a live target nothing points at, whose check is a file in each edge's pages tree
+   (`~/docker/caddy/pages/hermes-drill/ok`; Heracles's `caddy-sync` excludes `hermes-drill/`, so each edge keeps its own). The file taken
+   aside on Atlas at 18:32:04 UTC: Prometheus, Hestia and Iolaus all saw 404, Heracles served; the target pointed at Heracles at 18:34:28
+   (2 min 3 s down) and back at Atlas at 18:45:15 (10 min 17 s up), with a notice each time. A first try, before the exclude, had the sync copy
+   the missing file to Heracles too: with no host up the decider rightly left the target where it was. To drill again: move the file aside on
+   Atlas, wait for the move, put it back.
 4. **The groups' flip:** the promotion's "pin the home's pool" becomes "point the group's target at the backup", the failback's "unpin" becomes
    "point it home", each undoable. The pool-health check becomes a witness check (Prometheus, Hestia, Iolaus fetch the home's check URL at its
    public address). "A disabled pool means a person is in charge" becomes a hold file. Shadow first, then a drill of each group.

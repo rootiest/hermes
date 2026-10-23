@@ -47,7 +47,11 @@ func runProbe(args []string, stdout, stderr io.Writer) int {
 		online = "unhealthy"
 	}
 	fmt.Fprintf(stdout, "== /\n%s\n== /problems\n", online)
-	for _, l := range probe.Problems(snap, probe.Rules{Self: self, Manifest: m, Promoted: promoted}) {
+	rules := probe.Rules{Self: self, Manifest: m, Promoted: promoted}
+	if m != nil {
+		rules.GroupPromoted = probe.GroupPromotedFunc(m, self, home)
+	}
+	for _, l := range probe.Problems(snap, rules) {
 		fmt.Fprintln(stdout, l)
 	}
 	fmt.Fprintf(stdout, "== /vitals\nbeat %d\n", time.Now().Unix())

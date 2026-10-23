@@ -107,6 +107,76 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+// groupMan has group a (promoted marker is the host's) and a drill group d with a marker of its own, both homed on atlas with heracles as the first backup.
+const groupMan = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+failover_groups:
+  a: {home: atlas, backups: [heracles]}
+  d: {home: atlas, backups: [heracles], drill: true, marker: docker/standby/PROMOTED-DRILL}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  drill: {compose: docker/drill, home: atlas, fallbacks: [heracles], failover: d}
+  runner: {compose: docker/act-runner, home: heracles, paused_when_promoted: true}
+`
+
+// A promotion of one group must not report the stopped standby copies of other groups, or of a drill group, on the same host (the 2026-10-23 drill: "Container drill
+// on Heracles is down" from group A's promoted marker).
+func TestProblemsJudgeStandbyCopiesByTheirOwnGroup(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(groupMan))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	mark := func(rel string) {
+		p := filepath.Join(home, rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := &catalog.Snapshot{Services: []catalog.Service{
+		svc("gitea", "standby", true, ctr("gitea", "always", "exited")),
+		svc("drill", "standby", true, ctr("drill", "always", "exited")),
+		svc("runner", "owner", true, ctr("act-runner", "unless-stopped", "exited")),
+	}}
+	rules := func(self string, promoted bool) Rules {
+		return Rules{Self: self, Manifest: m, Promoted: promoted, GroupPromoted: GroupPromotedFunc(m, self, home)}
+	}
+
+	// nothing promoted: every standby copy is expected stopped, the runner is not
+	if got := Problems(snap, rules("heracles", false)); !reflect.DeepEqual(got, []string{"container act-runner exited (code 0)"}) {
+		t.Fatalf("nothing promoted: %q", got)
+	}
+
+	// group a promoted: its copy is reported, the drill group's is not, and the runner is paused
+	mark("docker/standby/PROMOTED")
+	if got := Problems(snap, rules("heracles", true)); !reflect.DeepEqual(got, []string{"container gitea exited (code 0)"}) {
+		t.Fatalf("group a promoted: want only gitea, got %q", got)
+	}
+	// the old host-wide rule, for comparison, reported the drill group's copy too
+	if got := Problems(snap, Rules{Self: "heracles", Manifest: m, Promoted: true}); len(got) != 2 {
+		t.Fatalf("without GroupPromoted a promoted host reports every standby copy: %q", got)
+	}
+
+	// the drill group promoted (its own marker): its copy is reported, group a's is not
+	os.Remove(filepath.Join(home, "docker/standby/PROMOTED"))
+	mark("docker/standby/PROMOTED-DRILL")
+	if got := Problems(snap, rules("heracles", false)); !reflect.DeepEqual(got, []string{"container act-runner exited (code 0)", "container drill exited (code 0)"}) {
+		t.Fatalf("drill group promoted: want the drill copy (and the runner, which follows the host's own marker), got %q", got)
+	}
+
+	// a group is only promoted on its first backup
+	if GroupPromotedFunc(m, "atlas", home)("a") || GroupPromotedFunc(m, "heracles", home)("nope") {
+		t.Fatal("promoted only where the group's first backup is, and only for a group that exists")
+	}
+}
+
 func TestReadVitals(t *testing.T) {
 	d := t.TempDir()
 	put := func(rel, content string) {

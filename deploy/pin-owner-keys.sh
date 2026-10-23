@@ -29,7 +29,7 @@ done
 shift $((OPTIND - 1))
 
 [ -f "$MANIFEST" ] || { echo "pin: no manifest at $MANIFEST (use -m)" >&2; exit 1; }
-[ ${#pubs[@]} -ge 1 ] && [ ${#pubs[@]} -le 4 ] || { echo "pin: give 1 to 4 owner keys with -k (a token and a backup)" >&2; exit 2; }
+if [ ${#pubs[@]} -lt 1 ] || [ ${#pubs[@]} -gt 4 ]; then echo "pin: give 1 to 4 owner keys with -k (a token and a backup)" >&2; exit 2; fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

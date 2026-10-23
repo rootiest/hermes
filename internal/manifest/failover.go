@@ -31,6 +31,9 @@ type FailoverGroup struct {
 	// Watcher is the group's bash watcher on its decider (docs/m4.md, M4e): what `hermes failover takeover` switches off, and hands back to on
 	// `handback`. Without one the group has nothing to take over from.
 	Watcher *GroupWatcher `yaml:"watcher,omitempty"`
+	// Fence is what the group's home does when the backup holds the group and its own copies run (docs/m4.md, "The fence"): "dry-run" (the default)
+	// says what it would stop, "on" stops them, "off" does nothing. A drill group has no fence.
+	Fence string `yaml:"fence,omitempty"`
 	// Marker is the group's own promoted marker on the first backup (a path like a host's promoted_marker); without it the group uses its first
 	// backup's promoted_marker, which can then speak for that one group only.
 	Marker string `yaml:"marker,omitempty"`
@@ -387,6 +390,14 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 			if g.Drill {
 				add(where+".watcher", "a drill group has no bash watcher")
 			}
+		}
+		switch g.Fence {
+		case "", "off", "dry-run", "on":
+		default:
+			add(where+".fence", "must be off, dry-run or on, got %q", g.Fence)
+		}
+		if g.Drill && g.Fence != "" {
+			add(where+".fence", "a drill group has no fence")
 		}
 		if g.Drill && g.Marker == "" {
 			add(where+".marker", "a drill group needs a marker of its own, so a drill never touches the promoted marker the bash scripts read")

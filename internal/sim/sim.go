@@ -18,6 +18,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/fence"
 )
 
 // Client is the name of the owner's own device in the network (it writes to the home over the tailnet, as a git push to Atlas by its tailnet name).
@@ -248,11 +249,16 @@ func (w *World) fence() {
 		return
 	}
 	home := w.Hosts[w.c.Home]
-	if !home.Up || !w.tailnet(w.c.Home, w.c.Backup) || !w.Marker {
+	if !home.Up {
 		return
 	}
-	// a home whose receive of this promotion's data is done holds the group again: the backup's marker is about to go (docs/m4.md, E4c)
-	if w.plans.receivedEpoch == w.Epoch {
+	// the daemon's own policy (internal/fence), on the simulator's facts: the backup is heard when the tailnet reaches it, and a home whose receive of
+	// this promotion's data is done holds the group again (docs/m4.md, E4c). The minute is the simulator's tick, so nothing needs to settle.
+	facts := fence.Facts{Promoted: w.Marker, Now: w.Now, Since: w.Now, ReceiveHolds: w.plans.receivedEpoch == w.Epoch}
+	if w.tailnet(w.c.Home, w.c.Backup) {
+		facts.Heard = w.Now
+	}
+	if !fence.Decide(facts, fence.Params{FreshFor: time.Minute}).Stop {
 		return
 	}
 	for _, s := range w.c.Services {

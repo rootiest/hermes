@@ -24,6 +24,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/edgedns"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -183,6 +184,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		srv.Notify = notifier
 	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
+	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)
 	lender := newLender(m, self)
 	if lender != nil { // a nil *Lender in the interface would not be nil
 		srv.Lend = lender
@@ -191,6 +193,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeDrills()
 	closeLive := startLive(ctx, m, self, home, notifier, lender)
 	defer closeLive()
+	closeEdgeLive := startEdgeLive(ctx, m, self, home, notifier)
+	defer closeEdgeLive()
 	closeFence := startFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)
 	defer closeFence()
 	closeSelfFence := startSelfFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)

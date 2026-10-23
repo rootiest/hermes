@@ -101,3 +101,41 @@ func TestZoneOfTakesTheLongestZone(t *testing.T) {
 		t.Error("a suffix that is not at a dot is not the zone")
 	}
 }
+
+func TestATargetsRecordIsReadAndPointed(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reply := func(v any) { json.NewEncoder(w).Encode(map[string]any{"success": true, "result": v}) }
+		switch {
+		case r.URL.Path == "/zones":
+			reply([]map[string]string{{"id": "z1", "name": "example.dev"}, {"id": "z9", "name": "sub.example.dev"}})
+		case r.URL.Path == "/zones/z1/dns_records" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("type") != "A" || r.URL.Query().Get("name") != "live.example.dev" {
+				t.Errorf("asked %s", r.URL.RawQuery)
+			}
+			reply([]Record{{ID: "r1", Type: "A", Name: "live.example.dev", Content: "192.0.2.1", TTL: 60}})
+		case r.Method == http.MethodPatch || r.Method == http.MethodPost:
+			var b map[string]any
+			json.NewDecoder(r.Body).Decode(&b)
+			got = append(got, r.Method+" "+r.URL.Path+" "+b["content"].(string))
+			reply(map[string]string{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{Token: "tok", Base: srv.URL}
+	zone, rec, found, err := c.ARecord(context.Background(), "live.example.dev")
+	if err != nil || !found || zone != "z1" || rec.ID != "r1" || rec.Content != "192.0.2.1" {
+		t.Fatalf("%s %+v %v %v", zone, rec, found, err)
+	}
+	if err := c.PointA(context.Background(), zone, rec.ID, "live.example.dev", "192.0.2.2", 60); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.PointA(context.Background(), zone, "", "live.example.dev", "192.0.2.2", 60); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, "; ") != "PATCH /zones/z1/dns_records/r1 192.0.2.2; POST /zones/z1/dns_records 192.0.2.2" {
+		t.Fatalf("writes: %v", got)
+	}
+}

@@ -24,7 +24,7 @@ dns:
   targets:
     - {name: racknerd.example.dev, group: a}
     - {name: edge2.example.dev, group: b}
-    - {name: live.example.dev, hosts: [atlas, heracles], decider: prometheus}
+    - {name: live.example.dev, hosts: [atlas, heracles], decider: prometheus, check: "https://pages.example.dev/"}
   default: live.example.dev
   names: [example.dev, "*.example.dev", pages.example.dev]
   overrides: {status.example.dev: live.example.dev}
@@ -65,12 +65,15 @@ func TestTheDNSSectionIsChecked(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
 		"a group and hosts":           {"{name: racknerd.example.dev, group: a}", "{name: racknerd.example.dev, group: a, hosts: [atlas]}", "exactly one of group and hosts"},
 		"an unknown group":            {"group: a}", "group: z}", `no failover group "z"`},
-		"a decider among its hosts":   {"decider: prometheus}", "decider: atlas}", "must see them from outside"},
+		"a decider among its hosts":   {"decider: prometheus,", "decider: atlas,", "must see them from outside"},
 		"a non-edge host":             {"hosts: [atlas, heracles]", "hosts: [atlas, prometheus]", "not an edge host"},
 		"a default that is no target": {"default: live.example.dev", "default: nope.example.dev", "dns.default"},
 		"a name twice":                {"names: [example.dev,", "names: [git.example.dev, example.dev,", "named twice"},
 		"an override of nothing":      {"overrides: {status.example.dev:", "overrides: {nothing.example.dev:", "no service or dns.names has that name"},
 		"a bad ttl":                   {"default: live.example.dev", "default: live.example.dev\n  ttl: 5", "dns.ttl"},
+		"a live target with no check": {`, check: "https://pages.example.dev/"}`, "}", "an https:// URL"},
+		"a check on a group's target": {"{name: racknerd.example.dev, group: a}", "{name: racknerd.example.dev, group: a, check: \"https://x.example.dev/\"}", "takes no decider, check or mode"},
+		"an unknown mode":             {`check: "https://pages.example.dev/"}`, `check: "https://pages.example.dev/", mode: maybe}`, "dns.targets[2].mode"},
 		"a target as a name":          {"names: [example.dev,", "names: [live.example.dev, example.dev,", "a target is not also a name"},
 	} {
 		y := strings.Replace(dnsFleet, c.from, c.to, 1)

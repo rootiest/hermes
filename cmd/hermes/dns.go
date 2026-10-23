@@ -19,15 +19,19 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-const dnsUsage = "usage: hermes dns plan [--json] [--manifest FILE] [--state FILE]   (read-only: the zones against the manifest's dns section)"
+const dnsUsage = "usage: hermes dns plan [--json] [--manifest FILE] [--state FILE]   (read-only: the zones against the manifest's dns section)\n" +
+	"       hermes dns live [--manifest FILE] [--state FILE] [target ...]   (read-only: what the live targets' decider sees and would decide)"
 
 // runDNS is `hermes dns ...` (docs/flip.md).
 func runDNS(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "plan" {
-		fmt.Fprintln(stderr, dnsUsage)
-		return 2
+	switch {
+	case len(args) > 0 && args[0] == "plan":
+		return dnsPlan(args[1:], stdout, stderr)
+	case len(args) > 0 && args[0] == "live":
+		return dnsLive(args[1:], stdout, stderr)
 	}
-	return dnsPlan(args[1:], stdout, stderr)
+	fmt.Fprintln(stderr, dnsUsage)
+	return 2
 }
 
 // dnsToken is the Cloudflare DNS token: HERMES_CF_DNS_TOKEN when set (a workstation), else the host's file (the manifest's dns.token).

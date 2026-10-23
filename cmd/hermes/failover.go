@@ -284,6 +284,9 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 	lastChecks := map[string]string{}
 	drilled := map[string]bool{} // groups that have recorded drill events: a drill group, or a taken-over group that was drilled
 	for _, e := range evs {
+		if strings.HasPrefix(e.Group, "dns:") {
+			continue // a live target's (hermes dns live), not a group's
+		}
 		seen[e.Group] = true
 		if e.Kind == "checks" {
 			lastChecks[e.Group] = e.Detail

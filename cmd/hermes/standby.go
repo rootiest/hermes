@@ -26,6 +26,14 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
+// daemonStandbyChecker is standbyChecker for the daemon, which runs with NoNewPrivileges: the setgid crontab command is refused there, so an
+// unreadable crontab is not a finding (it was a false "may not be able to start every service" warning at the first step of a promotion).
+func daemonStandbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB) *standby.Checker {
+	c := standbyChecker(m, group, self, home, db)
+	c.CrontabBlind = true
+	return c
+}
+
 // standbyChecker is the readiness check of a group on its first backup, over the real Docker, compose, disk, replica records, home and crontab
 // (docs/m4.md, "The standby readiness check"). db may be nil: the standby copies' freshness is then not judged.
 func standbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB) *standby.Checker {
@@ -295,7 +303,7 @@ func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home str
 	}
 	w := &standbyWatch{latest: map[string]standby.Report{}, groups: groups, every: standbyWatchEvery, logf: log.Printf,
 		run: func(ctx context.Context, g string) (standby.Report, error) {
-			return standbyChecker(m, g, self, home, db).Run(ctx)
+			return daemonStandbyChecker(m, g, self, home, db).Run(ctx)
 		}}
 	wctx, cancel := context.WithCancel(ctx)
 	go w.Run(wctx)

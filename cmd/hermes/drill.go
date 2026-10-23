@@ -133,7 +133,7 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 	plans := groupPlans{m: m, group: name, self: self, home: home, lender: lender, sign: hostSigner(k, self),
 		runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf}}
 	plans.report = standbyReporter(func(ctx context.Context) (standby.Report, error) {
-		return standbyChecker(m, name, self, home, db).Run(ctx)
+		return daemonStandbyChecker(m, name, self, home, db).Run(ctx)
 	}, name, self, func(title, body string, critical bool) {
 		pri := "default"
 		if critical {

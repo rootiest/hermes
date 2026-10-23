@@ -1,6 +1,6 @@
 # The flip: public DNS without Cloudflare's load balancers
 
-Status: **steps 1 and 2 built** (the manifest model and `hermes dns plan`, read-only; the live decider, in dry-run), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
+Status: **steps 1 to 3 built** (the manifest model and `hermes dns plan`, read-only; the live decider, in dry-run; `hermes dns apply`), 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
 replace Cloudflare Load Balancing with plain DNS records that Hermes points itself. DNS stays on Cloudflare's free tier, so its uptime is unchanged.
 This removes the \$5 base and the per-query charge on load-balanced names (\$7.50 for 2026-10-09 to 2026-10-20), and the limit on origins, which
 opens moving Gitea to Prometheus in a group of its own and a third tier (docs/m4.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
@@ -16,7 +16,7 @@ service changes how it moves by repointing its CNAME once.
 | `racknerd.rootiest.dev` | group A's owner | group A's decider (Heracles), in its promotion and failback | Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist, Memos, Kutt (`rootiest.link`), Portainer |
 | `edge2.rootiest.dev` | group B's owner | group B's decider (Atlas) | the support desk |
 | `live.rootiest.dev` | the first healthy of Atlas, Heracles | Prometheus, with no one asked | everything else: pages, the Home Assistant routes, LiveSync, Mattermost, Immich, files, Joplin, WakaTime, the PDS, the wildcard |
-| `live2.rootiest.dev` | the first healthy of Heracles, Atlas | Prometheus, with no one asked | ntfy, molly, the status page (their primary is Heracles, as `edge2` had it; their two instances share no messages or history) |
+| `live2.rootiest.dev` | the first healthy of Heracles, Atlas | Prometheus, with no one asked | ntfy and the status page (their primary is Heracles, as `edge2` had it; their two instances share no messages or history). MollySocket, at ntfy's other name, runs only on Atlas and follows `live` |
 
 A live target holds names whose service runs on both edges, or that each edge only routes elsewhere, so moving it moves no data. The support
 desk is **not** live: its database is written on Heracles and replicated to Atlas, so it moves only with group B's promotion and failback.
@@ -45,7 +45,14 @@ API Key is never on a host.
    (the default) says what it would do, once per change, in its log and `hermes failover events -g dns:<target>`; `on` points the record and
    notifies (warn). `hermes dns live` shows what it sees and would decide now, read-only, from any host. The checks: `live` fetches
    `https://pages.rootiest.fyi/` (files Caddy serves itself), `live2` ntfy's `/v1/health`.
-3. **`hermes dns apply`** (owner-run, dry-run by default): create the live targets at their preferred host, repoint the names. Then drill the
+3. **Built: `hermes dns apply`**, owner-run on a host with a DNS token (Prometheus), a dry run without `--yes`. Targets first, then names: it
+   creates what has no record and repoints a name whose one record is of the same type (a CNAME's content); anything else (another type, several
+   records) it leaves to a person, and a name a load balancer answers for waits for step 5. For each step it says the address the name is
+   answered with now and after (following the CNAMEs, the wildcard and the record under a load balancer), and **refuses a step that moves a name
+   to another address** unless `--allow-moves`; `--only` takes some names. Before each change it writes a journal
+   (`~/.local/share/hermes/dns-apply/apply-<time>.json`); `hermes dns apply --restore <journal> --yes` undoes what was done, last first. The
+   first dry run, 2026-10-23: 33 changes (3 creates, 30 repoints), 5 skipped under load balancers, and one move it refused: `molly.rootiest.dev`,
+   overridden to `live2` (Heracles first) though MollySocket runs only on Atlas; the override was dropped, so it follows `live`. Then drill the
    live decider.
 4. **The groups' flip:** the promotion's "pin the home's pool" becomes "point the group's target at the backup", the failback's "unpin" becomes
    "point it home", each undoable. The pool-health check becomes a witness check (Prometheus, Hestia, Iolaus fetch the home's check URL at its

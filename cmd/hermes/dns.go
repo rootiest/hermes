@@ -20,7 +20,9 @@ import (
 )
 
 const dnsUsage = "usage: hermes dns plan [--json] [--manifest FILE] [--state FILE]   (read-only: the zones against the manifest's dns section)\n" +
-	"       hermes dns live [--manifest FILE] [--state FILE] [target ...]   (read-only: what the live targets' decider sees and would decide)"
+	"       hermes dns live [--manifest FILE] [--state FILE] [target ...]   (read-only: what the live targets' decider sees and would decide)\n" +
+	"       hermes dns apply [--yes] [--only NAME,...] [--allow-moves] [--manifest FILE] [--state FILE]   (a dry run without --yes)\n" +
+	"       hermes dns apply --restore JOURNAL [--yes]   (undo an apply)"
 
 // runDNS is `hermes dns ...` (docs/flip.md).
 func runDNS(args []string, stdout, stderr io.Writer) int {
@@ -29,6 +31,8 @@ func runDNS(args []string, stdout, stderr io.Writer) int {
 		return dnsPlan(args[1:], stdout, stderr)
 	case len(args) > 0 && args[0] == "live":
 		return dnsLive(args[1:], stdout, stderr)
+	case len(args) > 0 && args[0] == "apply":
+		return dnsApply(args[1:], stdout, stderr)
 	}
 	fmt.Fprintln(stderr, dnsUsage)
 	return 2
@@ -61,54 +65,9 @@ func dnsPlan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, dnsUsage)
 		return 2
 	}
-	path := *mp
-	if path == "" {
-		path = defaultManifestPath()
-	}
-	m, err := loadManifest(path)
-	if err == nil {
-		err = m.Validate()
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	if m.DNS == nil {
-		fmt.Fprintln(stderr, "hermes: the manifest has no dns section")
-		return 1
-	}
-	home, _ := os.UserHomeDir()
-	tok, err := dnsToken(m, home)
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	owners := map[string]string{}
-	if _, err := os.Stat(*statePath); err == nil {
-		if db, err := state.Open(*statePath); err == nil {
-			if places, err := db.Placements(context.Background()); err == nil {
-				for g, p := range places {
-					owners[g] = p.Owner
-				}
-			}
-			db.Close()
-		}
-	}
-	owner := func(g string) string {
-		if o := owners[g]; o != "" {
-			return o
-		}
-		return m.FailoverGroups[g].Home
-	}
-	wants, err := edgedns.Wants(m, owner)
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	zones, err := (&edgedns.Client{Token: tok}).Zones(context.Background())
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
+	_, zones, wants, _, code := dnsLoad(*mp, *statePath, stderr)
+	if code != 0 {
+		return code
 	}
 	plan := edgedns.Plan(zones, wants)
 	if *asJSON {
@@ -133,3 +92,60 @@ func dnsPlan(args []string, stdout, stderr io.Writer) int {
 		len(plan), counts[edgedns.OK], counts[edgedns.Create], counts[edgedns.Repoint], counts[edgedns.Balanced], counts[edgedns.NoZone])
 	return 0
 }
+
+// dnsLoad is what plan and apply start from: the manifest (validated, with a dns section), the zones the token sees, what the manifest wants (a
+// group's target at its owner now, from the state database, or its home), and the token. A nonzero code has been explained on stderr.
+func dnsLoad(manifestPath, statePath string, stderr io.Writer) (*manifest.Manifest, []edgedns.Zone, []edgedns.Want, string, int) {
+	if manifestPath == "" {
+		manifestPath = defaultManifestPath()
+	}
+	m, err := loadManifest(manifestPath)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return nil, nil, nil, "", 1
+	}
+	if m.DNS == nil {
+		fmt.Fprintln(stderr, "hermes: the manifest has no dns section")
+		return nil, nil, nil, "", 1
+	}
+	home, _ := os.UserHomeDir()
+	tok, err := dnsToken(m, home)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return nil, nil, nil, "", 1
+	}
+	owners := map[string]string{}
+	if _, err := os.Stat(statePath); err == nil {
+		if db, err := state.Open(statePath); err == nil {
+			if places, err := db.Placements(context.Background()); err == nil {
+				for g, p := range places {
+					owners[g] = p.Owner
+				}
+			}
+			db.Close()
+		}
+	}
+	owner := func(g string) string {
+		if o := owners[g]; o != "" {
+			return o
+		}
+		return m.FailoverGroups[g].Home
+	}
+	wants, err := edgedns.Wants(m, owner)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return nil, nil, nil, "", 1
+	}
+	zones, err := (&edgedns.Client{Token: tok, Base: dnsAPIBase}).Zones(context.Background())
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return nil, nil, nil, "", 1
+	}
+	return m, zones, wants, tok, 0
+}
+
+// dnsAPIBase is Cloudflare's API for plan and apply ("": the real one; a variable for the tests).
+var dnsAPIBase = ""

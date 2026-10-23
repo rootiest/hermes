@@ -418,3 +418,32 @@ func TestANetworkComposeCreatesItselfIsNotDemanded(t *testing.T) {
 		t.Errorf("the external one is checked: %+v", r)
 	}
 }
+
+func TestAnUnreadableCrontabIsAWarningInAShellAndNotInTheDaemon(t *testing.T) {
+	unreadable := func() (string, error) { return "", errors.New("crontab -l: exit status 1: crontabs/rootiest/: fopen: Permission denied") }
+	c := readyHost(t)
+	c.M.Hosts["heracles"].Maintenance.Prune.CIImageTags = nil
+	c.Crontab = unreadable
+	rep, _ := c.Run(context.Background())
+	if r := find(rep, "", "prune"); r == nil || r.Status != Warn || !strings.Contains(r.Detail, "cannot be read") {
+		t.Errorf("from a shell it is a warning: %+v", r)
+	}
+	// the daemon runs without the privilege to read it: not a finding, and it does not claim to have looked
+	c = readyHost(t)
+	c.M.Hosts["heracles"].Maintenance.Prune.CIImageTags = nil
+	c.Crontab, c.CrontabBlind = unreadable, true
+	rep, _ = c.Run(context.Background())
+	r := find(rep, "", "prune")
+	if r == nil || r.Status != OK || strings.Contains(r.Detail, "or the crontab would") || !strings.Contains(r.Detail, "not readable") {
+		t.Errorf("in the daemon it is told as a note: %+v", r)
+	}
+	if !rep.Ready() || len(rep.Warnings()) != 0 {
+		t.Errorf("nothing to warn about: %s", rep.Summary())
+	}
+	// a prune task that would remove an image is still a failure there
+	c = readyHost(t)
+	c.Crontab, c.CrontabBlind = unreadable, true
+	if rep, _ = c.Run(context.Background()); rep.Ready() {
+		t.Errorf("ci_image_tags still fails: %s", rep.Summary())
+	}
+}

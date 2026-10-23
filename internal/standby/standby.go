@@ -142,6 +142,10 @@ type Checker struct {
 	HomeImages func(ctx context.Context) (map[string]string, error)
 	// Crontab is this user's crontab, to look for a prune that would remove the standby images. Optional.
 	Crontab func() (string, error)
+	// CrontabBlind says the crontab cannot be read from where this runs, and that this is not a finding: the daemon runs with NoNewPrivileges, so the
+	// setgid crontab command is refused, which says nothing about the host. The prune task is still judged and the result says the crontab was not.
+	// A check run from a shell leaves it false: there an unreadable crontab is a warning.
+	CrontabBlind bool
 	Now     func() time.Time
 }
 
@@ -396,10 +400,14 @@ func (c *Checker) checkPrune(used map[string]string, add func(string, string, St
 			}
 		}
 	}
+	unread := false
 	if c.Crontab != nil {
 		ct, err := c.Crontab()
 		if err != nil {
-			add("", "prune", Warn, "the crontab cannot be read: %v", err)
+			if !c.CrontabBlind {
+				add("", "prune", Warn, "the crontab cannot be read: %v", err)
+			}
+			unread = true
 		}
 		for _, l := range strings.Split(ct, "\n") {
 			t := strings.TrimSpace(l)
@@ -412,7 +420,11 @@ func (c *Checker) checkPrune(used map[string]string, add func(string, string, St
 			}
 		}
 	}
-	if !danger {
+	switch {
+	case danger:
+	case unread && c.CrontabBlind:
+		add("", "prune", OK, "nothing in the prune task would remove the standby images (the crontab is not readable from the daemon: `hermes failover check-standby` in a shell reads it)")
+	case !unread:
 		add("", "prune", OK, "nothing in the prune task or the crontab would remove the standby images")
 	}
 }

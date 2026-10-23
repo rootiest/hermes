@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -103,12 +104,19 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	replicaOwner := startReplicaOwner(ctx, m, self, home, o.docker)
 	replicaDrift, replicaProblems, closeReplica := startReplicaFallback(ctx, m, self, home)
 	defer closeReplica()
-	standbyDrift, closeStandby := startStandbyWatch(ctx, m, self, home)
+	// set once the notifier is up; the watchers started before it look it up when they send
+	var notifyWarn atomic.Pointer[func(source, title, body string)]
+	standbyDrift, closeStandby := startStandbyWatch(ctx, m, self, home, func(title, body string) {
+		if f := notifyWarn.Load(); f != nil {
+			(*f)("standby", title, body)
+		}
+	})
 	defer closeStandby()
+	updateDrift := startUpdateWatch(ctx, m, self, home)
 
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
-		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift),
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift, updateDrift),
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
@@ -120,6 +128,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeTasks()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
+	if notifier != nil {
+		send := func(source, title, body string) {
+			if _, err := notifier.Send(context.Background(), notify.Message{Source: self + "/" + source, Severity: string(manifest.SeverityWarn), Title: title, Body: body}); err != nil {
+				log.Printf("%s: notifying: %v", source, err)
+			}
+		}
+		notifyWarn.Store(&send)
+	}
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {
 			if notifier == nil {

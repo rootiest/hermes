@@ -27,14 +27,18 @@ func TestTheHomesPlanSaysWhatEachServiceGets(t *testing.T) {
 		{Service: "kutt", Compose: "server", Ref: "kutt-server:latest", Built: true},
 		{Service: "portainer", Compose: "portainer", Ref: "portainer/portainer-ce:lts"},
 		{Service: "tinyauth", Compose: "tinyauth", Ref: "ghcr.io/tinyauthapp/tinyauth:v5"},
+		{Service: "hub", Compose: "hub-status", Ref: "rootiest-hub:latest"},
+		{Service: "private", Compose: "private", Ref: "ghcr.io/me/private:v1"},
 	}
 	running := map[string]Running{
-		"pocket-id": {Container: "pocket-id", ImageID: "sha256:p1", Digests: []string{"ghcr.io/pocket-id/pocket-id@sha256:p1"}, Healthy: true, State: "running"},
-		"gitea":     {Container: "gitea", ImageID: "sha256:g1", Digests: []string{"gitea/gitea@sha256:g1"}, Healthy: true, State: "running"},
-		"memos":     {Container: "memos", ImageID: "sha256:m1", Digests: []string{"neosmemo/memos@sha256:m1"}, State: "running"},
-		"opengist":  {Container: "opengist", ImageID: "sha256:o1", Digests: []string{"thomiceli/opengist@sha256:o1"}, State: "running"},
-		"portainer": {Container: "portainer", ImageID: "sha256:x1", Digests: []string{"portainer/portainer-ce@sha256:x1"}, State: "exited"},
-		"tinyauth":  {Container: "tinyauth", ImageID: "sha256:t1", Digests: []string{"ghcr.io/tinyauthapp/tinyauth@sha256:t1"}, Healthy: true, State: "running"},
+		"pocket-id":  {Container: "pocket-id", ImageID: "sha256:p1", Digests: []string{"ghcr.io/pocket-id/pocket-id@sha256:p1"}, Healthy: true, State: "running"},
+		"gitea":      {Container: "gitea", ImageID: "sha256:g1", Digests: []string{"gitea/gitea@sha256:g1"}, Healthy: true, State: "running"},
+		"memos":      {Container: "memos", ImageID: "sha256:m1", Digests: []string{"neosmemo/memos@sha256:m1"}, State: "running"},
+		"opengist":   {Container: "opengist", ImageID: "sha256:o1", Digests: []string{"thomiceli/opengist@sha256:o1"}, State: "running"},
+		"portainer":  {Container: "portainer", ImageID: "sha256:x1", Digests: []string{"portainer/portainer-ce@sha256:x1"}, State: "exited"},
+		"tinyauth":   {Container: "tinyauth", ImageID: "sha256:t1", Digests: []string{"ghcr.io/tinyauthapp/tinyauth@sha256:t1"}, Healthy: true, State: "running"},
+		"hub-status": {Container: "hub-status", ImageID: "sha256:h1", Digests: []string{"rootiest-hub@sha256:h1"}, Healthy: true, State: "running"},
+		"private":    {Container: "private", ImageID: "sha256:q1", Healthy: true, State: "running"},
 	}
 	remote := map[string]string{
 		"ghcr.io/pocket-id/pocket-id:v2":  "ghcr.io/pocket-id/pocket-id@sha256:p2",
@@ -75,7 +79,7 @@ func TestTheHomesPlanSaysWhatEachServiceGets(t *testing.T) {
 		got[it.Service] = it
 	}
 	want := map[string]string{"pocket-id": HomeUpdate, "gitea": HomeLocked, "memos": HomeUpdate, "opengist": HomeNoHealth, "kutt": HomeBuilt,
-		"portainer": HomeStopped, "tinyauth": HomeCurrent}
+		"portainer": HomeStopped, "tinyauth": HomeCurrent, "hub": HomeBuilt, "private": HomeUnknown}
 	for s, a := range want {
 		if got[s].Action != a {
 			t.Errorf("%s: %s (%s), want %s", s, got[s].Action, got[s].Detail, a)
@@ -225,5 +229,48 @@ func TestAnUpdateWithAHealthURLTakesThePageDownFirst(t *testing.T) {
 	u.Pages = ""
 	if strings.Contains(strings.Join(u.PlanFor("x", it).Names(), " "), "maintenance") {
 		t.Error("a host with no maintenance folder puts up no page")
+	}
+}
+
+// version_lock: a lock on a digest is the target (the registry is not asked), and a lock that names another image than the compose file is
+// reported and left alone, even when the service is named.
+func TestAVersionLockOnADigestIsWhereTheHomeConverges(t *testing.T) {
+	locks := map[string]string{"pocket-id": "ghcr.io/pocket-id/pocket-id@sha256:p2", "memos": "neosmemo/memos@sha256:m1", "gitea": "gitea/gitea:29"}
+	h := &HomePlanner{Group: "a", Self: "atlas",
+		Uses: func(context.Context) ([]standby.Use, []standby.Result, error) {
+			return []standby.Use{{Service: "pocket-id", Compose: "pocket-id", Ref: "ghcr.io/pocket-id/pocket-id:v2"},
+				{Service: "memos", Compose: "memos", Ref: "neosmemo/memos:stable"}, {Service: "gitea", Compose: "gitea", Ref: "gitea/gitea:28"}}, nil, nil
+		},
+		Running: func(_ context.Context, _, c string) (Running, error) {
+			return map[string]Running{
+				"pocket-id": {ImageID: "sha256:p1", Digests: []string{"ghcr.io/pocket-id/pocket-id@sha256:p1"}, Healthy: true, State: "running"},
+				"memos":     {ImageID: "sha256:m1", Digests: []string{"neosmemo/memos@sha256:m1"}, State: "running"},
+				"gitea":     {ImageID: "sha256:g1", Digests: []string{"gitea/gitea@sha256:g1"}, Healthy: true, State: "running"},
+			}[c], nil
+		},
+		Remote: func(context.Context, string) (string, error) {
+			t.Error("a digest lock does not ask the registry")
+			return "", errors.New("no")
+		},
+		Locked:     func(s string) string { return locks[s] },
+		HealthHTTP: func(string) string { return "" },
+		Paths:      func(string) []string { return nil },
+	}
+	p, err := h.Plan(context.Background(), []string{"pocket-id", "memos", "gitea"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HomeItem{}
+	for _, it := range p.Items {
+		got[it.Service] = it
+	}
+	if it := got["pocket-id"]; it.Action != HomeUpdate || it.From != "ghcr.io/pocket-id/pocket-id@sha256:p2" || !strings.Contains(it.Detail, "converges") {
+		t.Errorf("off its lock, it converges on it: %+v", it)
+	}
+	if it := got["memos"]; it.Action != HomeCurrent || it.Detail != "at its version_lock" {
+		t.Errorf("at its lock: %+v", it)
+	}
+	if it := got["gitea"]; it.Action != HomeLocked || !strings.Contains(it.Detail, "change one of them") {
+		t.Errorf("a lock on another tag is reported, not acted on, named or not: %+v", it)
 	}
 }

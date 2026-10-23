@@ -137,8 +137,34 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		it.Action, it.Detail = HomeStopped, fmt.Sprintf("%s is %s here: an update starts nothing", run.Container, orNone(run.State))
 		return
 	}
+	lock := h.Locked(u.Service)
+	switch {
+	case strings.Contains(lock, "@"):
+		// a lock on a digest is the target itself: the home converges on it, whatever the tag points at
+		at := strings.Index(lock, "@")
+		it.From = repo(standby.Normalize(lock[:at])) + lock[at:]
+		if repo(standby.Normalize(lock[:at])) != repo(u.Ref) {
+			it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
+			return
+		}
+		if sameDigest(it.From, run.Digests) {
+			it.Action, it.Detail = HomeCurrent, "at its version_lock"
+			return
+		}
+		h.ready(u, run, it, "version_lock pins "+lock+": the home converges on it")
+		return
+	case lock != "" && standby.Normalize(lock) != u.Ref:
+		it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
+		return
+	}
 	from, err := h.Remote(ctx, u.Ref)
-	if err != nil {
+	switch {
+	case err != nil && !strings.Contains(repo(u.Ref), "/"):
+		// a bare name is an official Docker Hub image or one loaded here (rootiest-hub:latest, shipped by ship.sh, names no build): the registry
+		// not having it says which
+		it.Action, it.Detail = HomeBuilt, "no registry has it (built or loaded here): ship it with its own script (rootiest-hub deploy/ship.sh)"
+		return
+	case err != nil:
 		it.Action, it.Detail = HomeUnknown, "the registry: "+oneLine(err)
 		return
 	}
@@ -147,10 +173,15 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		it.Action, it.Detail = HomeCurrent, "the tag points at the image that runs"
 		return
 	}
-	if lock := h.Locked(u.Service); lock != "" && !named {
+	if lock != "" && !named {
 		it.Action, it.Detail = HomeLocked, fmt.Sprintf("held by version_lock %s: name it with --service %s to update it within the tag", lock, u.Service)
 		return
 	}
+	h.ready(u, run, it, "the registry has a newer image for "+u.Ref)
+}
+
+// ready makes an item an update when the new version can be told to be healthy, and says why not otherwise.
+func (h *HomePlanner) ready(u standby.Use, run Running, it *HomeItem, why string) {
 	switch url := h.HealthHTTP(u.Service); {
 	case run.Healthy:
 		it.Health = "docker"
@@ -164,7 +195,7 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		return
 	}
 	it.Paths = h.Paths(u.Service)
-	it.Action, it.Detail = HomeUpdate, "the registry has a newer image for "+u.Ref
+	it.Action, it.Detail = HomeUpdate, why
 }
 
 // sameDigest says whether the registry's repository@sha256 is one the image was pulled as (the sha256 part, the repository as Docker lists it).

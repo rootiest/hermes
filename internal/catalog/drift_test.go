@@ -153,3 +153,20 @@ func TestNonlocalBindIgnoresStoppedContainers(t *testing.T) {
 		t.Error("a stopped container does not bind anything now")
 	}
 }
+
+// A version_lock on a digest holds for a container that runs its tag but was pulled as that digest (hermes update services converges on it).
+func TestALockOnADigestHoldsForTheImagePulledAsIt(t *testing.T) {
+	c := Container{Image: "gitea/gitea:28", ImageDigests: []string{"gitea/gitea@sha256:abc"}}
+	for lock, want := range map[string]bool{
+		"gitea/gitea:28":                   true,
+		"gitea/gitea@sha256:abc":           true,
+		"docker.io/gitea/gitea@sha256:abc": true,
+		"gitea/gitea@sha256:other":         false,
+		"other/gitea@sha256:abc":           false,
+		"gitea/gitea:29":                   false,
+	} {
+		if got := lockHolds(c, lock); got != want {
+			t.Errorf("%s: %v, want %v", lock, got, want)
+		}
+	}
+}

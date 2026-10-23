@@ -20,6 +20,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -127,10 +128,22 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 		},
 		Standby: func(ctx context.Context) ([]string, error) {
 			rep, err := standbyChecker(m, group, self, home, db).Run(ctx)
-			return rep.Problems(), err
+			return takeoverProblems(rep, group), err
 		},
 		Crontab: execCrontab{}, Flock: lockFile, DB: db, Backup: keepCrontab,
 	}, nil
+}
+
+// takeoverProblems are what refuses a takeover in the standby's report: its failures, and its image skew (hermes #139). A promotion only reports
+// skew (with the home down, another version beats no service); at a takeover nothing is down, so the standby is synced first.
+func takeoverProblems(rep standby.Report, group string) []string {
+	p := rep.Problems()
+	for _, r := range rep.With(standby.Warn) {
+		if r.Check == "skew" {
+			p = append(p, fmt.Sprintf("%s: skew: %s (`hermes update services --sync-standby %s` pulls the home's)", r.Service, r.Detail, group))
+		}
+	}
+	return p
 }
 
 // liveRunLock is the file a live run holds (failover.Live.Lock) and a handback waits on.

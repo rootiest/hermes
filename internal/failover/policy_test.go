@@ -51,14 +51,24 @@ func TestADisabledPoolMeansAHumanIsInCharge(t *testing.T) {
 }
 
 // As core.sh: a Cloudflare check that cannot be made is not "down", so it ends an outage in progress and cancels its request.
-func TestAnUnreadablePoolEndsAnOutage(t *testing.T) {
+// hermes #94: an outage under way is not ended by an unreadable pool while the other two checks still fail; an unreadable pool never starts one,
+// and a check that answers still ends it.
+func TestAnUnreadablePoolDoesNotEndAnOutage(t *testing.T) {
 	w := newWorld(t)
 	w.down()
 	w.min(3)
 	w.down()
+	id := w.s.Promote.ID
+	w.min(1)
 	w.check(Down, Down, PoolUnknown)
-	expect(t, "cancelled", w.said(StatusCancelled), true)
-	expect(t, "cleared", w.promoteCleared(), true)
+	expect(t, "not cancelled", w.said(StatusCancelled), false)
+	expect(t, "the request stands", w.s.Promote != nil && w.s.Promote.ID == id, true)
+	w.check(Up, Down, PoolUnknown)
+	expect(t, "an answering check still ends it", w.said(StatusCancelled), true)
+
+	w = newWorld(t)
+	w.check(Down, Down, PoolUnknown)
+	expect(t, "an unreadable pool starts no outage", w.s.DownSince.IsZero(), true)
 }
 
 func TestAnswersThatDoNotCount(t *testing.T) {
@@ -113,7 +123,8 @@ func TestTheExecutorIsToldTheOutcome(t *testing.T) {
 }
 
 // As core.sh: a promotion that fails leaves the request standing, so the next run tries again.
-func TestAFailedPromotionIsTriedAgainNextRun(t *testing.T) {
+// hermes #94: a failed promotion is tried again after a backoff, and the "failover blocked" notice is said once, again when the error changes.
+func TestAFailedPromotionIsTriedAgainAfterABackoffAndSaidOnce(t *testing.T) {
 	w := newWorld(t)
 	w.promoteErr = errors.New("pin failed")
 	w.down()
@@ -121,12 +132,37 @@ func TestAFailedPromotionIsTriedAgainNextRun(t *testing.T) {
 	w.down()
 	w.ntfy.reply = Allow
 	w.min(1)
-	w.down()
+	w.down() // the first try fails: next in 1 min
+	expect(t, "tried", w.promotes, 1)
+	blocked := func() int { return strings.Count(strings.Join(w.notes, "|"), " failover blocked") }
+	expect(t, "said once", blocked(), 1)
+	for i := 0; i < 6; i++ { // 1 min later (2nd), then 2 later (3rd), 4 later would be the 4th
+		w.min(1)
+		w.down()
+	}
+	expect(t, "tried at +1 and +3 only (1, 2 min of backoff)", w.promotes, 3)
+	expect(t, "the same error is not said again", blocked(), 1)
+	w.promoteErr = errors.New("the home's receive did not answer")
+	for i := 0; i < 2; i++ {
+		w.min(1)
+		w.down()
+	}
+	expect(t, "a new error is said", blocked(), 2)
 	w.promoteErr = nil
-	w.min(1)
-	w.down()
-	expect(t, "tried again and done", w.promotes, 2)
-	expect(t, "promoted", w.s.Promoted, true)
+	for i := 0; i < 16; i++ {
+		w.min(1)
+		w.down()
+	}
+	expect(t, "it goes through at the next try (after 8 min of backoff)", w.said(StatusPromoted), true)
+	expect(t, "tried five times in all, not every minute", w.promotes >= 5 && w.promotes < 9, true)
+}
+
+func TestPromoteBackoff(t *testing.T) {
+	for fails, want := range map[int]time.Duration{1: time.Minute, 2: 2 * time.Minute, 3: 4 * time.Minute, 4: 8 * time.Minute, 5: 15 * time.Minute, 9: 15 * time.Minute} {
+		if got := promoteBackoff(fails); got != want {
+			t.Errorf("%d: %s, want %s", fails, got, want)
+		}
+	}
 }
 
 // Where Hermes departs from core.sh: there, after a failback that failed, the Allow that started it is still the newest answer to the same id, so the

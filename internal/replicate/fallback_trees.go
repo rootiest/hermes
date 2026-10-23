@@ -348,6 +348,7 @@ func (s FallbackService) moving() time.Duration {
 
 // SyncTree runs one tree comparison now, for a person at the command line.
 func (f *Fallback) SyncTree(ctx context.Context, service, tree string, opt TreeOptions) (state.ReplicaRun, error) {
+	f.initMaps() // a sync by hand has no tick to make them: its first error wrote to a nil map (found 2026-10-23, Gitea's first copy to Prometheus)
 	for _, s := range f.Services {
 		if s.Name != service {
 			continue

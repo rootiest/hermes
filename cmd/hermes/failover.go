@@ -178,6 +178,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
                                        has its home stop its services. It ends on its own after an hour.
        hermes failover fence <group>          what the home's fence sees and would do now: the backup's marker, how fresh, the copies running here
                                        (read-only; the daemon's fence is failover_groups.<g>.fence: off, dry-run (default) or on)
+       hermes failover self-fence <group>     what the home's self-fence sees now: the internet, its decider (and what it says of the group),
+                                       the pool when fenced, and what it would decide (read-only)
 
 The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.
@@ -215,6 +217,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverDrill(args, stdout, stderr)
 	case "fence":
 		return failoverFence(args, stdout, stderr)
+	case "self-fence":
+		return failoverSelfFence(args, stdout, stderr)
 	case "status":
 		asJSON = fs.Bool("json", false, "print the states as JSON")
 	case "events":

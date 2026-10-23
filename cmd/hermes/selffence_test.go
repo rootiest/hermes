@@ -1,0 +1,133 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/fence"
+	"git.rootiest.dev/rootiest/hermes/internal/selffence"
+)
+
+// selfFenceRig is a self-fence over a fake world: a clock, whether the home is cut off, what the decider says, and the copies running.
+type selfFenceRig struct {
+	s        *selfFencer
+	now      time.Time
+	cut      bool
+	decider  *selffence.Placement
+	running  []fence.Copy
+	stopErr  error
+	events   []string
+	notified []string
+}
+
+func newSelfFenceRig(t *testing.T, mode string) *selfFenceRig {
+	r := &selfFenceRig{now: time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC),
+		running: []fence.Copy{{Service: "gitea", Dir: "/h/docker/gitea", Compose: "gitea"}, {Service: "memos", Dir: "/h/docker/memos", Compose: "memos"}}}
+	r.s = &selfFencer{group: "a", home: "atlas", mode: mode, after: 2 * time.Minute, file: filepath.Join(t.TempDir(), "selffence-a.json"),
+		look: func(context.Context, bool) selffence.Facts {
+			if r.cut {
+				return selffence.Facts{Now: r.now}
+			}
+			return selffence.Facts{Now: r.now, Internet: true, Decider: true, Placement: r.decider}
+		},
+		copies: func(context.Context) ([]fence.Copy, error) { return append([]fence.Copy(nil), r.running...), nil },
+		stop: func(_ context.Context, cs []fence.Copy) error {
+			if r.stopErr != nil {
+				return r.stopErr
+			}
+			r.running = nil
+			return nil
+		},
+		start:  func(_ context.Context, cs []fence.Copy) error { r.running = append(r.running, cs...); return nil },
+		killed: func() bool { return false },
+		record: func(_ context.Context, d string) { r.events = append(r.events, d) },
+		notify: func(title, _ string, critical bool) { r.notified = append(r.notified, title) },
+	}
+	r.decider = &selffence.Placement{Owner: "atlas", Since: r.now.Add(-24 * time.Hour)}
+	return r
+}
+
+// run looks every 15 s for d.
+func (r *selfFenceRig) run(t *testing.T, d time.Duration) {
+	t.Helper()
+	for end := r.now.Add(d); r.now.Before(end); r.now = r.now.Add(15 * time.Second) {
+		if _, err := r.s.check(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheSelfFenceStopsWhatRunsAndStartsOnlyThatAgain(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.run(t, time.Minute) // connected: nothing
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	if len(r.running) != 0 || len(r.notified) != 1 || !strings.Contains(r.notified[0], "atlas stopped its copies of group a") {
+		t.Fatalf("cut off 3 min: stopped, the owner told once: %v %v", r.running, r.notified)
+	}
+	rec, _ := readSelfFence(r.s.file)
+	if !rec.State.Fenced || len(rec.Stopped) != 2 {
+		t.Fatalf("the record says what it stopped: %+v", rec)
+	}
+	r.cut = false
+	r.run(t, 30*time.Second)
+	if len(r.running) != 2 || len(r.notified) != 2 || !strings.Contains(strings.Join(r.events, "|"), "started gitea/gitea, memos/memos again") {
+		t.Fatalf("the decider says the group did not move: its two copies run again: %v %v", r.running, r.events)
+	}
+	if rec, _ = readSelfFence(r.s.file); rec.State.Fenced || len(rec.Stopped) != 0 {
+		t.Errorf("and the record is clear: %+v", rec)
+	}
+}
+
+func TestAFailedStopIsTriedAgainAndAMoveIsLetGo(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.cut, r.stopErr = true, errors.New("docker is not answering")
+	r.run(t, 2*time.Minute+30*time.Second)
+	if len(r.running) != 2 || len(r.notified) != 0 || !strings.Contains(strings.Join(r.events, "|"), "failed (tried again") {
+		t.Fatalf("a stop that fails is said and changes nothing: %v %v", r.running, r.events)
+	}
+	r.stopErr = nil
+	r.run(t, 15*time.Second)
+	if len(r.running) != 0 {
+		t.Fatal("the next look stops them")
+	}
+	// back, and the decider says the backup holds the group: it starts nothing
+	r.cut, r.decider = false, &selffence.Placement{Owner: "heracles", Since: r.now, Marker: true}
+	r.run(t, 30*time.Second)
+	if len(r.running) != 0 || !strings.Contains(strings.Join(r.events, "|"), "let go of") {
+		t.Errorf("the group moved: nothing starts, the failback has them: %v %v", r.running, r.events)
+	}
+}
+
+func TestADryRunSaysWhatItWouldDoAndDoesNothing(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeDryRun)
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	r.cut = false
+	r.run(t, 30*time.Second)
+	got := strings.Join(r.events, "|")
+	if len(r.running) != 2 || len(r.notified) != 0 || !strings.Contains(got, "would stop gitea/gitea, memos/memos (dry run)") || !strings.Contains(got, "would start") {
+		t.Errorf("a dry run: %v %v %q", r.running, r.notified, got)
+	}
+}
+
+func TestTheSelfFenceRemembersAcrossARestart(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	// the daemon restarts: a new self-fencer on the same file
+	file := r.s.file
+	r2 := newSelfFenceRig(t, selffence.ModeOn)
+	r2.s.file, r2.now, r2.running, r2.cut = file, r.now, nil, false
+	r2.run(t, 15*time.Second)
+	if len(r2.running) != 2 {
+		t.Errorf("the restarted daemon starts what the first one stopped: %v", r2.running)
+	}
+}

@@ -30,6 +30,10 @@ type FailoverGroup struct {
 	// Fence is what the group's home does when the backup holds the group and its own copies run (docs/m4.md, "The fence"): "dry-run" (the default)
 	// says what it would stop, "on" stops them, "off" does nothing. A drill group has no fence.
 	Fence string `yaml:"fence,omitempty"`
+	// SelfFence is what the group's home does when it sees neither the internet nor its decider (docs/m4.md, "The self-fence"): "on" stops its
+	// copies one minute before the earliest possible promotion and starts them again once it can tell the group has not moved, "dry-run" (the
+	// default) says what it would do, "off" does nothing. A drill group has none.
+	SelfFence string `yaml:"self_fence,omitempty"`
 	// Marker is the group's own promoted marker on the first backup (a path like a host's promoted_marker); without it the group uses its first
 	// backup's promoted_marker, which can then speak for that one group only.
 	Marker string `yaml:"marker,omitempty"`
@@ -365,6 +369,14 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 		}
 		if g.Drill && g.Fence != "" {
 			add(where+".fence", "a drill group has no fence")
+		}
+		switch g.SelfFence {
+		case "", "off", "dry-run", "on":
+		default:
+			add(where+".self_fence", "must be off, dry-run or on, got %q", g.SelfFence)
+		}
+		if g.Drill && g.SelfFence != "" {
+			add(where+".self_fence", "a drill group has no self-fence")
 		}
 		if g.Drill && g.Marker == "" {
 			add(where+".marker", "a drill group needs a marker of its own, so a drill never touches the promoted marker the bash scripts read")

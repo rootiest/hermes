@@ -108,6 +108,7 @@ func (w *World) syncMarker() {
 	if set := err == nil; set != w.Marker {
 		w.Marker = set
 		w.Epoch++
+		w.ownerSince = w.Now
 	}
 }
 

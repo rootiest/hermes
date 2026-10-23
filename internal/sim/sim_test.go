@@ -145,11 +145,12 @@ func TestNoRoomRefusesBeforeAnythingChanges(t *testing.T) {
 	clean(t, w)
 	traced(t, w, w.Promotions == 0 && !w.Pinned && !w.Marker, "nothing pinned, marked or started")
 	traced(t, w, !w.Hosts["heracles"].Copies["gitea"].Running && hasNote(w, "Heracles failover blocked"), "refused and reported")
-	// room is made: the next run promotes
+	// room is made: it promotes at its next try, within one backoff (failed tries back off to every 15 min, hermes #94)
+	traced(t, w, countNotes(w, "Heracles failover blocked") == 1, "the same refusal is said once, not every run")
 	w.Hosts["heracles"].Capacity = 2
-	w.Run(62)
+	w.Run(76)
 	clean(t, w)
-	traced(t, w, w.Promotions == 1, "promoted once there is room")
+	traced(t, w, w.Promotions == 1, "promoted once there is room, within 15 min")
 }
 
 func TestBothDownThenTheBackupReturns(t *testing.T) {
@@ -318,4 +319,14 @@ func TestAWitnessTheDeciderCannotReachIsNoOpinion(t *testing.T) {
 	w.Run(30, at(1, func(w *World) { w.Cut("hestia", "heracles") }), at(5, split))
 	clean(t, w)
 	traced(t, w, w.Promotions == 1, "hestia still reaches atlas, but heracles cannot ask it: atlas counts as down")
+}
+
+func countNotes(w *World, s string) int {
+	n := 0
+	for _, x := range w.Notes {
+		if x == s {
+			n++
+		}
+	}
+	return n
 }

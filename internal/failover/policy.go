@@ -9,9 +9,11 @@
 // The policy, for one group (a home and its backup):
 //
 //   - Down means all three checks agree (public HTTPS gets no response, tailscale ping fails, Cloudflare reports the home's pool unhealthy). A pool
-//     someone disabled means a human is in charge: nothing is done. Cloudflare unreadable 10 runs in a row says the decider is blind, once an hour.
+//     someone disabled means a human is in charge: nothing is done. Cloudflare unreadable 10 runs in a row says the decider is blind, once an hour;
+//     unreadable during an outage under way (the other two still failing) it changes nothing (hermes #94).
 //   - Down for Request: the owner is asked (Allow, Reject). Unanswered, the request is sent again every Resend with the same id. Allow acts at once;
-//     Reject holds, and asks again with a new id every Remind; no answer in Approve acts. Recovery first cancels the request.
+//     Reject holds, and asks again with a new id every Remind; no answer in Approve acts. Recovery first cancels the request. A promotion that
+//     fails is tried again after a backoff (1, 2, 4, 8, then every 15 minutes) and said once, again on a new error or after an hour (hermes #94).
 //   - Promoted, the home healthy for Failback: the owner is asked about failback the same way. The home going down again cancels it. A failback that
 //     fails keeps serving and waits for the next reminder.
 package failover
@@ -163,6 +165,12 @@ type State struct {
 	Failback  *Request
 	CFFails   int       // Cloudflare checks that could not be made, in a row
 	BlindAt   time.Time // when the decider last said it is blind
+	// A promotion that failed is tried again after a backoff, and said once (hermes #94): Fails in a row, the next try not before Retry, and the
+	// last "failover blocked" notice (when, and for which error).
+	PromoteFails int       `json:",omitempty"`
+	PromoteRetry time.Time `json:",omitzero"`
+	BlockedAt    time.Time `json:",omitzero"`
+	BlockedErr   string    `json:",omitempty"`
 }
 
 // Step is one run of the watcher. The state it is given is not changed: a run that dies half-way leaves the caller's copy as it was.
@@ -219,11 +227,16 @@ func (m *machine) step(o Obs) {
 	m.stepWatching(o.HTTP, o.Tailscale, cf)
 }
 
-func (m *machine) clearPromote()  { m.s.DownSince, m.s.Promote = time.Time{}, nil }
+func (m *machine) clearPromote() {
+	m.s.DownSince, m.s.Promote = time.Time{}, nil
+	m.s.PromoteFails, m.s.PromoteRetry, m.s.BlockedAt, m.s.BlockedErr = 0, time.Time{}, time.Time{}, ""
+}
 func (m *machine) clearFailback() { m.s.UpSince, m.s.Failback = time.Time{}, nil }
 
 func (m *machine) stepWatching(h, t, c Check) {
-	if h == Down && t == Down && c == Down {
+	// an outage under way is not ended by a Cloudflare check that could not be made while the other two still fail: no new information (hermes
+	// #94; core.sh ended it, so a token problem during a real outage started the clock over). It never starts one.
+	if h == Down && t == Down && (c == Down || (c == Unknown && !m.s.DownSince.IsZero())) {
 		if m.s.DownSince.IsZero() {
 			m.s.DownSince = m.now
 			m.logf("%s down by all 3 checks; asking after %d min", m.c.Home, mins(m.c.Request))
@@ -234,7 +247,7 @@ func (m *machine) stepWatching(h, t, c Check) {
 		}
 		return
 	}
-	// anything else, a Cloudflare check that could not be made included, is not an outage (as core.sh)
+	// anything else is not an outage: one of the checks answers, or Cloudflare could not be asked and no outage was under way (as core.sh)
 	if m.s.DownSince.IsZero() {
 		return
 	}
@@ -343,13 +356,34 @@ func (m *machine) request(kind Kind, id string, n int, held bool) Ask {
 	return a
 }
 
+// promoteBackoff is how long a failed promotion waits before the next try: 1, 2, 4, 8 minutes, then every 15 (hermes #94).
+func promoteBackoff(fails int) time.Duration {
+	d := time.Minute
+	for i := 1; i < fails && d < 15*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 15*time.Minute)
+}
+
+// BlockedEvery is how often a promotion that keeps failing with the same error is said again.
+const BlockedEvery = time.Hour
+
 func (m *machine) promote(why string, n int) {
+	if m.now.Before(m.s.PromoteRetry) {
+		return // a failed promotion waits out its backoff; the request stands
+	}
 	m.logf("down %d min: promoting (%s)", n, why)
 	if err := m.fx.Promote(); err != nil {
-		// the request stands, so the next run tries again (as core.sh)
-		m.logf("promotion failed: %v", err)
-		m.fx.Notify(Note{Title: m.c.Backup + " failover blocked", Priority: "high", Tags: []string{"warning"},
-			Body: fmt.Sprintf("%s has been down %d min but promotion failed: %v. Run the promote script by hand.", m.c.Home, n, err)})
+		// the request stands, so it is tried again, after a backoff (hermes #94; core.sh tried every run, with a notice each time)
+		m.s.PromoteFails++
+		wait := promoteBackoff(m.s.PromoteFails)
+		m.s.PromoteRetry = m.now.Add(wait)
+		m.logf("promotion failed (%d in a row): %v; trying again in %d min", m.s.PromoteFails, err, mins(wait))
+		if e := err.Error(); m.s.PromoteFails == 1 || e != m.s.BlockedErr || m.now.Sub(m.s.BlockedAt) >= BlockedEvery {
+			m.s.BlockedAt, m.s.BlockedErr = m.now, e
+			m.fx.Notify(Note{Title: m.c.Backup + " failover blocked", Priority: "high", Tags: []string{"warning"},
+				Body: fmt.Sprintf("%s has been down %d min but promotion failed: %v. Hermes tries again by itself (next in %d min; you are told again if the error changes, or in an hour).", m.c.Home, n, err, mins(wait))})
+		}
 		return
 	}
 	m.fx.Status(m.s.Promote.ID, StatusPromoted)

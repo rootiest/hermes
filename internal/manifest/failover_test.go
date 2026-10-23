@@ -126,20 +126,21 @@ services:
 
 func TestFailoverProblems(t *testing.T) {
 	for name, c := range map[string]struct{ old, new, want string }{
-		"unknown group":           {"failover: a}", "failover: c}", `unknown failover group "c"`},
-		"another home":            {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: prometheus, failover: a}", "group a's home is atlas"},
-		"other fallbacks":         {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: atlas, fallbacks: [prometheus], failover: a}", "must be group a's backups"},
-		"live, not on every host": {"live: [atlas, heracles]", "live: [heracles, prometheus]", "must run on atlas"},
-		"live, no standby":        {"standby_containers: {atlas: [hub-support]}, ", "", "needs standby_containers on atlas"},
-		"unknown home":            {"a: {home: atlas,", "a: {home: zeus,", `failover_groups.a.home: unknown host "zeus"`},
-		"standalone home":         {"a: {home: atlas,", "a: {home: hestia,", "standalone and never fails over"},
-		"no backups":              {"b: {home: heracles, backups: [atlas]}", "b: {home: heracles, backups: []}", "at least one backup"},
-		"home as backup":          {"backups: [atlas]}", "backups: [heracles]}", "is the home host"},
-		"twice":                   {"backups: [atlas]}", "backups: [atlas, atlas]}", "listed twice"},
-		"standalone backup":       {"backups: [atlas]}", "backups: [hestia]}", "standalone and cannot take over"},
-		"no marker":               {"role: witness, edge: true, promoted_marker: docker/standby/PROMOTED}", "role: witness, edge: true}", "needs a promoted_marker"},
-		"a group named none":      {"b: {home: heracles", "none: {home: heracles", `not be "none"`},
-		"one marker, two groups":  {"b: {home: heracles, backups: [atlas]}", "b: {home: heracles, backups: [atlas]}\n  c: {home: prometheus, backups: [heracles]}", "already the first backup of group a"},
+		"unknown group":             {"failover: a}", "failover: c}", `unknown failover group "c"`},
+		"another home":              {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: prometheus, failover: a}", "group a's home is atlas"},
+		"other fallbacks":           {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: atlas, fallbacks: [prometheus], failover: a}", "must start with group a's backups"},
+		"the backups after another": {"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}", "memos: {compose: docker/memos, home: atlas, fallbacks: [prometheus, heracles], failover: a}", "must start with group a's backups"},
+		"live, not on every host":   {"live: [atlas, heracles]", "live: [heracles, prometheus]", "must run on atlas"},
+		"live, no standby":          {"standby_containers: {atlas: [hub-support]}, ", "", "needs standby_containers on atlas"},
+		"unknown home":              {"a: {home: atlas,", "a: {home: zeus,", `failover_groups.a.home: unknown host "zeus"`},
+		"standalone home":           {"a: {home: atlas,", "a: {home: hestia,", "standalone and never fails over"},
+		"no backups":                {"b: {home: heracles, backups: [atlas]}", "b: {home: heracles, backups: []}", "at least one backup"},
+		"home as backup":            {"backups: [atlas]}", "backups: [heracles]}", "is the home host"},
+		"twice":                     {"backups: [atlas]}", "backups: [atlas, atlas]}", "listed twice"},
+		"standalone backup":         {"backups: [atlas]}", "backups: [hestia]}", "standalone and cannot take over"},
+		"no marker":                 {"role: witness, edge: true, promoted_marker: docker/standby/PROMOTED}", "role: witness, edge: true}", "needs a promoted_marker"},
+		"a group named none":        {"b: {home: heracles", "none: {home: heracles", `not be "none"`},
+		"one marker, two groups":    {"b: {home: heracles, backups: [atlas]}", "b: {home: heracles, backups: [atlas]}\n  c: {home: prometheus, backups: [heracles]}", "already the first backup of group a"},
 	} {
 		y := strings.Replace(fleet, c.old, c.new, 1)
 		if y == fleet {
@@ -364,5 +365,17 @@ services:
 	drill := strings.Replace(fleet, "self_fence: on}", "self_fence: on, drill: true, marker: docker/failover/PROMOTED-DRILL}", 1)
 	if err := parse(t, drill).Validate(); err == nil || !strings.Contains(err.Error(), "a drill group has no self-fence") {
 		t.Errorf("a drill group: %v", err)
+	}
+}
+
+// docs/m4f.md, P1: a group member may keep a copy on more hosts than the group's backups (a planned move's target), after them.
+func TestAnExtraFallbackAfterTheGroupsBackups(t *testing.T) {
+	y := strings.Replace(fleet, "memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}",
+		"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles, prometheus], failover: a}", 1)
+	if y == fleet {
+		t.Fatal("the edit did not apply")
+	}
+	if err := parse(t, y).Validate(); err != nil {
+		t.Errorf("a copy after the backups: %v", err)
 	}
 }

@@ -420,7 +420,9 @@ func TestANetworkComposeCreatesItselfIsNotDemanded(t *testing.T) {
 }
 
 func TestAnUnreadableCrontabIsAWarningInAShellAndNotInTheDaemon(t *testing.T) {
-	unreadable := func() (string, error) { return "", errors.New("crontab -l: exit status 1: crontabs/rootiest/: fopen: Permission denied") }
+	unreadable := func() (string, error) {
+		return "", errors.New("crontab -l: exit status 1: crontabs/rootiest/: fopen: Permission denied")
+	}
 	c := readyHost(t)
 	c.M.Hosts["heracles"].Maintenance.Prune.CIImageTags = nil
 	c.Crontab = unreadable

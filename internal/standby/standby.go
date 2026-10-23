@@ -146,7 +146,7 @@ type Checker struct {
 	// setgid crontab command is refused, which says nothing about the host. The prune task is still judged and the result says the crontab was not.
 	// A check run from a shell leaves it false: there an unreadable crontab is a warning.
 	CrontabBlind bool
-	Now     func() time.Time
+	Now          func() time.Time
 }
 
 func (c *Checker) now() time.Time {

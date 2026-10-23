@@ -186,6 +186,20 @@ Hermes keeps its own copy of a service's `data` on each fallback, beside the bas
 
 Only `sqlite`, `boltdb` and `files` data can be replicated in M3 (Postgres and CouchDB are not), and at least one such entry is needed.
 
+## DNS
+
+`dns:` points the public names at the hosts through plain Cloudflare records, in place of the load balancers (docs/flip.md). Every public name is a
+CNAME to a target; only the targets' A records change.
+
+| Field | |
+|---|---|
+| `targets` | Each `{name, group}` (it points at that failover group's owner, moved by the group's promotion and failback) or `{name, hosts, decider}` (a live target: the first healthy of these edge hosts, moved by the decider, a host that is not one of them). Every group host and live host needs a `public` address |
+| `default` | The target of a name in no group (a live service's, a route Caddy serves itself) |
+| `names` | The public names that are not a service's `edge.hostnames`: apexes, the wildcard, routes |
+| `overrides` | `{name: target}`, when a name must not follow its rule (the hub's status page is live while its support desk follows group B) |
+| `token` | The Cloudflare token's file on the hosts that move a target, relative to the home directory (default `.config/hermes/cloudflare-dns-token`) |
+| `ttl` | The targets' TTL in seconds, 30 to 86400 (default 60) |
+
 ## Failover groups
 
 A failover group is a home host and its ordered backups whose services move together; the owner allows or rejects the move of the whole group

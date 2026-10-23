@@ -17,14 +17,13 @@ import (
 	"syscall"
 	"time"
 
-	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// execCrontab is this user's crontab, read and written with the crontab command.
+// execCrontab is this user's crontab, read with the crontab command (the standby check looks for a prune in it).
 type execCrontab struct{}
 
 func (execCrontab) Read() (string, error) {
@@ -40,17 +39,8 @@ func (execCrontab) Read() (string, error) {
 	return out.String(), nil
 }
 
-func (execCrontab) Write(s string) error {
-	cmd := exec.Command("crontab", "-")
-	cmd.Stdin = strings.NewReader(s)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("crontab -: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// lockFile takes an exclusive flock on path (made if need be), polling for up to wait; failover.ErrLockBusy when it is still held. It is the same
-// lock the bash watchers take with flock(1), so the two exclude each other. The release lets go and closes the file.
+// lockFile takes an exclusive flock on path (made if need be), polling for up to wait; failover.ErrLockBusy when it is still held (the live
+// decider's run lock). The release lets go and closes the file.
 func lockFile(path string, wait time.Duration) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
@@ -74,16 +64,6 @@ func lockFile(path string, wait time.Duration) (func(), error) {
 	}
 }
 
-// keepCrontab writes a copy of the crontab before it is changed, in Hermes's data directory, and says where.
-func keepCrontab(label, content string) (string, error) {
-	dir := dataDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	p := filepath.Join(dir, "crontab.before-"+label+"."+time.Now().UTC().Format("20060102T150405Z"))
-	return p, os.WriteFile(p, []byte(content), 0o600)
-}
-
 func absUnder(home, p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -91,16 +71,14 @@ func absUnder(home, p string) string {
 	return filepath.Join(home, p)
 }
 
-// handoverFor builds the hand-over of a group on this host; an error says why this host cannot do it.
+// handoverFor builds the takeover of a group on this host; an error says why this host cannot do it.
 func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (*failover.Handover, error) {
 	g, ok := m.FailoverGroups[group]
 	switch {
 	case !ok:
 		return nil, fmt.Errorf("no failover group %q", group)
 	case g.Drill:
-		return nil, fmt.Errorf("group %s is a drill group: it has no bash watcher to take over from", group)
-	case g.Watcher == nil:
-		return nil, fmt.Errorf("group %s names no bash watcher in the manifest (failover_groups.%s.watcher)", group, group)
+		return nil, fmt.Errorf("group %s is a drill group: its drills run in drill mode, never taken over", group)
 	case m.Decider(group) != self:
 		return nil, fmt.Errorf("group %s is decided by %s: run this there", group, m.Decider(group))
 	case len(g.Backups) == 0 || g.Backups[0] != self:
@@ -108,11 +86,10 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 	case g.Check == nil || m.Cloudflare == nil:
 		return nil, fmt.Errorf("group %s has no check: Hermes could not judge it", group)
 	}
-	script := absUnder(home, g.Watcher.Script)
 	plan := shadowPlan(m, group, self, home)
 	return &failover.Handover{
-		Group: group, Script: script, Dir: filepath.Dir(script), LockName: g.Watcher.LockName(), Marker: absUnder(home, m.GroupMarker(group)),
-		File: failover.TakeoverPath(dataDir(), group), ReadyFile: failover.ReadyPath(dataDir(), group), RunLock: liveRunLock(group), By: takeoverBy(self),
+		Group: group, Marker: absUnder(home, m.GroupMarker(group)),
+		File: failover.TakeoverPath(dataDir(), group), ReadyFile: failover.ReadyPath(dataDir(), group), By: takeoverBy(self),
 		Killed:  func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		Observe: probesFor(m, group, self, home).Observe,
 		PlansBuild: func() error {
@@ -130,7 +107,7 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 			rep, err := standbyChecker(m, group, self, home, db).Run(ctx)
 			return takeoverProblems(rep, group), err
 		},
-		Crontab: execCrontab{}, Flock: lockFile, DB: db, Backup: keepCrontab,
+		DB: db,
 	}, nil
 }
 
@@ -146,7 +123,7 @@ func takeoverProblems(rep standby.Report, group string) []string {
 	return p
 }
 
-// liveRunLock is the file a live run holds (failover.Live.Lock) and a handback waits on.
+// liveRunLock is the file a live run holds (failover.Live.Lock).
 func liveRunLock(group string) string { return filepath.Join(dataDir(), "live-"+group+".lock") }
 
 func takeoverBy(self string) string {
@@ -156,42 +133,26 @@ func takeoverBy(self string) string {
 	return self
 }
 
-// failoverTakeover is `hermes failover takeover|handback <group>`: Hermes decides the group instead of its bash watcher, or the other way round
-// (docs/m4.md, M4e). With --check it only says whether that can happen now.
-func failoverTakeover(verb string, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("failover "+verb, flag.ContinueOnError)
+// failoverTakeover is `hermes failover takeover <group>`: Hermes decides the group from now on (docs/m4.md, M4e). With --check it only says whether
+// that can happen now. There is no handback: the bash watchers it took over from are retired (docs/m4e-retirement.md).
+func failoverTakeover(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("failover takeover", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	mp := fs.String("manifest", "", "the manifest (default: the host's)")
 	host := fs.String("host", "", "this host's name in the manifest (default: found by its tailnet address)")
 	statePath := fs.String("state", defaultStatePath(), "state database")
 	check := fs.Bool("check", false, "only say whether it can be done now (read-only)")
-	wait := fs.Duration("wait", 90*time.Second, "how long to wait for a running watcher (takeover) or a live run in progress (handback)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintf(stderr, "usage: hermes failover %s [--check] [--wait 90s] <group>\n", verb)
+		fmt.Fprintln(stderr, "usage: hermes failover takeover [--check] <group>")
 		return 2
 	}
 	group := fs.Arg(0)
-	path := *mp
-	if path == "" {
-		path = defaultManifestPath()
-	}
-	m, err := loadManifest(path)
-	if err == nil {
-		err = m.Validate()
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	self := *host
-	if self == "" {
-		if self = catalog.Self(m); self == "" {
-			fmt.Fprintln(stderr, "hermes: this host is not in the manifest (use --host)")
-			return 1
-		}
+	m, self, code := loadManifestAndSelf(*mp, *host, stderr)
+	if code != 0 {
+		return code
 	}
 	home, _ := os.UserHomeDir()
 	db, err := state.Open(*statePath)
@@ -205,17 +166,11 @@ func failoverTakeover(verb string, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
-	h.Wait = *wait
 	ctx := context.Background()
 	if *check {
-		var problems []string
-		if verb == "takeover" {
-			problems = h.TakeoverProblems(ctx)
-		} else {
-			problems = h.HandbackProblems(ctx)
-		}
+		problems := h.TakeoverProblems(ctx)
 		if len(problems) == 0 {
-			fmt.Fprintf(stdout, "group %s: a %s can be done now\n", group, verb)
+			fmt.Fprintf(stdout, "group %s: a takeover can be done now\n", group)
 			return 0
 		}
 		for _, p := range problems {
@@ -223,19 +178,10 @@ func failoverTakeover(verb string, args []string, stdout, stderr io.Writer) int 
 		}
 		return 1
 	}
-	if verb == "takeover" {
-		err = h.Takeover(ctx)
-	} else {
-		err = h.Handback(ctx)
-	}
-	if err != nil {
+	if err := h.Takeover(ctx); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
-	if verb == "takeover" {
-		fmt.Fprintf(stdout, "group %s: the bash watcher's cron line is off and Hermes decides (events: hermes failover events -g %s)\n", group, group)
-	} else {
-		fmt.Fprintf(stdout, "group %s: Hermes no longer decides, and the bash watcher's cron line is back\n", group)
-	}
+	fmt.Fprintf(stdout, "group %s: Hermes decides it (events: hermes failover events -g %s)\n", group, group)
 	return 0
 }

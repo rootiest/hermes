@@ -139,7 +139,7 @@ func TestDrillModeIsTurnedOnAndOffOnTheDecider(t *testing.T) {
 	if _, on, _ := failover.ReadDrill(file); on {
 		t.Error("nothing refused wrote drill mode")
 	}
-	if _, _, e := drillCmd(t, "--manifest", mp, "--host", "heracles", "start", "a"); !strings.Contains(e, "not a drill group") {
+	if _, _, e := drillCmd(t, "--manifest", mp, "--host", "heracles", "start", "a"); !strings.Contains(e, "takeover a` first") {
 		t.Errorf("says why: %s", e)
 	}
 }

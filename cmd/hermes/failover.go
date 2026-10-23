@@ -171,9 +171,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
        hermes failover check-standby [--json] <group>   whether this backup can start the group's services: compose files, external networks, images and
                                        build contexts, version skew against the home, standby data, disk, prune (read-only; exit 1 on a failure)
-       hermes failover takeover|handback [--check] <group>   Hermes decides the group instead of its bash watcher, or back (docs/m4.md, M4e): the
-                                       watcher's cron line goes off and the takeover file on, or the reverse, with the watcher's lock held; refuses
-                                       unless the group is idle. --check only says whether it can be done now.
+       hermes failover takeover [--check] <group>   Hermes decides the group from now on (docs/m4.md, M4e): the takeover file on, once the live
+                                       decider runs, the home is healthy, the plans build and the standby is ready. --check only says whether it can be done now.
        hermes failover drill [--for 60m] start|home|end <group>   drill mode, on the group's decider: its home seen as down, then healthy again;
                                        the real requests and plans follow (docs/m4.md, M4d E4e). A real group must be taken over first, and "start"
                                        has its home stop its services. It ends on its own after an hour.
@@ -210,8 +209,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverAsk(args, stdout, stderr)
 	case "check-standby":
 		return failoverCheckStandby(args, stdout, stderr)
-	case "takeover", "handback":
-		return failoverTakeover(sub, args, stdout, stderr)
+	case "takeover":
+		return failoverTakeover(args, stdout, stderr)
 	case "drill":
 		return failoverDrill(args, stdout, stderr)
 	case "fence":

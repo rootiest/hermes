@@ -18,9 +18,9 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// Takeover is the record that Hermes, not the bash watcher, decides a group (docs/m4.md, M4e): a file in Hermes's data directory, written by
-// `hermes failover takeover` on the group's decider once the watcher's cron line is off, and removed by `handback` before the line is put back.
-// While it is there the live runner judges the group and the shadow does not; while it is not, the live runner does nothing at all.
+// Takeover is the record that Hermes decides a group (docs/m4.md, M4e): a file in Hermes's data directory, written by `hermes failover takeover`
+// on the group's decider (once from the group's bash watcher, retired since). While it is there the live runner judges the group and the shadow
+// does not; while it is not, the live runner does nothing at all.
 type Takeover struct {
 	Since time.Time `json:"since"`
 	By    string    `json:"by"`
@@ -111,7 +111,7 @@ func WriteQuiesced(path string, q Quiesced) error {
 // so the live decider starts from nothing instead.
 func LiveStateKey(group string) string { return group + "@live" }
 
-// Live is the decider of a group that has been taken over from its bash watcher: the policy on the real checks, with real effects and no markings
+// Live is the decider of a group that has been taken over: the policy on the real checks, with real effects and no markings
 // (docs/m4.md, M4e). It differs from a Drill only in where its checks come from, and that its requests and notices are the real ones.
 type Live struct {
 	Group   string
@@ -122,8 +122,8 @@ type Live struct {
 	Do      Actions
 	// Marker says whether the group's promoted marker is set (this host is the group's first backup); nil when it cannot read it.
 	Marker func() bool
-	// Lock takes the run lock (a handback holds it to wait for a run in progress, and to keep the next from starting); ErrLockBusy when it is held,
-	// and the run is then skipped. nil: no lock.
+	// Lock takes the run lock (one run at a time: a run still going when the next is due holds it); ErrLockBusy when it is held, and the run is
+	// then skipped. nil: no lock.
 	Lock func() (release func(), err error)
 	// ReadyFile is touched by every run, taken over or not: `hermes failover takeover` reads it as the proof that this runner is there to take over
 	// (a host without its key, notifications or lending window has none, and a takeover would leave the group with no decider).
@@ -438,7 +438,8 @@ func (e *liveEffects) Status(id, st string) {
 
 func (e *liveEffects) Log(msg string) { e.l.record(e.ctx, "log", msg) }
 
-// RemoveTakeover removes a group's takeover file (a handback); a group that is not taken over is already as it should be.
+// RemoveTakeover removes a group's takeover file (by hand: Hermes then decides nothing for it); a group that is not taken over is already as it
+// should be.
 func RemoveTakeover(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

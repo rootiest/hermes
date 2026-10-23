@@ -45,8 +45,7 @@ func TestOneHoldsTheLockAndTheOtherWaitsOrGivesUp(t *testing.T) {
 
 func TestWhatAHostMayTakeOver(t *testing.T) {
 	y := strings.Replace(shadowManifest, "b: {home: heracles, backups: [atlas]}",
-		"b: {home: heracles, backups: [atlas], check: {url: https://status.example.dev/healthz, pool: c5b93953785a240c953572b533e77c92}, watcher: {script: docker/failover/watch-rev.sh}}", 1)
-	y = strings.Replace(y, "check: {url: https://git.example.dev/", "watcher: {script: docker/failover/watch-fwd.sh, lock: .watch-fwd.lock}, check: {url: https://git.example.dev/", 1)
+		"b: {home: heracles, backups: [atlas], check: {url: https://status.example.dev/healthz, pool: c5b93953785a240c953572b533e77c92}}", 1)
 	m, err := manifest.Parse(strings.NewReader(y))
 	if err == nil {
 		err = m.Validate()
@@ -59,12 +58,11 @@ func TestWhatAHostMayTakeOver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("group b is decided and run from Atlas: %v", err)
 	}
-	if h.Script != filepath.Join(home, "docker/failover/watch-rev.sh") || h.Dir != filepath.Join(home, "docker/failover") || h.LockName != ".watch.lock" ||
-		h.Marker != filepath.Join(home, "m-rev") {
-		t.Errorf("the watcher's script, directory, lock and the group's marker: %+v", h)
+	if h.Marker != filepath.Join(home, "m-rev") || h.Group != "b" {
+		t.Errorf("the group's marker: %+v", h)
 	}
-	if h, err = handoverFor(m, "a", "heracles", home, nil); err != nil || h.LockName != ".watch-fwd.lock" {
-		t.Errorf("group a on Heracles takes watch-fwd.sh's own lock: %v %+v", err, h)
+	if _, err = handoverFor(m, "a", "heracles", home, nil); err != nil {
+		t.Errorf("group a on Heracles: %v", err)
 	}
 	for name, c := range map[string]struct{ group, self, want string }{
 		"another host's group": {"b", "heracles", "is decided by atlas"},
@@ -73,10 +71,6 @@ func TestWhatAHostMayTakeOver(t *testing.T) {
 		if _, err := handoverFor(m, c.group, c.self, home, nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
-	}
-	m.FailoverGroups["b"] = func() manifest.FailoverGroup { g := m.FailoverGroups["b"]; g.Watcher = nil; return g }()
-	if _, err := handoverFor(m, "b", "atlas", home, nil); err == nil || !strings.Contains(err.Error(), "names no bash watcher") {
-		t.Errorf("a group with no watcher has nothing to take over from: %v", err)
 	}
 }
 
@@ -87,7 +81,7 @@ hosts:
   heracles: {nickname: Heracles, tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: m}
 cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}
 failover_groups:
-  b: {home: heracles, backups: [atlas], check: {url: https://status.example.dev/healthz, pool: c5b93953785a240c953572b533e77c92}, watcher: {script: docker/failover/watch-rev.sh}, receive: {}}
+  b: {home: heracles, backups: [atlas], check: {url: https://status.example.dev/healthz, pool: c5b93953785a240c953572b533e77c92}, receive: {}}
 services:
   hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}, failover: b}
 `
@@ -104,7 +98,7 @@ func TestADrillOfARealGroupNeedsItTakenOverAndIdleAndStopsNothingOtherwise(t *te
 		code := failoverDrill(append([]string{"--manifest", mf, "--host", "atlas"}, args...), &out, &errb)
 		return code, errb.String()
 	}
-	if code, msg := run("start", "b"); code != 1 || !strings.Contains(msg, "decided by its bash watcher") {
+	if code, msg := run("start", "b"); code != 1 || !strings.Contains(msg, "Hermes does not decide group b yet") {
 		t.Errorf("not taken over: %d %q", code, msg)
 	}
 	if err := failover.WriteTakeover(failover.TakeoverPath(dataDir(), "b"), failover.Takeover{Since: time.Now(), By: "test"}); err != nil {
@@ -132,7 +126,7 @@ func TestADrillOfARealGroupNeedsItTakenOverAndIdleAndStopsNothingOtherwise(t *te
 	if code, msg := run("home", "b"); code != 1 || !strings.Contains(msg, "drill mode is not on") {
 		t.Errorf("home before start: %d %q", code, msg)
 	}
-	// a group on another host's decider, and a group with no watcher
+	// a group on another host's decider
 	if code, msg := runDrillAs(mf, "heracles", "start", "b"); code != 1 || !strings.Contains(msg, "is decided by atlas") {
 		t.Errorf("%d %q", code, msg)
 	}

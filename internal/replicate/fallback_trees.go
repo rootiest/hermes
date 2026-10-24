@@ -361,9 +361,42 @@ func (f *Fallback) SyncTree(ctx context.Context, service, tree string, opt TreeO
 						stampAt = st.ModTime()
 					}
 				}
+				if s.Install != nil {
+					// Hermes installs this service's copies: a sync by hand is the install, with --large for a first copy over the bound
+					// (the daemon's message says to run this; it compared only, and nothing was installed: 2026-10-23, Gitea on Prometheus)
+					if s.Mode != manifest.ModeOn && !opt.Apply {
+						return state.ReplicaRun{}, fmt.Errorf("the manifest says %s for %s: add --apply to install by hand", s.Mode, s.Name)
+					}
+					if err := f.canInstallByHand(ctx, s); err != nil {
+						return state.ReplicaRun{}, err
+					}
+					return f.installTree(ctx, s, t, opt)
+				}
 				return f.compareTree(ctx, s, t, stampAt, opt)
 			}
 		}
 	}
 	return state.ReplicaRun{}, fmt.Errorf("no tree %q of service %q is replicated to this host", tree, service)
+}
+
+// canInstallByHand refuses a sync by hand into the standby when the daemon would not install: this host promoted, the standby container running,
+// the kill switch set, or the manifest's dry-run without --apply (checked by the caller).
+func (f *Fallback) canInstallByHand(ctx context.Context, s FallbackService) error {
+	in := s.Install
+	switch {
+	case f.Killed != nil && f.Killed():
+		return fmt.Errorf("not installing: the kill switch is set")
+	case in.Promoted != nil && in.Promoted():
+		return fmt.Errorf("not installing: this host is promoted, its standby copies serve")
+	}
+	if in.InUse != nil {
+		used, err := in.InUse(ctx)
+		if err != nil {
+			return fmt.Errorf("is the standby container running: %w", err)
+		}
+		if used {
+			return fmt.Errorf("not installing: the standby container runs here, so its copy is in use (stop it first)")
+		}
+	}
+	return nil
 }

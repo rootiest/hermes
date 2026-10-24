@@ -88,7 +88,7 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 		f.installOne(ctx, s, idx, sub, sn)
 	}
 	for _, t := range s.Trees {
-		f.installTree(ctx, s, t)
+		f.installTree(ctx, s, t, TreeOptions{})
 	}
 	f.setWaiting(s.Name, "", "")
 	f.markDone(s, idx, started)
@@ -242,52 +242,47 @@ func ReplaceFile(src, dst string) error {
 // installTree installs one file tree into its standby path: the standby walked with the tree's excludes (so what is excluded, the service's
 // database among it, is never deleted), anything not Hermes's user's handed back to it through the helper container first (as the old pull
 // re-owned what a standby container had chowned), the plan applied in place, and the result checked against the owner's manifest.
-func (f *Fallback) installTree(ctx context.Context, s FallbackService, t FallbackTree) {
+// opt.Large (a sync by hand) allows more than the byte bound: a first copy.
+func (f *Fallback) installTree(ctx context.Context, s FallbackService, t FallbackTree, opt TreeOptions) (state.ReplicaRun, error) {
 	started := f.now()
 	subject := t.Name + "/"
 	run := state.ReplicaRun{Service: s.Name, Subject: subject, Kind: manifest.KindFiles, Started: started}
-	fail := func(err error) {
+	fail := func(err error) (state.ReplicaRun, error) {
 		run.Finished, run.Verdict, run.Summary = f.now(), state.VerdictError, err.Error()
 		f.record(s, run)
 		f.logf("hermes: replica %s: %s: %v", s.Name, subject, err)
+		return run, err
 	}
 	want, err := f.fetchManifest(ctx, s, t.Name)
 	if err != nil {
-		fail(fmt.Errorf("the owner's tree %s: %w", t.Name, err))
-		return
+		return fail(fmt.Errorf("the owner's tree %s: %w", t.Name, err))
 	}
 	if err := os.MkdirAll(t.Standby, 0o755); err != nil {
-		fail(err)
-		return
+		return fail(err)
 	}
 	if foreign, err := notOurs(t.Standby); err != nil {
-		fail(fmt.Errorf("reading the standby %s: %w", t.Standby, err))
-		return
+		return fail(fmt.Errorf("reading the standby %s: %w", t.Standby, err))
 	} else if foreign {
 		if f.RootChown == nil {
-			fail(fmt.Errorf("the standby %s holds files that are not Hermes's user's and no helper container is configured", t.Standby))
-			return
+			return fail(fmt.Errorf("the standby %s holds files that are not Hermes's user's and no helper container is configured", t.Standby))
 		}
 		if err := f.RootChown(ctx, t.Standby); err != nil {
-			fail(fmt.Errorf("handing %s back to Hermes's user: %w", t.Standby, err))
-			return
+			return fail(fmt.Errorf("handing %s back to Hermes's user: %w", t.Standby, err))
 		}
 		f.logf("hermes: replica %s: re-owned %s", s.Name, t.Standby)
 	}
 	cc := f.caches(s.Name, t.Name)
 	have, err := Walk(ctx, t.Standby, t.Excludes, true, cc.old)
 	if err != nil {
-		fail(fmt.Errorf("reading the standby %s: %w", t.Standby, err))
-		return
+		return fail(fmt.Errorf("reading the standby %s: %w", t.Standby, err))
 	}
 	plan := PlanCopy(have, want)
 	max := s.MaxBytes
 	if max <= 0 {
 		max = DefaultMaxTreeBytes
 	}
-	if plan.Bytes() > max {
-		fail(fmt.Errorf("installing %s needs %d bytes, over the bound of %d: run `hermes replicate sync %s %s --apply --large` by hand", t.Name, plan.Bytes(), max, s.Name, t.Name))
-		return
+	if plan.Bytes() > max && !opt.Large {
+		return fail(fmt.Errorf("installing %s needs %d bytes, over the bound of %d: run `hermes replicate sync %s %s --apply --large` by hand", t.Name, plan.Bytes(), max, s.Name, t.Name))
 	}
 	var applied treeApplied
 	if !plan.Empty() {
@@ -295,8 +290,7 @@ func (f *Fallback) installTree(ctx context.Context, s FallbackService, t Fallbac
 	}
 	after, err := Walk(ctx, t.Standby, t.Excludes, true, cc.old)
 	if err != nil {
-		fail(fmt.Errorf("reading the standby after the install: %w", err))
-		return
+		return fail(fmt.Errorf("reading the standby after the install: %w", err))
 	}
 	res := CompareTreesWith(after, want, f.now().Add(-s.moving()).UnixNano(), CompareOptions{IgnoreMode: t.IgnoreMode})
 	run.Finished, run.Files, run.Bytes = f.now(), len(after.Entries), applied.Bytes
@@ -317,6 +311,10 @@ func (f *Fallback) installTree(ctx context.Context, s FallbackService, t Fallbac
 	if run.Verdict == state.VerdictInstalled && !plan.Empty() {
 		f.logf("hermes: replica %s: %s", s.Name, run.Summary)
 	}
+	if run.Verdict == state.VerdictError {
+		return run, errors.New(run.Summary)
+	}
+	return run, nil
 }
 
 // currentUID is this process's user (a variable for the tests).

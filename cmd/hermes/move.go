@@ -71,6 +71,10 @@ func failoverMove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer db.Close()
+	if why := staleMarker(context.Background(), m, group, home, db); why != "" {
+		fmt.Fprintf(stderr, "hermes: %s\n", why)
+		return 1
+	}
 	k := loadHostKey(m, self, defaultHostKey())
 	if k == nil {
 		fmt.Fprintln(stderr, "hermes: this host has no host key to ask the home with")
@@ -135,4 +139,21 @@ func lastCopy(m *manifest.Manifest, group, self, home string, db *state.DB, sign
 		// a second of slack: the owner's clock and this host's
 		return f.InstallNow(ctx, service, asked.Add(-time.Second), replicate.TreeOptions{Apply: true, Large: true})
 	}
+}
+
+// staleMarker says why a move must not start: the group's promoted marker is already here, but no move of the group is under way to resume (a
+// running one, or one that failed past its point of no return). Copies may run here from an earlier promotion, and the move's last copy would be
+// installed under them. "" is no reason.
+func staleMarker(ctx context.Context, m *manifest.Manifest, group, home string, db *state.DB) string {
+	marker := absUnder(home, m.GroupMarker(group))
+	if _, err := os.Stat(marker); err != nil {
+		return ""
+	}
+	if running, err := db.RunningPlan(ctx, group); err == nil && running != nil && running.Kind == failback.KindMove {
+		return ""
+	}
+	if last, err := db.Plans(ctx, group, 1); err == nil && len(last) == 1 && last[0].Kind == failback.KindMove && last[0].Status == state.PlanFailed {
+		return ""
+	}
+	return fmt.Sprintf("group %s's promoted marker %s is already here, and no move of it is under way: the group is promoted here already (clear the marker only if it is not)", group, marker)
 }

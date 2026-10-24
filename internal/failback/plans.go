@@ -466,13 +466,47 @@ func MovePlan(b Backup) (executor.Plan, error) {
 			return QuiesceHome(ctx, b.Quiet, g.Home, b.Group, "move-"+id, start, 2*time.Second, 5*time.Minute)
 		}
 	}
-	steps = append(steps, executor.Step{Name: "stop the group's services on " + g.Home, Do: quiet(false), Undo: quiet(true)})
+	// a failed step's own Undo is never run: a stop that did not end in time (the home's plan still running) waits for it to end, whichever way,
+	// and starts the home again itself, so that a failed move never leaves the home stopped
+	stop := func(ctx context.Context) error {
+		err := quiet(false)(ctx)
+		if err == nil {
+			return nil
+		}
+		id := "move-" + executor.PlanID(ctx)
+		_ = QuiesceHome(ctx, b.Quiet, g.Home, b.Group, id, false, 5*time.Second, 15*time.Minute)
+		if serr := quiet(true)(ctx); serr != nil {
+			return errors.Join(err, fmt.Errorf("starting %s's services again failed too, start them by hand: %w", g.Home, serr))
+		}
+		return err
+	}
+	steps = append(steps, executor.Step{Name: "stop the group's services on " + g.Home, Do: stop, Undo: quiet(true)})
 	steps = append(steps, b.Steps.SetMarker(b.M.GroupMarker(b.Group)))
 	for _, id := range services {
 		steps = append(steps, executor.Step{Name: "take " + g.Home + "'s last copy of " + id + " and install it here",
 			Do: func(ctx context.Context) error { return b.LastCopy(ctx, id) }})
 	}
-	steps = append(steps, b.startCopies(g)...)
+	// before the point of no return, a start that fails part way (compose up started some containers) stops what it started itself: its own Undo
+	// is never run, and the undo of the steps before it starts the home again, so a half-started copy here would be a second writer
+	copies := b.startCopies(g)
+	for i := range copies {
+		do, undo := copies[i].Do, copies[i].Undo
+		if undo != nil {
+			copies[i].Do = func(ctx context.Context) error {
+				err := do(ctx)
+				if err != nil {
+					if uerr := undo(ctx); uerr != nil {
+						return errors.Join(err, fmt.Errorf("stopping what it started: %w", uerr))
+					}
+				}
+				return err
+			}
+		}
+		if copies[i].Commit {
+			break
+		}
+	}
+	steps = append(steps, copies...)
 	steps = append(steps, b.Steps.PointTarget(target, here, b.Self, ""))
 	return executor.Plan{Group: b.Group, Kind: KindMove, Steps: steps}, nil
 }

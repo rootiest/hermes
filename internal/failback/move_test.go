@@ -6,6 +6,7 @@ package failback
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,11 +43,17 @@ dns:
   default: edge3.example.dev
 `
 
-// fakeQuiet answers every request done, and remembers them.
-type fakeQuiet struct{ asked []string }
+// fakeQuiet answers every request done (or a stop still running, when slow), and remembers them.
+type fakeQuiet struct {
+	asked []string
+	slow  bool
+}
 
 func (q *fakeQuiet) Quiesce(_ context.Context, home, group, ref string, start bool) (api.ReceiveStatus, error) {
 	q.asked = append(q.asked, map[bool]string{false: "stop ", true: "start "}[start]+home+" "+group)
+	if q.slow && !start {
+		return api.ReceiveStatus{Status: state.PlanFailed, Error: "still running"}, nil
+	}
 	return api.ReceiveStatus{Status: state.PlanDone}, nil
 }
 
@@ -68,8 +75,11 @@ func TestAMoveStopsTheHomeTakesTheLastCopyAndPointsTheTarget(t *testing.T) {
 	dns := memDNS{"edge3.example.dev": "192.0.2.1"}
 	var copied []string
 	copyErr := error(nil)
+	compose := &moveCompose{}
+	marker := filepath.Join(home, "docker/failover/PROMOTED-C")
+	markerSet := func() bool { _, err := os.Stat(marker); return err == nil }
 	b := Backup{M: m, Group: "c", Self: "prometheus", HomeDir: home, Quiet: q,
-		Steps:    &executor.Steps{Home: home, DNS: dns, Compose: &moveCompose{}, Sleep: noSleep},
+		Steps:    &executor.Steps{Home: home, DNS: dns, Compose: compose, Sleep: noSleep},
 		LastCopy: func(_ context.Context, svc string) error { copied = append(copied, svc); return copyErr }}
 	p, err := MovePlan(b)
 	if err != nil {
@@ -87,30 +97,51 @@ func TestAMoveStopsTheHomeTakesTheLastCopyAndPointsTheTarget(t *testing.T) {
 	defer db.Close()
 	r := &executor.Runner{DB: db}
 
-	// the last copy fails: nothing started here, the marker cleared, the home started again, DNS untouched
-	copyErr = errors.New("the owner is gone")
-	res, err := r.Run(context.Background(), p)
-	if err != nil || res.Status != state.PlanUndone {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if strings.Join(q.asked, ", ") != "stop atlas c, start atlas c" || dns["edge3.example.dev"] != "192.0.2.1" {
-		t.Errorf("undone: %v %v", q.asked, dns)
+	run := func() string {
+		t.Helper()
+		q.asked, copied, compose.calls = nil, nil, nil
+		p, err := MovePlan(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := r.Run(context.Background(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Status
 	}
 
-	q.asked, copyErr = nil, nil
-	p, _ = MovePlan(b)
-	if res, err := r.Run(context.Background(), p); err != nil || res.Status != state.PlanDone {
-		t.Fatalf("%+v %v", res, err)
+	// the last copy fails: nothing started here, the marker cleared, the home started again, DNS untouched
+	copyErr = errors.New("the owner is gone")
+	if st := run(); st != state.PlanUndone || strings.Join(q.asked, ", ") != "stop atlas c, start atlas c" || len(compose.calls) != 0 ||
+		dns["edge3.example.dev"] != "192.0.2.1" || markerSet() {
+		t.Errorf("a failed last copy: %s %v %v %v marker %v", st, q.asked, compose.calls, dns, markerSet())
 	}
-	if strings.Join(q.asked, ", ") != "stop atlas c" || dns["edge3.example.dev"] != "192.0.2.3" || strings.Join(copied, ",") != "gitea,gitea" {
-		t.Errorf("moved: %v %v %v", q.asked, dns, copied)
+	copyErr = nil
+
+	// a start that fails part way stops what it started before the home is started again: never two writers
+	compose.fail = errors.New("one container would not start")
+	if st := run(); st != state.PlanUndone || strings.ReplaceAll(strings.Join(compose.calls, ", "), home+"/", "") != "up docker/gitea, stop docker/gitea" ||
+		strings.Join(q.asked, ", ") != "stop atlas c, start atlas c" || markerSet() || dns["edge3.example.dev"] != "192.0.2.1" {
+		t.Errorf("a failed start: %s %v %v marker %v", st, compose.calls, q.asked, markerSet())
+	}
+	compose.fail = nil
+
+	// a stop that does not end: the step waits for it, then starts the home again itself (a failed step's Undo is never run)
+	q.slow = true
+	if st := run(); st != state.PlanUndone || !strings.HasSuffix(strings.Join(q.asked, ", "), "start atlas c") || len(copied) != 0 {
+		t.Errorf("a stop that does not end: %s %v %v", st, q.asked, copied)
+	}
+	q.slow = false
+
+	if st := run(); st != state.PlanDone || strings.Join(q.asked, ", ") != "stop atlas c" || dns["edge3.example.dev"] != "192.0.2.3" ||
+		strings.Join(copied, ",") != "gitea" || strings.ReplaceAll(strings.Join(compose.calls, ", "), home+"/", "") != "up docker/gitea" || !markerSet() {
+		t.Errorf("moved: %v %v %v %v marker %v", q.asked, dns, copied, compose.calls, markerSet())
 	}
 
 	// a target already pointed elsewhere: the group is not at home, and nothing is stopped
-	q.asked = nil
-	p, _ = MovePlan(b)
-	if res, _ := r.Run(context.Background(), p); res.Status != state.PlanUndone || len(q.asked) != 0 {
-		t.Errorf("not at home: %+v %v", res, q.asked)
+	if st := run(); st != state.PlanUndone || len(q.asked) != 0 {
+		t.Errorf("not at home: %s %v", st, q.asked)
 	}
 
 	// what a move cannot do
@@ -124,11 +155,14 @@ func TestAMoveStopsTheHomeTakesTheLastCopyAndPointsTheTarget(t *testing.T) {
 	}
 }
 
-type moveCompose struct{ calls []string }
+type moveCompose struct {
+	calls []string
+	fail  error
+}
 
 func (c *moveCompose) Up(_ context.Context, dir string, s ...string) error {
 	c.calls = append(c.calls, "up "+dir)
-	return nil
+	return c.fail
 }
 
 func (c *moveCompose) Stop(_ context.Context, dir string, s ...string) error {

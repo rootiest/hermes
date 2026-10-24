@@ -72,6 +72,16 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			return // the generation is tried again once it stops
 		}
 	}
+	unlock, err := f.installLock(ctx, s.Name, 0)
+	if err != nil {
+		f.setWaiting(s.Name, "busy", "not installing: "+err.Error())
+		return // tried again at the next run
+	}
+	defer unlock()
+	if in.Promoted != nil && in.Promoted() { // again, under the lock: a move sets the marker, then installs its last copy under it
+		f.setWaiting(s.Name, "promoted", "not installing: this host is promoted, its standby copies serve")
+		return
+	}
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
 		byName[sn.Name] = sn
@@ -349,7 +359,9 @@ func notOurs(root string) (bool, error) {
 // InstallNow installs one service's newest generation and its trees here at once, whatever the schedule (a planned move, docs/m4f.md P2): the
 // stopped home's last copy. The generation must have been taken at or after `after` (the home's stop), so nothing older than the stop is
 // started, and it must hold every subject. It does not wait on this host's promoted marker (the move sets it first, so that the daemon keeps
-// away from what it installs), but it does on the kill switch and a running standby container. opt.Large lets a tree pass the byte bound.
+// away from what it installs), but it does on the kill switch and a running standby container. opt.Large lets a tree pass the byte bound. It holds
+// the service's install lock, so a scheduled install that began before the marker ends first. A service with several databases could be left
+// with some of them installed when one fails: the move is undone, and the next scheduled install puts the standby right (Gitea has one).
 func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Time, opt TreeOptions) error {
 	f.initMaps()
 	var s FallbackService
@@ -376,6 +388,11 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 			return errors.New("not installing: the standby container runs here, so its copy is in use")
 		}
 	}
+	unlock, err := f.installLock(ctx, s.Name, 30*time.Minute) // a scheduled install already running ends first
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	started := f.now()
 	var idx Index
 	if _, err := f.getJSON(ctx, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {

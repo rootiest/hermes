@@ -240,3 +240,23 @@ func TestAMovesLastCopyIsTakenAndInstalledNow(t *testing.T) {
 		t.Errorf("the standby copy is the last generation: %d users", n)
 	}
 }
+
+// Another process installing the same service (a move's last copy, a sync by hand) holds its install lock: the daemon installs nothing beside it,
+// and tries again at its next run (found in review, 2026-10-24).
+func TestTheDaemonInstallsNothingWhileAnotherInstallHoldsTheLock(t *testing.T) {
+	w, _ := installWorld(t)
+	w.newGeneration("S2", `INSERT INTO users VALUES (3,'c')`)
+	unlock, err := w.fb.InstallLockForTest(bg, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.fb.Tick(bg)
+	if n := users(t, w.standby); n == 3 {
+		t.Fatal("installed beside another install")
+	}
+	unlock()
+	w.fb.Tick(bg)
+	if n := users(t, w.standby); n != 3 {
+		t.Errorf("installed once the lock is free: %d users", n)
+	}
+}

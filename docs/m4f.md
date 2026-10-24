@@ -72,6 +72,18 @@ It refuses a group the live decider has taken over here (a decider would be aske
 with a pool (a move points a DNS target), and a service with no replica. No maintenance page: the home's Caddy answers 502 for the few minutes
 Gitea is stopped. One by hand on the home, before the move, if wanted: `echo "Moving to Prometheus" > ~/docker/caddy/errors/maintenance/gitea`.
 
+Safety, from a review of the build (2026-10-24):
+- A failed step's own undo is never run, so the steps that could leave something behind clean up themselves: a stop that does not end in five
+  minutes waits for the home's plan to end and starts the home again; a start that fails part way stops what it started before the home is
+  started again (never two writers).
+- One install at a time per service on a host (a lock the daemon, a sync by hand and a move share): a scheduled install that began before the
+  marker ends before the last copy, and the daemon, under the lock, sees the marker and stays away.
+- A marker already here with no move to resume (a group promoted here already) refuses the move.
+- A crash part way leaves the plan running: `hermes failover move <group>` again resumes it (the same steps, the same request to the home), and
+  nothing restarts the home on its own until then.
+- Any host the replica goes to may ask for a generation now (signed): more generations, each dropping the oldest of the three kept. Accepted: they
+  are the service's own fallbacks.
+
 Then the manifest follows (P3, a PR and a deploy): the group's home becomes this host. Until then the marker says where it runs.
 
 ### P3. Group C in the manifest

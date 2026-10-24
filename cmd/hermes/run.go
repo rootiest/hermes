@@ -179,6 +179,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	if replicaOwner != nil { // a nil *Owner in the interface would not be nil
 		srv.Replica = replicaOwner
+		srv.Snapshot = replicaOwner
 	}
 	if notifier != nil { // nor a nil *Engine
 		srv.Notify = notifier

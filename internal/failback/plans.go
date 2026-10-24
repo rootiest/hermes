@@ -29,6 +29,7 @@ import (
 const (
 	KindPromote  = "promote"
 	KindFailback = "failback"
+	KindMove     = "move"
 )
 
 // Asker asks a group's home to receive its data, and how the receive stands (docs/api.md, /v1/failover/receive).
@@ -245,8 +246,12 @@ type Backup struct {
 	// StandbyReport makes the standby readiness check and records and tells what it found (docs/m4.md). It is the promotion's first step and it never
 	// stops the promotion: a promotion with a known gap (a service that cannot start) beats none. nil: no such step.
 	StandbyReport func(ctx context.Context)
-	UID           int // Hermes's user, for MakeReadable
-	GID           int
+	// Quiet asks the home to stop (and, undone, start) the group's services: a move's first change (docs/m4f.md). HTTPAsker.
+	Quiet Quiescer
+	// LastCopy takes the stopped home's last copy of a service's data and installs it here: a move's (docs/m4f.md).
+	LastCopy func(ctx context.Context, service string) error
+	UID      int // Hermes's user, for MakeReadable
+	GID      int
 	// waits (defaults: 20 tries 3 s apart for a container's health, 12 tries 5 s apart for a URL, 2 h for the lending window, 1 h for the
 	// home's receive, polled every 10 s)
 	HealthTries int
@@ -400,6 +405,110 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		steps = append(steps, st)
 	}
 	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps}, nil
+}
+
+// MovePlan is a planned move of the group to its first backup (docs/m4f.md, P2): the owner's command, not a decision, and a promotion's steps but
+// for two things. The home stops the group's services first, so nothing writes there any more; and each service's data is the stopped home's last
+// copy, taken and installed now, not the standby's last scheduled one. The promoted marker is set before that copy, so that this host's own
+// replica keeps away from what it installs (and, once the copies run, never installs over them). Before the first copy is healthy, any failure
+// undoes the steps done: the copies stopped here, the marker cleared, the home's services started again. After it the group's target is pointed
+// here. What follows a move is the manifest's: the group's home becomes this host.
+func MovePlan(b Backup) (executor.Plan, error) {
+	b = b.defaults()
+	g, err := b.group()
+	if err != nil {
+		return executor.Plan{}, err
+	}
+	if g.Receive == nil {
+		return executor.Plan{}, fmt.Errorf("group %s has no receive block: its home cannot be asked to stop its services", b.Group)
+	}
+	if b.Quiet == nil || b.LastCopy == nil {
+		return executor.Plan{}, fmt.Errorf("a move needs a way to ask %s to stop and to take its last copy", g.Home)
+	}
+	if pool(g) != "" {
+		return executor.Plan{}, fmt.Errorf("group %s has a Cloudflare pool: a move points the group's DNS target, so the group must have none", b.Group)
+	}
+	target := b.M.DNS.GroupTarget(b.Group)
+	if target == "" {
+		return executor.Plan{}, fmt.Errorf("group %s has no DNS target to point here", b.Group)
+	}
+	services := b.M.GroupServices(b.Group)
+	for _, id := range services {
+		if b.M.Services[id].Replica == nil {
+			return executor.Plan{}, fmt.Errorf("%s has no replica: nothing would bring its data here", id)
+		}
+	}
+	home, here := b.M.Hosts[g.Home].Public, b.M.Hosts[b.Self].Public
+	var steps []executor.Step
+	if b.Steps.Room != nil {
+		steps = append(steps, b.Steps.CheckRoom(services))
+	}
+	steps = append(steps, executor.Step{Name: "check " + target + " points at " + g.Home, Do: func(ctx context.Context) error {
+		if b.Steps.DNS == nil {
+			return executor.ErrNoDNS
+		}
+		now, err := b.Steps.DNS.Address(ctx, target)
+		if err != nil {
+			return err
+		}
+		if now != home {
+			return fmt.Errorf("%s points at %q, not %s's %s: the group is not at home", target, now, g.Home, home)
+		}
+		return nil
+	}})
+	// the request is named by the plan, so a resumed plan asks the same request again, and its undo starts what that one stopped
+	quiet := func(start bool) func(context.Context) error {
+		return func(ctx context.Context) error {
+			id := executor.PlanID(ctx)
+			if id == "" {
+				return errors.New("the move's plan has no id to name its request to the home by")
+			}
+			return QuiesceHome(ctx, b.Quiet, g.Home, b.Group, "move-"+id, start, 2*time.Second, 5*time.Minute)
+		}
+	}
+	// a failed step's own Undo is never run: a stop that did not end in time (the home's plan still running) waits for it to end, whichever way,
+	// and starts the home again itself, so that a failed move never leaves the home stopped
+	stop := func(ctx context.Context) error {
+		err := quiet(false)(ctx)
+		if err == nil {
+			return nil
+		}
+		id := "move-" + executor.PlanID(ctx)
+		_ = QuiesceHome(ctx, b.Quiet, g.Home, b.Group, id, false, 5*time.Second, 15*time.Minute)
+		if serr := quiet(true)(ctx); serr != nil {
+			return errors.Join(err, fmt.Errorf("starting %s's services again failed too, start them by hand: %w", g.Home, serr))
+		}
+		return err
+	}
+	steps = append(steps, executor.Step{Name: "stop the group's services on " + g.Home, Do: stop, Undo: quiet(true)})
+	steps = append(steps, b.Steps.SetMarker(b.M.GroupMarker(b.Group)))
+	for _, id := range services {
+		steps = append(steps, executor.Step{Name: "take " + g.Home + "'s last copy of " + id + " and install it here",
+			Do: func(ctx context.Context) error { return b.LastCopy(ctx, id) }})
+	}
+	// before the point of no return, a start that fails part way (compose up started some containers) stops what it started itself: its own Undo
+	// is never run, and the undo of the steps before it starts the home again, so a half-started copy here would be a second writer
+	copies := b.startCopies(g)
+	for i := range copies {
+		do, undo := copies[i].Do, copies[i].Undo
+		if undo != nil {
+			copies[i].Do = func(ctx context.Context) error {
+				err := do(ctx)
+				if err != nil {
+					if uerr := undo(ctx); uerr != nil {
+						return errors.Join(err, fmt.Errorf("stopping what it started: %w", uerr))
+					}
+				}
+				return err
+			}
+		}
+		if copies[i].Commit {
+			break
+		}
+	}
+	steps = append(steps, copies...)
+	steps = append(steps, b.Steps.PointTarget(target, here, b.Self, ""))
+	return executor.Plan{Group: b.Group, Kind: KindMove, Steps: steps}, nil
 }
 
 // FailbackPlan is the first backup's failback (failback-fwd.sh, failback-rev.sh): stop the copies here (their data is now at rest; undone by

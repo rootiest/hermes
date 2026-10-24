@@ -370,6 +370,11 @@ func (f *Fallback) SyncTree(ctx context.Context, service, tree string, opt TreeO
 					if err := f.canInstallByHand(ctx, s); err != nil {
 						return state.ReplicaRun{}, err
 					}
+					unlock, err := f.installLock(ctx, s.Name, 30*time.Minute)
+					if err != nil {
+						return state.ReplicaRun{}, err
+					}
+					defer unlock()
 					return f.installTree(ctx, s, t, opt)
 				}
 				return f.compareTree(ctx, s, t, stampAt, opt)

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -71,6 +72,16 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			return // the generation is tried again once it stops
 		}
 	}
+	unlock, err := f.installLock(ctx, s.Name, 0)
+	if err != nil {
+		f.setWaiting(s.Name, "busy", "not installing: "+err.Error())
+		return // tried again at the next run
+	}
+	defer unlock()
+	if in.Promoted != nil && in.Promoted() { // again, under the lock: a move sets the marker, then installs its last copy under it
+		f.setWaiting(s.Name, "promoted", "not installing: this host is promoted, its standby copies serve")
+		return
+	}
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
 		byName[sn.Name] = sn
@@ -85,7 +96,7 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			f.fetchError(s, sub.Name, started, fmt.Errorf("%s", why))
 			continue
 		}
-		f.installOne(ctx, s, idx, sub, sn)
+		_ = f.installOne(ctx, s, idx, sub, sn) // recorded: the daemon goes on with the others
 	}
 	for _, t := range s.Trees {
 		f.installTree(ctx, s, t, TreeOptions{})
@@ -100,32 +111,35 @@ func (f *Fallback) markDone(s FallbackService, idx Index, started time.Time) {
 	f.mu.Unlock()
 }
 
-// installOne installs one database.
-func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot) {
+// installOne installs one database (the error is also recorded and logged, as the daemon has it).
+func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot) error {
 	started := f.now()
 	in := s.Install
 	have, err := f.hashOf(ctx, sub.Standby, in.Root)
 	if err != nil {
-		f.fetchError(s, sub.Name, started, fmt.Errorf("reading the standby copy %s: %w", sub.Standby, err))
-		return
+		err := fmt.Errorf("reading the standby copy %s: %w", sub.Standby, err)
+		f.fetchError(s, sub.Name, started, err)
+		return err
 	}
 	run := state.ReplicaRun{Service: s.Name, Subject: sub.Name, Kind: manifest.KindSQLite, Started: started, Verdict: state.VerdictInstalled, Bytes: sn.Bytes}
 	if have == sn.SHA256 {
 		run.Finished, run.Summary = f.now(), "unchanged: the standby copy is already generation "+idx.Gen
 		f.record(s, run)
-		return
+		return nil
 	}
 	dir := filepath.Join(f.Dir, s.Name)
 	tmp, err := f.fetch(ctx, s, idx.Gen, sn, dir)
 	if err != nil {
-		f.fetchError(s, sub.Name, started, fmt.Errorf("fetching %s: %w", sub.Name, err))
-		return
+		err := fmt.Errorf("fetching %s: %w", sub.Name, err)
+		f.fetchError(s, sub.Name, started, err)
+		return err
 	}
 	defer os.Remove(tmp)
 	if in.Stop != nil {
 		if err := in.Stop(ctx); err != nil {
-			f.fetchError(s, sub.Name, started, fmt.Errorf("stopping %s to install: %w", s.Name, err))
-			return
+			err := fmt.Errorf("stopping %s to install: %w", s.Name, err)
+			f.fetchError(s, sub.Name, started, err)
+			return err
 		}
 	}
 	err = f.replace(ctx, tmp, sub.Standby, in.Root)
@@ -135,13 +149,14 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 		}
 	}
 	if err != nil {
-		f.fetchError(s, sub.Name, started, fmt.Errorf("installing %s into %s: %w", sub.Name, sub.Standby, err))
-		return
+		err := fmt.Errorf("installing %s into %s: %w", sub.Name, sub.Standby, err)
+		f.fetchError(s, sub.Name, started, err)
+		return err
 	}
 	run.Finished, run.Summary = f.now(), fmt.Sprintf("installed generation %s (%d bytes) into %s", idx.Gen, sn.Bytes, sub.Standby)
 	f.record(s, run)
 	f.logf("hermes: replica %s: %s", s.Name, run.Summary)
-	return
+	return nil
 }
 
 func (f *Fallback) record(s FallbackService, run state.ReplicaRun) {
@@ -339,4 +354,74 @@ func notOurs(root string) (bool, error) {
 		return nil
 	})
 	return found, err
+}
+
+// InstallNow installs one service's newest generation and its trees here at once, whatever the schedule (a planned move, docs/m4f.md P2): the
+// stopped home's last copy. The generation must have been taken at or after `after` (the home's stop), so nothing older than the stop is
+// started, and it must hold every subject. It does not wait on this host's promoted marker (the move sets it first, so that the daemon keeps
+// away from what it installs), but it does on the kill switch and a running standby container. opt.Large lets a tree pass the byte bound. It holds
+// the service's install lock, so a scheduled install that began before the marker ends first. A service with several databases could be left
+// with some of them installed when one fails: the move is undone, and the next scheduled install puts the standby right (Gitea has one).
+func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Time, opt TreeOptions) error {
+	f.initMaps()
+	var s FallbackService
+	found := false
+	for _, c := range f.Services {
+		if c.Name == service {
+			s, found = c, true
+		}
+	}
+	switch {
+	case !found:
+		return fmt.Errorf("this host keeps no replica of %q", service)
+	case s.Install == nil:
+		return fmt.Errorf("Hermes does not install %s's copies here (the old pull does)", service)
+	case f.Killed != nil && f.Killed():
+		return errors.New("not installing: the kill switch is set")
+	}
+	if s.Install.InUse != nil {
+		used, err := s.Install.InUse(ctx)
+		if err != nil {
+			return fmt.Errorf("is the standby container running: %w", err)
+		}
+		if used {
+			return errors.New("not installing: the standby container runs here, so its copy is in use")
+		}
+	}
+	unlock, err := f.installLock(ctx, s.Name, 30*time.Minute) // a scheduled install already running ends first
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	started := f.now()
+	var idx Index
+	if _, err := f.getJSON(ctx, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
+		return fmt.Errorf("asking the owner for the index: %w", err)
+	}
+	if idx.TakenAt.Before(after) {
+		return fmt.Errorf("the owner's newest generation %s was taken at %s, before %s: not the last copy", idx.Gen, idx.TakenAt.Format(time.RFC3339), after.UTC().Format(time.RFC3339))
+	}
+	if len(idx.Errors) > 0 {
+		return fmt.Errorf("the owner's generation %s misses a subject: %v", idx.Gen, idx.Errors)
+	}
+	byName := map[string]Snapshot{}
+	for _, sn := range idx.Snapshots {
+		byName[sn.Name] = sn
+	}
+	for _, sub := range s.Subjects {
+		sn, ok := byName[sub.Name]
+		if !ok {
+			return fmt.Errorf("the owner's generation %s has no %s", idx.Gen, sub.Name)
+		}
+		if err := f.installOne(ctx, s, idx, sub, sn); err != nil {
+			return err
+		}
+	}
+	for _, t := range s.Trees {
+		if _, err := f.installTree(ctx, s, t, opt); err != nil {
+			return err
+		}
+	}
+	f.markDone(s, idx, started)
+	return nil
 }

@@ -1,6 +1,6 @@
 # M4f: the Gitea pilot
 
-Status: **plan**, 2026-10-23. Decided by the owner that day: Prometheus serves Gitea **itself** (its own Caddy and git SSH, reached through a DNS
+Status: **P0, P1 done, P2 built** (the move waits for group A's drill, hermes #175), 2026-10-24. Decided by the owner that day: Prometheus serves Gitea **itself** (its own Caddy and git SSH, reached through a DNS
 target of its own), **Heracles** is the backup for now (Atlas later), and the move waits only for group A's drill (hermes #175), not for the old plan's benchmark or
 Mattermost's two weeks.
 
@@ -51,46 +51,65 @@ Prometheus has no public 443 (it times out) and Hermes has no sudo there. Each s
    root-owned and excluded from the replica: copied once by hand in P0 (they never change).
 3. A dry run (the old G4 stage A): Prometheus's copy started with `network_mode: none` and the mirrors and cron off, checked, stopped.
 
-### P2. The move (Hermes: the new code)
+### P2. The move (built)
 
-`hermes move <service> --to <host>`, run on the target (Prometheus), the owner's command and a plan of the executor's (record, resume, undo,
-point of no return), so "the same code as a failover with a different trigger":
+`hermes failover move [--plan] <group>`, run on the group's first backup (Prometheus), the owner's command and a plan of the executor's (record,
+resume, undo, point of no return): a promotion's steps with a different trigger and two differences. `--plan` lists the steps and runs none.
 
-1. Checks first, nothing changed: the target has room (`failback.RoomCheck`, budgets) and disk, its copy is fresh (the last replica
-   run), the image matches, the group's DNS target exists and points at the home.
-2. The write freeze: the maintenance page on the home's Caddy (`update services --home` does the same), the runners paused.
-3. Stop the service on the home (the quiesce API the drills use), then a last replica run home → target (incremental: minutes).
-4. Start it on the target, wait for it to be healthy. **The point of no return.** Before it, any failure starts the home's copy again, lifts the
-   freeze and leaves DNS alone.
-5. Point the group's target at the target, read it back; lift the freeze.
-6. Placement: the target is the service's owner now (state, `/v1/placement`), so fences and the replica treat the old home as a standby.
+1. The room check (budgets), and the group's DNS target must point at the home (the group is at home).
+2. **The home stops the group's services** (the quiesce request a drill sends, signed; named by the plan, so a resumed plan asks the same request
+   and the undo starts what it stopped).
+3. **The promoted marker is set here**, before any data is touched: from then on this host's own replica keeps away (it does not install while
+   promoted), placement says the group is here, and the home's fence keeps its copies stopped.
+4. **The last copy**: the stopped home is asked for a generation now (`POST /v1/replica/<svc>/now`, signed, only for a host the replica goes
+   to), and that generation and the trees are installed here at once (`Fallback.InstallNow`: only a generation taken after the request, never while
+   the copy runs here, no byte bound: what is left is what changed since the last scheduled install).
+5. Start the copies, the first one healthy is **the point of no return**. Before it, any failure undoes the steps done in reverse: the copies here
+   stopped, the marker cleared, the home's services started again.
+6. Point the group's target here.
 
-Then the manifest follows (a PR): group C's `home: prometheus, backups: [heracles]`, the service's `home`, `fallbacks`, `replica.to: [heracles]`,
-Atlas's copy removed after a week (the old G6). Until that deploy, the placement says where it runs.
+It refuses a group the live decider has taken over here (a decider would be asked to fail back the moment the home stops answering), a group
+with a pool (a move points a DNS target), and a service with no replica. No maintenance page: the home's Caddy answers 502 for the few minutes
+Gitea is stopped. One by hand on the home, before the move, if wanted: `echo "Moving to Prometheus" > ~/docker/caddy/errors/maintenance/gitea`.
 
-The move is general (one service, or a group, to a host that holds a copy), but only Gitea uses it in M4.
+Safety, from a review of the build (2026-10-24):
+- A failed step's own undo is never run, so the steps that could leave something behind clean up themselves: a stop that does not end in five
+  minutes waits for the home's plan to end and starts the home again; a start that fails part way stops what it started before the home is
+  started again (never two writers).
+- One install at a time per service on a host (a lock the daemon, a sync by hand and a move share): a scheduled install that began before the
+  marker ends before the last copy, and the daemon, under the lock, sees the marker and stays away.
+- A marker already here with no move to resume (a group promoted here already) refuses the move.
+- A crash part way leaves the plan running: `hermes failover move <group>` again resumes it (the same steps, the same request to the home), and
+  nothing restarts the home on its own until then.
+- Any host the replica goes to may ask for a generation now (signed): more generations, each dropping the oldest of the three kept. Accepted: they
+  are the service's own fallbacks.
 
-### P3. Group C in the manifest (before the move)
+Then the manifest follows (P3, a PR and a deploy): the group's home becomes this host. Until then the marker says where it runs.
 
-- `failover_groups.c: {home: atlas, backups: [prometheus], check: {url: "https://git.rootiest.dev/"}, ...}` for the move itself, then
-  `home: prometheus, backups: [heracles]` after it. Its own `marker` (Heracles is already group A's first backup and markers are not shared),
-  `fence: on`, `self_fence` as A's.
-- `dns.targets: {name: edge3.rootiest.dev, group: c}`; `git.rootiest.dev` follows it (`hermes dns apply`, at the same address until the move).
-- Group A loses Gitea: its `check.url` and a `failback.verify` entry are `git.rootiest.dev` today (they become `auth.rootiest.dev`), `receive.no_archive:
-  [gitea]` goes, Atlas's `git` backup report and the `runner_db` move to Prometheus.
-- Prometheus: `edge: true` for git only (it is no live target's host), `maintenance_pages`, a `promoted_marker` for group C later.
+### P3. Group C in the manifest
+
+Before the move:
+- `failover_groups.c: {home: atlas, backups: [prometheus], marker: <Prometheus's marker for c>, check: {url: "https://git.rootiest.dev/"},
+  receive: {}}`, no pool, not taken over (the shadow decider on Heracles, the witness, only records). Gitea's `failover: c`.
+- `dns.targets: {name: edge3.rootiest.dev, group: c}`; `git.rootiest.dev` follows it (`hermes dns apply`, at Atlas's address until the move).
+- Group A loses Gitea: its `check.url` and the `failback.verify` entry for `git.rootiest.dev` become `auth.rootiest.dev`, `receive.no_archive:
+  [gitea]` goes. Between this deploy and the move, Gitea has no automatic failover (group C is not taken over): keep it short.
+
+After the move (a second PR):
+- `c: {home: prometheus, backups: [heracles]}` with Heracles's marker for c, `fence: on`; Gitea's `home: prometheus, fallbacks: [heracles]`;
+  Atlas's `git` backup report and the `runner_db` move to Prometheus; Prometheus's marker file for c removed (it is the home now). Then group C
+  taken over by Heracles's decider, and Atlas's copy removed after a week (the old G6).
 
 ### P4. Drill, then the M4g half
 
 A drill of group C (start, home, end): Gitea to Heracles and back, `edge3` following. Then M4g can add Atlas as a second backup.
 
-## What the code needs
+## What the code needed (built)
 
-- `hermes move` (P2): a plan builder in `internal/failback` beside `PromotePlan`, reusing its steps: room, quiesce, replicate now, start, wait
-  healthy, point target, the maintenance flag. The placement record after it.
-- The check-standby checks of P0 (HTTPS at the host's address, the shim).
-- The replica to more than one host already works (`to:` is a list); the first sync of 7 GB to Prometheus is the one long run.
-- Group checks already assume the home serves HTTPS at its public address: true for Prometheus after P0, so nothing changes there.
+- `hermes failover move` and `failback.MovePlan`, from the promotion's steps (room, marker, start copies, point target) and the drills'
+  quiesce request.
+- `Owner.TakeNow` and `POST /v1/replica/{service}/now`; `Fallback.InstallNow`.
+- On the way (P1): a group member's extra fallbacks (hermes #177), a sync by hand that installs (#178, #179).
 
 ## Risks
 

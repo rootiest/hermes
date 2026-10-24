@@ -39,6 +39,8 @@ type Server struct {
 	Icons func() any
 	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/m3.md); nil on a host that has none.
 	Replica ReplicaSource
+	// Snapshot takes a generation of a replicated service now, for POST /v1/replica/{service}/now (docs/m4f.md); nil: this host takes none.
+	Snapshot Snapshotter
 	// Lend serves a failback's lending window at /v1/lend (docs/m4.md, M4d E3); nil: this host lends nothing.
 	Lend ReplicaSource
 	// Receive runs this host's receive of a failback when it is a group's home (docs/m4.md, M4d E3c); nil: it receives nothing.
@@ -82,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/edge", s.edge)
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
 	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex(ownReplicas))
+	mux.HandleFunc("POST /v1/replica/{service}/now", s.replicaNow)
 	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile(ownReplicas))
 	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}", s.replicaTree(ownReplicas))
 	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}/file", s.replicaTreeFile(ownReplicas))

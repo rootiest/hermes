@@ -218,6 +218,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
                                        (read-only; the daemon's fence is failover_groups.<g>.fence: off, dry-run (default) or on)
        hermes failover self-fence <group>     what the home's self-fence sees now: the internet, its decider (and what it says of the group),
                                        the pool when fenced, and what it would decide (read-only)
+       hermes failover move [--plan] <group>  a planned move of the group to this host, its first backup (docs/m4f.md): the home stops the
+                                       group's services, their last copy is installed here, they start here, the group's DNS target is pointed here
        hermes failover hold <group> <why...>  a person is in charge of the group (on its decider): nothing is promoted or failed back until
                                        hermes failover release <group>; the hold file takes the disabled pool's place (docs/flip.md, step 4)
 
@@ -259,6 +261,8 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverFence(args, stdout, stderr)
 	case "self-fence":
 		return failoverSelfFence(args, stdout, stderr)
+	case "move":
+		return failoverMove(args, stdout, stderr)
 	case "hold":
 		return failoverHold(args, stdout, stderr)
 	case "release":

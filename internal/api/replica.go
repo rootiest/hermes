@@ -172,3 +172,30 @@ func (s *Server) serveTreeFile(w http.ResponseWriter, r *http.Request, src Repli
 	w.Header().Set("X-Hermes-SHA256", e.SHA256)
 	http.ServeContent(w, r, path.Base(e.Path), st.ModTime(), f)
 }
+
+// Snapshotter takes a generation of a service at once. *replicate.Owner implements it.
+type Snapshotter interface {
+	TakeNow(ctx context.Context, service string) (*replicate.Index, error)
+}
+
+// replicaNow handles POST /v1/replica/{service}/now: one of the service's fallbacks asks for a generation now, the stopped home's last copy for a
+// planned move (docs/m4f.md). Signed, and only for a host the service's replica goes to; it answers with the new generation's index.
+func (s *Server) replicaNow(w http.ResponseWriter, r *http.Request) {
+	_, id, ok := s.signedHostBody(w, r, s.Snapshot != nil && s.Replica != nil)
+	if !ok {
+		return
+	}
+	service := r.PathValue("service")
+	if !s.Replica.Allowed(service, id.Name) {
+		log.Printf("api: refused %s for host %q", r.URL.Path, id.Name)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
+		return
+	}
+	idx, err := s.Snapshot.TakeNow(r.Context(), service)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "index": idx})
+		return
+	}
+	log.Printf("api: replica %s: generation %s taken now for %s", service, idx.Gen, id.Name)
+	writeJSON(w, http.StatusOK, idx)
+}

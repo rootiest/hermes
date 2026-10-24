@@ -209,3 +209,34 @@ func TestReplaceFileCreatesAMissingStandby(t *testing.T) {
 		t.Error("a failed replace leaves the old copy")
 	}
 }
+
+// docs/m4f.md P2, a planned move: the stopped home takes its last generation now (TakeNow), and the target installs it at once (InstallNow), only
+// a generation taken after the stop, never while the copy runs here, with no wait for the schedule.
+func TestAMovesLastCopyIsTakenAndInstalledNow(t *testing.T) {
+	w, in := installWorld(t)
+	w.newGeneration("S2", `INSERT INTO users VALUES (3,'c')`)
+	stopped := time.Now()
+	if err := w.fb.InstallNow(bg, "svc", stopped, replicate.TreeOptions{}); err == nil || !strings.Contains(err.Error(), "not the last copy") {
+		t.Fatalf("a generation from before the stop: %v", err)
+	}
+	exec(t, w.live, `INSERT INTO users VALUES (4,'d')`) // the last write before the home stopped
+	idx, err := w.owner.TakeNow(bg, "svc")
+	if err != nil || idx.TakenAt.Before(stopped) {
+		t.Fatalf("taken now: %+v %v", idx, err)
+	}
+	if _, err := w.owner.TakeNow(bg, "nope"); err == nil {
+		t.Error("a service the owner does not replicate")
+	}
+	running := true
+	in.InUse = func(context.Context) (bool, error) { return running, nil }
+	if err := w.fb.InstallNow(bg, "svc", stopped, replicate.TreeOptions{}); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("the copy running here: %v", err)
+	}
+	running = false
+	if err := w.fb.InstallNow(bg, "svc", stopped, replicate.TreeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := users(t, w.standby); n != 4 {
+		t.Errorf("the standby copy is the last generation: %d users", n)
+	}
+}

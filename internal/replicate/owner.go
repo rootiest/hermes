@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -406,4 +407,28 @@ func copyPlain(src, dst string) (Info, error) {
 		return Info{}, err
 	}
 	return Info{Bytes: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+// TakeNow snapshots one service at once, whatever its schedule, and returns the new generation (docs/m4f.md, a planned move: the stopped home's
+// last copy). An error is a generation that could not be made or that misses a subject: a move must not start a copy older than the home's stop.
+func (o *Owner) TakeNow(ctx context.Context, service string) (*Index, error) {
+	s, ok := o.service(service)
+	if !ok {
+		return nil, fmt.Errorf("this host owns no replica of %q", service)
+	}
+	before := o.Current(service)
+	o.take(ctx, s, "")
+	idx := o.Current(service)
+	if idx == nil || (before != nil && idx.Gen == before.Gen) {
+		return nil, fmt.Errorf("no new generation of %s could be taken (see this host's log)", service)
+	}
+	if len(idx.Errors) > 0 {
+		var errs []string
+		for name, e := range idx.Errors {
+			errs = append(errs, name+": "+e)
+		}
+		sort.Strings(errs)
+		return idx, fmt.Errorf("the generation %s of %s misses %s", idx.Gen, service, strings.Join(errs, "; "))
+	}
+	return idx, nil
 }

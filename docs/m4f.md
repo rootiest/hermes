@@ -100,6 +100,24 @@ After the move (a second PR):
   Atlas's `git` backup report and the `runner_db` move to Prometheus; Prometheus's marker file for c removed (it is the home now). Then group C
   taken over by Heracles's decider, and Atlas's copy removed after a week (the old G6).
 
+### Move day (the checklist)
+
+Before: group A's drill (hermes #175) is done, and the manifest of P3 is ready (rootiest-infra #72).
+
+1. Merge rootiest-infra #72 and deploy. `hermes failover status` on Heracles shows group C (shadow); group A's check is `auth.rootiest.dev`.
+2. On Prometheus: `hermes dns apply` (a dry run: `edge3` created at Atlas, `git.rootiest.dev` repointed, no move), then with `--yes`.
+3. Optional, on Atlas: `echo "Gitea is moving to a new server: back in a few minutes" > ~/docker/caddy/errors/maintenance/gitea`.
+4. On Prometheus: `hermes failover move --plan c` (the seven steps), then `hermes failover move c`.
+5. Check: `https://git.rootiest.dev/` and a clone over SSH from the workstation (the certificate of Prometheus's host key, no warning); a push;
+   the CI runners pick up jobs; Gitea's push mirrors to GitHub run; `edge3` answers with Prometheus's address.
+6. On Prometheus: `restart: unless-stopped` in `~/docker/gitea/docker-compose.yaml` (it was `"no"` so that the copy never started by itself), then
+   `docker compose up -d` (no change but the policy).
+7. On Atlas: remove the maintenance page if it was put up (its Caddy no longer gets Gitea's traffic once DNS caches expire).
+8. The manifest after the move (a second PR): group C's `home: prometheus, backups: [heracles]` with Heracles's marker for c, `fence: on`;
+   Gitea's `home: prometheus, fallbacks: [heracles]`; Atlas's `git` backup report and `runner_db` to Prometheus. Deploy, then remove
+   `~/docker/failover/PROMOTED-C` on Prometheus (it is the home now) and take group C over on Heracles (`hermes failover takeover c`).
+9. A week later: Atlas's copy of Gitea removed (the old G6).
+
 ### P4. Drill, then the M4g half
 
 A drill of group C (start, home, end): Gitea to Heracles and back, `edge3` following. Then M4g can add Atlas as a second backup.

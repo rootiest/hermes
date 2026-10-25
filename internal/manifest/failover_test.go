@@ -4,6 +4,7 @@
 package manifest
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -377,5 +378,38 @@ func TestAnExtraFallbackAfterTheGroupsBackups(t *testing.T) {
 	}
 	if err := parse(t, y).Validate(); err != nil {
 		t.Errorf("a copy after the backups: %v", err)
+	}
+}
+
+// A group may name its own decider (docs/m4f.md): its first backup, when that is not the witness (the rule gives the witness, heracles). It can name no
+// other host: a live decider is the first backup, where the plans run.
+func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
+	const c = "  c: {home: atlas, backups: [prometheus], marker: docker/failover/PROMOTED-C%s}\n"
+	with := func(extra string) string {
+		return strings.Replace(fleet, "  b: {home: heracles, backups: [atlas]}\n", "  b: {home: heracles, backups: [atlas]}\n"+fmt.Sprintf(c, extra), 1)
+	}
+	m := parse(t, with(""))
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Decider("c"); got != "heracles" {
+		t.Fatalf("the rule gives the witness, which is not c's first backup: %s", got)
+	}
+	m = parse(t, with(", decider: prometheus"))
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Decider("c"); got != "prometheus" {
+		t.Errorf("the group's own: %s", got)
+	}
+	for name, c := range map[string]struct{ extra, want string }{
+		"unknown":          {", decider: zeus", `decider: unknown host "zeus"`},
+		"standalone":       {", decider: hestia", "standalone and cannot judge"},
+		"the home":         {", decider: atlas", "decider must see it from outside"},
+		"not first backup": {", decider: heracles", "must be the group's first backup, prometheus"},
+	} {
+		if err := parse(t, with(c.extra)).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

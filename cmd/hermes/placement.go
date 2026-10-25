@@ -44,9 +44,11 @@ func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string
 	return func(ctx context.Context) (any, error) { return k.View(ctx) }, func() { db.Close() }
 }
 
-// httpPeer asks a host's API for its placement and reads its marker from the answer.
-func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string) (bool, error) {
-	return func(ctx context.Context, host string) (bool, error) {
+// httpPeer asks a host's API for its placement and reads from the answer the marker of the group asked about. A host that answers with the markers
+// of its groups (`markers`) is read by group; one that answers only with its single marker (a build from before group markers) is read by that, as
+// it always was: its marker is the group's.
+func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string, string) (bool, error) {
+	return func(ctx context.Context, host, group string) (bool, error) {
 		url := "http://" + net.JoinHostPort(m.Hosts[host].Tailnet, strconv.Itoa(api.DefaultPort)) + "/v1/placement"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -64,11 +66,32 @@ func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string
 		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
 			return false, fmt.Errorf("unreadable placement: %w", err)
 		}
-		if v.Host != host || v.Marker == nil {
+		if v.Host != host {
 			return false, fmt.Errorf("its answer says nothing of its promoted marker (host %q)", v.Host)
 		}
-		return v.Marker.Present, nil
+		for _, gm := range v.Markers {
+			if gm.Group == group {
+				return gm.Present, nil
+			}
+		}
+		// a peer from before group markers has one marker, which is the group's only when it backs up that one group: it is not read for a host the
+		// manifest has as the first backup of two (fail static: the recorded owner stands)
+		if len(v.Markers) == 0 && v.Marker != nil && firstBackupOf(m, host) <= 1 {
+			return v.Marker.Present, nil
+		}
+		return false, fmt.Errorf("its answer says nothing of the promoted marker of group %s (host %q)", group, v.Host)
 	}
+}
+
+// firstBackupOf is how many groups (drill groups aside) the host is the first backup of.
+func firstBackupOf(m *manifest.Manifest, host string) int {
+	n := 0
+	for _, g := range m.FailoverGroups {
+		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == host {
+			n++
+		}
+	}
+	return n
 }
 
 const placementUsage = `Usage: hermes placement [--json] [--manifest file] [--host name] [--state file]

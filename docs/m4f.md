@@ -113,12 +113,15 @@ Before: group A's drill (hermes #175) is done, and the manifest of P3 is ready (
 6. On Prometheus: `restart: unless-stopped` in `~/docker/gitea/docker-compose.yaml` (it was `"no"` so that the copy never started by itself), then
    `docker compose up -d` (no change but the policy).
 7. On Atlas: remove the maintenance page if it was put up (its Caddy no longer gets Gitea's traffic once DNS caches expire).
-8. **The decider (not done: Gitea has no automatic failover until it is).** Group C cannot be taken over as configured: a group's decider is the
-   witness (Heracles), and a live decider must also be the group's first backup, where the plans run (Prometheus). Two changes are needed in
-   Hermes: a per-group `decider:` in the manifest (not the home), and per-group markers (the marker table is keyed by host, and Heracles is
-   also group A's first backup), before group C can be re-homed (`home: prometheus`, a backup, its own marker). Until then the group reads
-   `promoted` on Prometheus (the marker `PROMOTED-C`), Atlas's copy is the stopped rollback, and the standby on Heracles comes from Prometheus
-   (`replica.from: prometheus`).
+8. **Automatic failover for Gitea (not done).** Two Hermes changes were needed first, and are built (hermes `feat/group-markers-and-decider`):
+   a per-group `decider:` in the manifest (a group whose first backup is not the witness names it), and a promoted marker per group, not per host
+   (Hermes kept one word per host, and Heracles is first backup of group A and would be of C). They are kept in the existing marker table, under
+   `g/<group>`, with no schema change: a Hermes rolled back after a failed deploy refuses a schema it does not know. What is still missing is the
+   edge: Atlas's and Heracles's Caddy now send `git.rootiest.dev` to Prometheus (that is how gitea-mcp and any stale DNS answer reach it), so a
+   promotion of group C to a backup would point `edge3` at a Caddy that proxies back to Prometheus. The backup's Caddy must serve Gitea from its
+   own copy when it holds the group (the old plan's per-node upstream, G2). Until that is built group C is not re-homed or taken over, and Gitea has
+   no automatic failover: it reads `promoted` on Prometheus (the marker `PROMOTED-C`), Atlas's copy is the stopped rollback, and the standby on
+   Heracles comes from Prometheus (`replica.from: prometheus`).
 9. A week later: Atlas's copy of Gitea removed (the old G6).
 
 ### What the move found (2026-10-24)

@@ -34,6 +34,10 @@ type FailoverGroup struct {
 	// copies one minute before the earliest possible promotion and starts them again once it can tell the group has not moved, "dry-run" (the
 	// default) says what it would do, "off" does nothing. A drill group has none.
 	SelfFence string `yaml:"self_fence,omitempty"`
+	// Decider is the host that judges this group, when it is not the one the rule gives (the witness, unless the witness is the group's home: then
+	// the first backup). A live decider must be the first backup, where the plans run (asking another host to run them is not built), so a group whose
+	// first backup is not the witness names it here, and it can name no other host (group C of the Gitea pilot, docs/m4f.md).
+	Decider string `yaml:"decider,omitempty"`
 	// Marker is the group's own promoted marker on the first backup (a path like a host's promoted_marker); without it the group uses its first
 	// backup's promoted_marker, which can then speak for that one group only.
 	Marker string `yaml:"marker,omitempty"`
@@ -122,12 +126,15 @@ type Membership struct {
 	Candidate string
 }
 
-// Decider is the host that judges a group: the witness, unless the witness is the group's home (it cannot judge its own outage); then the group's
-// first backup.
+// Decider is the host that judges a group: the group's own `decider:` when it names one; else the witness, unless the witness is the group's home
+// (it cannot judge its own outage), then the group's first backup.
 func (m *Manifest) Decider(group string) string {
 	g, ok := m.FailoverGroups[group]
 	if !ok || len(g.Backups) == 0 {
 		return ""
+	}
+	if g.Decider != "" {
+		return g.Decider
 	}
 	for _, name := range sortedKeys(m.Hosts) {
 		if m.Hosts[name].Role == RoleWitness && name != g.Home {
@@ -362,6 +369,18 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 				add(where+".marker", "is group %s's marker too: each group needs its own", other)
 			}
 			ownMarker[k] = name
+		}
+		if g.Decider != "" {
+			switch dh, ok := m.Hosts[g.Decider]; {
+			case !ok:
+				add(where+".decider", "unknown host %q", g.Decider)
+			case dh.Role == RoleStandalone:
+				add(where+".decider", "%s is standalone and cannot judge a group", g.Decider)
+			case g.Decider == g.Home:
+				add(where+".decider", "%s is the group's home: the decider must see it from outside", g.Decider)
+			case len(g.Backups) > 0 && g.Decider != g.Backups[0]:
+				add(where+".decider", "must be the group's first backup, %s, where its plans run: a decider elsewhere could never act", g.Backups[0])
+			}
 		}
 		switch g.Fence {
 		case "", "off", "dry-run", "on":

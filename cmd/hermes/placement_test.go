@@ -60,12 +60,34 @@ func TestHTTPPeerReadsTheMarker(t *testing.T) {
 	}}}
 	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"heracles": {Tailnet: "100.64.0.2"}}}
 	ask := httpPeer(m, c)
-	if present, err := ask(context.Background(), "heracles"); err != nil || !present {
+	// a peer from before group markers answers with its one marker: that is the group's
+	if present, err := ask(context.Background(), "heracles", "a"); err != nil || !present {
 		t.Errorf("present: %v %v", present, err)
 	}
-	for _, bad := range []string{`{"host": "heracles", "groups": []}`, `{"host": "atlas", "marker": {"present": true}}`, `nope`} {
+	// a peer that is the first backup of two groups answers with the marker of each: the one asked about is read
+	answer = `{"host": "heracles", "marker": {"path": "p", "present": false}, "markers": [{"group": "a", "path": "p", "present": false}, {"group": "c", "path": "q", "present": true}], "groups": []}`
+	if present, err := ask(context.Background(), "heracles", "c"); err != nil || !present {
+		t.Errorf("group c: %v %v", present, err)
+	}
+	if present, err := ask(context.Background(), "heracles", "a"); err != nil || present {
+		t.Errorf("group a: %v %v", present, err)
+	}
+	// ...but not for a host the manifest has as the first backup of two groups: its one marker is the first group's, and would be read as the second's
+	two := &manifest.Manifest{Hosts: m.Hosts, FailoverGroups: map[string]manifest.FailoverGroup{
+		"a": {Home: "atlas", Backups: []string{"heracles"}}, "c": {Home: "prometheus", Backups: []string{"heracles"}}, "d": {Home: "atlas", Backups: []string{"heracles"}, Drill: true}}}
+	answer = `{"host": "heracles", "marker": {"path": "p", "present": true}, "groups": []}`
+	if _, err := httpPeer(two, c)(context.Background(), "heracles", "c"); err == nil {
+		t.Error("an old peer that backs up two groups was read for one of them")
+	}
+	one := &manifest.Manifest{Hosts: m.Hosts, FailoverGroups: map[string]manifest.FailoverGroup{
+		"a": {Home: "atlas", Backups: []string{"heracles"}}, "d": {Home: "atlas", Backups: []string{"heracles"}, Drill: true}}} // a drill group does not count
+	if present, err := httpPeer(one, c)(context.Background(), "heracles", "a"); err != nil || !present {
+		t.Errorf("an old peer that backs up one group (and a drill group) is read as it always was: %v %v", present, err)
+	}
+	for _, bad := range []string{`{"host": "heracles", "groups": []}`, `{"host": "atlas", "marker": {"present": true}}`, `nope`,
+		`{"host": "heracles", "markers": [{"group": "a", "present": true}], "groups": []}`} { // the last: its markers say nothing of group c
 		answer = bad
-		if _, err := ask(context.Background(), "heracles"); err == nil {
+		if _, err := ask(context.Background(), "heracles", "c"); err == nil {
 			t.Errorf("%s: no error", bad)
 		}
 	}
@@ -94,7 +116,7 @@ services:
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.SetMarker(context.Background(), state.Marker{Host: "heracles", Seen: time.Now()})
+	db.SetGroupMarker(context.Background(), state.GroupMarker{Group: "a", Seen: time.Now()})
 	db.SetPlacement(context.Background(), state.Placement{Group: "a", Owner: "atlas", Epoch: 1, Since: time.Now()})
 	db.Close()
 	out.Reset()

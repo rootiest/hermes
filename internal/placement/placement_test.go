@@ -226,3 +226,79 @@ func TestThePlacementLeavesADrillGroupOut(t *testing.T) {
 		t.Errorf("hosts report only their promoted_marker, which cannot speak for a drill group: %+v", gs)
 	}
 }
+
+// A group with its own marker on a host that has no promoted_marker of its own (group C, the Gitea pilot: Prometheus). The host's marker is the
+// group's; before the fix OwnMarker was nil there and Refresh dereferenced it, so Hermes on Prometheus crashed within a second of starting with
+// that manifest (2026-10-24).
+func TestAGroupsOwnMarkerOnAHostWithNoneOfItsOwn(t *testing.T) {
+	const y = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+  prometheus: {tailnet: 100.64.0.3, role: worker}
+failover_groups:
+  a: {home: atlas, backups: [heracles]}
+  c: {home: atlas, backups: [prometheus], marker: docker/failover/PROMOTED-C}
+  d: {home: atlas, backups: [heracles], marker: docker/failover/PROMOTED-DRILL, drill: true}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [prometheus], failover: c}
+  vault: {compose: docker/vw, home: atlas, fallbacks: [heracles], failover: a}
+`
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := t0
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mk := func(self string, peer func(context.Context, string) (bool, error)) *Keeper {
+		return &Keeper{Self: self, Manifest: m, Home: t.TempDir(), DB: db, Peer: peer, Now: func() time.Time { return now }, Logf: t.Logf}
+	}
+	k := mk("prometheus", func(_ context.Context, h string) (bool, error) { return false, nil })
+	if got := k.OwnMarker(); got == nil || got.Present || got.Path != "docker/failover/PROMOTED-C" {
+		t.Fatalf("prometheus's marker is group c's: %+v", got)
+	}
+	if err := k.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := k.View(context.Background())
+	if v.Marker == nil || v.Groups[1].Name != "c" || v.Groups[1].Owner != "atlas" || v.Groups[1].Promoted {
+		t.Fatalf("at home: %+v", v)
+	}
+	// the marker appears (a move sets it): the group is served from here
+	os.MkdirAll(filepath.Join(k.Home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(k.Home, "docker/failover/PROMOTED-C"), nil, 0o644)
+	now = t0.Add(time.Minute)
+	if err := k.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	v, _ = k.View(context.Background())
+	if !v.Marker.Present || v.Groups[1].Owner != "prometheus" || !v.Groups[1].Promoted || !strings.Contains(v.Groups[1].Reason, "PROMOTED-C") {
+		t.Errorf("promoted: %+v", v.Groups[1])
+	}
+	// heracles keeps its host-level marker for group a (group d's is a drill's own)
+	h := mk("heracles", func(context.Context, string) (bool, error) { return false, nil })
+	if got := h.OwnMarker(); got == nil || got.Path != "docker/standby/PROMOTED" {
+		t.Errorf("heracles: %+v", got)
+	}
+	// a host with no marker at all (a first backup of nothing, with none configured) is not a crash either
+	delete(m.Hosts, "prometheus")
+	m.Hosts["prometheus"] = manifest.Host{Tailnet: "100.64.0.3", Role: manifest.RoleWorker}
+	g := m.FailoverGroups["c"]
+	g.Marker = ""
+	m.FailoverGroups["c"] = g
+	bare := mk("prometheus", func(context.Context, string) (bool, error) { return false, nil })
+	if bare.OwnMarker() != nil {
+		t.Error("no marker anywhere")
+	}
+	if err := bare.Refresh(context.Background()); err != nil {
+		t.Errorf("a host with no marker: %v", err)
+	}
+}

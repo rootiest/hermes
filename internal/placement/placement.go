@@ -81,7 +81,7 @@ func Derive(m *manifest.Manifest, markers map[string]state.Marker, prev map[stri
 		fg := m.FailoverGroups[name]
 		g := Group{Name: name, Home: fg.Home, Backups: fg.Backups, Decider: m.Decider(name), Services: []Service{}}
 		b := fg.Backups[0]
-		marker := m.Hosts[b].PromotedMarker
+		marker := m.GroupMarker(name)
 		mk, heard := markers[b]
 		switch {
 		case !heard:
@@ -147,9 +147,12 @@ func (k *Keeper) now() time.Time {
 	return time.Now()
 }
 
-// OwnMarker is this host's promoted marker, read now; nil when the manifest gives it none.
+// OwnMarker is this host's promoted marker, read now; nil when the manifest gives it none. It is the marker of the group this host is the first backup
+// of (the group's own `marker:` when it has one, else the host's promoted_marker), so a host that has only a group's own marker, as Prometheus has for
+// group C, answers with it (a host that was only ever looked up by its own promoted_marker had no marker to read, and Refresh then dereferenced nil:
+// found 2026-10-24, on the deploy of the Gitea pilot's manifest). A drill group's marker is its own and says nothing about the host.
 func (k *Keeper) OwnMarker() *Marker {
-	p := k.Manifest.Hosts[k.Self].PromotedMarker
+	p := k.ownMarkerPath()
 	if p == "" {
 		return nil
 	}
@@ -159,6 +162,24 @@ func (k *Keeper) OwnMarker() *Marker {
 	}
 	_, err := os.Stat(full)
 	return &Marker{Path: p, Present: err == nil}
+}
+
+// ownMarkerPath is the marker of the first group, in name order, that is not a drill group and has this host as its first backup; the host's
+// promoted_marker when there is none.
+func (k *Keeper) ownMarkerPath() string {
+	names := make([]string, 0, len(k.Manifest.FailoverGroups))
+	for n, g := range k.Manifest.FailoverGroups {
+		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == k.Self {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if p := k.Manifest.GroupMarker(n); p != "" {
+			return p
+		}
+	}
+	return k.Manifest.Hosts[k.Self].PromotedMarker
 }
 
 // markerHosts are the hosts whose markers say something: the first backup of each group (the manifest allows a host to be first for one group only).
@@ -178,7 +199,7 @@ func (k *Keeper) Refresh(ctx context.Context) error {
 	for _, h := range k.markerHosts() {
 		var present bool
 		if h == k.Self {
-			present = k.OwnMarker().Present
+			present = k.OwnMarker() != nil && k.OwnMarker().Present // no marker configured: nothing can be promoted here
 		} else {
 			var err error
 			if present, err = k.Peer(ctx, h); err != nil {

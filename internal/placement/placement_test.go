@@ -349,8 +349,9 @@ services:
 		v.Markers[1] != (GroupMarker{Group: "c", Path: "docker/failover/PROMOTED-C", Present: true}) {
 		t.Fatalf("its markers, by group: %+v", v.Markers)
 	}
-	if v.Marker == nil || v.Marker.Path != "docker/standby/PROMOTED" {
-		t.Errorf("the single marker a build from before group markers asks for is the first group's: %+v", v.Marker)
+	if v.Marker != nil {
+		t.Errorf("a build from before group markers asks for one marker and uses it for every group the host backs up: a host that backs up two gives it none, "+
+			"so that it is not read as the second group's too: %+v", v.Marker)
 	}
 	if v.Groups[0].Name != "a" || v.Groups[0].Owner != "atlas" || v.Groups[0].Promoted || v.Groups[1].Owner != "heracles" || !v.Groups[1].Promoted {
 		t.Errorf("a at home, c served by heracles: %+v", v.Groups)
@@ -371,5 +372,18 @@ services:
 	v, _ = a.View(ctx)
 	if v.Groups[0].Owner != "heracles" || !v.Groups[0].Promoted || v.Groups[1].Owner != "prometheus" || v.Groups[1].Promoted {
 		t.Errorf("a promoted on heracles, c at home on prometheus: %+v", v.Groups)
+	}
+}
+
+// The marker a build from before group markers asks for is still given by a host that backs up one group (what it was always).
+func TestAHostThatBacksUpOneGroupStillGivesTheSingleMarker(t *testing.T) {
+	now := t0
+	k, _ := keeper(t, "heracles", peers{"atlas": false}, &now)
+	v, err := k.View(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Marker == nil || v.Marker.Path != "docker/standby/PROMOTED" || len(v.Markers) != 1 || v.Markers[0].Group != "a" {
+		t.Errorf("%+v %+v", v.Marker, v.Markers)
 	}
 }

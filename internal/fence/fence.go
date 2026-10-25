@@ -129,23 +129,14 @@ func (f *Fence) Facts(ctx context.Context) (Facts, error) {
 	p, ok := places[f.Group]
 	facts.Promoted = ok && p.Owner != "" && p.Owner != f.Home
 	facts.Since = p.Since
-	// the group's marker, as the backup last said it (a database from before group markers has only the host's)
+	// the group's marker, as the backup last said it. No word yet (the daemon asks as it starts) is not heard: a host row from before group markers
+	// would be one word for every group the backup holds, and the fence must not stop copies on another group's marker.
 	gm, err := f.DB.GroupMarkers(ctx)
 	if err != nil {
 		return facts, err
 	}
-	if m, ok := gm[f.Group]; ok {
-		if m.Present {
-			facts.Heard = m.Seen
-		}
-	} else {
-		marks, err := f.DB.Markers(ctx)
-		if err != nil {
-			return facts, err
-		}
-		if m, ok := marks[f.Backup]; ok && m.Present {
-			facts.Heard = m.Seen
-		}
+	if m, ok := gm[f.Group]; ok && m.Present {
+		facts.Heard = m.Seen
 	}
 	if f.Killed != nil {
 		facts.Killed = f.Killed()

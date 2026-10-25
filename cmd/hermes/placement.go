@@ -74,11 +74,24 @@ func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string
 				return gm.Present, nil
 			}
 		}
-		if len(v.Markers) == 0 && v.Marker != nil {
+		// a peer from before group markers has one marker, which is the group's only when it backs up that one group: it is not read for a host the
+		// manifest has as the first backup of two (fail static: the recorded owner stands)
+		if len(v.Markers) == 0 && v.Marker != nil && firstBackupOf(m, host) <= 1 {
 			return v.Marker.Present, nil
 		}
 		return false, fmt.Errorf("its answer says nothing of the promoted marker of group %s (host %q)", group, v.Host)
 	}
+}
+
+// firstBackupOf is how many groups (drill groups aside) the host is the first backup of.
+func firstBackupOf(m *manifest.Manifest, host string) int {
+	n := 0
+	for _, g := range m.FailoverGroups {
+		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == host {
+			n++
+		}
+	}
+	return n
 }
 
 const placementUsage = `Usage: hermes placement [--json] [--manifest file] [--host name] [--state file]

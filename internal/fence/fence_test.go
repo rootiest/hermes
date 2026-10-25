@@ -87,7 +87,7 @@ func (r *rig) promoted(t *testing.T, since time.Duration, heard time.Duration) {
 	if err := r.db.SetPlacement(ctx, state.Placement{Group: "b", Owner: "atlas", Epoch: 2, Since: r.now.Add(-since), Reason: "promoted"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.db.SetMarker(ctx, state.Marker{Host: "atlas", Present: true, Seen: r.now.Add(-heard)}); err != nil {
+	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: true, Seen: r.now.Add(-heard)}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -125,7 +125,7 @@ func TestTheFenceActsOnlyOnAFreshAnswerAndNeverOnWhatItIsNotSure(t *testing.T) {
 	}{
 		"the group is at home": {func(t *testing.T, r *rig) {
 			r.db.SetPlacement(context.Background(), state.Placement{Group: "b", Owner: "heracles", Epoch: 1, Since: r.now.Add(-time.Hour)})
-			r.db.SetMarker(context.Background(), state.Marker{Host: "atlas", Present: false, Seen: r.now})
+			r.db.SetGroupMarker(context.Background(), state.GroupMarker{Group: "b", Present: false, Seen: r.now})
 		}, "at home"},
 		"nothing recorded yet":   {func(*testing.T, *rig) {}, "at home"},
 		"the answer is stale":    {func(t *testing.T, r *rig) { r.promoted(t, time.Hour, 10*time.Minute) }, "fail static"},
@@ -133,7 +133,7 @@ func TestTheFenceActsOnlyOnAFreshAnswerAndNeverOnWhatItIsNotSure(t *testing.T) {
 		"the kill switch is set": {func(t *testing.T, r *rig) { r.promoted(t, time.Hour, time.Second); r.killed = true }, "kill switch"},
 		"the marker was seen, then gone": {func(t *testing.T, r *rig) {
 			r.promoted(t, time.Hour, time.Second)
-			r.db.SetMarker(context.Background(), state.Marker{Host: "atlas", Present: false, Seen: r.now})
+			r.db.SetGroupMarker(context.Background(), state.GroupMarker{Group: "b", Present: false, Seen: r.now})
 		}, "fail static"}, // placement says promoted, but the last answer says no marker: nothing fresh says it holds
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -247,21 +247,24 @@ func TestTheFenceFollowsTheKillSwitchLive(t *testing.T) {
 	}
 }
 
-// The fence reads the group's marker as the backup last said it (docs/m4f.md: a host that backs up two groups has one each); only a database from
-// before group markers has the host's alone.
+// The fence reads the group's marker as the backup last said it (docs/m4f.md: a host that backs up two groups has one each). A row kept by host, from
+// before group markers, is one word for every group the host backs up, and is not read: no word about the group is not heard.
 func TestTheFenceReadsTheGroupsOwnMarker(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
-	r.promoted(t, 30*time.Minute, time.Minute) // the host row: atlas has its marker, heard a minute ago
+	// only the old host row: atlas has its marker, heard a minute ago
+	if err := r.db.SetMarker(ctx, state.Marker{Host: "atlas", Present: true, Seen: r.now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
 	f, err := r.f.Facts(ctx)
-	if err != nil || f.Heard.IsZero() {
-		t.Fatalf("the host row alone still counts: %+v %v", f, err)
+	if err != nil || !f.Heard.IsZero() {
+		t.Fatalf("the host row alone is not read: %+v %v", f, err)
 	}
 	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: false, Seen: r.now}); err != nil {
 		t.Fatal(err)
 	}
 	if f, err = r.f.Facts(ctx); err != nil || !f.Heard.IsZero() {
-		t.Errorf("a group row that says no marker wins over the host row: %+v %v", f, err)
+		t.Errorf("a group row that says no marker: %+v %v", f, err)
 	}
 	heard := r.now.Add(-2 * time.Minute)
 	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: true, Seen: heard}); err != nil {
@@ -269,5 +272,11 @@ func TestTheFenceReadsTheGroupsOwnMarker(t *testing.T) {
 	}
 	if f, err = r.f.Facts(ctx); err != nil || !f.Heard.Equal(heard) {
 		t.Errorf("the group row's time: %+v %v", f, err)
+	}
+	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "a", Present: true, Seen: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = r.f.Facts(ctx); err != nil || !f.Heard.Equal(heard) {
+		t.Errorf("another group's word is not this group's: %+v %v", f, err)
 	}
 }

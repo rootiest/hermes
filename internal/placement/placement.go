@@ -216,6 +216,22 @@ func (k *Keeper) groupMarker(group string) *GroupMarker {
 	return &GroupMarker{Group: group, Path: p, Present: err == nil}
 }
 
+// legacyMarker is the one marker a build from before group markers asked a host for, and used for every group the host backs up. It is only right when the
+// host backs up one group, so a host that backs up two answers none: the old asker then has no word for either and keeps what it recorded (fail static),
+// where it would have read the first group's marker as the second's.
+func (k *Keeper) legacyMarker() *Marker {
+	n := 0
+	for _, name := range k.groups() {
+		if k.Manifest.FailoverGroups[name].Backups[0] == k.Self {
+			n++
+		}
+	}
+	if n > 1 {
+		return nil
+	}
+	return k.OwnMarker()
+}
+
 // ownMarkers are the markers of the groups this host is the first backup of, read now.
 func (k *Keeper) ownMarkers() []GroupMarker {
 	var out []GroupMarker
@@ -284,7 +300,7 @@ func (k *Keeper) View(ctx context.Context) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &View{Host: k.Self, TakenAt: k.now().UTC(), Marker: k.OwnMarker(), Markers: k.ownMarkers(), Groups: Derive(k.Manifest, markers, prev, k.now()),
+	return &View{Host: k.Self, TakenAt: k.now().UTC(), Marker: k.legacyMarker(), Markers: k.ownMarkers(), Groups: Derive(k.Manifest, markers, prev, k.now()),
 		Uncovered: uncovered(k.Manifest)}, nil
 }
 

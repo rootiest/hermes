@@ -358,3 +358,68 @@ func TestExtraProblemLinesAreShownInEveryState(t *testing.T) {
 		t.Errorf("no hook at all: %q", body)
 	}
 }
+
+// A group served by another host leaves its home's copies stopped on purpose (a promotion stops them, so does the fence and a planned move): /problems
+// does not tell the home off for them. A group that moves only some containers (receive.containers) is excused for those alone.
+func TestProblemsExpectAPromotedGroupsHomeToBeStopped(t *testing.T) {
+	const man = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+failover_groups:
+  a: {home: atlas, backups: [heracles]}
+  b: {home: heracles, backups: [atlas], marker: docker/failover/PROMOTED-B, receive: {containers: {hub: [hub-support]}}}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  vault: {compose: docker/vw, home: atlas, fallbacks: [heracles], failover: a}
+  hub: {compose: docker/hub, live: [atlas, heracles], standby_containers: {atlas: [hub-support]}, failover: b}
+  wakapi: {compose: docker/wakapi, home: atlas, failover: none}
+`
+	m, err := manifest.Parse(strings.NewReader(man))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]string{}
+	rules := func(self string) Rules {
+		return Rules{Self: self, Manifest: m, GroupAway: GroupAwayFunc(m, self, func() map[string]string { return owners })}
+	}
+	atlas := &catalog.Snapshot{Services: []catalog.Service{
+		svc("gitea", "owner", true, ctr("gitea", "unless-stopped", "exited")),
+		svc("vault", "owner", true, ctr("vaultwarden", "unless-stopped", "exited")),
+		svc("wakapi", "owner", true, ctr("wakapi", "unless-stopped", "exited")),
+	}}
+	all := []string{"container gitea exited (code 0)", "container vaultwarden exited (code 0)", "container wakapi exited (code 0)"}
+	if got := Problems(atlas, rules("atlas")); !reflect.DeepEqual(got, all) {
+		t.Fatalf("nothing recorded: every stopped container is a problem: %q", got)
+	}
+	owners["a"] = "atlas"
+	if got := Problems(atlas, rules("atlas")); !reflect.DeepEqual(got, all) {
+		t.Errorf("served by its home: %q", got)
+	}
+	owners["a"] = "heracles" // group a is served by heracles: atlas's copies of it are stopped on purpose, a service in no group is not excused
+	if got := Problems(atlas, rules("atlas")); !reflect.DeepEqual(got, []string{"container wakapi exited (code 0)"}) {
+		t.Errorf("group a away: %q", got)
+	}
+	if got := Problems(atlas, rules("heracles")); !reflect.DeepEqual(got, all) {
+		t.Errorf("only the home is excused, not another host: %q", got)
+	}
+
+	// group b (home heracles) served by atlas: only hub-support, the container that moves, is excused: hub-status stopped is still a problem
+	heracles := &catalog.Snapshot{Services: []catalog.Service{
+		svc("hub", "live", true, ctr("hub-support", "unless-stopped", "exited"), ctr("hub-status", "unless-stopped", "exited")),
+	}}
+	if got := Problems(heracles, rules("heracles")); len(got) != 2 {
+		t.Fatalf("group b at home: %q", got)
+	}
+	owners["b"] = "atlas"
+	if got := Problems(heracles, rules("heracles")); !reflect.DeepEqual(got, []string{"container hub-status exited (code 0)"}) {
+		t.Errorf("group b away: want hub-status only, got %q", got)
+	}
+	if GroupAwayFunc(m, "atlas", nil)("a") || GroupAwayFunc(m, "atlas", func() map[string]string { return owners })("nope") {
+		t.Error("no owners, or no such group, is not away")
+	}
+}

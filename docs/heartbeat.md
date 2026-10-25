@@ -26,7 +26,7 @@ A container is considered only if its restart policy is `always` or `unless-stop
 `ignore` or the service has `watch: ignore`. Standby copies (a service this host is a standby for, or a container in the service's `standby_containers` for this
 host) are skipped unless the service's own group is promoted here, and containers of a `paused_when_promoted` service are skipped while it is. A service in a failover group is
 judged by its group's marker (the group's `marker`, else the first backup's `promoted_marker`, on the group's first backup), so promoting group A does not report the stopped
-standby copies of group B or of a drill group on the same host (2026-10-23: `Container drill on Heracles is down`); a service in no group follows the host's `promoted_marker`. Then:
+standby copies of group B or of a drill group on the same host (2026-10-23: `Container drill on Heracles is down`); a service in no group follows the host's `promoted_marker`. The other side of a promotion is excused too (2026-10-25: Atlas listed `container gitea exited` after Gitea moved to Prometheus): when the recorded placement of a group names another host as its owner and this host is the group's home, the home's own containers of that group are expected stopped (a promotion, the fence and a planned move stop them), or for a group that moves only some containers (`receive.containers`, group B's `hub-support`), those alone; a service in no group is never excused. Then:
 
 | Line | When |
 |---|---|

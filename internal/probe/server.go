@@ -43,6 +43,9 @@ type Server struct {
 	// Extra adds lines to /problems that do not come from the scan: what Hermes's own tasks report (a tripped disk guard). It is asked on every request, so it
 	// must be cheap, and its lines are shown even when the scan is stale or Docker does not answer (a full disk matters most then).
 	Extra func(context.Context) []string
+	// Owners are the owners of the failover groups as last recorded (group to host), so that a home whose group is served elsewhere is not told off for
+	// the copies that promotion stopped (Rules.GroupAway); nil: none are known.
+	Owners func() map[string]string
 	// Planned supplies the lines of /maintenance (see Planned.Lines); nil: the page is empty.
 	Planned func(context.Context) []string
 	Now     func() time.Time
@@ -103,6 +106,7 @@ func (s *Server) rules() Rules {
 	r := Rules{Self: s.Self, Manifest: s.Manifest, Promoted: s.promoted()}
 	if s.Manifest != nil {
 		r.GroupPromoted = GroupPromotedFunc(s.Manifest, s.Self, s.Home)
+		r.GroupAway = GroupAwayFunc(s.Manifest, s.Self, s.Owners)
 	}
 	return r
 }

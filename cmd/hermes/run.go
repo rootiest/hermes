@@ -247,14 +247,26 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 				}
 				return nil
 			}}
+		var owners func() map[string]string // the recorded owner of each failover group, for /problems
 		if pdb, err := state.Open(defaultStatePath()); err != nil {
 			log.Printf("hermes: /maintenance lists no plans: %v", err)
 		} else {
 			planned.DB = pdb
 			defer pdb.Close()
+			owners = func() map[string]string {
+				out := map[string]string{}
+				ps, err := pdb.Placements(context.Background())
+				if err != nil {
+					return out
+				}
+				for g, p := range ps {
+					out[g] = p.Owner
+				}
+				return out
+			}
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Owners: owners}
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

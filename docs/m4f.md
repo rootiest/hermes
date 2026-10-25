@@ -1,6 +1,6 @@
 # M4f: the Gitea pilot
 
-Status: **P0, P1 done, P2 built** (the move waits for group A's drill, hermes #175), 2026-10-24. Decided by the owner that day: Prometheus serves Gitea **itself** (its own Caddy and git SSH, reached through a DNS
+Status: **moved 2026-10-24** (P0 to P3 done, the move ran in 33 seconds); the decider for group C is still to come, 2026-10-25. Decided by the owner that day: Prometheus serves Gitea **itself** (its own Caddy and git SSH, reached through a DNS
 target of its own), **Heracles** is the backup for now (Atlas later), and the move waits only for group A's drill (hermes #175), not for the old plan's benchmark or
 Mattermost's two weeks.
 
@@ -113,10 +113,24 @@ Before: group A's drill (hermes #175) is done, and the manifest of P3 is ready (
 6. On Prometheus: `restart: unless-stopped` in `~/docker/gitea/docker-compose.yaml` (it was `"no"` so that the copy never started by itself), then
    `docker compose up -d` (no change but the policy).
 7. On Atlas: remove the maintenance page if it was put up (its Caddy no longer gets Gitea's traffic once DNS caches expire).
-8. The manifest after the move (a second PR): group C's `home: prometheus, backups: [heracles]` with Heracles's marker for c, `fence: on`;
-   Gitea's `home: prometheus, fallbacks: [heracles]`; Atlas's `git` backup report and `runner_db` to Prometheus. Deploy, then remove
-   `~/docker/failover/PROMOTED-C` on Prometheus (it is the home now) and take group C over on Heracles (`hermes failover takeover c`).
+8. **The decider (not done: Gitea has no automatic failover until it is).** Group C cannot be taken over as configured: a group's decider is the
+   witness (Heracles), and a live decider must also be the group's first backup, where the plans run (Prometheus). Two changes are needed in
+   Hermes: a per-group `decider:` in the manifest (not the home), and per-group markers (the marker table is keyed by host, and Heracles is
+   also group A's first backup), before group C can be re-homed (`home: prometheus`, a backup, its own marker). Until then the group reads
+   `promoted` on Prometheus (the marker `PROMOTED-C`), Atlas's copy is the stopped rollback, and the standby on Heracles comes from Prometheus
+   (`replica.from: prometheus`).
 9. A week later: Atlas's copy of Gitea removed (the old G6).
+
+### What the move found (2026-10-24)
+
+- Hermes crashed on Prometheus with group C's manifest: a host's marker was looked up through its own `promoted_marker` only (hermes #183).
+- After the move, a container on Atlas's Caddy network (gitea-mcp) still reached `git.rootiest.dev` through Atlas's Caddy alias, so Atlas's
+  site now proxies to Prometheus's Caddy over the tailnet. It must send `header_up Host {host}`: without it Prometheus's Caddy gets the
+  upstream's address as the host and answers an empty 200, which a check of status codes alone passes. Check bodies, not codes. Heracles takes
+  the same config in its sync.
+- The restic job on Prometheus already covers `~/docker`, so Gitea was backed up from the next run; its status-page report and excludes are
+  rootiest-hub's job files (#105). The replica's source had to move to Prometheus (rootiest-infra #73), or nothing kept a standby of the live data.
+- The runners and the CI jobs needed nothing: they use the public name, which follows `edge3`.
 
 ### P4. Drill, then the M4g half
 

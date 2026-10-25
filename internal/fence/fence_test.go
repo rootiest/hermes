@@ -246,3 +246,28 @@ func TestTheFenceFollowsTheKillSwitchLive(t *testing.T) {
 		t.Error("and it acts again when the switch is off")
 	}
 }
+
+// The fence reads the group's marker as the backup last said it (docs/m4f.md: a host that backs up two groups has one each); only a database from
+// before group markers has the host's alone.
+func TestTheFenceReadsTheGroupsOwnMarker(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	r.promoted(t, 30*time.Minute, time.Minute) // the host row: atlas has its marker, heard a minute ago
+	f, err := r.f.Facts(ctx)
+	if err != nil || f.Heard.IsZero() {
+		t.Fatalf("the host row alone still counts: %+v %v", f, err)
+	}
+	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: false, Seen: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = r.f.Facts(ctx); err != nil || !f.Heard.IsZero() {
+		t.Errorf("a group row that says no marker wins over the host row: %+v %v", f, err)
+	}
+	heard := r.now.Add(-2 * time.Minute)
+	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: true, Seen: heard}); err != nil {
+		t.Fatal(err)
+	}
+	if f, err = r.f.Facts(ctx); err != nil || !f.Heard.Equal(heard) {
+		t.Errorf("the group row's time: %+v %v", f, err)
+	}
+}

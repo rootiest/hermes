@@ -129,12 +129,23 @@ func (f *Fence) Facts(ctx context.Context) (Facts, error) {
 	p, ok := places[f.Group]
 	facts.Promoted = ok && p.Owner != "" && p.Owner != f.Home
 	facts.Since = p.Since
-	marks, err := f.DB.Markers(ctx)
+	// the group's marker, as the backup last said it (a database from before group markers has only the host's)
+	gm, err := f.DB.GroupMarkers(ctx)
 	if err != nil {
 		return facts, err
 	}
-	if m, ok := marks[f.Backup]; ok && m.Present {
-		facts.Heard = m.Seen
+	if m, ok := gm[f.Group]; ok {
+		if m.Present {
+			facts.Heard = m.Seen
+		}
+	} else {
+		marks, err := f.DB.Markers(ctx)
+		if err != nil {
+			return facts, err
+		}
+		if m, ok := marks[f.Backup]; ok && m.Present {
+			facts.Heard = m.Seen
+		}
 	}
 	if f.Killed != nil {
 		facts.Killed = f.Killed()

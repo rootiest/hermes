@@ -60,12 +60,22 @@ func TestHTTPPeerReadsTheMarker(t *testing.T) {
 	}}}
 	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"heracles": {Tailnet: "100.64.0.2"}}}
 	ask := httpPeer(m, c)
-	if present, err := ask(context.Background(), "heracles"); err != nil || !present {
+	// a peer from before group markers answers with its one marker: that is the group's
+	if present, err := ask(context.Background(), "heracles", "a"); err != nil || !present {
 		t.Errorf("present: %v %v", present, err)
 	}
-	for _, bad := range []string{`{"host": "heracles", "groups": []}`, `{"host": "atlas", "marker": {"present": true}}`, `nope`} {
+	// a peer that is the first backup of two groups answers with the marker of each: the one asked about is read
+	answer = `{"host": "heracles", "marker": {"path": "p", "present": false}, "markers": [{"group": "a", "path": "p", "present": false}, {"group": "c", "path": "q", "present": true}], "groups": []}`
+	if present, err := ask(context.Background(), "heracles", "c"); err != nil || !present {
+		t.Errorf("group c: %v %v", present, err)
+	}
+	if present, err := ask(context.Background(), "heracles", "a"); err != nil || present {
+		t.Errorf("group a: %v %v", present, err)
+	}
+	for _, bad := range []string{`{"host": "heracles", "groups": []}`, `{"host": "atlas", "marker": {"present": true}}`, `nope`,
+		`{"host": "heracles", "markers": [{"group": "a", "present": true}], "groups": []}`} { // the last: its markers say nothing of group c
 		answer = bad
-		if _, err := ask(context.Background(), "heracles"); err == nil {
+		if _, err := ask(context.Background(), "heracles", "c"); err == nil {
 			t.Errorf("%s: no error", bad)
 		}
 	}
@@ -94,7 +104,7 @@ services:
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.SetMarker(context.Background(), state.Marker{Host: "heracles", Seen: time.Now()})
+	db.SetGroupMarker(context.Background(), state.GroupMarker{Group: "a", Seen: time.Now()})
 	db.SetPlacement(context.Background(), state.Placement{Group: "a", Owner: "atlas", Epoch: 1, Since: time.Now()})
 	db.Close()
 	out.Reset()

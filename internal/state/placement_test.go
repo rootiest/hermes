@@ -63,3 +63,28 @@ func TestUpgradeFrom8AddsPlacement(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// docs/m4f.md: a host that is the first backup of two groups has a marker for each, so the word is kept per group. They live in the same table as
+// the host rows (a new table would have bumped the schema, and a rolled-back Hermes refuses a schema it does not know), apart from them.
+func TestGroupMarkersLiveBesideTheHostMarkers(t *testing.T) {
+	d, _ := open(t)
+	host := Marker{Host: "heracles", Present: true, Seen: ts(10)}
+	a := GroupMarker{Group: "a", Present: false, Seen: ts(20)}
+	c := GroupMarker{Group: "c", Present: true, Seen: ts(21)}
+	for _, f := range []func() error{
+		func() error { return d.SetMarker(ctx, host) },
+		func() error { return d.SetGroupMarker(ctx, GroupMarker{Group: "a", Present: true, Seen: ts(1)}) },
+		func() error { return d.SetGroupMarker(ctx, a) },
+		func() error { return d.SetGroupMarker(ctx, c) },
+	} {
+		if err := f(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := d.GroupMarkers(ctx); err != nil || !reflect.DeepEqual(got, map[string]GroupMarker{"a": a, "c": c}) {
+		t.Errorf("group markers: %+v %v", got, err)
+	}
+	if got, err := d.Markers(ctx); err != nil || !reflect.DeepEqual(got, map[string]Marker{"heracles": host}) {
+		t.Errorf("the host rows do not include the group rows: %+v %v", got, err)
+	}
+}

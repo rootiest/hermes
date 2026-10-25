@@ -379,3 +379,36 @@ func TestAnExtraFallbackAfterTheGroupsBackups(t *testing.T) {
 		t.Errorf("a copy after the backups: %v", err)
 	}
 }
+
+// A group may name its own decider (docs/m4f.md): the first backup, when that is not the witness. It must be a host that is not the group's home and
+// not standalone.
+func TestAGroupMayNameItsOwnDecider(t *testing.T) {
+	m := parse(t, fleet)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Decider("a"); got != "heracles" {
+		t.Fatalf("the rule: %s", got)
+	}
+	for name, c := range map[string]struct{ from, to, want string }{
+		"unknown":    {"a: {home: atlas,", "a: {decider: zeus, home: atlas,", `decider: unknown host "zeus"`},
+		"standalone": {"a: {home: atlas,", "a: {decider: hestia, home: atlas,", "standalone and cannot judge"},
+		"the home":   {"a: {home: atlas,", "a: {decider: atlas, home: atlas,", "decider must see it from outside"},
+	} {
+		y := strings.Replace(fleet, c.from, c.to, 1)
+		if y == fleet {
+			t.Fatalf("%s: the edit did not apply", name)
+		}
+		if err := parse(t, y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	y := strings.Replace(fleet, "a: {home: atlas,", "a: {decider: prometheus, home: atlas,", 1)
+	mm := parse(t, y)
+	if err := mm.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mm.Decider("a"); got != "prometheus" {
+		t.Errorf("the group's own: %s", got)
+	}
+}

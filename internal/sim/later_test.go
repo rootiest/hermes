@@ -8,6 +8,7 @@ package sim
 // decides its own failback, straight home.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -212,4 +213,55 @@ func TestTheRaceOfTwoPromotionsTheNewerWinsAndTheOlderIsSuperseded(t *testing.T)
 	if !strings.Contains(string(b), "superseded by atlas") {
 		t.Errorf("heracles's marker stays, superseded, for a person: %q", b)
 	}
+}
+
+// A hold on every decider (docs/m4g.md): a person holds group C on heracles, which tells atlas; then heracles is lost, and the home with it.
+// Atlas, which can no longer hear heracles, holds as it last heard it: it asks nothing and promotes nothing. Released on atlas, it decides again;
+// the hold reset its count of the outage, so its copy reads as behind since the home went down (D2) and it promotes only when allowed.
+func TestAHoldOnHeraclesHoldsAtlasWhenHeraclesIsLostWithTheHome(t *testing.T) {
+	w := groupC(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	defer w.Close()
+	w.Run(180, at(2, func(w *World) { w.Hold("heracles", "moving disks") }), at(5, crash("heracles")), at(10, crash("prometheus")),
+		at(120, func(w *World) { w.Release("atlas") }))
+	clean(t, w)
+	traced(t, w, hasLine(w, "002 hold: atlas takes it"), "atlas took the hold at once")
+	traced(t, w, firstLine(w, "ask promote") >= 120, "atlas asks nothing while held, heracles lost")
+	traced(t, w, hasLine(w, "120 release: heracles does not take it"), "the release could not reach heracles, and said so")
+	traced(t, w, hasLine(w, "123 policy: asked the owner (promote request r1); never automatic"), "released, atlas asks")
+	traced(t, w, w.Promotions == 1 && w.Owner() == "atlas", "allowed, atlas promotes")
+	untouched(t, w, "heracles")
+}
+
+// The same, with atlas cut off from heracles when the hold is written: it does not take it then, but takes it as soon as it hears heracles again,
+// before heracles is lost. A release on heracles that atlas misses reaches it the same way.
+func TestAHoldAtlasMissedIsTakenWhenItHearsHeracles(t *testing.T) {
+	w := groupC(nil)
+	defer w.Close()
+	w.Run(120, at(1, func(w *World) { w.Cut("heracles", "atlas") }), at(2, func(w *World) { w.Hold("heracles", "moving disks") }),
+		at(4, func(w *World) { w.Heal("heracles", "atlas") }), at(6, crash("heracles")), at(10, crash("prometheus")))
+	clean(t, w)
+	traced(t, w, hasLine(w, "002 hold: atlas does not take it"), "atlas, cut off, did not take the hold")
+	traced(t, w, hasLine(w, "004 hold: atlas: held on heracles, as heracles says: moving disks"), "atlas took it once it heard heracles")
+	traced(t, w, w.Promotions == 0 && !hasLine(w, "ask promote"), "atlas asks nothing, promotes nothing")
+	untouched(t, w, "atlas")
+
+	w = groupC(nil)
+	defer w.Close()
+	w.Run(20, at(2, func(w *World) { w.Hold("heracles", "moving disks") }), at(5, func(w *World) { w.Cut("heracles", "atlas") }),
+		at(6, func(w *World) { w.Release("heracles") }), at(9, func(w *World) { w.Heal("heracles", "atlas") }))
+	clean(t, w)
+	traced(t, w, hasLine(w, "006 release: atlas does not take it"), "atlas missed the release")
+	traced(t, w, hasLine(w, "009 hold: atlas: released on heracles"), "and released once it heard heracles")
+}
+
+// firstLine is the minute of the first line of the trace containing s, or -1.
+func firstLine(w *World, s string) int {
+	for _, l := range w.Trace {
+		if strings.Contains(l, s) {
+			var m int
+			fmt.Sscanf(l, "%d", &m)
+			return m
+		}
+	}
+	return -1
 }

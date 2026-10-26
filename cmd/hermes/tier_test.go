@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -59,13 +60,16 @@ type fakeProbes struct {
 	api, ping bool
 	reachers  []string // witnesses that reach heracles
 	internet  bool
+	mu        sync.Mutex // the API and ping are asked at once
 	asked     []string
 }
 
+func (f *fakeProbes) ask(q string) { f.mu.Lock(); f.asked = append(f.asked, q); f.mu.Unlock() }
+
 func (f *fakeProbes) probes() tierProbes {
 	return tierProbes{
-		API:      func(_ context.Context, h string) bool { f.asked = append(f.asked, "api "+h); return f.api },
-		Ping:     func(_ context.Context, h string) bool { f.asked = append(f.asked, "ping "+h); return f.ping },
+		API:      func(_ context.Context, h string) bool { f.ask("api " + h); return f.api },
+		Ping:     func(_ context.Context, h string) bool { f.ask("ping " + h); return f.ping },
 		Reach:    func(_ context.Context, w, h string) bool { return slices.Contains(f.reachers, w) },
 		Internet: func(context.Context) bool { return f.internet },
 	}

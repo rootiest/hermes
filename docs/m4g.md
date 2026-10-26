@@ -205,8 +205,8 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
      from each subject's last install before the home went down, `state.ReplicaRuns`). A held decider with a request open cancels it and says
      so ("Atlas stands down"); each change of the hold is a `tier` event. Takeover, drills (`hermes failover drill` on Atlas, which takes the
      deciders before it as unable to act), approvals (a press for Atlas's request is recorded on Atlas; it was refused before) and
-     `hermes failover hold` on any decider; a `decider:` may name any backup. **A hold is per decider:** `hold c` on Heracles does not stop
-     Atlas acting while Heracles cannot, so hold the group on each (the command says so).
+     `hermes failover hold` on any decider; a `decider:` may name any backup. **A hold was per decider:** `hold c` on Heracles did not stop
+     Atlas acting while Heracles could not; part 7 (below) holds every decider.
    - **5c (built): D3.** A backup of a group with two runs a fence of its own (`fence.Backup`, the policy `fence.DecideBackup`, shared with the
      simulator): when its own promotion is there and another backup's newer one is the placement's owner, freshly heard and settled, it stops
      its copies, marks its marker superseded (`superseded by atlas at <time>` added to the file), marks a promotion plan a crash left running
@@ -219,6 +219,7 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
      build on the superseded backup itself* would answer its marker as present again (it does not know the line): resolve a supersede before
      rolling that host back.
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.
+7. **A hold on every decider** (below): `hold` and `release` tell the other deciders, and each decider holds as it last heard the others.
 
 ## Rollout (each live step asked first; every manifest deploy signed by the owner, `make deploy SIGN_KEY=...`)
 
@@ -255,3 +256,51 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
   messages corrected (the drill named `Backups[0]` as where Allow promotes; `release` printed the per-decider reminder of `hold`).
 - Known, not changed: Heracles and Atlas run Gitea's compose from before the move (`hooks_net`, `ALLOWED_HOST_LIST` for webhooks through
   Caddy's fixed address); Prometheus's has neither. Heracles was drilled with it; a backup that serves sends webhooks the old way.
+
+## A hold on every decider (part 7)
+
+A hold means a person is in charge of the group, so it must hold **every** decider. Before part 7 it held only the host it was written on. The
+hold file is `holdPath` (`cmd/hermes/hold.go:36`), read every run by the `Held` probe (`cmd/hermes/failover.go:145`), which `Observe` reads
+first (`internal/failover/probe.go:53`), and a held policy asks, counts and does nothing (`internal/failover/policy.go:215`). A hold on Heracles
+did not reach Atlas, and `Tier` frees Atlas exactly when Heracles cannot act (`internal/failover/tier.go:40-64`; `cmd/hermes/tier.go:138-165`):
+the moment the person most needs the hold, when Heracles is lost with the home, was the moment Atlas could act.
+
+**Decided by the owner, 2026-10-26:** push and pull; release from any decider; exit 1 naming any decider that did not take it.
+
+- **Push.** `hermes failover hold <group> <why>` on any decider writes its own hold file as before, now with `by` (the decider it was written on;
+  a file without one, from before, is its host's own), then sends it to each other decider as a signed `POST /v1/failover/hold`
+  (`cmd/hermes/hold.go:118`, signed with `hostSigner`, `keys.go:80`, as the last copy's `POST /v1/replica/<svc>/now` is, `move.go:110-131`).
+  The receiver checks the signature (`signedHostBody`, `internal/api/receive.go:69`), and takes the request only when both it and the caller
+  are deciders of the group (`holdKeeper.SetHold`, `cmd/hermes/hold.go:110`); it writes the same file. `release` removes its own file and sends
+  the release the same way, whatever host the hold was written on.
+- **Pull: each decider holds as it last heard the others.** For a group with more than one decider, the live runner's `Held` is `syncedHold`
+  (`cmd/hermes/live.go:75`, `hold.go:193`): it asks each other decider `GET /v1/failover/hold/<group>` (`internal/api/server.go:103`) and applies
+  `failover.SyncHold` (`internal/failover/hold.go:29`), a pure function shared with the simulator, as `Tier` is. A decider takes another's
+  hold it does not have. It drops a hold it took from another only when **the decider it was written on** answers that it holds nothing
+  (`hold.go:42`). A decider that does not answer changes nothing: its hold, as last heard, stands. Its own hold only a person removes. The file
+  stays the one record (it survives a restart), and `readHold` is unchanged.
+- **Fail safe at hold time.** The hold is written here before any request is sent, so it stands here whatever happens next, and on every decider
+  that took it. The command prints each decider that did not take it, and why, and exits 1; such a decider holds as soon as its runner hears
+  one that holds (its next run: a minute, `LiveEvery`, `internal/failover/live.go:373`). A decider that missed the hold *and* hears no decider
+  that holds it is the one case not covered: hold it there by hand.
+- **Fail safe at release time.** A decider that did not take the release keeps its hold, and the others take it back from it: the group stays
+  held until the release reaches it (the command says so, and exits 1). A release that reaches the decider the hold was written on, but not
+  another, still converges: the other drops its copy when it next hears that decider.
+- **Inert for one-decider groups** (A, B): `otherDeciders` is empty, so nothing is sent, the runner's `Held` is the plain file read as before,
+  and the new endpoints are called by no one. A hold no longer prints the "do the same on each of the others" reminder.
+
+**What a hold does to D2.** A hold clears the policy's down-since (`policy.go:259`), and D2 measures a later decider's copy against it
+(`askOnlyFor`, `cmd/hermes/tier.go:138`). So after a release during an outage, Atlas's copy reads as behind since the home went down, and it asks and
+promotes only when allowed (the simulator shows it: 111 min). That is the safe direction (the person who held it is there to answer), and is
+left as it is.
+
+**Simulator** (`internal/sim/sim.go:207`, `:231`, `:558`): each decider has its hold file, `Hold` and `Release` reach the deciders the host reaches
+over the tailnet, and each decider's run applies `SyncHold` from those it reaches. Scenarios (`internal/sim/later_test.go`):
+
+1. A hold on Heracles, which Atlas takes at once; Heracles is lost, then the home: Atlas asks nothing and promotes nothing for 110 minutes.
+   Released on Atlas (Heracles does not take it, and the command says so), Atlas asks and, allowed, promotes.
+2. Atlas cut off from Heracles when the hold is written: it does not take it then, takes it as soon as it hears Heracles again, and then, with
+   Heracles and the home lost, does nothing. A release on Heracles that Atlas misses is taken when Atlas hears Heracles again.
+
+Mutation-checked: without the pull, scenario 2 promotes; with a silent decider taken as released, both do; with the hold not given to the
+policy, both do.

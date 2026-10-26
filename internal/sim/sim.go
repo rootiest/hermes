@@ -172,6 +172,8 @@ type decider struct {
 	// words are what it last heard of each backup's marker (its own read from its file, the others' when it reaches them): a marker set while a
 	// backup cannot be reached is not known to it (docs/m4g.md, D3)
 	words map[string]markerWord
+	// hold is its hold file (hermes failover hold, docs/m4g.md "A hold on every decider"): it survives a restart
+	hold failover.HoldWord
 }
 
 // markerWord is a backup's marker as last heard: there (and not superseded), and since when.
@@ -198,6 +200,44 @@ func (w *World) hear(d *decider) {
 			present, since := w.markerOn(o)
 			d.words[o.backup] = markerWord{present, since}
 		}
+	}
+}
+
+// Hold is a person running hermes failover hold on decider host: its hold file is written, and each other decider it reaches takes it.
+func (w *World) Hold(host, why string) {
+	w.tellHold(host, failover.HoldWord{Held: true, Why: why, At: w.Now, By: host})
+}
+
+// Release is hermes failover release on decider host: its hold file is removed, and each other decider it reaches removes its own.
+func (w *World) Release(host string) { w.tellHold(host, failover.HoldWord{}) }
+
+func (w *World) tellHold(host string, word failover.HoldWord) {
+	what := map[bool]string{true: "hold", false: "release"}[word.Held]
+	for _, d := range w.deciders {
+		switch {
+		case d.host == host:
+			d.hold = word
+			w.logf("%s: %s %s", what, host, map[bool]string{true: "holds the group: " + word.Why, false: "releases the group"}[word.Held])
+		case w.tailnet(host, d.host):
+			d.hold = word
+			w.logf("%s: %s takes it", what, d.host)
+		default:
+			w.logf("%s: %s does not take it", what, d.host)
+		}
+	}
+}
+
+// syncHold is d's runner hearing the other deciders' holds over the tailnet, holding as it last heard them (failover.SyncHold).
+func (w *World) syncHold(d *decider) {
+	heard := map[string]failover.HoldWord{}
+	for _, o := range w.deciders {
+		if o != d && w.tailnet(d.host, o.host) {
+			heard[o.host] = o.hold
+		}
+	}
+	var change string
+	if d.hold, change = failover.SyncHold(d.host, d.hold, heard); change != "" {
+		w.logf("hold: %s: %s", d.host, change)
 	}
 }
 
@@ -514,6 +554,8 @@ func (w *World) decide() {
 		}
 		o := w.observe(d.host)
 		w.hear(d)
+		w.syncHold(d)
+		o.Held = d.hold.Held
 		tf := failover.TierFacts{Self: d.host, Home: w.c.Home, Owner: w.c.Home, Promoted: d.state.Promoted, Internet: h.Internet && !w.CFDown,
 			Superseded: w.supersededOn(d)}
 		if owner := w.heardOwner(d); owner != "" {

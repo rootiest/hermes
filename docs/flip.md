@@ -66,7 +66,7 @@ API Key is never on a host.
    - **4a, built (beside the pools):** every run the decider asks the witnesses (every host but the home and itself: Prometheus, Hestia,
      Iolaus) with `GET /v1/edge?group=<g>` whether anything answers them for the group's check URL at the home's public address, as its own
      http check (a 5xx too). It is recorded beside the pool in the checks events (`edge=up|down|unknown`, each witness's answer when not up),
-     to be compared with the pool before it takes the pool's place. **`hermes failover hold <group> <why>`** (on the decider) is a person in
+     to be compared with the pool before it takes the pool's place. **`hermes failover hold <group> <why>`** (on any of the group's deciders, which tells the others: m4g.md, "A hold on every decider") is a person in
      charge, as a pool someone disabled: nothing is promoted, failed back or asked, promoted or not, until `hermes failover release <group>`;
      the file is `~/.local/share/hermes/failover-hold-<group>.json`. The plans **point the group's target** too: while a load balancer answers
      for it the pin routes and the record only follows (the promotion's last step, the failback's after the unpin, optional: a DNS failure is

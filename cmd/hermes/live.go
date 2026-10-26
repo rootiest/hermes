@@ -70,7 +70,11 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 		if !filepath.IsAbs(marker) {
 			marker = filepath.Join(home, marker)
 		}
-		l := &failover.Live{Group: name, Config: policyConfig(m, name, self), Observe: probesFor(m, name, self, home).Observe,
+		probes := probesFor(m, name, self, home)
+		if len(m.Deciders(name)) > 1 { // held as every decider holds the group (docs/m4g.md, "A hold on every decider")
+			probes.Held = syncedHold(m, name, self)
+		}
+		l := &failover.Live{Group: name, Config: policyConfig(m, name, self), Observe: probes.Observe,
 			File: failover.TakeoverPath(dataDir(), name), DB: db, Logf: log.Printf,
 			Do:        groupActions(m, name, self, home, e, lender, db, k, liveSeverity),
 			Marker:    func() bool { _, err := os.Stat(marker); return err == nil },

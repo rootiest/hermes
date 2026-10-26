@@ -254,7 +254,7 @@ func TestTheSimulatorIsDeterministic(t *testing.T) {
 func TestTheChecksOfAHumanDecisionAndBlindness(t *testing.T) {
 	// a promotion nobody allowed, while the home serves: both invariants catch it
 	w := groupA(nil)
-	(*effects)(w).Promote()
+	(&effects{w, w.deciders[0]}).Promote()
 	traced(t, w, violated(w, "a human decides") && violated(w, "never act blind"), "caught")
 }
 

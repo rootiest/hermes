@@ -74,6 +74,9 @@ type Obs struct {
 	Held bool
 	// NoPool is a group without a pool: Pool is then the witnesses' view (Edge) read as a pool's health, so the policy is unchanged.
 	NoPool bool
+	// AskOnly, when set, says why a promotion must be allowed by a person (docs/m4g.md, D2: a later backup's copy older than it may promote on
+	// its own, "its copy is 47 min old"): the request says it, and no answer is never taken as yes.
+	AskOnly string
 }
 
 // Kind is what a request asks about.
@@ -196,10 +199,11 @@ func Step(c Config, s State, o Obs, now time.Time, fx Effects) State {
 }
 
 type machine struct {
-	c   Config
-	s   State
-	now time.Time
-	fx  Effects
+	c       Config
+	s       State
+	now     time.Time
+	fx      Effects
+	askOnly string // this run's Obs.AskOnly
 }
 
 func (m *machine) logf(f string, a ...any) { m.fx.Log(fmt.Sprintf(f, a...)) }
@@ -207,6 +211,7 @@ func (m *machine) logf(f string, a ...any) { m.fx.Log(fmt.Sprintf(f, a...)) }
 func mins(d time.Duration) int { return int(d / time.Minute) }
 
 func (m *machine) step(o Obs) {
+	m.askOnly = o.AskOnly
 	if o.Held {
 		// a person is in charge (hermes failover hold): nothing is started, asked or counted, promoted or not, as with a pool someone disabled
 		if m.s.Promoted {
@@ -325,7 +330,11 @@ func (m *machine) ask(slot **Request, kind Kind, n int, act func(why string, n i
 			return
 		}
 		*slot = &Request{ID: id, At: m.now, Sent: m.now, Ignore: m.now.Add(-2 * time.Second)}
-		m.logf("asked the owner (%s request %s); automatic in %d min without an answer", kind, id, mins(m.c.Approve))
+		if kind == KindPromote && m.askOnly != "" {
+			m.logf("asked the owner (%s request %s); never automatic: %s", kind, id, m.askOnly)
+		} else {
+			m.logf("asked the owner (%s request %s); automatic in %d min without an answer", kind, id, mins(m.c.Approve))
+		}
 	}
 	r := *slot
 	switch m.answer(r) {
@@ -349,7 +358,7 @@ func (m *machine) ask(slot **Request, kind Kind, n int, act func(why string, n i
 				r.ID, r.At, r.Sent, r.Remind, r.Ignore = id, m.now, m.now, m.now, m.now.Add(-2*time.Second)
 			}
 		}
-	case m.now.Sub(r.At) >= m.c.Approve:
+	case m.now.Sub(r.At) >= m.c.Approve && (kind != KindPromote || m.askOnly == ""):
 		act(fmt.Sprintf("no answer in %d min", mins(m.c.Approve)), n)
 	case m.now.Sub(r.Sent) >= m.c.Resend:
 		// still no answer: say it again (same id) in case the first copy never reached a connected client
@@ -372,6 +381,10 @@ func (m *machine) request(kind Kind, id string, n int, held bool) Ask {
 		a.Title = fmt.Sprintf("%s is down: allow failover?", m.c.Home)
 		a.Body = fmt.Sprintf("%s has been unreachable for %d min (all 3 checks agree). %s will pin DNS and take over %s automatically in %d min "+
 			"unless you answer. Request %s.", m.c.Home, n, m.c.Backup, m.c.What, approve, id)
+		if m.askOnly != "" {
+			a.Body = fmt.Sprintf("%s has been unreachable for %d min (all 3 checks agree). %s can take over %s, but %s: it will not act on its own. "+
+				"Allow it? Request %s.", m.c.Home, n, m.c.Backup, m.c.What, m.askOnly, id)
+		}
 	}
 	if held {
 		a.Body = fmt.Sprintf("Still waiting on this decision after %d min; held at your request. It will not act on its own. Allow it now? Request %s.", n, id)

@@ -134,10 +134,16 @@ type Live struct {
 	DrillFile string
 	// QuiescedFile is QuiescedPath; with Do.Unquiesce the runner starts the home's services again (see Quiesced). "" for none.
 	QuiescedFile string
-	Now          func() time.Time
-	Logf         func(string, ...any)
+	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/m4g.md): a decider
+	// before it can act, or another backup holds the group. drill is whether drill mode is on. nil: never held.
+	Tier func(ctx context.Context, st State, drill bool) (bool, string)
+	// AskOnly is Obs.AskOnly for this run (docs/m4g.md, D2: why a person must allow a promotion here, "" for none); not read in a drill. nil: none.
+	AskOnly func(ctx context.Context, st State) string
+	Now     func() time.Time
+	Logf    func(string, ...any)
 
 	lastObs    string
+	lastTier   string // why the last run was held by Tier ("" when it was not)
 	lastMarker *bool
 	wasLive    bool
 	lastDrill  string
@@ -234,7 +240,32 @@ func (l *Live) RunOnce(ctx context.Context) error {
 			l.record(ctx, "marker", map[bool]string{true: "the group's promoted marker is set", false: "the group's promoted marker is not set"}[m])
 		}
 	}
-	next := Step(cfg, st, o, l.now(), &liveEffects{l: l, ctx: ctx, drill: drilling})
+	fx := &liveEffects{l: l, ctx: ctx, drill: drilling}
+	if l.Tier != nil {
+		held, why := l.Tier(ctx, st, drilling)
+		switch {
+		case held && why != l.lastTier:
+			l.record(ctx, "tier", "held: "+why)
+		case !held && l.lastTier != "":
+			l.record(ctx, "tier", "this host decides the group again")
+		}
+		if held {
+			o.Held = true
+			if r := st.Promote; r != nil {
+				// the policy, held, drops the request without a word: the owner's buttons are told it no longer stands
+				fx.Status(r.ID, StatusCancelled)
+				fx.Notify(Note{Title: l.Config.Backup + " stands down", Priority: "default", Tags: []string{"pause_button"},
+					Body: fmt.Sprintf("%s; the failover request %s is cancelled, and %s promotes nothing.", why, r.ID, l.Config.Backup)})
+			}
+			l.lastTier = why
+		} else {
+			l.lastTier = ""
+		}
+	}
+	if l.AskOnly != nil && !drilling && !o.Held {
+		o.AskOnly = l.AskOnly(ctx, st)
+	}
+	next := Step(cfg, st, o, l.now(), fx)
 	if !drilling {
 		l.reconcileQuiesced(ctx, next)
 	}

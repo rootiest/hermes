@@ -72,6 +72,34 @@ var peerBase = func(h manifest.Host) string {
 	return "http://" + net.JoinHostPort(h.Tailnet, strconv.Itoa(api.DefaultPort))
 }
 
+// askReach asks witness w whether it reaches target over the tailnet (GET /v1/reach, the second opinion).
+func askReach(ctx context.Context, client *http.Client, m *manifest.Manifest, w, target string) (bool, error) {
+	u := peerBase(m.Hosts[w]) + "/v1/reach?target=" + url.QueryEscape(target)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("answered %s", resp.Status)
+	}
+	var v struct {
+		Host, Target string
+		Reachable    bool
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return false, err
+	}
+	if v.Host != w || v.Target != target {
+		return false, fmt.Errorf("answered for %s about %s", v.Host, v.Target)
+	}
+	return v.Reachable, nil
+}
+
 // probesFor are a group's three checks as its decider (self) makes them, with the other hosts as witnesses for the second opinion.
 func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
 	g := m.FailoverGroups[name]
@@ -86,32 +114,7 @@ func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
 	}
 	sort.Strings(p.Witnesses)
 	client := &http.Client{Timeout: 10 * time.Second}
-	p.AskWitness = func(ctx context.Context, w string) (bool, error) {
-		u := peerBase(m.Hosts[w]) + "/v1/reach?target=" + url.QueryEscape(g.Home)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return false, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return false, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return false, fmt.Errorf("answered %s", resp.Status)
-		}
-		var v struct {
-			Host, Target string
-			Reachable    bool
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
-			return false, err
-		}
-		if v.Host != w || v.Target != g.Home {
-			return false, fmt.Errorf("answered for %s about %s", v.Host, v.Target)
-		}
-		return v.Reachable, nil
-	}
+	p.AskWitness = func(ctx context.Context, w string) (bool, error) { return askReach(ctx, client, m, w, g.Home) }
 	p.AskEdge = func(ctx context.Context, w string) (bool, string, error) {
 		u := peerBase(m.Hosts[w]) + "/v1/edge?group=" + url.QueryEscape(name)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -770,13 +773,13 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 }
 
 // shadowPlan builds the plan the decider would run for a group's promotion or failback, from the manifest it runs, and describes it for the
-// shadow's record. The plans run on the group's first backup: a decider that is not it would have to ask it, which is not built (both groups'
-// deciders are their first backups).
+// shadow's record. The plans run on the decider, which must be one of the group's backups: a decider that is not would have to ask one, which is
+// not built.
 func shadowPlan(m *manifest.Manifest, group, self, home string) func(failover.Kind) (string, error) {
 	return func(kind failover.Kind) (string, error) {
 		g := m.FailoverGroups[group]
-		if len(g.Backups) == 0 || g.Backups[0] != self {
-			return "", fmt.Errorf("the plans run on the first backup, and %s is not it: asking another host to run them is not built", self)
+		if !slices.Contains(g.Backups, self) {
+			return "", fmt.Errorf("the plans run on a backup of the group, and %s is not one: asking another host to run them is not built", self)
 		}
 		b := failback.Backup{M: m, Group: group, Self: self, HomeDir: home, Steps: roomSteps(m, group, self, home)}
 		var p executor.Plan

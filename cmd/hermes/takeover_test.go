@@ -65,7 +65,7 @@ func TestWhatAHostMayTakeOver(t *testing.T) {
 		t.Errorf("group a on Heracles: %v", err)
 	}
 	for name, c := range map[string]struct{ group, self, want string }{
-		"another host's group": {"b", "heracles", "is decided by atlas"},
+		"another host's group": {"b", "heracles", "is decided by [atlas]"},
 		"no such group":        {"zz", "atlas", "no failover group"},
 	} {
 		if _, err := handoverFor(m, c.group, c.self, home, nil); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -127,7 +127,7 @@ func TestADrillOfARealGroupNeedsItTakenOverAndIdleAndStopsNothingOtherwise(t *te
 		t.Errorf("home before start: %d %q", code, msg)
 	}
 	// a group on another host's decider
-	if code, msg := runDrillAs(mf, "heracles", "start", "b"); code != 1 || !strings.Contains(msg, "is decided by atlas") {
+	if code, msg := runDrillAs(mf, "heracles", "start", "b"); code != 1 || !strings.Contains(msg, "is decided by [atlas]") {
 		t.Errorf("%d %q", code, msg)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -79,10 +80,10 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 		return nil, fmt.Errorf("no failover group %q", group)
 	case g.Drill:
 		return nil, fmt.Errorf("group %s is a drill group: its drills run in drill mode, never taken over", group)
-	case m.Decider(group) != self:
-		return nil, fmt.Errorf("group %s is decided by %s: run this there", group, m.Decider(group))
-	case len(g.Backups) == 0 || g.Backups[0] != self:
-		return nil, fmt.Errorf("group %s's plans run on %s, not here", group, g.Backups[0])
+	case !slices.Contains(m.Deciders(group), self):
+		return nil, fmt.Errorf("group %s is decided by %v: run this there", group, m.Deciders(group))
+	case !slices.Contains(g.Backups, self):
+		return nil, fmt.Errorf("group %s's plans run on its backups %v, not here", group, g.Backups)
 	case g.Check == nil || (m.Cloudflare == nil && g.Check.Pool != ""):
 		return nil, fmt.Errorf("group %s has no check: Hermes could not judge it", group)
 	}

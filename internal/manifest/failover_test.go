@@ -381,8 +381,8 @@ func TestAnExtraFallbackAfterTheGroupsBackups(t *testing.T) {
 	}
 }
 
-// A group may name its own decider (docs/m4f.md): its first backup, when that is not the witness (the rule gives the witness, heracles). It can name no
-// other host: a live decider is the first backup, where the plans run.
+// A group may name its own decider (docs/m4f.md): one of its backups, when the witness is none of them (the rule gives the witness, heracles). It can
+// name no other host: a live decider is a backup, where the plans run (docs/m4g.md: any of them, which then decides first).
 func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
 	const c = "  c: {home: atlas, backups: [prometheus], marker: docker/failover/PROMOTED-C%s}\n"
 	with := func(extra string) string {
@@ -406,7 +406,7 @@ func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
 		"unknown":          {", decider: zeus", `decider: unknown host "zeus"`},
 		"standalone":       {", decider: hestia", "standalone and cannot judge"},
 		"the home":         {", decider: atlas", "decider must see it from outside"},
-		"not first backup": {", decider: heracles", "must be the group's first backup, prometheus"},
+		"not a backup":     {", decider: heracles", "must be one of the group's backups [prometheus]"},
 	} {
 		if err := parse(t, with(c.extra)).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)

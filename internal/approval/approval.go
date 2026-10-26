@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
@@ -29,15 +30,16 @@ var requestRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$`)
 
 // Answer records the answer a press carries, on the decider: the token says which group, which request and which verb, and has been checked by
 // the API (signed by a host the manifest lists, not expired, for this host, never used before). by is who pressed. A press for a group this host
-// does not decide is refused: the token's target names the decider, so it could only be a manifest that changed since the button was sent.
+// is not a decider of is refused: the token's target names the decider that asked (any of the group's, docs/m4g.md), so it could only be a
+// manifest that changed since the button was sent.
 func Answer(m *manifest.Manifest, self string, db *state.DB, now func() time.Time) func(ctx context.Context, t notify.ActionToken, by string) (string, error) {
 	return func(ctx context.Context, t notify.ActionToken, by string) (string, error) {
 		group, request, verb := t.Args["group"], t.Args["request"], failover.Verb(t.Args["verb"])
 		if _, ok := m.FailoverGroups[group]; !ok {
 			return "", fmt.Errorf("no failover group %q", group)
 		}
-		if d := m.Decider(group); d != self {
-			return "", fmt.Errorf("group %s is decided by %s, not %s", group, d, self)
+		if ds := m.Deciders(group); !slices.Contains(ds, self) {
+			return "", fmt.Errorf("group %s is decided by %v, not %s", group, ds, self)
 		}
 		if !requestRE.MatchString(request) {
 			return "", fmt.Errorf("not a request id: %q", request)

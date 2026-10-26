@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,7 +41,8 @@ func readHold(group string) (hold, bool) {
 	return h, true
 }
 
-// holdDecider loads the host's manifest and checks the group is one this host decides (a hold anywhere else is read by no one).
+// holdDecider loads the host's manifest and checks the group is one this host decides, as any of its deciders (a hold anywhere else is read by no
+// one). A hold is this host's: a group with other deciders is held on each (docs/m4g.md), so the others are named.
 func holdDecider(group string, stderr io.Writer) bool {
 	mp := defaultManifestPath()
 	if mp == "" {
@@ -56,9 +58,13 @@ func holdDecider(group string, stderr io.Writer) bool {
 		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
 		return false
 	}
-	if self, d := catalog.Self(m), m.Decider(group); self != d {
-		fmt.Fprintf(stderr, "hermes: group %s is decided by %s, not this host (%s): hold it there\n", group, d, self)
+	self, ds := catalog.Self(m), m.Deciders(group)
+	if !slices.Contains(ds, self) {
+		fmt.Fprintf(stderr, "hermes: group %s is decided by %v, not this host (%s): hold it there\n", group, ds, self)
 		return false
+	}
+	if len(ds) > 1 {
+		fmt.Fprintf(stderr, "hermes: group %s has %d deciders (%v): a hold here is this host's only; do the same on each of the others\n", group, len(ds), ds)
 	}
 	return true
 }

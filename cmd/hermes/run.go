@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/backupjob"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/edgedns"
@@ -240,6 +241,10 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 				p = filepath.Join(home, p)
 			}
 			reports = append(reports, probe.BackupReport{ID: b.ID, Path: p})
+		}
+		// a backup of a failover group also publishes the group's moving backups, from where its own job writes them while it serves the group
+		for _, r := range backupjob.Published(m, self, home) {
+			reports = append(reports, probe.BackupReport{ID: r.ID, Path: r.Path})
 		}
 		backups := probe.NewBackups(reports)
 		planned := &probe.Planned{Manifest: m, Self: self, DataDir: dataDir(), MaintenanceFile: defaultMaintenancePath(),

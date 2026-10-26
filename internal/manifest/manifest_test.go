@@ -246,8 +246,8 @@ func TestBackupsAndRunnerDB(t *testing.T) {
 	const bk = `
 version: 1
 hosts:
-  a: {tailnet: 100.64.0.1, role: witness, backups: [{id: git, report: docker/restic/stage/reports/git.json, service: svc}, {id: orphan, report: /abs/report.json}]}
-  b: {tailnet: 100.64.0.2, role: worker}
+  a: {tailnet: 100.64.0.1, role: witness, backups: [{id: git, report: docker/restic/stage/reports/git.json, service: svc, paths: [docker/svc/data]}, {id: hist, report: r/hist.json, service: svc, stays: true}, {id: orphan, report: /abs/report.json}]}
+  b: {tailnet: 100.64.0.2, role: worker, backup_reports: docker/restic/stage/reports}
 services:
   svc: {compose: docker/svc, home: a, runner_db: docker/svc/data/gitea.db}
 `
@@ -268,6 +268,16 @@ services:
 			return strings.Replace(s, "role: worker", "role: worker, backups: [{id: x, report: y/z.json, service: nope}]", 1)
 		},
 		"bad runner_db": func(s string) string { return strings.Replace(s, "docker/svc/data/gitea.db", "../gitea.db", 1) },
+		"unclean paths": func(s string) string { return strings.Replace(s, "paths: [docker/svc/data]", "paths: [../data]", 1) },
+		"paths without a service": func(s string) string {
+			return strings.Replace(s, "report: /abs/report.json}", "report: /abs/report.json, paths: [x]}", 1)
+		},
+		"stays without a service": func(s string) string {
+			return strings.Replace(s, "report: /abs/report.json}", "report: /abs/report.json, stays: true}", 1)
+		},
+		"unclean backup_reports": func(s string) string {
+			return strings.Replace(s, "backup_reports: docker/restic/stage/reports", "backup_reports: ../r", 1)
+		},
 	} {
 		if err := parse(t, edit(bk)).Validate(); err == nil {
 			t.Errorf("%s must be rejected", name)

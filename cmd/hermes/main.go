@@ -50,6 +50,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runFailover(args[1:], stdout, stderr)
 	case "placement":
 		return runPlacement(args[1:], stdout, stderr)
+	case "backup":
+		return runBackup(args[1:], stdout, stderr)
 	case "keys":
 		return runKeys(args[1:], stdout, stderr)
 	case "update":
@@ -83,6 +85,7 @@ Commands:
   job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
   failover status|events     the shadow decider: what it sees and would do, in dry-run (docs/m4.md, M4c)
   placement [--json]         who serves each failover group, as this host last heard it (docs/m4.md)
+  backup job                 what this host's restic job adds and leaves unreported, from the placement (docs/m5.md, M5d)
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
   dns plan                   the public names' DNS records against the manifest's dns section, read-only (docs/flip.md)
   update services <group>    whether the standby holds its home's images; --sync-standby pulls them; --home [--apply] updates the home (docs/m4.md)

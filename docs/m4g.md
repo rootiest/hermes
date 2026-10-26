@@ -166,17 +166,17 @@ the world. The invariants (one writer, never lose the last good copy, never act 
 
 Each small, inert while a group lists one backup, with tests; the simulator ones where the change is in the policy's path.
 
-1. **The manifest** (`internal/manifest`): `Deciders`, `IsBackup`/`BackupIndex`; a second backup needs the group's own `marker:`; a `decider:`
-   may be any backup; `promote.stop` on any backup; the marker uniqueness check (`failover.go:366-372`) per backup. The simulator builds its
-   manifest with a second backup and still passes. Inert: nothing reads the new helpers yet.
+1. **The manifest** (`internal/manifest`, #191): `Deciders`; a second backup needs the group's own `marker:`; the marker uniqueness check
+   (`failover.go:366-372`) on every backup. Inert: nothing reads `Deciders` yet. Not here: a `decider:` or `promote.stop` on a non-first
+   backup, since the plans would act on the wrong host's compose directory until PR 4 (`plans.go:395`, `:586`).
 2. **The simulator, N backups and ordered deciders**, with today's single-decider code: scenario 8, and 1 to 4 recorded as what happens today
    (the group stays down), so the later PRs turn them green.
 3. **Markers and placement per backup**: the marker word per backup, `Derive` from all, the marker's time, `/v1/placement` listing every group a
    host backs up; the replica's keep-away, `/problems`, the planned scope, the fence's word and notices, the self-fence's marker by group.
    Scenario 6.
 4. **The plans on any backup**, and #189: `failback.Backup` on any backup, `promote.stop` by host, `policyConfig` per host, `check-standby`, the
-   standing check, the update follow. Scenario 1 driven by hand.
-5. **Ordered deciders**: the live runner and shadow on every decider, the gate (D1, D2), the cancel notice, takeover and drills on the n-th.
+   standing check, the update follow; the manifest then takes `promote.stop` on any backup. Scenario 1 driven by hand.
+5. **Ordered deciders**: the live runner and shadow on every decider, the gate (D1, D2), the cancel notice, takeover and drills on the n-th; the manifest then takes a `decider:` on any backup.
    Scenarios 1 to 5 and 7.
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.
 

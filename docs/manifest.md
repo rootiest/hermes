@@ -208,8 +208,9 @@ A failover group is a home host and its ordered backups whose services move toge
 | Field | Meaning |
 |---|---|
 | `home` | The host the group's services normally run on. Not standalone |
-| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted |
+| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted. A second backup needs the group's own `marker` ([m4g.md](m4g.md)) |
 | `decider` | The host that judges the group, when it is not the one the rule gives (the witness, unless the witness is the group's home: then the first backup). A live decider must be the first backup, where the plans run, so a group whose first backup is not the witness names it here ([m4f.md](m4f.md)), and it can name no other host |
+| `marker` | The group's own promoted marker, a file relative to the home directory (or absolute), the same path on every backup: it exists on the backup that holds the group. Without it the group uses its first backup's `promoted_marker`. Required with a second backup; no other group may use the same file on any of the group's backups, and it is no host's `promoted_marker` |
 | `fence` | What the group's home does when its backup holds the group and its own copies run (docs/m4.md, "Fencing and the boot guard"): `dry-run` (the default: says what it would stop, stops nothing), `on` (stops them, tells the owner at critical) or `off`. `hermes failover fence <group>` shows what it sees. A drill group has none |
 | `self_fence` | What the group's home does when it sees neither the internet nor its decider (docs/m4.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
 | `notes` | Free text |
@@ -223,7 +224,8 @@ A service joins a group with `failover: <group>`:
   `fallbacks` include that group's first backup. If they do not, it has no copy there and is **uncovered**: it is not promoted. Either way
   `hermes manifest check` prints a note, so that it gets a group or `none`. Live services and services on a standalone host are never adopted.
 
-The **decider** of a group is the witness, unless the witness is the group's home (it cannot judge its own outage); then it is the group's first backup.
+The **decider** of a group is the witness, unless the witness is the group's home (it cannot judge its own outage); then it is the group's first backup. Its **deciders** are the decider, then the group's other backups in order: one after the first judges a promotion only while every one
+before it cannot act ([m4g.md](m4g.md); built in steps, not yet live).
 
 `hermes placement` (and `GET /v1/placement`, [api.md](api.md)) shows who serves each group now, its decider and members.
 

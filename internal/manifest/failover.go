@@ -38,12 +38,13 @@ type FailoverGroup struct {
 	// the first backup). A live decider must be the first backup, where the plans run (asking another host to run them is not built), so a group whose
 	// first backup is not the witness names it here, and it can name no other host (group C of the Gitea pilot, docs/m4f.md).
 	Decider string `yaml:"decider,omitempty"`
-	// Marker is the group's own promoted marker on the first backup (a path like a host's promoted_marker); without it the group uses its first
-	// backup's promoted_marker, which can then speak for that one group only.
+	// Marker is the group's own promoted marker, the same path on every backup (a path like a host's promoted_marker); without it the group uses its
+	// first backup's promoted_marker, which can then speak for that one group only. A group with a second backup needs one (docs/m4g.md).
 	Marker string `yaml:"marker,omitempty"`
 }
 
-// GroupMarker is the file on the first backup whose existence means the group is promoted: the group's own marker, or the first backup's.
+// GroupMarker is the file on a backup whose existence means the group is promoted there: the group's own marker (the same path on every backup), or
+// the first backup's promoted_marker.
 func (m *Manifest) GroupMarker(group string) string {
 	g, ok := m.FailoverGroups[group]
 	if !ok || len(g.Backups) == 0 {
@@ -144,6 +145,22 @@ func (m *Manifest) Decider(group string) string {
 	return g.Backups[0]
 }
 
+// Deciders are the hosts that judge a group, in order (docs/m4g.md): its Decider, then the group's other backups as listed. A decider after the
+// first judges a promotion only while every one before it cannot act.
+func (m *Manifest) Deciders(group string) []string {
+	d := m.Decider(group)
+	if d == "" {
+		return nil
+	}
+	out := []string{d}
+	for _, b := range m.FailoverGroups[group].Backups {
+		if !slices.Contains(out, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // Membership says which failover group a service is in. A service that names one is in it; one that names none is adopted by the group with the most
 // members whose home is the service's home (a tie goes to the group whose name sorts first), if its fallbacks include that group's first backup, where
 // a copy of it is kept; otherwise it is uncovered. Services on a standalone host, live services and those marked none are never adopted.
@@ -226,7 +243,7 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 		}
 	}
 	firstOf := map[string]string{}   // first backup -> the group it is first for
-	ownMarker := map[string]string{} // first backup and marker -> the group that uses it
+	ownMarker := map[string]string{} // backup and marker -> the group that uses it
 	for _, name := range sortedKeys(m.FailoverGroups) {
 		g := m.FailoverGroups[name]
 		where := "failover_groups." + name
@@ -363,12 +380,18 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 				}
 			}
 		}
-		if g.Marker != "" && len(g.Backups) > 0 {
-			k := g.Backups[0] + " " + filepath.Clean(g.Marker)
-			if other, ok := ownMarker[k]; ok {
-				add(where+".marker", "is group %s's marker too: each group needs its own", other)
+		if g.Marker != "" {
+			for _, b := range g.Backups {
+				k := b + " " + filepath.Clean(g.Marker)
+				if other, ok := ownMarker[k]; ok {
+					add(where+".marker", "is group %s's marker too on %s: each group needs its own", other, b)
+				}
+				ownMarker[k] = name
 			}
-			ownMarker[k] = name
+		}
+		if len(g.Backups) > 1 && g.Marker == "" {
+			// the marker is how a backup says it holds the group, and a host's promoted_marker speaks for the one group it is the first backup of
+			add(where+".marker", "a group with a second backup needs a marker of its own (the same path on every backup): a host's promoted_marker speaks for one group only")
 		}
 		if g.Decider != "" {
 			switch dh, ok := m.Hosts[g.Decider]; {

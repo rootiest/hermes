@@ -413,3 +413,42 @@ func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
 		}
 	}
 }
+
+// A group's second backup (docs/m4g.md): its deciders are its decider, then its other backups in order; it needs a marker of its own, kept on every
+// backup, which no other group uses on any of them.
+func TestASecondBackup(t *testing.T) {
+	with := func(c string) string {
+		return strings.Replace(fleet, "  b: {home: heracles, backups: [atlas]}\n", "  b: {home: heracles, backups: [atlas]}\n"+c, 1)
+	}
+	const c = "  c: {home: prometheus, backups: [heracles, atlas], marker: docker/failover/PROMOTED-C}\n"
+	m := parse(t, with(c))
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for g, want := range map[string][]string{
+		"a":  {"heracles"},          // the witness, its one backup
+		"b":  {"atlas"},             // the witness's own group: its backup
+		"c":  {"heracles", "atlas"}, // the witness, then the second backup
+		"zz": nil,
+	} {
+		if got := m.Deciders(g); !slices.Equal(got, want) {
+			t.Errorf("deciders of %s: %v, want %v", g, got, want)
+		}
+	}
+	// a decider that is not a backup (the witness, for a group it does not back up) comes first, and every backup follows it
+	m = parse(t, with("  c: {home: prometheus, backups: [atlas], marker: docker/failover/PROMOTED-C}\n"))
+	if got := m.Deciders("c"); !slices.Equal(got, []string{"heracles", "atlas"}) {
+		t.Errorf("deciders of a group the witness does not back up: %v", got)
+	}
+
+	for name, c := range map[string]struct{ group, want string }{
+		"no marker of its own": {"  c: {home: prometheus, backups: [heracles, atlas]}\n", "a group with a second backup needs a marker of its own"},
+		// atlas is the second backup of c and the first of d: one file cannot say which of the two it holds
+		"a marker shared on the second backup": {c + "  d: {home: prometheus, backups: [atlas], marker: docker/failover/PROMOTED-C}\n",
+			`is group c's marker too on atlas`},
+	} {
+		if err := parse(t, with(c.group)).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -34,9 +34,10 @@ access:
   owner: owner@example.com
 
 # Failover groups (docs/m4.md): each moves together, and the owner allows or rejects the move of the whole group. The witness decides, unless it is the
-# group's home; then the first backup does. The first backup needs a promoted_marker.
+# group's home; then the first backup does. A group with one backup may use that backup's promoted_marker; one with a second backup needs a marker of
+# its own, the same path on every backup (docs/m4g.md).
 failover_groups:
-  core: {home: gamma, backups: [alpha, beta]}
+  core: {home: gamma, backups: [alpha, beta], marker: docker/failover/PROMOTED-CORE}
 
 services:
   git:

@@ -254,8 +254,22 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
 - **What it changed in Hermes:** `drill start` now takes the stopped home's last copy (as `move` does) before it records the stop and turns
   drill mode on, so no request is asked before the copy is current; if a copy fails there is no drill and the home is started again. Two
   messages corrected (the drill named `Backups[0]` as where Allow promotes; `release` printed the per-decider reminder of `hold`).
+- **Drilled on Heracles, 2026-10-26 (UTC), with ec94f0c everywhere** (#198, #199, #200 and rootiest-infra #81 deployed at 12:15 and 12:19):
+  12:46:43 `drill start c` on Heracles: Prometheus stopped its Gitea and Heracles installed its last copy (generation `20261026T124645Z`, taken
+  after the stop: #198's first live run) before any request; the request came at 12:48. Before Allow: `replicate digest` of `gitea.db` on
+  both identical, and `replicate manifest` of the tree (the replica's excludes) 16,036 entries the same, nothing on one side only. Allow at
+  12:50:18; promoted 12:50:52 to 12:50:56 (runner stopped, edge3 at Heracles, marker, Gitea started); every host's placement on Heracles by
+  12:51:20; Atlas `held: heracles holds the group` at 12:52. 13:02:43 `drill home c`; Allow 13:04:03; the failback 13:04:56 to 13:12:09:
+  Prometheus received (5 min) and answered at its address, edge3 home and the marker cleared at 13:10:38, **the 90 s wait** (step 8, until
+  13:12:08), then Heracles's runner started and declared at once (13:12:10), listed online, no 502 in its log: **#189 closed**. A change made
+  on Heracles during the drill (hook 3's test delivery, 12:59:32) is on Prometheus after. `drill end c` at 13:13.
+- **Webhooks from a backup work** (the open question of "Compose drift"): Gitea on Heracles sent hook 3's test through `hooks_net` to its own
+  Caddy and Mattermost answered it, so Gitea 28 honours `ALLOWED_HOST_LIST`. Mattermost refused it (400) because that incoming webhook no
+  longer exists there (`resource "IncomingWebhook" not found`): every delivery of hook 3 has failed since at least 2026-10-23, from
+  Prometheus too. Not Hermes's: a new incoming webhook for `#hermes`, its URL in the hook, fixes it.
 - Known, not changed: Heracles and Atlas run Gitea's compose from before the move (`hooks_net`, `ALLOWED_HOST_LIST` for webhooks through
-  Caddy's fixed address); Prometheus's has neither. Heracles was drilled with it; a backup that serves sends webhooks the old way.
+  Caddy's fixed address); Prometheus's has neither. Heracles was drilled with it; a backup that serves sends webhooks the old way. *Since kept
+  on purpose:* "Compose drift", below.
 
 ## A hold on every decider (part 7)
 

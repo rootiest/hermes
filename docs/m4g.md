@@ -155,7 +155,10 @@ the world. The invariants (one writer, never lose the last good copy, never act 
   hand over to Atlas (it is up and has decided).
 - **D2. A fresh copy.** Atlas promotes only from a copy installed within (a) **30 min** (three runs) and taken while the group was at home; older,
   it still asks but says the copy's age and never acts on silence (the 30-minute no-answer rule does not apply); **chosen**. (b) the same, but
-  refused outright when older. (c) no freshness rule (as Heracles today).
+  refused outright when older. (c) no freshness rule (as Heracles today). *As built* (PR 5a): the copy's lag is measured **when the home went
+  down** (the policy's down-since less the last install), not against the clock: a copy installed a minute before the home died is current
+  however long the outage lasts, and would otherwise turn ask-only after 30 minutes of any outage. The "taken while the group was at home" part
+  is the gate's: a decider never promotes while another backup holds the group (scenario 5).
 - **D3. Two markers at once** (a race: Heracles promotes and dies before anyone hears it). (a) the newer marker wins, the other backup's copies
   are fenced (stopped, its marker kept), told critical, the data is reconciled by a person; **chosen**. (b) the placement reports a conflict,
   every fence fails static, a person decides.
@@ -183,8 +186,18 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
    TTL and 30 s (90 s) after pointing it home, before it starts what the promotion stopped (groups A and C: Heracles's runner). Tested at the
    plans' level (a second backup's plans, the wait's place and length); the simulator runs them on a second backup in PR 5, whose world needs
    the owner per backup anyway.
-5. **Ordered deciders**: the live runner and shadow on every decider, the gate (D1, D2), the cancel notice, takeover and drills on the n-th; the manifest then takes a `decider:` on any backup.
-   Scenarios 1 to 7, with the backup-side fence of D3 (a backup that is not the owner stops its copies).
+5. **Ordered deciders**, in three:
+   - **5a (built): the gate and the simulator.** `failover.Tier`, one pure function for the daemon and the simulator: a decider is held while a
+     decider before it can act (D1), while another backup holds the group (so a Heracles that returns while Atlas serves asks nothing), or when
+     a later decider cannot reach the internet; a decider whose policy holds the group decides its own failback. `Obs.AskOnly` (D2): the request
+     says why and silence is never a yes. The simulator runs every decider in order, each with its own policy state, executor and lending
+     window, the owner from every backup's marker (the newest). Scenarios 1, 2, 3 (both orders), 4, 5, 7, D2's lagging copy (silent and
+     allowed); scenario 8 for the one-backup scenarios that do not change (the two that do, the decider lost first and both down then the
+     first back, are now atlas's). Mutation-checked: each rule of the gate, and D2, fails a scenario when turned off.
+   - **5b: the daemon.** The live runner on every decider that is a backup, the "cannot act" probe (API, ping, witnesses' `/v1/reach`), the
+     copy's lag from the replica's installs (`state.ReplicaRuns`), the cancel notice of a held decider's open request, takeover and drills on
+     the n-th (a drill there takes the deciders before it as unable to act), and a `decider:` on any backup.
+   - **5c: D3.** The fence on a backup that is not the owner while another backup holds the group, and scenario 6.
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.
 
 ## Rollout (each live step asked first; every manifest deploy signed by the owner, `make deploy SIGN_KEY=...`)

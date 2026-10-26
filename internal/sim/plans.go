@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,24 +41,26 @@ const (
 	groupMarker = "docker/failover/PROMOTED-SIM"
 )
 
-// plans is the machinery behind the plans: the manifest they are built from, the two hosts' executors and directories, the backup's lending
-// window (in its memory: a restart loses it).
+// plans is the home's machinery behind the plans, and what they are built from: the manifest, the home's executor and directory. Each decider has
+// its own executor, directory and lending window (in its memory: a restart loses it).
 type plans struct {
-	dir          string
-	group        string
-	marker       string // the group's promoted marker on a backup: marker, or groupMarker with later backups
-	m            *manifest.Manifest
-	deciderDB    *state.DB
-	homeDB       *state.DB
-	lender       *replicate.Lender
-	deciderSteps *executor.Steps
-	homeSteps    *executor.Steps
-	installed    bool            // the home holds the backup's data, its own set aside
-	aside        map[string]Copy // the home's own copies, set aside by the install
-	deciderDown  bool
+	dir       string
+	group     string
+	marker    string // the group's promoted marker on a backup: marker, or groupMarker with later backups
+	m         *manifest.Manifest
+	homeDB    *state.DB
+	homeSteps *executor.Steps
+	installed bool            // the home holds the backup's data, its own set aside
+	aside     map[string]Copy // the home's own copies, set aside by the install
+	from      string          // the backup whose data the home's receive installs
 	// receivedEpoch is the epoch in which the home's receive was done: it holds the group again, and the fence leaves its copies alone
 	receivedEpoch int64
 }
+
+// backups are the group's, in order.
+func (w *World) backups() []string { return append([]string{w.c.Backup}, w.c.Later...) }
+
+func (w *World) isBackup(h string) bool { return slices.Contains(w.backups(), h) }
 
 func (w *World) setupPlans() {
 	dir, err := os.MkdirTemp(TempRoot, "sim-")
@@ -93,40 +96,65 @@ func (w *World) setupPlans() {
 		panic(fmt.Sprintf("the simulator's manifest: %v\n%s", err, b.String()))
 	}
 	p := &plans{dir: dir, group: group, marker: mk, m: m, aside: map[string]Copy{}}
-	if p.deciderDB, err = state.Open(filepath.Join(dir, "decider.db")); err == nil {
-		p.homeDB, err = state.Open(filepath.Join(dir, "home.db"))
-	}
-	if err != nil {
+	if p.homeDB, err = state.Open(filepath.Join(dir, "home.db")); err != nil {
 		panic(err)
 	}
-	p.lender = &replicate.Lender{Out: filepath.Join(dir, "lend")}
 	noSleep := func(context.Context, time.Duration) error { return nil }
-	p.deciderSteps = &executor.Steps{Home: filepath.Join(dir, "backup"), Compose: compose{w, w.c.Backup}, Pools: pools{w}, Health: w.health(w.c.Backup),
-		HTTP: w.http, Sleep: noSleep, Root: root{w}, Room: w.room}
-	p.homeSteps = &executor.Steps{Home: filepath.Join(dir, "home"), Compose: compose{w, w.c.Home}, Health: w.health(w.c.Home), Sleep: noSleep, Root: root{w}}
+	now := func() time.Time { return w.Now }
+	p.homeSteps = &executor.Steps{Home: filepath.Join(dir, "home"), Compose: compose{w, w.c.Home}, Health: w.health(w.c.Home), Sleep: noSleep, Root: root{w}, Now: now}
 	w.plans = p
+	// the first decider's files keep their names from before later backups, the others' are named after their host
+	for i, b := range w.backups() {
+		host, suffix := b, "-"+b
+		if i == 0 {
+			host, suffix = w.c.Decider, ""
+		}
+		d := &decider{host: host, backup: b, cfg: w.c.Policy, lend: filepath.Join(dir, "lend"+suffix)}
+		if i > 0 {
+			d.cfg.Backup = strings.ToUpper(b[:1]) + b[1:]
+		}
+		if d.db, err = state.Open(filepath.Join(dir, "decider"+suffix+".db")); err != nil {
+			panic(err)
+		}
+		d.lender = &replicate.Lender{Out: d.lend}
+		d.steps = &executor.Steps{Home: filepath.Join(dir, "backup"+suffix), Compose: compose{w, b}, Pools: pools{w, host, b}, Health: w.health(b),
+			HTTP: w.http(host), Sleep: noSleep, Root: root{w}, Room: w.room(b), Now: now}
+		w.deciders = append(w.deciders, d)
+	}
 }
 
 // Close removes what the world kept on disk.
 func (w *World) Close() {
-	w.plans.deciderDB.Close()
+	for _, d := range w.deciders {
+		d.db.Close()
+	}
 	w.plans.homeDB.Close()
 	os.RemoveAll(w.plans.dir)
 }
 
-// syncMarker reads the backup's promoted marker from its file, as the pulls and the fences do; each change is a new epoch.
+// syncMarker reads each backup's promoted marker from its file, as the pulls and the fences do: the owner is the backup whose marker is newest (a
+// tie goes to the earlier backup, as placement.Derive has it); each change of owner is a new epoch.
 func (w *World) syncMarker() {
-	_, err := os.Stat(filepath.Join(w.plans.deciderSteps.Home, w.plans.marker))
-	if set := err == nil; set != w.Marker {
-		w.Marker = set
+	owner, newest := "", time.Time{}
+	for _, d := range w.deciders {
+		b, err := os.ReadFile(filepath.Join(d.steps.Home, w.plans.marker))
+		if err != nil {
+			continue
+		}
+		if t := executor.MarkerTime(b); owner == "" || t.After(newest) {
+			owner, newest = d.backup, t
+		}
+	}
+	if owner != w.owner {
+		w.owner, w.Marker = owner, owner != ""
 		w.Epoch++
 		w.ownerSince = w.Now
 	}
 }
 
-// restarted is the decider's process coming back: what it kept in memory (the lending window) is gone.
-func (w *World) restarted() {
-	w.plans.lender = &replicate.Lender{Out: filepath.Join(w.plans.dir, "lend")}
+// restarted is a decider's process coming back: what it kept in memory (the lending window) is gone.
+func (w *World) restarted(d *decider) {
+	d.lender = &replicate.Lender{Out: d.lend}
 }
 
 // crashed is how a step that kills the decider unwinds the executor without it recording anything more, as a process that dies.
@@ -134,14 +162,14 @@ type crashed struct{}
 
 // guard injects the scenario's crash or failure before a step: CrashIn kills the decider, FailIn fails a step of the decider's plan once,
 // HomeFailIn a step of the home's receive.
-func (w *World) guard(p executor.Plan, home bool) executor.Plan {
+func (w *World) guard(p executor.Plan, home bool, d *decider) executor.Plan {
 	steps := make([]executor.Step, len(p.Steps))
 	for i, st := range p.Steps {
 		do, name := st.Do, st.Name
 		st.Do = func(ctx context.Context) error {
 			if !home && w.CrashIn > 0 {
 				if w.CrashIn--; w.CrashIn == 0 {
-					w.Hosts[w.c.Decider].Up = false
+					w.Hosts[d.host].Up = false
 					w.logf("CRASH: the decider dies before %s", name)
 					panic(crashed{})
 				}
@@ -171,11 +199,11 @@ func (w *World) guard(p executor.Plan, home bool) executor.Plan {
 	return p
 }
 
-// buildPlan is the decider's plan of kind, built from the manifest as the decider builds it.
-func (w *World) buildPlan(kind string) (executor.Plan, error) {
+// buildPlan is decider d's plan of kind, built from the manifest as the decider builds it, on its backup.
+func (w *World) buildPlan(d *decider, kind string) (executor.Plan, error) {
 	p := w.plans
-	b := failback.Backup{M: p.m, Group: p.group, Self: w.c.Backup, HomeDir: p.deciderSteps.Home, Steps: p.deciderSteps, Lender: p.lender,
-		Asker: asker{w}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute}
+	b := failback.Backup{M: p.m, Group: p.group, Self: d.backup, HomeDir: d.steps.Home, Steps: d.steps, Lender: d.lender,
+		Asker: asker{w, d.backup}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute}
 	if kind == failback.KindPromote {
 		return failback.PromotePlan(b)
 	}
@@ -184,12 +212,11 @@ func (w *World) buildPlan(kind string) (executor.Plan, error) {
 
 // repair is the decider's minute-by-minute repair of a degraded promotion (docs/m4.md): while the group is promoted and no failback is under
 // way, the optional steps the promotion failed are run again.
-func (w *World) repair() {
-	p := w.plans
-	if !w.Hosts[w.c.Decider].Up || !w.state.Promoted || w.state.Failback != nil {
+func (w *World) repair(d *decider) {
+	if !w.Hosts[d.host].Up || !d.state.Promoted || d.state.Failback != nil {
 		return
 	}
-	plan, err := w.buildPlan(failback.KindPromote)
+	plan, err := w.buildPlan(d, failback.KindPromote)
 	if err != nil {
 		return
 	}
@@ -200,7 +227,7 @@ func (w *World) repair() {
 			}
 		}
 	}()
-	res, err := (&executor.Runner{DB: p.deciderDB, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Repair(context.Background(), w.guard(plan, false))
+	res, err := (&executor.Runner{DB: d.db, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Repair(context.Background(), w.guard(plan, false, d))
 	switch {
 	case errors.Is(err, executor.ErrNothingToRepair):
 	case err != nil:
@@ -221,15 +248,15 @@ func degradedNames(f []executor.Failure) string {
 }
 
 // runPlan builds the decider's plan of kind, resumes the one a crash interrupted, and runs it.
-func (w *World) runPlan(kind string) (err error) {
+func (w *World) runPlan(d *decider, kind string) (err error) {
 	p := w.plans
 	defer w.syncMarker()
-	plan, err := w.buildPlan(kind)
+	plan, err := w.buildPlan(d, kind)
 	if err != nil {
 		return err
 	}
 	ctx := context.Background()
-	if running, _ := p.deciderDB.RunningPlan(ctx, p.group); running != nil {
+	if running, _ := d.db.RunningPlan(ctx, p.group); running != nil {
 		if running.Kind != kind {
 			return fmt.Errorf("a %s is still running", running.Kind)
 		}
@@ -243,7 +270,7 @@ func (w *World) runPlan(kind string) (err error) {
 			err = errCrashed
 		}
 	}()
-	res, err := (&executor.Runner{DB: p.deciderDB, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Continue(ctx, w.guard(plan, false))
+	res, err := (&executor.Runner{DB: d.db, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Continue(ctx, w.guard(plan, false, d))
 	if err != nil {
 		return err
 	}
@@ -267,22 +294,30 @@ func (w *World) planLog(f string, a ...any) {
 	}
 }
 
-// pools is Cloudflare's API: only the home's pool, reached by the decider over the internet.
-type pools struct{ w *World }
+// pools is Cloudflare's API: only the home's pool, reached by a decider over the internet, pinned to the backup its plans run on.
+type pools struct {
+	w               *World
+	decider, backup string
+}
 
 func (p pools) SetEnabled(_ context.Context, pool string, enabled bool) error {
 	w := p.w
-	if !w.Hosts[w.c.Decider].Internet || w.CFDown {
+	if !w.Hosts[p.decider].Internet || w.CFDown {
 		return errors.New("Cloudflare unreachable")
 	}
 	if pool != simPool {
 		return fmt.Errorf("no pool %s", pool)
 	}
 	w.Pinned = !enabled
-	if enabled {
+	switch {
+	case enabled:
 		w.logf("unpin the pool")
-	} else {
+	case p.backup == w.c.Backup:
+		w.PinnedTo = p.backup
 		w.logf("pin the pool to the backup")
+	default:
+		w.PinnedTo = p.backup
+		w.logf("pin the pool to %s", p.backup)
 	}
 	return nil
 }
@@ -296,8 +331,11 @@ type compose struct {
 func (c compose) service(dir string) string { return path.Base(filepath.ToSlash(dir)) }
 
 func (c compose) where() string {
-	if c.host == c.w.c.Backup {
+	switch {
+	case c.host == c.w.c.Backup:
 		return "on the backup"
+	case c.w.isBackup(c.host):
+		return "on " + c.host
 	}
 	return "at home"
 }
@@ -312,7 +350,7 @@ func (c compose) Up(_ context.Context, dir string, _ ...string) error {
 	if cp == nil {
 		return fmt.Errorf("no %s on %s", s, c.host)
 	}
-	if !cp.Running && c.host == w.c.Backup {
+	if !cp.Running && w.isBackup(c.host) {
 		if h.Capacity <= 0 {
 			return fmt.Errorf("the backup has no room for %s", s)
 		}
@@ -339,7 +377,7 @@ func (c compose) Stop(_ context.Context, dir string, _ ...string) error {
 	}
 	if cp := h.Copies[s]; cp != nil && cp.Running {
 		cp.Running = false
-		if c.host == w.c.Backup {
+		if w.isBackup(c.host) {
 			h.Capacity++
 		}
 	}
@@ -347,19 +385,21 @@ func (c compose) Stop(_ context.Context, dir string, _ ...string) error {
 	return nil
 }
 
-// room is the backup's room check: the copies it would start must fit its capacity.
-func (w *World) room(_ context.Context, services []string) error {
-	b := w.Hosts[w.c.Backup]
-	need := 0
-	for _, s := range services {
-		if !b.Copies[s].Running {
-			need++
+// room is a backup's room check: the copies it would start must fit its capacity.
+func (w *World) room(host string) func(context.Context, []string) error {
+	return func(_ context.Context, services []string) error {
+		b := w.Hosts[host]
+		need := 0
+		for _, s := range services {
+			if !b.Copies[s].Running {
+				need++
+			}
 		}
+		if need > b.Capacity {
+			return fmt.Errorf("the backup has room for %d of %d services", b.Capacity, need)
+		}
+		return nil
 	}
-	if need > b.Capacity {
-		return fmt.Errorf("the backup has room for %d of %d services", b.Capacity, need)
-	}
-	return nil
 }
 
 // health is a container's health check on a host: healthy while its copy runs.
@@ -372,18 +412,20 @@ func (w *World) health(host string) func(context.Context, string) (string, error
 	}
 }
 
-// http is a URL fetched at the home's public address: it answers while the home is on the internet and runs every copy.
-func (w *World) http(context.Context, string, string) (int, error) {
-	home := w.Hosts[w.c.Home]
-	if !home.Up || home.Hung || !home.Internet || !w.Hosts[w.c.Decider].Internet {
-		return 0, errors.New("no answer")
-	}
-	for _, s := range w.c.Services {
-		if !home.Copies[s].Running {
-			return 502, nil
+// http is a URL fetched by a decider at the home's public address: it answers while both are on the internet and the home runs every copy.
+func (w *World) http(decider string) func(context.Context, string, string) (int, error) {
+	return func(context.Context, string, string) (int, error) {
+		home := w.Hosts[w.c.Home]
+		if !home.Up || home.Hung || !home.Internet || !w.Hosts[decider].Internet {
+			return 0, errors.New("no answer")
 		}
+		for _, s := range w.c.Services {
+			if !home.Copies[s].Running {
+				return 502, nil
+			}
+		}
+		return 200, nil
 	}
-	return 200, nil
 }
 
 // root is the helper container: on the home it installs the backup's data (the home's own set aside, kept as KeptAside when it holds writes
@@ -392,7 +434,7 @@ type root struct{ w *World }
 
 func (r root) Run(_ context.Context, _ []executor.Mount, script string) error {
 	w, p := r.w, r.w.plans
-	home, b := w.Hosts[w.c.Home], w.Hosts[w.c.Backup]
+	home, b := w.Hosts[w.c.Home], w.Hosts[p.from]
 	switch {
 	case !strings.Contains(script, "install-root") || strings.HasSuffix(script, "--clear"):
 		return nil
@@ -424,12 +466,15 @@ func (r root) Run(_ context.Context, _ []executor.Mount, script string) error {
 	return nil
 }
 
-// asker is the home's API: the receive request runs the home's receive plan, at once.
-type asker struct{ w *World }
+// asker is the home's API, asked by a backup: the receive request runs the home's receive plan, at once, on that backup's data.
+type asker struct {
+	w    *World
+	from string
+}
 
 func (a asker) reach(home string) error {
 	w := a.w
-	if !w.Hosts[home].Up || !w.tailnet(w.c.Backup, home) {
+	if !w.Hosts[home].Up || !w.tailnet(a.from, home) {
 		return errors.New("the home cannot be reached")
 	}
 	return nil
@@ -440,6 +485,7 @@ func (a asker) Receive(ctx context.Context, home, group, ref string) (api.Receiv
 		return api.ReceiveStatus{}, err
 	}
 	w, p := a.w, a.w.plans
+	p.from = a.from
 	id, err := failback.ReceiveID(group, ref)
 	if err != nil {
 		return api.ReceiveStatus{}, err
@@ -449,7 +495,7 @@ func (a asker) Receive(ctx context.Context, home, group, ref string) (api.Receiv
 	if err != nil {
 		return api.ReceiveStatus{}, err
 	}
-	res, err := (&executor.Runner{DB: p.homeDB, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Run(ctx, w.guard(plan, true))
+	res, err := (&executor.Runner{DB: p.homeDB, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Run(ctx, w.guard(plan, true, nil))
 	if err != nil {
 		return api.ReceiveStatus{Plan: id, Status: "refused", Error: err.Error()}, nil
 	}

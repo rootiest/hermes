@@ -16,10 +16,13 @@ import (
 	"sort"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/selffence"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // Client is the name of the owner's own device in the network (it writes to the home over the tailnet, as a git push to Atlas by its tailnet name).
@@ -61,8 +64,8 @@ func Always(v failover.Verb, d time.Duration) Owner {
 // Config is the group and the world's starting point.
 type Config struct {
 	Home, Backup, Decider string // the decider defaults to the backup (as both groups today)
-	// Later are the group's backups after Backup, in order (docs/m4g.md): each keeps a current copy, sent while the home is up and it does not run
-	// one. Nothing promotes to them yet, as in the daemon today, where only the first backup's runner acts.
+	// Later are the group's backups after Backup, in order (docs/m4g.md): each keeps a current copy, sent while the home is up and the group is at
+	// home, and each is a decider after Decider, judging a promotion only while every decider before it cannot act (failover.Tier).
 	Later          []string
 	Services       []string
 	Policy         failover.Config
@@ -102,27 +105,30 @@ type World struct {
 	cut    map[[2]string]bool
 
 	// Cloudflare
-	Pinned     bool // the home's pool is pinned to the backup
-	Disabled   bool // someone disabled the home's pool
-	CFDown     bool // the Cloudflare API cannot be reached by anyone
-	Marker     bool // the backup's promoted marker
+	Pinned     bool   // the home's pool is pinned to a backup
+	PinnedTo   string // the backup it is pinned to
+	Disabled   bool   // someone disabled the home's pool
+	CFDown     bool   // the Cloudflare API cannot be reached by anyone
+	Marker     bool   // a backup has the group's promoted marker: the group is promoted
 	Epoch      int64
 	Promotions int
 	Failbacks  int
 
-	state   failover.State // the decider's, saved after each complete run
-	ids     int
-	asked   map[string]askRecord
-	answers map[string][]failover.Answer
-	due     []dueAnswer
-	latest  map[string]int // the newest write of each service
-	version int
+	deciders []*decider // in the group's order: Decider, then Later
+	ids      int
+	asked    map[string]askRecord
+	answers  map[string][]failover.Answer
+	due      []dueAnswer
+	latest   map[string]int // the newest write of each service
+	version  int
 
 	lastAction time.Time // the last completed promotion or failback: requests before it are spent
 
-	selfFenceSt  selffence.State // the home's self-fence
-	ownerSince   time.Time       // since when the decider has had the group's present owner (the marker last changed)
-	promotedFrom map[string]int  // the backup's newest write when it was promoted, per service
+	selfFenceSt  selffence.State      // the home's self-fence
+	ownerSince   time.Time            // since when the group has had its present owner (a marker last changed)
+	owner        string               // the backup that holds the group ("" at home): the newest marker
+	pulledAt     map[string]time.Time // when each backup's copy was last sent from the home
+	promotedFrom map[string]int       // the promoted backup's newest write when it was promoted, per service
 	// Unreplicated counts, per service, the writes the home took after the backup's last pull and before the promotion: the price of asynchronous
 	// copies. They are not lost: they stay on the home's disk and a failback keeps that copy aside before it moves the backup's data home.
 	Unreplicated map[string]int
@@ -147,6 +153,20 @@ type World struct {
 type askRecord struct {
 	at   time.Time
 	kind failover.Kind
+	by   string // the decider that asked
+}
+
+// decider is one host of the group's deciders: its policy's state and the machinery its plans run on.
+type decider struct {
+	host   string // the decider, and the backup its plans run on (the first decider's is Config.Backup)
+	backup string
+	cfg    failover.Config
+	state  failover.State // saved after each complete run
+	down   bool           // seen down at its last turn: what it kept in memory is gone when it returns
+	db     *state.DB
+	steps  *executor.Steps
+	lender *replicate.Lender
+	lend   string // the lending window's directory
 }
 
 type dueAnswer struct {
@@ -169,7 +189,7 @@ func New(c Config) *World {
 		c.BackupCapacity = len(c.Services)
 	}
 	w := &World{c: c, Now: c.Start, Hosts: map[string]*Host{}, cut: map[[2]string]bool{}, asked: map[string]askRecord{},
-		answers: map[string][]failover.Answer{}, latest: map[string]int{}, Epoch: 1}
+		answers: map[string][]failover.Answer{}, latest: map[string]int{}, Epoch: 1, pulledAt: map[string]time.Time{}}
 	w.promotedFrom, w.Unreplicated, w.KeptAside = map[string]int{}, map[string]int{}, map[string]int{}
 	for _, h := range append(append([]string{c.Home, c.Backup, c.Decider}, c.Later...), c.Witnesses...) {
 		if w.Hosts[h] == nil {
@@ -177,6 +197,9 @@ func New(c Config) *World {
 		}
 	}
 	w.Hosts[c.Backup].Capacity = c.BackupCapacity
+	for _, b := range c.Later {
+		w.Hosts[b].Capacity = len(c.Services)
+	}
 	for _, s := range c.Services {
 		w.Hosts[c.Home].Copies[s] = &Copy{Running: true}
 		w.Hosts[c.Backup].Copies[s] = &Copy{}
@@ -260,8 +283,8 @@ func (w *World) fence() {
 	}
 	// the daemon's own policy (internal/fence), on the simulator's facts: the backup is heard when the tailnet reaches it, and a home whose receive of
 	// this promotion's data is done holds the group again (docs/m4.md, E4c). The minute is the simulator's tick, so nothing needs to settle.
-	facts := fence.Facts{Promoted: w.Marker, Now: w.Now, Since: w.Now, ReceiveHolds: w.plans.receivedEpoch == w.Epoch}
-	if w.tailnet(w.c.Home, w.c.Backup) {
+	facts := fence.Facts{Promoted: w.Marker, Owner: w.owner, Now: w.Now, Since: w.Now, ReceiveHolds: w.plans.receivedEpoch == w.Epoch}
+	if w.Marker && w.tailnet(w.c.Home, w.owner) {
 		facts.Heard = w.Now
 	}
 	if !fence.Decide(facts, fence.Params{FreshFor: time.Minute}).Stop {
@@ -288,7 +311,7 @@ func (w *World) selfFence() {
 	if sees {
 		owner := w.c.Home
 		if w.Marker {
-			owner = w.c.Backup
+			owner = w.owner
 		}
 		f.Placement = &selffence.Placement{Owner: owner, Since: w.ownerSince, Marker: w.Marker}
 	}
@@ -321,7 +344,7 @@ func (w *World) serving(s string) string {
 	}
 	target := w.c.Home
 	if w.Pinned {
-		target = w.c.Backup
+		target = w.PinnedTo
 	}
 	h := w.Hosts[target]
 	if h.Up && !h.Hung && h.Internet && h.Copies[s].Running {
@@ -354,35 +377,26 @@ func (w *World) traffic() {
 		if home := w.Hosts[w.c.Home]; w.c.TailnetClient && home.Up && !home.Hung && home.Copies[s].Running && w.tailnet(Client, w.c.Home) {
 			w.write(w.c.Home, s)
 		}
-		// the standby pulls the home's copy while it is not serving it (the old pulls; replicas later)
-		home, b := w.Hosts[w.c.Home].Copies[s], w.Hosts[w.c.Backup].Copies[s]
-		if !w.Marker && !b.Running && w.Hosts[w.c.Home].Up && w.tailnet(w.c.Home, w.c.Backup) {
-			b.Version, b.Writes = home.Version, home.Writes
-		}
-		// the replica sends to the later backups too (Gitea's replica.to: [heracles, atlas]), from the home only
-		for _, l := range w.c.Later {
-			if c := w.Hosts[l].Copies[s]; !c.Running && w.Hosts[w.c.Home].Up && w.tailnet(w.c.Home, l) {
+		// each backup's standby is sent the home's copy while the group is at home and it does not run one (the replica's to: [heracles, atlas])
+		home := w.Hosts[w.c.Home].Copies[s]
+		for _, b := range w.backups() {
+			if c := w.Hosts[b].Copies[s]; !w.Marker && !c.Running && w.Hosts[w.c.Home].Up && w.tailnet(w.c.Home, b) {
 				c.Version, c.Writes = home.Version, home.Writes
+				w.pulledAt[b] = w.Now
 			}
 		}
 	}
 }
 
-// observe is what the decider's three checks find.
-func (w *World) observe() failover.Obs {
-	d, home := w.Hosts[w.c.Decider], w.Hosts[w.c.Home]
+// observe is what decider dh's three checks find.
+func (w *World) observe(dh string) failover.Obs {
+	d, home := w.Hosts[dh], w.Hosts[w.c.Home]
 	o := failover.Obs{HTTP: failover.Down, Tailscale: failover.Down, Pool: failover.PoolUnhealthy}
 	if d.Internet && home.Up && home.Internet && !home.Hung {
 		o.HTTP = failover.Up // the edge answers (a 5xx is alive)
 	}
-	if w.c.Decider == w.c.Home || w.tailnet(w.c.Decider, w.c.Home) {
+	if dh == w.c.Home || w.reaches(dh, w.c.Home) {
 		o.Tailscale = failover.Up
-	}
-	// the second opinion: a witness the decider can reach that still reaches the home means it is not down
-	for _, x := range w.c.Witnesses {
-		if w.tailnet(w.c.Decider, x) && w.tailnet(x, w.c.Home) {
-			o.Tailscale = failover.Up
-		}
 	}
 	switch {
 	case !d.Internet || w.CFDown:
@@ -395,47 +409,88 @@ func (w *World) observe() failover.Obs {
 	return o
 }
 
+// reaches says whether a sees b over the tailnet, itself or through a witness it reaches that reaches b (the second opinion).
+func (w *World) reaches(a, b string) bool {
+	if w.tailnet(a, b) {
+		return true
+	}
+	for _, x := range w.c.Witnesses {
+		if x != a && x != b && w.tailnet(a, x) && w.tailnet(x, b) {
+			return true
+		}
+	}
+	return false
+}
+
 // errCrashed is what an executor step returns when the decider dies during it.
 var errCrashed = errors.New("the decider crashed")
 
+// CopyLag is how far behind the home a later backup's copy may be, when the home went down, for it to promote without a person (docs/m4g.md, D2).
+const CopyLag = 30 * time.Minute
+
+// decide is each decider's run, in the group's order: the first that can act decides, a later one only while every one before it cannot act
+// (failover.Tier), and a later one whose copy lags asks and never acts on silence.
 func (w *World) decide() {
-	d := w.Hosts[w.c.Decider]
-	if !d.Up {
-		w.plans.deciderDown = true
-		return
+	for i, d := range w.deciders {
+		h := w.Hosts[d.host]
+		if !h.Up {
+			d.down = true
+			continue
+		}
+		if d.down {
+			d.down = false
+			w.restarted(d)
+		}
+		o := w.observe(d.host)
+		tf := failover.TierFacts{Self: d.host, Home: w.c.Home, Owner: w.c.Home, Promoted: d.state.Promoted, Internet: h.Internet && !w.CFDown}
+		if w.Marker {
+			tf.Owner = w.owner
+		}
+		for _, a := range w.deciders[:i] {
+			tf.Ahead = append(tf.Ahead, failover.Ahead{Host: a.host, CanAct: w.reaches(d.host, a.host)})
+		}
+		if held, _ := failover.Tier(tf); held {
+			o.Held = true
+		}
+		if i > 0 {
+			down := d.state.DownSince
+			if down.IsZero() {
+				down = w.Now
+			}
+			if lag := down.Sub(w.pulledAt[d.backup]); lag > CopyLag {
+				o.AskOnly = fmt.Sprintf("its copy is %d min behind", int(lag/time.Minute))
+			}
+		}
+		// The decider's own saved state says whether it promoted, not the marker: a promotion that died after setting the marker but before
+		// starting the services is then still to be finished (docs/m4.md, rule 5: every action is a plan first, recorded).
+		next := failover.Step(d.cfg, d.state, o, w.Now, &effects{w, d})
+		if !h.Up { // it died during the run: what it did is done, what it decided is not saved
+			w.logf("the decider died during its run; its state is as it was")
+			continue
+		}
+		d.state = next
+		w.repair(d)
 	}
-	if w.plans.deciderDown {
-		w.plans.deciderDown = false
-		w.restarted()
-	}
-	// The decider's own saved state says whether it promoted, not the marker: a promotion that died after setting the marker but before starting the
-	// services is then still to be finished (docs/m4.md, rule 5: every action is a plan first, recorded).
-	next := failover.Step(w.c.Policy, w.state, w.observe(), w.Now, (*effects)(w))
-	if !d.Up { // it died during the run: what it did is done, what it decided is not saved
-		w.logf("the decider died during its run; its state is as it was")
-		return
-	}
-	w.state = next
-	w.repair()
 }
 
-// effects is the world as the policy acts on it.
-type effects World
+// effects is the world as one decider's policy acts on it.
+type effects struct {
+	w *World
+	d *decider
+}
 
-func (e *effects) w() *World { return (*World)(e) }
-
-func (e *effects) NewID() string { e.ids++; return fmt.Sprintf("r%d", e.ids) }
+func (e *effects) NewID() string { e.w.ids++; return fmt.Sprintf("r%d", e.w.ids) }
 
 func (e *effects) Ask(a failover.Ask) error {
-	w := e.w()
-	if !w.Hosts[w.c.Decider].Up {
+	w := e.w
+	if !w.Hosts[e.d.host].Up {
 		return errCrashed
 	}
-	if !w.Hosts[w.c.Decider].Internet {
+	if !w.Hosts[e.d.host].Internet {
 		return errors.New("ntfy unreachable")
 	}
 	if _, ok := w.asked[a.ID]; !ok {
-		w.asked[a.ID] = askRecord{at: w.Now, kind: a.Kind}
+		w.asked[a.ID] = askRecord{at: w.Now, kind: a.Kind, by: e.d.host}
 	}
 	w.logf("ask %s %s (held %v)", a.Kind, a.ID, a.Held)
 	if ans := w.c.Owner(a, w.Now); ans != nil {
@@ -444,26 +499,26 @@ func (e *effects) Ask(a failover.Ask) error {
 	return nil
 }
 
-func (e *effects) Answers(id string) []failover.Answer { return e.w().answers[id] }
+func (e *effects) Answers(id string) []failover.Answer { return e.w.answers[id] }
 
 func (e *effects) Notify(n failover.Note) {
-	w := e.w()
-	if !w.Hosts[w.c.Decider].Up {
+	w := e.w
+	if !w.Hosts[e.d.host].Up {
 		return
 	}
 	w.Notes = append(w.Notes, n.Title)
 	w.logf("notify: %s", n.Title)
 }
 
-func (e *effects) Status(id, st string) { e.w().logf("status %s %s", id, st) }
-func (e *effects) Log(s string)         { e.w().logf("policy: %s", s) }
+func (e *effects) Status(id, st string) { e.w.logf("status %s %s", id, st) }
+func (e *effects) Log(s string)         { e.w.logf("policy: %s", s) }
 
 // Promote is the real promotion plan (plans.go), after the checks of a human decision and of blindness.
 func (e *effects) Promote() error {
-	w := e.w()
-	w.checkHumanDecided(failover.KindPromote)
-	w.checkNotBlind()
-	if err := w.runPlan(failback.KindPromote); err != nil {
+	w := e.w
+	w.checkHumanDecided(e.d, failover.KindPromote)
+	w.checkNotBlind(e.d)
+	if err := w.runPlan(e.d, failback.KindPromote); err != nil {
 		return err
 	}
 	w.Promotions++
@@ -473,9 +528,9 @@ func (e *effects) Promote() error {
 
 // Failback is the real failback plan, the home's receive with it.
 func (e *effects) Failback() error {
-	w := e.w()
-	w.checkHumanDecided(failover.KindFailback)
-	if err := w.runPlan(failback.KindFailback); err != nil {
+	w := e.w
+	w.checkHumanDecided(e.d, failover.KindFailback)
+	if err := w.runPlan(e.d, failback.KindFailback); err != nil {
 		return err
 	}
 	w.Failbacks++
@@ -484,13 +539,13 @@ func (e *effects) Failback() error {
 }
 
 // checkHumanDecided is invariant 5: an action follows a delivered request that was allowed, or went unanswered for the approval time.
-func (w *World) checkHumanDecided(kind failover.Kind) {
+func (w *World) checkHumanDecided(d *decider, kind failover.Kind) {
 	approve := w.c.Policy.Approve
 	if approve <= 0 {
 		approve = failover.DefaultApprove
 	}
 	for id, r := range w.asked {
-		if r.kind != kind || r.at.Before(w.lastAction) {
+		if r.kind != kind || r.by != d.host || r.at.Before(w.lastAction) {
 			continue
 		}
 		var last failover.Verb
@@ -506,13 +561,13 @@ func (w *World) checkHumanDecided(kind failover.Kind) {
 
 // checkNotBlind is invariant 4 seen from outside: a promotion happens only while the home really cannot be reached from the internet and the
 // decider can reach it.
-func (w *World) checkNotBlind() {
+func (w *World) checkNotBlind(d *decider) {
 	home := w.Hosts[w.c.Home]
 	if home.Up && home.Internet && !home.Hung {
 		w.violate("never act blind", "promoted while %s serves the internet", w.c.Home)
 	}
-	if !w.Hosts[w.c.Decider].Internet {
-		w.violate("never act blind", "the decider promoted without the internet")
+	if !w.Hosts[d.host].Internet {
+		w.violate("never act blind", "the decider %s promoted without the internet", d.host)
 	}
 }
 
@@ -544,6 +599,14 @@ func (w *World) check() {
 
 // Serving says which host the public reaches s on now ("" for none).
 func (w *World) Serving(s string) string { return w.serving(s) }
+
+// Owner is the backup that holds the group, "" when it is at home.
+func (w *World) Owner() string {
+	if !w.Marker {
+		return ""
+	}
+	return w.owner
+}
 
 // Latest is the newest write of s.
 func (w *World) Latest(s string) int { return w.latest[s] }

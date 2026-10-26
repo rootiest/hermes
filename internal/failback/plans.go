@@ -238,7 +238,7 @@ func MakeReadable(root executor.Root, homeDir string, paths []string, uid, gid i
 type Backup struct {
 	M       *manifest.Manifest
 	Group   string
-	Self    string // the first backup
+	Self    string // the backup the plans run on: any of the group's (docs/m4g.md)
 	HomeDir string
 	Steps   *executor.Steps
 	Lender  *replicate.Lender
@@ -303,8 +303,8 @@ func (b Backup) group() (manifest.FailoverGroup, error) {
 	switch {
 	case !ok:
 		return g, fmt.Errorf("no failover group %q", b.Group)
-	case len(g.Backups) == 0 || g.Backups[0] != b.Self:
-		return g, fmt.Errorf("%s is not group %s's first backup", b.Self, b.Group)
+	case !slices.Contains(g.Backups, b.Self):
+		return g, fmt.Errorf("%s is not a backup of group %s", b.Self, b.Group)
 	case g.Check == nil && !g.Drill:
 		return g, fmt.Errorf("group %s has no check: no pool to pin", b.Group)
 	case b.M.GroupMarker(b.Group) == "":
@@ -312,6 +312,24 @@ func (b Backup) group() (manifest.FailoverGroup, error) {
 	}
 	return g, nil
 }
+
+// stopHere are the group's promote.stop services that run on this backup: the list names them for every backup, and each stops and starts only
+// its own (docs/m4g.md; the compose directory alone could be another host's service of the same name).
+func (b Backup) stopHere(g manifest.FailoverGroup) []string {
+	var out []string
+	if g.Promote != nil {
+		for _, id := range g.Promote.Stop {
+			if b.M.Services[id].Home == b.Self {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+// DNSSettle is how long past the target's TTL a failback waits, after pointing the target home, before it starts what the promotion stopped:
+// resolvers and clients hold an answer a little past its TTL.
+const DNSSettle = 30 * time.Second
 
 // pool is the home's Cloudflare pool the plan pins and unpins; "" for a drill group without one, whose plans pin nothing.
 func pool(g manifest.FailoverGroup) string {
@@ -391,10 +409,8 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		steps = append(steps, b.Steps.PointTarget(target, here, b.Self, home))
 	}
 	steps = append(steps, b.Steps.SetMarker(b.M.GroupMarker(b.Group)))
-	if g.Promote != nil {
-		for _, id := range g.Promote.Stop {
-			steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
-		}
+	for _, id := range b.stopHere(g) {
+		steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
 	}
 	steps = append(steps, b.startCopies(g)...)
 	if target != "" && p != "" {
@@ -582,12 +598,17 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 		steps = append(steps, st)
 	}
 	steps = append(steps, b.Steps.ClearMarker(b.M.GroupMarker(b.Group)))
-	if g.Promote != nil {
-		for _, id := range g.Promote.Stop {
-			st := b.Steps.Start(b.M.Services[id].ComposeDir(b.Self))
-			st.Undo = nil
-			steps = append(steps, st)
-		}
+	stopped := b.stopHere(g)
+	if target := b.M.DNS.GroupTarget(b.Group); target != "" && len(stopped) > 0 {
+		// what the promotion stopped (the CI runner) reaches the group's services by their public names: started while an answer from before the
+		// target moved home is still held, it connects to this host's own Caddy, which answers 502 now, and stays stuck there (hermes #189)
+		ttl := time.Duration(b.M.DNS.TargetTTL())*time.Second + DNSSettle
+		steps = append(steps, b.Steps.Wait(ttl, "for the old answers for "+target+" to expire"))
+	}
+	for _, id := range stopped {
+		st := b.Steps.Start(b.M.Services[id].ComposeDir(b.Self))
+		st.Undo = nil
+		steps = append(steps, st)
 	}
 	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps}, nil
 }

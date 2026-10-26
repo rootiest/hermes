@@ -234,7 +234,7 @@ func TestGroupPromoteAndFailback(t *testing.T) {
 	}
 	for name, c := range map[string]struct{ old, new, want string }{
 		"stop, unknown":       {"stop: [runner]", "stop: [nope]", `promote.stop: unknown service "nope"`},
-		"stop, not on backup": {"stop: [runner]", "stop: [gitea]", `"gitea" does not run on the first backup heracles`},
+		"stop, not on backup": {"stop: [runner]", "stop: [gitea]", `"gitea" does not run on a backup of the group ([heracles])`},
 		"readable, elsewhere": {"readable: [memos]", "readable: [hub]", `failback.readable: "hub" is not a service of group a`},
 		"verify, none":        {"verify: [{url: https://git.example.dev/}, {url: https://desk.example.dev/healthz, status: 200}]", "verify: []", "at least one URL"},
 		"verify, http":        {"{url: https://git.example.dev/}, {url", "{url: http://git.example.dev/}, {url", "failback.verify: must be an https:// URL"},
@@ -439,6 +439,19 @@ func TestASecondBackup(t *testing.T) {
 	m = parse(t, with("  c: {home: prometheus, backups: [atlas], marker: docker/failover/PROMOTED-C}\n"))
 	if got := m.Deciders("c"); !slices.Equal(got, []string{"heracles", "atlas"}) {
 		t.Errorf("deciders of a group the witness does not back up: %v", got)
+	}
+
+	// promote.stop may name a service of any backup: each stops only its own
+	m = parse(t, with(c)+"  runner-atlas: {compose: docker/act-runner, home: atlas, failover: none}\n")
+	g := m.FailoverGroups["c"]
+	g.Promote = &GroupPromote{Stop: []string{"runner-atlas"}}
+	m.FailoverGroups["c"] = g
+	if err := m.Validate(); err != nil {
+		t.Errorf("a second backup's service in promote.stop: %v", err)
+	}
+	g.Promote.Stop = []string{"hub"} // a live service: the home of none
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), `"hub" does not run on a backup of the group ([heracles atlas])`) {
+		t.Errorf("a service on no backup: %v", err)
 	}
 
 	for name, c := range map[string]struct{ group, want string }{

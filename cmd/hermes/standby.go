@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -322,11 +323,11 @@ func (w *standbyWatch) Run(ctx context.Context) {
 	}
 }
 
-// startStandbyWatch runs the standing check for each real group this host is the first backup of; the drift it returns is nil on any other host.
+// startStandbyWatch runs the standing check for each real group this host is a backup of; the drift it returns is nil on any other host.
 func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home string, notify func(title, body string)) (drift func() []catalog.Drift, closeFn func()) {
 	var groups []string
 	for name, g := range m.FailoverGroups {
-		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == self {
+		if !g.Drill && slices.Contains(g.Backups, self) {
 			groups = append(groups, name)
 		}
 	}

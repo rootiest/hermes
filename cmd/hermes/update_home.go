@@ -122,7 +122,7 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 			return code
 		}
 	}
-	fmt.Fprintf(stdout, "group %s: every update is done and %s follows.\n", group, g.Backups[0])
+	fmt.Fprintf(stdout, "group %s: every update is done and %s follow.\n", group, strings.Join(g.Backups, " and "))
 	return 0
 }
 
@@ -183,21 +183,26 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", it.Service, res.Err, it.Service, p.ID)
 		return 1
 	}
-	backup := m.FailoverGroups[group].Backups[0]
-	fmt.Fprintf(stdout, "asking %s to follow...\n", backup)
-	sp, err := askBackupToSync(ctx, m, self, backup, group)
-	if err != nil {
-		record(fmt.Sprintf("%s did not follow the update of %s: %v", backup, it.Service, err))
-		fmt.Fprintf(stderr, "hermes: %s is updated here, but %s did not follow (%v): run `hermes update services --sync-standby %s` there before anything else\n", it.Service, backup, err, group)
-		return 1
+	// every backup follows, each asked even when one before it did not (docs/m4g.md): a later backup left behind would promote an old image
+	code := 0
+	for _, backup := range m.FailoverGroups[group].Backups {
+		fmt.Fprintf(stdout, "asking %s to follow...\n", backup)
+		sp, err := askBackupToSync(ctx, m, self, backup, group)
+		if err != nil {
+			record(fmt.Sprintf("%s did not follow the update of %s: %v", backup, it.Service, err))
+			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s did not follow (%v): run `hermes update services --sync-standby %s` there before anything else\n", it.Service, backup, err, group)
+			code = 1
+			continue
+		}
+		if sp.Count(update.Failed) > 0 {
+			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s could not pull every image:\n", it.Service, backup)
+			printUpdatePlan(stderr, sp, true)
+			code = 1
+			continue
+		}
+		fmt.Fprintf(stdout, "%s follows: %d synced, %d already matched\n", backup, sp.Count(update.Synced), sp.Count(update.Match))
 	}
-	if sp.Count(update.Failed) > 0 {
-		fmt.Fprintf(stderr, "hermes: %s is updated here, but %s could not pull every image:\n", it.Service, backup)
-		printUpdatePlan(stderr, sp, true)
-		return 1
-	}
-	fmt.Fprintf(stdout, "%s follows: %d synced, %d already matched\n", backup, sp.Count(update.Synced), sp.Count(update.Match))
-	return 0
+	return code
 }
 
 // askBackupToSync is the signed POST /v1/update/sync to the group's first backup; it answers once its pulls are done.

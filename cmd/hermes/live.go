@@ -80,7 +80,8 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 			Marker:    func() bool { _, err := os.Stat(marker); return err == nil },
 			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
 			ReadyFile: failover.ReadyPath(dataDir(), name), DrillFile: failover.DrillPath(dataDir(), name), QuiescedFile: failover.QuiescedPath(dataDir(), name),
-			Tier: tierFor(m, name, self, marker, db, liveTierProbes(m, name, home)), AskOnly: askOnlyFor(m, name, self, db, time.Now)}
+			Tier: tierFor(m, name, self, marker, db, liveTierProbes(m, name, home)), AskOnly: askOnlyFor(m, name, self, db, time.Now),
+			NoPool: probes.Pool == ""}
 		until := "until then the shadow only records"
 		if m.Decider(name) != self {
 			until = "until then nothing is decided here (a later decider runs no shadow)"

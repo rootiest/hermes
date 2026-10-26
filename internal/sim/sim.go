@@ -106,15 +106,14 @@ type World struct {
 	Hosts  map[string]*Host
 	cut    map[[2]string]bool
 
-	// Cloudflare
-	Pinned     bool   // the home's pool is pinned to a backup
-	PinnedTo   string // the backup it is pinned to
-	Disabled   bool   // someone disabled the home's pool
-	CFDown     bool   // the Cloudflare API cannot be reached by anyone
-	Marker     bool   // a backup has the group's promoted marker: the group is promoted
-	Epoch      int64
-	Promotions int
-	Failbacks  int
+	// Public DNS and the witnesses (docs/flip.md: no Cloudflare load balancer since hermes #175)
+	Target        string // the host the group's target name points at: the home, or the backup a promotion pointed it at
+	DNSDown       bool   // Cloudflare's DNS API cannot be reached by anyone: no plan can point the target, and no one can read it
+	WitnessesDown bool   // no witness answers the decider (their Hermes down, or the tailnet): the third check is unknown
+	Marker        bool   // a backup has the group's promoted marker: the group is promoted
+	Epoch         int64
+	Promotions    int
+	Failbacks     int
 
 	deciders []*decider // in the group's order: Decider, then Later
 	ids      int
@@ -261,7 +260,7 @@ func New(c Config) *World {
 		c.BackupCapacity = len(c.Services)
 	}
 	w := &World{c: c, Now: c.Start, Hosts: map[string]*Host{}, cut: map[[2]string]bool{}, asked: map[string]askRecord{},
-		answers: map[string][]failover.Answer{}, latest: map[string]int{}, Epoch: 1, pulledAt: map[string]time.Time{}}
+		answers: map[string][]failover.Answer{}, latest: map[string]int{}, Epoch: 1, pulledAt: map[string]time.Time{}, Target: c.Home}
 	w.promotedFrom, w.Unreplicated, w.KeptAside = map[string]int{}, map[string]int{}, map[string]int{}
 	for _, h := range append(append([]string{c.Home, c.Backup, c.Decider}, c.Later...), c.Witnesses...) {
 		if w.Hosts[h] == nil {
@@ -426,9 +425,10 @@ func (w *World) selfFence() {
 		}
 		f.Placement = &selffence.Placement{Owner: owner, Since: w.ownerSince, Marker: w.Marker}
 	}
-	if home.Internet && !w.CFDown {
-		pinned := w.Pinned
-		f.PoolPinned = &pinned
+	if home.Internet && !w.DNSDown {
+		// with no pool, the group's target says whether a promotion began (docs/flip.md, step 4): pointed away from the home, it did
+		moved := w.Moved()
+		f.PoolPinned = &moved
 	}
 	var act selffence.Action
 	w.selfFenceSt, act, _ = selffence.Decide(w.selfFenceSt, f, w.c.Home, failover.SelfFenceAfter(w.c.Policy))
@@ -448,18 +448,14 @@ func (w *World) selfFence() {
 	}
 }
 
-// serving is the copy the public reaches through Cloudflare, if any.
+// Moved says whether the group's target points away from the home.
+func (w *World) Moved() bool { return w.Target != w.c.Home }
+
+// serving is the copy the public reaches through the group's target name, if any.
 func (w *World) serving(s string) string {
-	if w.Disabled {
-		return ""
-	}
-	target := w.c.Home
-	if w.Pinned {
-		target = w.PinnedTo
-	}
-	h := w.Hosts[target]
+	h := w.Hosts[w.Target]
 	if h.Up && !h.Hung && h.Internet && h.Copies[s].Running {
-		return target
+		return w.Target
 	}
 	return ""
 }
@@ -499,10 +495,11 @@ func (w *World) traffic() {
 	}
 }
 
-// observe is what decider dh's three checks find.
+// observe is what decider dh's three checks find. The third is the witnesses' view of the home (docs/flip.md, step 4), read as a pool's health
+// was: the decider asks them over the tailnet, which needs its internet.
 func (w *World) observe(dh string) failover.Obs {
 	d, home := w.Hosts[dh], w.Hosts[w.c.Home]
-	o := failover.Obs{HTTP: failover.Down, Tailscale: failover.Down, Pool: failover.PoolUnhealthy}
+	o := failover.Obs{HTTP: failover.Down, Tailscale: failover.Down, Pool: failover.PoolUnhealthy, NoPool: true, HasEdge: true, Edge: failover.Down}
 	if d.Internet && home.Up && home.Internet && !home.Hung {
 		o.HTTP = failover.Up // the edge answers (a 5xx is alive)
 	}
@@ -510,12 +507,10 @@ func (w *World) observe(dh string) failover.Obs {
 		o.Tailscale = failover.Up
 	}
 	switch {
-	case !d.Internet || w.CFDown:
-		o.Pool = failover.PoolUnknown
-	case w.Disabled:
-		o.Pool = failover.PoolDisabled
+	case !d.Internet || w.WitnessesDown:
+		o.Pool, o.Edge, o.EdgeViews = failover.PoolUnknown, failover.Unknown, "no witness answered"
 	case home.Up && home.Internet && !home.Hung:
-		o.Pool = failover.PoolHealthy
+		o.Pool, o.Edge = failover.PoolHealthy, failover.Up
 	}
 	return o
 }
@@ -556,7 +551,7 @@ func (w *World) decide() {
 		w.hear(d)
 		w.syncHold(d)
 		o.Held = d.hold.Held
-		tf := failover.TierFacts{Self: d.host, Home: w.c.Home, Owner: w.c.Home, Promoted: d.state.Promoted, Internet: h.Internet && !w.CFDown,
+		tf := failover.TierFacts{Self: d.host, Home: w.c.Home, Owner: w.c.Home, Promoted: d.state.Promoted, Internet: h.Internet && !w.DNSDown,
 			Superseded: w.supersededOn(d)}
 		if owner := w.heardOwner(d); owner != "" {
 			tf.Owner = owner

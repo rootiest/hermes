@@ -54,10 +54,11 @@ A cron job that is not Hermes's own can still be seen: the status page says when
 | `artifact` | Optional file (relative to the home directory, or an absolute clean path) the job writes when it succeeds. With it Hermes needs no wrapper: the job counts as having succeeded when the file was modified within `max_age`. Only "it stopped" can be seen this way, not "it failed" |
 | `alert` | Optional, default `true`. `false` is for a job whose script already pushes its own failures: a failed run is then shown in `hermes job list` and `/v1/tasks` but is not a `/problems` line (no second push) while the job has succeeded within `max_age`. A job that stops running is always reported, and so is one that has gone `max_age` without a success |
 | `notes` | Free text |
-| `check` | How the decider tells that the home is down (the bash watchers' three checks): `url`, fetched over HTTPS at the home's `public` address (any HTTP answer, a 5xx too, is alive), `tailscale ping` to its tailnet address, and `pool`, the id of the home's Cloudflare load balancer pool (needs the top-level `cloudflare` block). `pool` may be left out when a `dns` target follows the group: the witnesses' view of the home is then the third check ([flip.md](flip.md), step 4). A group without `check` is not judged |
+| `check` | How the decider tells that the home is down (the bash watchers' three checks): `url`, fetched over HTTPS at the home's `public` address (any HTTP answer, a 5xx too, is alive), `tailscale ping` to its tailnet address, and, as the third, the witnesses' view of the home when a `dns` target follows the group ([flip.md](flip.md), step 4; every group since 2026-10-26). `pool`, the id of a Cloudflare load balancer pool (with the top-level `cloudflare` block), is still accepted and then the third check in their place; no group has one since the load balancers were deleted (flip.md, step 5). A group without `check` is not judged |
 
-The top-level `cloudflare` block is the load balancer's `account` id and, optionally, `token`: the file, relative to the home directory, where
-each decider keeps its read-only token (default `.config/hermes/cloudflare-token`; never in the manifest).
+The top-level `cloudflare` block, needed only by a group with a `pool`, is the load balancer's `account` id and, optionally, `token`: the file,
+relative to the home directory, where each decider keeps its token for the pool (default `.config/hermes/cloudflare-token`; never in the
+manifest). The rootiest manifest has none since 2026-10-26.
 
 ```yaml
 hosts:

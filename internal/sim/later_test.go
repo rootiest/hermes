@@ -37,7 +37,7 @@ func untouched(t *testing.T, w *World, host string) {
 // home checks that the group ends at home with every write.
 func home(t *testing.T, w *World) {
 	t.Helper()
-	traced(t, w, w.Serving("gitea") == "prometheus" && w.Owner() == "" && !w.Pinned, "served from home at the end")
+	traced(t, w, w.Serving("gitea") == "prometheus" && w.Owner() == "" && !w.Moved(), "served from home at the end")
 	traced(t, w, w.Hosts["prometheus"].Copies["gitea"].Version == w.Latest("gitea"), "the writes made elsewhere came home")
 }
 
@@ -88,7 +88,7 @@ func TestTheHomeAndFirstBackupDownAtlasTakesOverAndFailsBackHome(t *testing.T) {
 	w.Run(150, at(10, crash("prometheus")), at(10, crash("heracles")), at(70, restore("prometheus")))
 	clean(t, w)
 	// down at 10, asked at 13, promoted 30 min later; prometheus back at 70, asked at 75, home 30 min later
-	traced(t, w, hasLine(w, "043 start gitea on atlas") && hasLine(w, "043 pin the pool to atlas"), "atlas promotes at 43, with core.sh's timings")
+	traced(t, w, hasLine(w, "043 start gitea on atlas") && hasLine(w, "043 point the target at atlas"), "atlas promotes at 43, with core.sh's timings")
 	traced(t, w, hasLine(w, "070 fence: prometheus stops its copy of gitea"), "prometheus, back, sees atlas holds the group and stops its copy")
 	traced(t, w, w.Promotions == 1 && w.Failbacks == 1 && hasLine(w, "105 start gitea at home"), "failed back at 105, from atlas")
 	untouched(t, w, "heracles")
@@ -199,7 +199,7 @@ func TestTheRaceOfTwoPromotionsTheNewerWinsAndTheOlderIsSuperseded(t *testing.T)
 	}
 	w := groupC(func(c *Config) { c.Owner = answer })
 	defer w.Close()
-	w.CrashIn = 4 // heracles: room, pin, marker, then dies before it starts gitea
+	w.CrashIn = 4 // heracles: room, point the target, marker, then dies before it starts gitea
 	w.Run(150, at(2, func(w *World) { w.Cut("heracles", "atlas") }), at(5, crash("prometheus")),
 		at(30, func(w *World) { w.Heal("heracles", "atlas"); w.Hosts["heracles"].Up = true }), at(60, restore("prometheus")))
 	clean(t, w)

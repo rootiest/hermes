@@ -44,7 +44,7 @@ func TestAFailureAtEveryStepOfThePromotion(t *testing.T) {
 	check = func(t *testing.T, w *World) {
 		clean(t, w)
 		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
-		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Pinned && w.Marker,
+		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Moved() && w.Marker,
 			"tried again a minute later, and promoted")
 	}
 	everyStep(t, "a failure", func(k int) (*World, int) {
@@ -79,7 +79,7 @@ func failedBack(mod func(*World), events ...Event) *World {
 
 func atHomeWithEverything(t *testing.T, w *World) {
 	t.Helper()
-	traced(t, w, w.Failbacks == 1 && w.Serving("gitea") == "atlas" && w.Serving("vaultwarden") == "atlas" && !w.Pinned && !w.Marker, "failed back")
+	traced(t, w, w.Failbacks == 1 && w.Serving("gitea") == "atlas" && w.Serving("vaultwarden") == "atlas" && !w.Moved() && !w.Marker, "failed back")
 	for _, s := range services {
 		traced(t, w, w.Hosts["atlas"].Copies[s].Version == w.Latest(s), s+": the newest write is at home")
 		traced(t, w, !w.Hosts["heracles"].Copies[s].Running, s+": the backup's copy is stopped")
@@ -129,7 +129,7 @@ func TestAServiceThatCannotStartCostsOnlyItself(t *testing.T) {
 	w.BrokenStep = "vaultwarden"
 	w.Run(30, at(5, crash("atlas")))
 	clean(t, w)
-	traced(t, w, w.Promotions == 1 && w.Marker && w.Pinned, "promoted once, although a service did not start")
+	traced(t, w, w.Promotions == 1 && w.Marker && w.Moved(), "promoted once, although a service did not start")
 	traced(t, w, w.Serving("gitea") == "heracles", "the services before the broken one serve")
 	traced(t, w, w.Serving("vaultwarden") == "", "the broken one does not")
 	traced(t, w, hasLine(w, "degraded: not started: start docker/vaultwarden") && countLines(w, "repair: still not started") >= 10, "told, and retried every minute")

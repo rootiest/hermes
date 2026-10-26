@@ -228,8 +228,9 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
                                        the pool when fenced, and what it would decide (read-only)
        hermes failover move [--plan] <group>  a planned move of the group to this host, its first backup (docs/m4f.md): the home stops the
                                        group's services, their last copy is installed here, they start here, the group's DNS target is pointed here
-       hermes failover hold <group> <why...>  a person is in charge of the group (on its decider): nothing is promoted or failed back until
-                                       hermes failover release <group>; the hold file takes the disabled pool's place (docs/flip.md, step 4)
+       hermes failover hold <group> <why...>  a person is in charge of the group (on any of its deciders, which tells the others): nothing is
+                                       promoted or failed back until hermes failover release <group>; the hold file takes the disabled
+                                       pool's place (docs/flip.md, step 4; docs/m4g.md, "A hold on every decider")
 
 The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.

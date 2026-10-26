@@ -205,6 +205,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		srv.Receive = recv
 		srv.Quiesce = recv
 	}
+	srv.Holds = holdKeeper{m: m, self: self} // the other deciders of a group this host decides read and set its hold (docs/m4g.md)
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}

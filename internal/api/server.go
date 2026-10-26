@@ -47,6 +47,9 @@ type Server struct {
 	Receive Receiver
 	// Quiesce stops and starts this host's services for a drill of a group it is the home of (docs/m4.md, M4e); nil: it does neither.
 	Quiesce Quiescer
+	// Holds keeps this host's holds of the failover groups it decides, for the other deciders (docs/m4g.md, "A hold on every decider"); nil: it
+	// decides no group.
+	Holds Holder
 	// Sync pulls a group's images here as its home runs them, when the home asks after an update (docs/m4.md, "Updating the home"); nil: this host
 	// is no group's first backup.
 	Sync StandbySyncer
@@ -97,6 +100,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/failover/receive", s.receivePost)
 	mux.HandleFunc("POST /v1/failover/quiesce", s.quiescePost)
 	mux.HandleFunc("GET /v1/failover/quiesce/{group}/{ref}", s.quiesceGet)
+	mux.HandleFunc("GET /v1/failover/hold/{group}", s.holdGet)
+	mux.HandleFunc("POST /v1/failover/hold", s.holdPost)
 	mux.HandleFunc("POST /v1/update/sync", s.syncPost)
 	mux.HandleFunc("POST /v1/act", s.actPost)
 	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)

@@ -28,6 +28,7 @@ func TestTier(t *testing.T) {
 		"the second holds it: decides its failback": {TierFacts{Self: "atlas", Home: "prometheus", Owner: "atlas", Promoted: true, Ahead: up}, false, ""},
 		"a drill on the second":                     {TierFacts{Self: "atlas", Home: "prometheus", Owner: "prometheus", Ahead: up, Drill: true}, false, ""},
 		"a drill, another backup holds":             {TierFacts{Self: "atlas", Home: "prometheus", Owner: "heracles", Drill: true}, true, "heracles holds the group"},
+		"superseded, though promoted":               {TierFacts{Self: "heracles", Home: "prometheus", Owner: "atlas", Promoted: true, Superseded: "atlas"}, true, "superseded by atlas's"},
 	} {
 		held, why := Tier(c.f)
 		if held != c.held || !strings.Contains(why, c.why) {

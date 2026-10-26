@@ -215,13 +215,46 @@ func (s *Steps) mark(p string) error {
 	return os.WriteFile(p, []byte(s.now().Format(time.RFC3339)+"\n"), 0o644)
 }
 
-// MarkerTime is when the promotion of a marker's content began; zero when it says nothing readable (a marker from before it had a time).
+// MarkerTime is when the promotion of a marker's content began (its first line); zero when it says nothing readable (a marker from before it had
+// a time).
 func MarkerTime(content []byte) time.Time {
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(content)))
+	first, _, _ := strings.Cut(string(content), "\n")
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(first))
 	if err != nil {
 		return time.Time{}
 	}
 	return t.UTC()
+}
+
+// supersededPrefix starts the line a backup's fence adds to its own marker when another backup's promotion is newer (docs/m4g.md, D3).
+const supersededPrefix = "superseded by "
+
+// MarkerSuperseded is the backup whose newer promotion superseded this marker's ("" when none did): such a marker is no owner's, though its file
+// stays (the replica keeps away from the writes only this backup has) until a person removes it.
+func MarkerSuperseded(content []byte) string {
+	for _, l := range strings.Split(string(content), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(l), supersededPrefix); ok {
+			by, _, _ := strings.Cut(rest, " ")
+			return by
+		}
+	}
+	return ""
+}
+
+// Supersede marks the marker at path superseded by host's promotion, at now, keeping what it says (an absent marker is left absent).
+func Supersede(path, host string, now time.Time) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if MarkerSuperseded(b) != "" {
+		return nil
+	}
+	content := strings.TrimRight(string(b), "\n")
+	if content != "" {
+		content += "\n"
+	}
+	return os.WriteFile(path, []byte(content+supersededPrefix+host+" at "+now.UTC().Format(time.RFC3339)+"\n"), 0o644)
 }
 
 func removeIfThere(p string) error {

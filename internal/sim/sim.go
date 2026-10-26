@@ -11,8 +11,10 @@
 package sim
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -167,6 +169,36 @@ type decider struct {
 	steps  *executor.Steps
 	lender *replicate.Lender
 	lend   string // the lending window's directory
+	// words are what it last heard of each backup's marker (its own read from its file, the others' when it reaches them): a marker set while a
+	// backup cannot be reached is not known to it (docs/m4g.md, D3)
+	words map[string]markerWord
+}
+
+// markerWord is a backup's marker as last heard: there (and not superseded), and since when.
+type markerWord struct {
+	present bool
+	since   time.Time
+}
+
+// heardOwner is the owner as d's words say: the newest marker, a tie going to the earlier backup; "" for at home.
+func (w *World) heardOwner(d *decider) string {
+	owner, newest := "", time.Time{}
+	for _, b := range w.backups() {
+		if mw := d.words[b]; mw.present && (owner == "" || mw.since.After(newest)) {
+			owner, newest = b, mw.since
+		}
+	}
+	return owner
+}
+
+// hear updates d's words of every backup it reaches now.
+func (w *World) hear(d *decider) {
+	for _, o := range w.deciders {
+		if o.backup == d.backup || w.reaches(d.host, o.backup) {
+			present, since := w.markerOn(o)
+			d.words[o.backup] = markerWord{present, since}
+		}
+	}
 }
 
 type dueAnswer struct {
@@ -277,6 +309,7 @@ func (w *World) fence() {
 	if w.c.NoFencing {
 		return
 	}
+	w.backupFence()
 	home := w.Hosts[w.c.Home]
 	if !home.Up {
 		return
@@ -295,6 +328,44 @@ func (w *World) fence() {
 			home.Copies[s].Running = false
 			w.logf("fence: %s stops its copy of %s (the backup holds the group, epoch %d)", w.c.Home, s, w.Epoch)
 		}
+	}
+}
+
+// backupFence is each backup's fence of a group with two (docs/m4g.md, D3), the daemon's policy (fence.DecideBackup): a backup whose own promotion
+// another backup's newer one superseded, back, stops its copies and marks its marker superseded, and fails the promotion plan a crash left running.
+func (w *World) backupFence() {
+	if len(w.deciders) < 2 {
+		return
+	}
+	for _, d := range w.deciders {
+		h := w.Hosts[d.backup]
+		if !h.Up {
+			continue
+		}
+		w.hear(d)
+		own, _ := w.markerOn(d)
+		f := fence.BackupFacts{Own: own, Owner: w.heardOwner(d), Now: w.Now, Since: w.Now}
+		if f.Owner != "" && w.reaches(d.backup, f.Owner) {
+			f.Heard = w.Now
+		}
+		if !fence.DecideBackup(f, d.backup, w.c.Home, fence.Params{FreshFor: time.Minute}).Stop {
+			continue
+		}
+		for _, s := range w.c.Services {
+			if c := h.Copies[s]; c.Running {
+				c.Running = false
+				h.Capacity++
+			}
+		}
+		if err := executor.Supersede(filepath.Join(d.steps.Home, w.plans.marker), f.Owner, w.Now); err != nil {
+			panic(err)
+		}
+		if pl, _ := d.db.RunningPlan(context.Background(), w.plans.group); pl != nil && pl.Kind == "promote" {
+			_ = d.db.UpdatePlan(context.Background(), pl.ID, pl.Done, state.PlanFailed, "superseded by "+f.Owner, w.Now)
+		}
+		w.Notes = append(w.Notes, fmt.Sprintf("%s's promotion was superseded by %s's", d.backup, f.Owner))
+		w.logf("fence: %s's promotion is superseded by %s's: it stops its copies and marks its marker superseded", d.backup, f.Owner)
+		w.syncMarker()
 	}
 }
 
@@ -442,15 +513,20 @@ func (w *World) decide() {
 			w.restarted(d)
 		}
 		o := w.observe(d.host)
-		tf := failover.TierFacts{Self: d.host, Home: w.c.Home, Owner: w.c.Home, Promoted: d.state.Promoted, Internet: h.Internet && !w.CFDown}
-		if w.Marker {
-			tf.Owner = w.owner
+		w.hear(d)
+		tf := failover.TierFacts{Self: d.host, Home: w.c.Home, Owner: w.c.Home, Promoted: d.state.Promoted, Internet: h.Internet && !w.CFDown,
+			Superseded: w.supersededOn(d)}
+		if owner := w.heardOwner(d); owner != "" {
+			tf.Owner = owner
 		}
 		for _, a := range w.deciders[:i] {
 			tf.Ahead = append(tf.Ahead, failover.Ahead{Host: a.host, CanAct: w.reaches(d.host, a.host)})
 		}
 		if held, _ := failover.Tier(tf); held {
 			o.Held = true
+			if d.state.Promoted { // as the live runner: a decider held while its state says it holds the group does not hold it
+				d.state = failover.State{}
+			}
 		}
 		if i > 0 {
 			down := d.state.DownSince

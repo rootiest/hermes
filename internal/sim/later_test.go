@@ -8,6 +8,8 @@ package sim
 // decides its own failback, straight home.
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -181,4 +183,33 @@ func TestALaggingCopyIsPromotedOnlyWhenAllowed(t *testing.T) {
 	clean(t, w)
 	traced(t, w, w.Promotions == 1 && w.Owner() == "atlas" && w.Serving("gitea") == "atlas", "allowed: atlas promotes")
 	traced(t, w, w.Unreplicated["gitea"] == 44, "the 44 writes atlas never had stay on prometheus's disk")
+}
+
+// Scenario 6, the race of D3: atlas cannot reach heracles (and no witness can), so it takes heracles as unable to act. Heracles promotes, setting
+// its marker, and dies before starting its copy; atlas, allowed later, promotes too, and serves. Heracles comes back: atlas's promotion is the
+// newer, so heracles's fence marks its marker superseded and fails the promotion plan its crash left running. When the home returns and atlas
+// fails back, the superseded marker makes no owner of heracles: the home serves and its fence never stops it.
+func TestTheRaceOfTwoPromotionsTheNewerWinsAndTheOlderIsSuperseded(t *testing.T) {
+	answer := func(a failover.Ask, _ time.Time) *Answer {
+		if strings.Contains(a.Body, "Atlas will") {
+			return &Answer{Verb: failover.Allow, After: 5 * time.Minute}
+		}
+		return &Answer{Verb: failover.Allow, After: time.Minute}
+	}
+	w := groupC(func(c *Config) { c.Owner = answer })
+	defer w.Close()
+	w.CrashIn = 4 // heracles: room, pin, marker, then dies before it starts gitea
+	w.Run(150, at(2, func(w *World) { w.Cut("heracles", "atlas") }), at(5, crash("prometheus")),
+		at(30, func(w *World) { w.Heal("heracles", "atlas"); w.Hosts["heracles"].Up = true }), at(60, restore("prometheus")))
+	clean(t, w)
+	traced(t, w, hasLine(w, "CRASH: the decider dies before start docker/gitea") && hasLine(w, "013 start gitea on atlas"), "heracles died half-way, atlas promoted at 13")
+	traced(t, w, hasLine(w, "030 fence: heracles's promotion is superseded by atlas's"), "heracles, back, is superseded")
+	traced(t, w, hasNote(w, "heracles's promotion was superseded by atlas's"), "and says so")
+	traced(t, w, w.Failbacks == 1 && countLines(w, "fence: prometheus stops") == 1, "atlas fails back; the home's fence stops the home only while atlas holds the group, never after")
+	untouched(t, w, "heracles")
+	home(t, w)
+	b, _ := os.ReadFile(filepath.Join(w.deciders[0].steps.Home, w.plans.marker))
+	if !strings.Contains(string(b), "superseded by atlas") {
+		t.Errorf("heracles's marker stays, superseded, for a person: %q", b)
+	}
 }

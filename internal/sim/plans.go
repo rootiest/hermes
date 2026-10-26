@@ -109,7 +109,7 @@ func (w *World) setupPlans() {
 		if i == 0 {
 			host, suffix = w.c.Decider, ""
 		}
-		d := &decider{host: host, backup: b, cfg: w.c.Policy, lend: filepath.Join(dir, "lend"+suffix)}
+		d := &decider{host: host, backup: b, cfg: w.c.Policy, lend: filepath.Join(dir, "lend"+suffix), words: map[string]markerWord{}}
 		if i > 0 {
 			d.cfg.Backup = strings.ToUpper(b[:1]) + b[1:]
 		}
@@ -137,11 +137,7 @@ func (w *World) Close() {
 func (w *World) syncMarker() {
 	owner, newest := "", time.Time{}
 	for _, d := range w.deciders {
-		b, err := os.ReadFile(filepath.Join(d.steps.Home, w.plans.marker))
-		if err != nil {
-			continue
-		}
-		if t := executor.MarkerTime(b); owner == "" || t.After(newest) {
+		if present, t := w.markerOn(d); present && (owner == "" || t.After(newest)) {
 			owner, newest = d.backup, t
 		}
 	}
@@ -150,6 +146,24 @@ func (w *World) syncMarker() {
 		w.Epoch++
 		w.ownerSince = w.Now
 	}
+}
+
+// markerOn is d's backup's promoted marker as its file says: there and not superseded (a superseded one is no owner's), and since when.
+func (w *World) markerOn(d *decider) (bool, time.Time) {
+	b, err := os.ReadFile(filepath.Join(d.steps.Home, w.plans.marker))
+	if err != nil || executor.MarkerSuperseded(b) != "" {
+		return false, time.Time{}
+	}
+	return true, executor.MarkerTime(b)
+}
+
+// supersededOn is who superseded d's backup's marker ("" when no one did, or it has none).
+func (w *World) supersededOn(d *decider) string {
+	b, err := os.ReadFile(filepath.Join(d.steps.Home, w.plans.marker))
+	if err != nil {
+		return ""
+	}
+	return executor.MarkerSuperseded(b)
 }
 
 // restarted is a decider's process coming back: what it kept in memory (the lending window) is gone.

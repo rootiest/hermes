@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,7 +76,7 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 	ctx := context.Background()
 	db.SetPlacement(ctx, state.Placement{Group: "c", Owner: "prometheus", Epoch: 1, Since: time.Now()})
 	f := &fakeProbes{internet: true}
-	atlas := tierFor(m, "c", "atlas", db, f.probes())
+	atlas := tierFor(m, "c", "atlas", filepath.Join(t.TempDir(), "none"), db, f.probes())
 	for name, c := range map[string]struct {
 		api, ping bool
 		reachers  []string
@@ -100,8 +101,9 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 	}
 
 	// heracles, the first, never asks about anyone; it is held only by another backup holding the group
+	hmarker := filepath.Join(t.TempDir(), "PROMOTED-C")
 	f.asked = nil
-	heracles := tierFor(m, "c", "heracles", db, f.probes())
+	heracles := tierFor(m, "c", "heracles", hmarker, db, f.probes())
 	if held, _ := heracles(ctx, failover.State{}, false); held || len(f.asked) != 0 {
 		t.Errorf("the first decider: held %v, asked %v", held, f.asked)
 	}
@@ -114,6 +116,12 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 	if held, _ := atlas(ctx, failover.State{Promoted: true}, false); held || len(f.asked) != 0 {
 		t.Errorf("atlas's failback is its own: held %v, asked %v", held, f.asked)
 	}
+	// heracles's own promotion superseded by atlas's (D3): held, even with a state that says it holds the group
+	os.WriteFile(hmarker, []byte("2026-10-26T01:00:00Z\nsuperseded by atlas at 2026-10-26T01:30:00Z\n"), 0o644)
+	if held, why := heracles(ctx, failover.State{Promoted: true}, false); !held || !strings.Contains(why, "superseded by atlas's") {
+		t.Errorf("superseded: %v %s", held, why)
+	}
+	os.Remove(hmarker)
 	// a drill on atlas takes heracles as unable to act
 	db.SetPlacement(ctx, state.Placement{Group: "c", Owner: "prometheus", Epoch: 3, Since: time.Now()})
 	if held, _ := atlas(ctx, failover.State{}, true); held {

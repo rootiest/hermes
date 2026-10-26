@@ -251,6 +251,13 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		}
 		if held {
 			o.Held = true
+			if st.Promoted {
+				// held while its state says it holds the group: it does not (its promotion was superseded, docs/m4g.md D3). Its state is
+				// dropped, so that once a person has reconciled and removed the marker it watches the group afresh, and never fails back the
+				// copy it no longer holds.
+				l.record(ctx, "tier", "this host's state said it held the group; it does not: forgotten ("+why+")")
+				st = State{}
+			}
 			if r := st.Promote; r != nil {
 				// the policy, held, drops the request without a word: the owner's buttons are told it no longer stands
 				fx.Status(r.ID, StatusCancelled)

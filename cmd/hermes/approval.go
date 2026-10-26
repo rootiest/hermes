@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/approval"
@@ -95,8 +96,8 @@ func failoverAsk(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
 		return 1
 	}
-	if d := e.Manifest.Decider(group); d != e.Self {
-		fmt.Fprintf(stderr, "hermes: group %s is decided by %s: run this there (the buttons go to the decider)\n", group, d)
+	if ds := e.Manifest.Deciders(group); !slices.Contains(ds, e.Self) {
+		fmt.Fprintf(stderr, "hermes: group %s is decided by %v: run this on one of them (the buttons go to the decider that asks)\n", group, ds)
 		return 1
 	}
 	e.ActionsEnabled = true

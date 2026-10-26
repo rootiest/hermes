@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -240,8 +241,11 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 	case !ok:
 		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
 		return 1
-	case m.Decider(group) != self:
+	case g.Drill && m.Decider(group) != self:
 		fmt.Fprintf(stderr, "hermes: group %s is decided by %s: run this there\n", group, m.Decider(group))
+		return 1
+	case !g.Drill && !slices.Contains(m.Deciders(group), self):
+		fmt.Fprintf(stderr, "hermes: group %s is decided by %v: run this on one of them (a drill on a later one takes those before it as unable to act)\n", group, m.Deciders(group))
 		return 1
 	}
 	home, _ := os.UserHomeDir()

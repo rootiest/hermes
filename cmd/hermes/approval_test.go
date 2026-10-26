@@ -164,7 +164,7 @@ services:
 	if code, msg := run("a"); code != 2 || !strings.Contains(msg, "only drills") {
 		t.Errorf("without --drill: %d %s", code, msg)
 	}
-	if code, msg := run("--drill", "--host", "atlas", "a"); code != 1 || !strings.Contains(msg, "decided by heracles") {
+	if code, msg := run("--drill", "--host", "atlas", "a"); code != 1 || !strings.Contains(msg, "decided by [heracles]") {
 		t.Errorf("not the decider: %d %s", code, msg)
 	}
 	if code, msg := run("--drill", "--host", "heracles", "z"); code != 1 || !strings.Contains(msg, "no failover group") {

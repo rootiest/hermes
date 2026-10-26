@@ -455,3 +455,55 @@ func TestADegradedPromotionFailsBackLikeAnyOther(t *testing.T) {
 		t.Errorf("and the group is at home: %+v", st)
 	}
 }
+
+// docs/m4g.md: a later decider, held by Tier while the one before it can act. It asks once that one cannot; when the first comes back the request
+// is cancelled and said, and the hold is recorded once per change. AskOnly is passed to the policy (D2).
+func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
+	r := newLiveRig(t)
+	r.l.Config = Config{Group: "c", Home: "Prometheus", Backup: "Atlas", What: "Gitea"}
+	heraclesActs := true
+	r.l.Tier = func(_ context.Context, _ State, drill bool) (bool, string) {
+		if heraclesActs && !drill {
+			return true, "heracles can act: it decides"
+		}
+		return false, ""
+	}
+	why := ""
+	r.l.AskOnly = func(context.Context, State) string { return why }
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 10)
+	if len(r.w.asks) != 0 {
+		t.Fatalf("held while heracles can act: %+v", r.w.asks)
+	}
+	heraclesActs = false
+	r.minutes(t, 4)
+	if len(r.w.asks) == 0 {
+		t.Fatal("heracles cannot act: atlas asks")
+	}
+	id := r.w.asks[0].ID
+	heraclesActs = true
+	r.minutes(t, 3)
+	if len(r.w.notes) != 1 || r.w.notes[0].Title != "Atlas stands down" || !strings.Contains(r.w.notes[0].Body, "heracles can act: it decides; the failover request "+id+" is cancelled") {
+		t.Errorf("one notice when it stands down: %+v", r.w.notes)
+	}
+	if !strings.Contains(strings.Join(r.w.statuses, "|"), id+" "+StatusCancelled) {
+		t.Errorf("the request's buttons are told: %v", r.w.statuses)
+	}
+	evs, _ := r.l.DB.FailoverEvents(context.Background(), "b", time.Time{}, 200)
+	var tiers []string
+	for _, e := range evs {
+		if e.Kind == "tier" {
+			tiers = append(tiers, e.Detail)
+		}
+	}
+	if strings.Join(tiers, "|") != "held: heracles can act: it decides|this host decides the group again|held: heracles can act: it decides" {
+		t.Errorf("each change recorded once: %q", tiers)
+	}
+	// D2: the policy is given AskOnly, and a promotion is never taken on silence
+	heraclesActs, why = false, "its copy is 45 min behind"
+	r.minutes(t, 60)
+	if r.w.promoted != 0 || !strings.Contains(r.w.asks[len(r.w.asks)-1].Body, "its copy is 45 min behind") {
+		t.Errorf("asked only: promoted %d, %q", r.w.promoted, r.w.asks[len(r.w.asks)-1].Body)
+	}
+}

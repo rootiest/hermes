@@ -161,7 +161,10 @@ the world. The invariants (one writer, never lose the last good copy, never act 
   is the gate's: a decider never promotes while another backup holds the group (scenario 5).
 - **D3. Two markers at once** (a race: Heracles promotes and dies before anyone hears it). (a) the newer marker wins, the other backup's copies
   are fenced (stopped, its marker kept), told critical, the data is reconciled by a person; **chosen**. (b) the placement reports a conflict,
-  every fence fails static, a person decides.
+  every fence fails static, a person decides. *Amended by the owner, 2026-10-26:* a marker kept as it was would make that backup the owner again
+  once the newer one fails back and clears its own, and the home's fence would then stop the home. So the fence **marks the older marker
+  superseded** ("superseded by atlas at <time>"): placement never takes a superseded marker for an owner, the file stays (the replica still
+  keeps away from the writes only that backup has), and that backup's decider is held until a person reconciles and removes the marker.
 - **D4. Atlas's CI runners while it serves Gitea.** (To watch in the drill: they are not restarted by the failback, so if they stick on Atlas's 502
   after DNS moves home, as Heracles's did in #189, they need the same restart.) (a) keep running: Atlas has room with them, and CI keeps working; **chosen**. (b) stopped
   like Heracles's (`promote.stop` takes services on any backup either way).
@@ -194,9 +197,14 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
      window, the owner from every backup's marker (the newest). Scenarios 1, 2, 3 (both orders), 4, 5, 7, D2's lagging copy (silent and
      allowed); scenario 8 for the one-backup scenarios that do not change (the two that do, the decider lost first and both down then the
      first back, are now atlas's). Mutation-checked: each rule of the gate, and D2, fails a scenario when turned off.
-   - **5b: the daemon.** The live runner on every decider that is a backup, the "cannot act" probe (API, ping, witnesses' `/v1/reach`), the
-     copy's lag from the replica's installs (`state.ReplicaRuns`), the cancel notice of a held decider's open request, takeover and drills on
-     the n-th (a drill there takes the deciders before it as unable to act), and a `decider:` on any backup.
+   - **5b (built): the daemon.** The live runner on every decider that is a backup (`liveGroups`), with `Live.Tier` (the owner from this
+     host's placement; for a later decider, each one before it probed at once: its API, `tailscale ping`, and every other host but the home as
+     a witness through `/v1/reach`, any yes being "can act"; and this host's own read of the group's DNS target) and `Live.AskOnly` (the lag
+     from each subject's last install before the home went down, `state.ReplicaRuns`). A held decider with a request open cancels it and says
+     so ("Atlas stands down"); each change of the hold is a `tier` event. Takeover, drills (`hermes failover drill` on Atlas, which takes the
+     deciders before it as unable to act), approvals (a press for Atlas's request is recorded on Atlas; it was refused before) and
+     `hermes failover hold` on any decider; a `decider:` may name any backup. **A hold is per decider:** `hold c` on Heracles does not stop
+     Atlas acting while Heracles cannot, so hold the group on each (the command says so).
    - **5c: D3.** The fence on a backup that is not the owner while another backup holds the group, and scenario 6.
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.
 

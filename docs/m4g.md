@@ -304,3 +304,31 @@ over the tailnet, and each decider's run applies `SyncHold` from those it reache
 
 Mutation-checked: without the pull, scenario 2 promotes; with a silent decider taken as released, both do; with the hold not given to the
 policy, both do.
+
+## Compose drift (follow-up to part 7)
+
+Heracles and Atlas still ran group C's Gitea with the compose from before the move ("As it ran", above), Prometheus without `hooks_net` and
+`GITEA__security__ALLOWED_HOST_LIST`. Lining them up was the plan; what was found first (2026-10-26, read-only):
+
+- `chat.rootiest.dev` (Mattermost, the webhooks' target) is a name of `live`, which points at **Atlas** (`107.172.6.123`). From a container on
+  `caddy_net` alone, Heracles reaches it (200) but **Atlas times out**: a container cannot reach its own host's public address there. Each backup's
+  Caddy carries the alias `chat.rootiest.dev` on `hooks_net` (Heracles `172.16.250.2`, Atlas `172.31.250.2`), so a Gitea on that network reaches
+  its own Caddy directly. Prometheus needs neither, since `live` never points at it. Heracles needs them whenever `live` moves to it.
+- Not known: whether Gitea 28 still honours `ALLOWED_HOST_LIST` beside `EGRESS_MODE=lax` (Prometheus's compose says Gitea 28 replaced it). Only
+  a webhook sent from a backup's Gitea would tell.
+
+**Decided by the owner, 2026-10-26:** the backups keep both, named in the manifest as differences they need; check-standby reports any other.
+
+- **The home answers hashes.** `GET /v1/compose/<service>` (`internal/api/compose.go`), on the service's home only, answers each key of its
+  compose as `docker compose config` resolves it, hashed (`standby.Hashes`, `internal/standby/compose.go`): `<compose service>.<field>`, with
+  the environment and networks one key per variable and per network, each a SHA-256 of the value in a canonical form. A value, which may be a
+  secret, never leaves the home.
+- **The backup compares.** `check-standby` and the standing check (`Checker.checkDrift`, `internal/standby/standby.go`) compare the compose
+  services a promotion would start with the home's: a key only on one side, or with another hash, is a `drift` **warning** (a standby that
+  drifts can still start), unless the service's `compose_differs` lists it; a home that cannot be asked is a warning too; a home with nothing to
+  give (an older build, 404) gives no word.
+- **The manifest** (rootiest-infra, after Hermes is deployed everywhere, since the manifest parser refuses a field it does not know): gitea's
+  `compose_differs: [gitea.networks.hooks_net, gitea.environment.GITEA__security__ALLOWED_HOST_LIST]`.
+- **The backups' files**: only the comments change (the reason for `hooks_net` is Atlas's, above). Their `restart: unless-stopped` matches the
+  home's already.
+

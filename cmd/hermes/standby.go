@@ -11,7 +11,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -66,7 +69,63 @@ func standbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB
 	if g, ok := m.FailoverGroups[group]; ok {
 		c.HomeImages = homeImages(m, g.Home, group)
 	}
+	c.HomeCompose = homeCompose(m)
 	return c
+}
+
+// composeHashes is this host's GET /v1/compose/{service}: the hashed keys of the compose of a service it is the home of, read as check-standby
+// reads its own (standby.ComposeCLI).
+func composeHashes(m *manifest.Manifest, self, home string) api.ComposeHasher {
+	return func(ctx context.Context, service string) (map[string]string, error) {
+		svc, ok := m.Services[service]
+		if !ok || svc.Home != self {
+			return nil, nil
+		}
+		dir := svc.ComposeDir(self)
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(home, dir)
+		}
+		cfg, err := standby.ComposeCLI(ctx, dir)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.Hashes == nil {
+			cfg.Hashes = map[string]string{}
+		}
+		return cfg.Hashes, nil
+	}
+}
+
+// homeCompose asks a service's home for the hashed keys of its compose (GET /v1/compose/<service>); nil when the home has none to give (an older
+// build answers 404).
+func homeCompose(m *manifest.Manifest) func(context.Context, string) (map[string]string, error) {
+	client := &http.Client{Timeout: 40 * time.Second} // the home runs docker compose config, as the check does here
+	return func(ctx context.Context, service string) (map[string]string, error) {
+		home := m.Services[service].Home
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(m.Hosts[home])+"/v1/compose/"+url.PathEscape(service), nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		var a api.ComposeAnswer
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("%s answered %s", home, resp.Status)
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&a); err != nil {
+			return nil, err
+		}
+		if a.Host != home || a.Service != service {
+			return nil, fmt.Errorf("%s answered for %s's %s", home, a.Host, a.Service)
+		}
+		return a.Hashes, nil
+	}
 }
 
 // homeImages asks the group's home which image each of the group's services runs: the image reference and its ID, so the backup can tell that it

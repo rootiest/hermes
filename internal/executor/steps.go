@@ -68,6 +68,11 @@ func (s *Steps) now() time.Time {
 	return time.Now().UTC()
 }
 
+// Wait is a step that only waits, for why; nothing to undo.
+func (s *Steps) Wait(d time.Duration, why string) Step {
+	return Step{Name: fmt.Sprintf("wait %s %s", d, why), Do: func(ctx context.Context) error { return s.sleep(ctx, d) }}
+}
+
 // CheckRoom is a promotion's first step when a room check is configured: before anything is pinned or started, the backup must have room for
 // the group's services. Nothing to undo.
 func (s *Steps) CheckRoom(services []string) Step {

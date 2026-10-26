@@ -643,3 +643,93 @@ func TestThePlansPointTheGroupsTarget(t *testing.T) {
 		}
 	}
 }
+
+// group C's shape with its second backup (docs/m4g.md): home prometheus, heracles then atlas, no pool, its DNS target; each backup has a runner of
+// its own, and promote.stop names heracles's only (D4: atlas's keep running).
+const twoBackupsFleet = `
+version: 1
+hosts:
+  prometheus: {tailnet: 100.64.0.3, public: 192.0.2.3, role: worker}
+  heracles: {tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+  atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+failover_groups:
+  c:
+    home: prometheus
+    backups: [heracles, atlas]
+    marker: docker/failover/PROMOTED-C
+    check: {url: "https://git.example.dev/"}
+    receive: {}
+    promote: {stop: [runner-heracles]}
+    failback: {verify: [{url: "https://git.example.dev/", status: 200}]}
+services:
+  gitea: {compose: docker/gitea, home: prometheus, fallbacks: [heracles, atlas], failover: c}
+  runner-heracles: {compose: docker/act-runner, home: heracles, failover: none}
+  runner-atlas: {compose: docker/act-runner, home: atlas, failover: none}
+dns:
+  targets: [{name: edge3.example.dev, group: c}]
+  default: edge3.example.dev
+`
+
+// The plans run on any backup: each points the target at itself, sets the group's marker there, and stops (and starts again) only the
+// promote.stop services whose home it is. Before, atlas's plans would have stopped docker/act-runner, by directory, as heracles's runner.
+func TestThePlansOnASecondBackup(t *testing.T) {
+	m := load(t, twoBackupsFleet)
+	b := Backup{M: m, Group: "c", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}}
+	p, err := PromotePlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := names(p), "point edge3.example.dev at atlas\nset the promoted marker docker/failover/PROMOTED-C\nstart docker/gitea <"; got != want {
+		t.Errorf("atlas's promotion:\n%s", got)
+	}
+	f, err := FailbackPlan(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `stop docker/gitea
+lend group c's standby copies to prometheus
+ask prometheus to receive group c's data, and wait <
+wait for https://git.example.dev/ to answer at 192.0.2.3
+close the lending window
+point edge3.example.dev at prometheus
+clear the promoted marker docker/failover/PROMOTED-C`
+	if got := names(f); got != want {
+		t.Errorf("atlas's failback: nothing it stopped, so nothing to wait for or start:\n%s", got)
+	}
+	b.Self = "heracles"
+	if p, _ = PromotePlan(b); !strings.Contains(names(p), "set the promoted marker docker/failover/PROMOTED-C\nstop docker/act-runner\nstart docker/gitea <") {
+		t.Errorf("heracles's promotion stops its runner:\n%s", names(p))
+	}
+	b.Self = "prometheus"
+	if _, err := PromotePlan(b); err == nil || !strings.Contains(err.Error(), "not a backup of group c") {
+		t.Errorf("the home runs no promotion: %v", err)
+	}
+}
+
+// hermes #189: after pointing the target home, the failback waits the target's TTL and a margin before it starts what the promotion stopped (the
+// runner, which reaches Gitea by its public name), so the runner does not connect to this host's own Caddy, answering 502 now, and stay stuck.
+func TestTheFailbackWaitsForDNSBeforeItStartsTheRunner(t *testing.T) {
+	m := load(t, twoBackupsFleet)
+	var slept []time.Duration
+	st := &executor.Steps{Home: "/h", Sleep: func(_ context.Context, d time.Duration) error { slept = append(slept, d); return nil }}
+	f, err := FailbackPlan(Backup{M: m, Group: "c", Self: "heracles", HomeDir: "/h", Steps: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names(f); !strings.HasSuffix(got, "point edge3.example.dev at prometheus\nclear the promoted marker docker/failover/PROMOTED-C\n"+
+		"wait 1m30s for the old answers for edge3.example.dev to expire\nstart docker/act-runner") {
+		t.Errorf("the runner starts after the wait:\n%s", got)
+	}
+	wait := f.Steps[len(f.Steps)-2]
+	if wait.Undo != nil || wait.Commit || wait.Optional {
+		t.Errorf("the wait is a plain step: %+v", wait)
+	}
+	if err := wait.Do(context.Background()); err != nil || len(slept) != 1 || slept[0] != 90*time.Second {
+		t.Errorf("it waits the TTL (60 s) and 30 s: %v %v", slept, err)
+	}
+	// with no target (a pool alone routes), nothing to wait for: as before
+	m = load(t, plansFleet)
+	if f, _ = FailbackPlan(Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: st}); strings.Contains(names(f), "wait 1m30s") {
+		t.Errorf("no target, no wait:\n%s", names(f))
+	}
+}

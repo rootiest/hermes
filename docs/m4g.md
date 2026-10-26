@@ -159,7 +159,8 @@ the world. The invariants (one writer, never lose the last good copy, never act 
 - **D3. Two markers at once** (a race: Heracles promotes and dies before anyone hears it). (a) the newer marker wins, the other backup's copies
   are fenced (stopped, its marker kept), told critical, the data is reconciled by a person; **chosen**. (b) the placement reports a conflict,
   every fence fails static, a person decides.
-- **D4. Atlas's CI runners while it serves Gitea.** (a) keep running: Atlas has room with them, and CI keeps working; **chosen**. (b) stopped
+- **D4. Atlas's CI runners while it serves Gitea.** (To watch in the drill: they are not restarted by the failback, so if they stick on Atlas's 502
+  after DNS moves home, as Heracles's did in #189, they need the same restart.) (a) keep running: Atlas has room with them, and CI keeps working; **chosen**. (b) stopped
   like Heracles's (`promote.stop` takes services on any backup either way).
 
 ## PRs
@@ -176,8 +177,12 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
    host asked about and answering for every group it backs up, the words in `hermes placement --json`; the replica's keep-away, `/problems`,
    the planned scope, the fence's word (the owner's) and notices, the self-fence's marker by group. Inert with one backup: every existing test
    passes unchanged. The backup-side fence of D3 and scenario 6 move to PR 5: only a promotion to the second backup can make two markers.
-4. **The plans on any backup**, and #189: `failback.Backup` on any backup, `promote.stop` by host, `policyConfig` per host, `check-standby`, the
-   standing check, the update follow; the manifest then takes `promote.stop` on any backup. Scenario 1 driven by hand.
+4. **The plans on any backup** (built), and #189: `failback.Backup` on any backup; `promote.stop` acts only on the services whose home is the
+   host running the plan, and the manifest takes one on any backup; `policyConfig` names the host running the plans; `check-standby`, the
+   standing check and the update follow (the home's update asks **every** backup to follow) on any backup. #189: the failback waits the target's
+   TTL and 30 s (90 s) after pointing it home, before it starts what the promotion stopped (groups A and C: Heracles's runner). Tested at the
+   plans' level (a second backup's plans, the wait's place and length); the simulator runs them on a second backup in PR 5, whose world needs
+   the owner per backup anyway.
 5. **Ordered deciders**: the live runner and shadow on every decider, the gate (D1, D2), the cancel notice, takeover and drills on the n-th; the manifest then takes a `decider:` on any backup.
    Scenarios 1 to 7, with the backup-side fence of D3 (a backup that is not the owner stops its copies).
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.

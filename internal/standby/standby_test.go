@@ -352,11 +352,11 @@ func TestImageReferencesAreNormalisedLikeDockers(t *testing.T) {
 	}
 }
 
-func TestOnlyTheFirstBackupMayCheckAndALiveServiceChecksItsStandbyContainers(t *testing.T) {
+func TestOnlyABackupMayCheckAndALiveServiceChecksItsStandbyContainers(t *testing.T) {
 	c := readyHost(t)
 	c.Self = "atlas"
-	if _, err := c.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "first backup") {
-		t.Errorf("the promotion runs on the first backup: %v", err)
+	if _, err := c.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "not a backup of group a") {
+		t.Errorf("a promotion runs on a backup: %v", err)
 	}
 	c.Group = "nope"
 	if _, err := c.Run(context.Background()); err == nil {
@@ -447,5 +447,26 @@ func TestAnUnreadableCrontabIsAWarningInAShellAndNotInTheDaemon(t *testing.T) {
 	c.Crontab, c.CrontabBlind = unreadable, true
 	if rep, _ = c.Run(context.Background()); rep.Ready() {
 		t.Errorf("ci_image_tags still fails: %s", rep.Summary())
+	}
+}
+
+// A group's second backup runs the same check (docs/m4g.md): with iolaus after heracles, the check runs there as on heracles, and its report is
+// about iolaus.
+func TestASecondBackupMayCheck(t *testing.T) {
+	c := readyHost(t)
+	y := strings.NewReplacer("  atlas: {tailnet: 100.64.0.1, role: worker}\n", "  atlas: {tailnet: 100.64.0.1, role: worker}\n  iolaus: {tailnet: 100.64.0.5, role: worker}\n",
+		"a: {home: atlas, backups: [heracles]}", "a: {home: atlas, backups: [heracles, iolaus], marker: docker/failover/PROMOTED-A}",
+		"fallbacks: [heracles]", "fallbacks: [heracles, iolaus]").Replace(fleet)
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.M, c.Self = m, "iolaus"
+	rep, err := c.Run(context.Background())
+	if err != nil || rep.Host != "iolaus" || len(rep.Results) == 0 {
+		t.Errorf("the check runs on the second backup: %v %+v", err, rep)
 	}
 }

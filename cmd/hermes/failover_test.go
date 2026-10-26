@@ -48,8 +48,11 @@ func TestWhichGroupsAHostShadows(t *testing.T) {
 	if got := shadowGroups(m, "atlas"); len(got) != 0 {
 		t.Errorf("atlas decides b, which has none: %v", got)
 	}
-	if c := policyConfig(m, "a"); c.Home != "Atlas" || c.Backup != "Heracles" || c.What != "gitea, memos" {
+	if c := policyConfig(m, "a", "heracles"); c.Home != "Atlas" || c.Backup != "Heracles" || c.What != "gitea, memos" {
 		t.Errorf("names: %+v", c)
+	}
+	if c := policyConfig(m, "a", "prometheus"); c.Backup != "Heracles" {
+		t.Errorf("a host that is no backup of the group names the first: %+v", c)
 	}
 	home := t.TempDir()
 	tok := tokenFile(m, home)
@@ -231,7 +234,7 @@ func TestFailoverPlan(t *testing.T) {
 	if code, out, _ := run("a", "receive"); code != 0 || !strings.Contains(out, "on atlas") || !strings.Contains(out, "install group a's staged data") {
 		t.Errorf("receive: %d %s", code, out)
 	}
-	if code, _, msg := run("--host", "hestia", "a", "promote"); code != 1 || !strings.Contains(msg, "first backup") {
+	if code, _, msg := run("--host", "hestia", "a", "promote"); code != 1 || !strings.Contains(msg, "not a backup of group a") {
 		t.Errorf("another host: %d %s", code, msg)
 	}
 	if code, _, msg := run("--host", "heracles", "a", "receive"); code != 1 || !strings.Contains(msg, "not group a's home") {

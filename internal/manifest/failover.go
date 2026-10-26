@@ -20,7 +20,8 @@ type FailoverGroup struct {
 	Check   *GroupCheck `yaml:"check,omitempty"` // how the decider tells that the home is down; without it the group is not judged
 	// Receive is how the home takes its data back in a failback (docs/m4.md, M4d, E3c); without it the group cannot fail back through Hermes.
 	Receive *GroupReceive `yaml:"receive,omitempty"`
-	// Promote and Failback are the first backup's part (docs/m4.md, M4d, E4): what it stops while it serves, and how a failback is checked.
+	// Promote and Failback are the backups' part (docs/m4.md, M4d, E4): what a backup stops while it serves (each its own), and how a failback is
+	// checked.
 	Promote  *GroupPromote  `yaml:"promote,omitempty"`
 	Failback *GroupFailback `yaml:"failback,omitempty"`
 	// Drill marks a group that exists only to be drilled (docs/m4.md, M4d E4e): its services are throwaway, Hermes promotes and fails it back for
@@ -56,10 +57,10 @@ func (m *Manifest) GroupMarker(group string) string {
 	return m.Hosts[g.Backups[0]].PromotedMarker
 }
 
-// GroupPromote is what the first backup does besides starting its copies.
+// GroupPromote is what a backup does besides starting its copies.
 type GroupPromote struct {
-	// Stop are the backup's own services stopped while it serves the group, and started again by the failback (Heracles's CI runner: it must
-	// not compete with the promoted services for memory, or take jobs from the promoted Gitea).
+	// Stop are the backups' own services stopped while one serves the group, and started again by the failback (Heracles's CI runner: it must
+	// not compete with the promoted services for memory, or take jobs from the promoted Gitea). Each backup stops only those whose home it is.
 	Stop []string `yaml:"stop,omitempty"`
 }
 
@@ -341,8 +342,8 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 				switch {
 				case !ok:
 					add(where+".promote.stop", "unknown service %q", id)
-				case len(g.Backups) > 0 && svc.Home != g.Backups[0]:
-					add(where+".promote.stop", "%q does not run on the first backup %s", id, g.Backups[0])
+				case !slices.Contains(g.Backups, svc.Home):
+					add(where+".promote.stop", "%q does not run on a backup of the group (%v)", id, g.Backups)
 				}
 			}
 		}

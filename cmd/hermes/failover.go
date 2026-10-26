@@ -143,16 +143,21 @@ func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
 	return p
 }
 
-// policyConfig names the group for the policy's messages: the hosts' nicknames, and what moves.
-func policyConfig(m *manifest.Manifest, name string) failover.Config {
+// policyConfig names the group for the policy's messages, as host self runs its plans: the hosts' nicknames (the backup is self when it is one of
+// the group's, else the first), and what moves.
+func policyConfig(m *manifest.Manifest, name, self string) failover.Config {
 	g := m.FailoverGroups[name]
+	backup := g.Backups[0]
+	if slices.Contains(g.Backups, self) {
+		backup = self
+	}
 	nick := func(h string) string {
 		if n := m.Hosts[h].Nickname; n != "" {
 			return n
 		}
 		return h
 	}
-	return failover.Config{Group: name, Home: nick(g.Home), Backup: nick(g.Backups[0]), What: strings.Join(m.GroupServices(name), ", ")}
+	return failover.Config{Group: name, Home: nick(g.Home), Backup: nick(backup), What: strings.Join(m.GroupServices(name), ", ")}
 }
 
 // startShadow runs the shadow decider of every group this host decides. It only records; nothing it does reaches another host or Cloudflare
@@ -175,7 +180,7 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 		g := m.FailoverGroups[name]
 		p := probesFor(m, name, self, home)
 		taken := failover.TakeoverPath(dataDir(), name)
-		s := &failover.Shadow{Group: name, Config: policyConfig(m, name), Observe: p.Observe, DB: db, Logf: log.Printf, Plan: shadowPlan(m, name, self, home),
+		s := &failover.Shadow{Group: name, Config: policyConfig(m, name, self), Observe: p.Observe, DB: db, Logf: log.Printf, Plan: shadowPlan(m, name, self, home),
 			Paused: func() bool { _, on, _ := failover.ReadTakeover(taken); return on }} // taken over: the live decider judges it
 		if b := g.Backups[0]; b == self {
 			marker := m.GroupMarker(name)

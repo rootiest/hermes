@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -74,8 +75,8 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 			names = strings.Split(*only, ",")
 		}
 		return updateHome(m, group, self, *statePath, names, *apply, *asJSON, stdout, stderr)
-	case len(g.Backups) == 0 || g.Backups[0] != self:
-		fmt.Fprintf(stderr, "hermes: %s is not group %s's first backup: run this on %s\n", self, group, g.Backups[0])
+	case !slices.Contains(g.Backups, self):
+		fmt.Fprintf(stderr, "hermes: %s is not a backup of group %s: run this on one of %v\n", self, group, g.Backups)
 		return 1
 	}
 	home, _ := os.UserHomeDir()
@@ -143,7 +144,7 @@ type daemonSyncer struct {
 
 func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string) (json.RawMessage, error) {
 	g, ok := d.m.FailoverGroups[group]
-	if !ok || g.Drill || g.Home != caller || len(g.Backups) == 0 || g.Backups[0] != d.self {
+	if !ok || g.Drill || g.Home != caller || !slices.Contains(g.Backups, d.self) {
 		return nil, api.ErrNotAllowed
 	}
 	db, err := state.Open(defaultStatePath())
@@ -162,10 +163,10 @@ func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string) (js
 	return json.Marshal(plan)
 }
 
-// firstBackupOfAny says whether self is the first backup of a real group (it then answers POST /v1/update/sync).
-func firstBackupOfAny(m *manifest.Manifest, self string) bool {
+// backupOfAny says whether self is a backup of a real group (it then answers POST /v1/update/sync).
+func backupOfAny(m *manifest.Manifest, self string) bool {
 	for _, g := range m.FailoverGroups {
-		if !g.Drill && len(g.Backups) > 0 && g.Backups[0] == self {
+		if !g.Drill && slices.Contains(g.Backups, self) {
 			return true
 		}
 	}

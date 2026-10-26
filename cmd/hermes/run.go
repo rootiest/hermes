@@ -205,7 +205,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		srv.Receive = recv
 		srv.Quiesce = recv
 	}
-	if firstBackupOfAny(m, self) {
+	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}
 	if act != nil { // nor a nil *actor

@@ -336,7 +336,7 @@ func selfFencerFor(m *manifest.Manifest, group, self, home string, db *state.DB,
 	if mode == "" {
 		mode = selffence.ModeDryRun
 	}
-	s := &selfFencer{group: group, home: g.Home, mode: mode, after: failover.SelfFenceAfter(policyConfig(m, group)), file: selfFencePath(group),
+	s := &selfFencer{group: group, home: g.Home, mode: mode, after: failover.SelfFenceAfter(policyConfig(m, group, "")), file: selfFencePath(group),
 		look: selfFenceLook(m, group, home), copies: fenceCopies(m, group, self, home, docker), stop: fenceStop, start: selfFenceStart,
 		killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		notify: func(title, body string, critical bool) {

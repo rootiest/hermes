@@ -62,13 +62,13 @@ func TestASyncOfTheStandbyWaitsForAnIdleGroup(t *testing.T) {
 	}
 }
 
-func TestUpdateServicesRunsOnTheFirstBackupOnly(t *testing.T) {
+func TestUpdateServicesRunsOnABackupOnly(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
 	mf := filepath.Join(dir, "m.yaml")
 	os.WriteFile(mf, []byte(updateManifest), 0o600)
 	var out, errb bytes.Buffer
-	if code := run([]string{"update", "services", "--manifest", mf, "--host", "atlas", "a"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "run this on heracles") {
+	if code := run([]string{"update", "services", "--manifest", mf, "--host", "atlas", "a"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "run this on one of [heracles]") {
 		t.Errorf("on the home: %d %q", code, errb.String())
 	}
 	errb.Reset()
@@ -136,7 +136,7 @@ func TestTheDaemonSyncsOnlyForTheGroupsHome(t *testing.T) {
 	if _, err := (daemonSyncer{m: m, self: "atlas"}).SyncStandby(context.Background(), "a", "atlas"); !errors.Is(err, api.ErrNotAllowed) {
 		t.Errorf("the home is not its own backup: %v", err)
 	}
-	if !firstBackupOfAny(m, "heracles") || firstBackupOfAny(m, "atlas") {
+	if !backupOfAny(m, "heracles") || backupOfAny(m, "atlas") {
 		t.Error("only a first backup answers a sync")
 	}
 }

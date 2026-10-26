@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -179,8 +180,8 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 	if !ok {
 		return Report{}, fmt.Errorf("no failover group %q", c.Group)
 	}
-	if len(g.Backups) == 0 || g.Backups[0] != c.Self {
-		return Report{}, fmt.Errorf("%s is not group %s's first backup: the promotion runs on %s", c.Self, c.Group, g.Backups[0])
+	if !slices.Contains(g.Backups, c.Self) {
+		return Report{}, fmt.Errorf("%s is not a backup of group %s (%v): a promotion runs on one of them", c.Self, c.Group, g.Backups)
 	}
 	rep := Report{Group: c.Group, Host: c.Self, At: c.now()}
 	add := func(service, check string, st Status, f string, a ...any) {

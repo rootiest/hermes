@@ -77,7 +77,11 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
 			ReadyFile: failover.ReadyPath(dataDir(), name), DrillFile: failover.DrillPath(dataDir(), name), QuiescedFile: failover.QuiescedPath(dataDir(), name),
 			Tier: tierFor(m, name, self, marker, db, liveTierProbes(m, name, home)), AskOnly: askOnlyFor(m, name, self, db, time.Now)}
-		log.Printf("live: group %s: this host decides it for real once `hermes failover takeover %s` has taken it over; until then the shadow only records", name, name)
+		until := "until then the shadow only records"
+		if m.Decider(name) != self {
+			until = "until then nothing is decided here (a later decider runs no shadow)"
+		}
+		log.Printf("live: group %s: this host decides it for real once `hermes failover takeover %s` has taken it over; %s", name, name, until)
 		go l.Run(ctx)
 	}
 	return func() { db.Close() }

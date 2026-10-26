@@ -1,6 +1,8 @@
 # M4g: a group's second backup, beginning with group C
 
-Status: **plan, decided by the owner on 2026-10-26** (the decisions at the end). Part of [m4.md](m4.md) (M4g), after [m4f.md](m4f.md) and [flip.md](flip.md). Every claim
+Status: **done for group C, 2026-10-26**: built (hermes #191 to #197, and the drill's last copy after it), deployed at 4ba09e7, Atlas
+group C's second backup (rootiest-infra #79, #80), taken over by Atlas at 02:00 UTC and drilled both ways (below). Decided by the owner on
+2026-10-26 (the decisions at the end). Part of [m4.md](m4.md) (M4g), after [m4f.md](m4f.md) and [flip.md](flip.md). Every claim
 about today's code is checked against it, with the file and line.
 
 **Goal.** Group C (Gitea) is `home: prometheus, backups: [heracles, atlas]`: when Prometheus is down and Heracles cannot take it (down, or no
@@ -229,3 +231,27 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
 5. On Atlas: `hermes failover check-standby c`, `hermes failover takeover --check c`, then `takeover c`.
 6. **The drill on Atlas** (start, home, end): before Allow, a fresh replica run and `hermes replicate sync` on Atlas, digests compared with
    Prometheus's; Heracles held throughout (its events say so); data written on Atlas is on Prometheus after.
+
+### As it ran (2026-10-26, UTC)
+
+- 01:50 Hermes 4ba09e7 everywhere (manifest unchanged); 01:54 rootiest-infra #79 (`backups: [heracles, atlas]`, fence dry-run): every host
+  showed C at home from both words, the epochs unchanged; 01:57 #80, the fence on. 02:00 `check-standby c` (0 failed), `takeover --check c`,
+  `takeover c` on Atlas: its first run recorded `held: heracles can act: it decides`.
+- 02:01:53 `drill start c` on Atlas: Prometheus stopped its Gitea. **Allow came at 02:04, before the copy was brought current**, and Atlas
+  promoted at 02:04:55 from the generation installed at 01:57 (taken 01:55:44): Prometheus's last six minutes, all of them the agent's own
+  (pushes to hermes and rootiest-infra, rootiest-infra #80 opened and merged), were not on Atlas. Heracles recorded `held: atlas holds the
+  group` at 02:05, as designed. A failback then would have installed the older copy on Prometheus and set its own aside.
+- Put right by hand, with the owner (02:15 to 02:20): `hold c` on Atlas; Atlas's Gitea stopped; Prometheus's generation taken after its stop
+  (02:08:40) installed as Atlas's `gitea.db`, and the 23 files of the tree that differed (`hermes replicate manifest` on both: 14 only on
+  Prometheus, 9 changed, nothing only on Atlas, all in `hermes.git` and `rootiest-infra.git` and one CI log) copied over, Atlas's own versions
+  kept in `~/gitea-drill-align-20261026/` there; trees identical and the 117 tables' digests and schema equal; Atlas's Gitea started (PR #80
+  merged, `main` at 629e0a9 through git.rootiest.dev); `release c`.
+- 02:20 `drill home c`; Allow at 02:22; the failback 02:22 to 02:29: Prometheus serves again (edge3 at 207.244.244.1, `main` 629e0a9),
+  Atlas's marker cleared, Heracles `decides the group again` at 02:30. Atlas's two runners logged 502s until 02:29:20 and then nothing, and
+  Prometheus's `/problems` named no runner Gitea had not heard from: unlike Heracles's in #189, they came back by themselves (D4 holds).
+  `drill end c` at 02:33.
+- **What it changed in Hermes:** `drill start` now takes the stopped home's last copy (as `move` does) before it records the stop and turns
+  drill mode on, so no request is asked before the copy is current; if a copy fails there is no drill and the home is started again. Two
+  messages corrected (the drill named `Backups[0]` as where Allow promotes; `release` printed the per-decider reminder of `hold`).
+- Known, not changed: Heracles and Atlas run Gitea's compose from before the move (`hooks_net`, `ALLOWED_HOST_LIST` for webhooks through
+  Caddy's fixed address); Prometheus's has neither. Heracles was drilled with it; a backup that serves sends webhooks the old way.

@@ -5,6 +5,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,5 +143,58 @@ func TestDrillModeIsTurnedOnAndOffOnTheDecider(t *testing.T) {
 	}
 	if _, _, e := drillCmd(t, "--manifest", mp, "--host", "heracles", "start", "a"); !strings.Contains(e, "takeover a` first") {
 		t.Errorf("says why: %s", e)
+	}
+}
+
+// A drill's start takes the stopped home's last copy before it records the stop (and so before drill mode, and any request): found in group C's
+// drill on Atlas (2026-10-26), where Allow came before the next scheduled install and Atlas promoted a copy six minutes behind. A copy that fails
+// means no drill: the home is asked to start again, and the stop is recorded only if that fails too, for the live decider to retry.
+func TestADrillStartTakesTheHomesLastCopyFirst(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(`
+version: 1
+hosts:
+  prometheus: {tailnet: 100.64.0.3, public: 192.0.2.3, role: worker}
+  heracles: {tailnet: 100.64.0.2, public: 192.0.2.2, role: witness}
+  atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker}
+failover_groups:
+  c: {home: prometheus, backups: [heracles, atlas], marker: docker/failover/PROMOTED-C}
+services:
+  gitea:
+    compose: docker/gitea
+    home: prometheus
+    fallbacks: [heracles, atlas]
+    failover: c
+    data: [{path: docker/gitea/data/gitea.db, kind: sqlite}]
+    replica: {mode: on, install: true, schedule: "every 10m"}
+  mcp: {compose: docker/mcp, home: prometheus, fallbacks: [heracles, atlas], failover: c}
+`))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var did []string
+	do := func(lastErr, startErr error) drillCopy {
+		did = nil
+		return drillCopy{
+			Last:   func(_ context.Context, id string) error { did = append(did, "last "+id); return lastErr },
+			Start:  func(context.Context) error { did = append(did, "start the home"); return startErr },
+			Record: func() error { did = append(did, "record the stop"); return nil },
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := drillLastCopy(ctx, m, "c", "atlas", "drill-q-1", do(nil, nil), &out, &errb); code != 0 || strings.Join(did, "|") != "last gitea|record the stop" {
+		t.Errorf("the last copy, then the stop recorded: %d %v %s", code, did, errb.String())
+	}
+	if !strings.Contains(out.String(), "mcp: no replica installs it here") || !strings.Contains(out.String(), "gitea: the copy here is prometheus's last") {
+		t.Errorf("said: %s", out.String())
+	}
+	if code := drillLastCopy(ctx, m, "c", "atlas", "drill-q-1", do(errors.New("no generation"), nil), &out, &errb); code != 1 || strings.Join(did, "|") != "last gitea|start the home" {
+		t.Errorf("a failed copy: no drill, the home started again, nothing recorded: %d %v", code, did)
+	}
+	if code := drillLastCopy(ctx, m, "c", "atlas", "drill-q-1", do(errors.New("no generation"), errors.New("unreachable")), &out, &errb); code != 1 || strings.Join(did, "|") != "last gitea|start the home|record the stop" {
+		t.Errorf("and if the home cannot be started: recorded for the live decider: %d %v", code, did)
 	}
 }

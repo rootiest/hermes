@@ -205,7 +205,17 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
      deciders before it as unable to act), approvals (a press for Atlas's request is recorded on Atlas; it was refused before) and
      `hermes failover hold` on any decider; a `decider:` may name any backup. **A hold is per decider:** `hold c` on Heracles does not stop
      Atlas acting while Heracles cannot, so hold the group on each (the command says so).
-   - **5c: D3.** The fence on a backup that is not the owner while another backup holds the group, and scenario 6.
+   - **5c (built): D3.** A backup of a group with two runs a fence of its own (`fence.Backup`, the policy `fence.DecideBackup`, shared with the
+     simulator): when its own promotion is there and another backup's newer one is the placement's owner, freshly heard and settled, it stops
+     its copies, marks its marker superseded (`superseded by atlas at <time>` added to the file), marks a promotion plan a crash left running
+     `failed`, and tells the owner at critical; dry-run first, as the home's (`fence:`). A superseded marker is answered as not present, so it
+     makes no owner; the file stays, so the replica keeps away from the writes only that backup has, and its decider is held (and forgets a
+     state that said it held the group) until a person reconciles and removes the marker. `hermes failover fence <group>` on such a backup
+     shows what it sees. Scenario 6: the race, heracles promoting and dying before atlas can hear it, atlas promoting later and serving,
+     heracles superseded when it returns, and atlas failing back with the home's fence never stopping the home after it. Mutation-checked:
+     with a superseded marker still taken for an owner, the home's fence stops the home after the failback and nothing serves. *A rolled-back
+     build on the superseded backup itself* would answer its marker as present again (it does not know the line): resolve a supersede before
+     rolling that host back.
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.
 
 ## Rollout (each live step asked first; every manifest deploy signed by the owner, `make deploy SIGN_KEY=...`)

@@ -78,6 +78,9 @@ type GroupMarker struct {
 	Path    string    `json:"path"`
 	Present bool      `json:"present"`
 	Since   time.Time `json:"since,omitzero"` // when the promotion began, as the marker says (zero: it does not)
+	// Superseded names the backup whose newer promotion superseded this one (docs/m4g.md, D3): the file is there, but it is no owner's, and it is
+	// answered as not present.
+	Superseded string `json:"superseded,omitempty"`
 }
 
 // View is what GET /v1/placement answers and `hermes placement` prints.
@@ -283,6 +286,9 @@ func (k *Keeper) groupMarker(group string) *GroupMarker {
 	if err != nil {
 		_, serr := os.Stat(full) // a marker that cannot be read is there all the same
 		return &GroupMarker{Group: group, Path: p, Present: serr == nil}
+	}
+	if by := executor.MarkerSuperseded(b); by != "" {
+		return &GroupMarker{Group: group, Path: p, Superseded: by}
 	}
 	return &GroupMarker{Group: group, Path: p, Present: true, Since: executor.MarkerTime(b)}
 }

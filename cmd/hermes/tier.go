@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -99,14 +100,18 @@ func (p tierProbes) canAct(ctx context.Context, m *manifest.Manifest, group, sel
 	return false
 }
 
-// tierFor is Live.Tier for self, one of group's deciders (docs/m4g.md): the owner from this host's placement, and, for a decider after the first,
-// whether each one before it can act and whether this host reaches the internet. The probes run only when the answer is not already known.
-func tierFor(m *manifest.Manifest, group, self string, db *state.DB, p tierProbes) func(context.Context, failover.State, bool) (bool, string) {
+// tierFor is Live.Tier for self, one of group's deciders (docs/m4g.md): whether this host's own marker was superseded (D3, read from marker, its
+// path), the owner from this host's placement, and, for a decider after the first, whether each one before it can act and whether this host
+// reaches the internet. The probes run only when the answer is not already known.
+func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p tierProbes) func(context.Context, failover.State, bool) (bool, string) {
 	ds := m.Deciders(group)
 	i := slices.Index(ds, self)
 	home := m.FailoverGroups[group].Home
 	return func(ctx context.Context, st failover.State, drill bool) (bool, string) {
 		f := failover.TierFacts{Self: self, Home: home, Promoted: st.Promoted, Drill: drill}
+		if b, err := os.ReadFile(marker); err == nil {
+			f.Superseded = executor.MarkerSuperseded(b)
+		}
 		if places, err := db.Placements(ctx); err == nil {
 			f.Owner = places[group].Owner
 		}

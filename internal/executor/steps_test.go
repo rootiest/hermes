@@ -286,3 +286,30 @@ func TestPointTargetReadsBackAndUndoesToTheHome(t *testing.T) {
 		t.Errorf("no DNS: %v", err)
 	}
 }
+
+// D3 (docs/m4g.md): a marker superseded by another backup's newer promotion keeps its time and says by whom; done twice, it says it once.
+func TestASupersededMarker(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "PROMOTED-C")
+	at := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)
+	if err := Supersede(p, "atlas", at); err == nil {
+		t.Error("an absent marker is not created")
+	}
+	os.WriteFile(p, []byte(at.Format(time.RFC3339)+"\n"), 0o644)
+	for i := 0; i < 2; i++ {
+		if err := Supersede(p, "atlas", at.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(p)
+	if string(b) != "2026-10-26T01:00:00Z\nsuperseded by atlas at 2026-10-26T02:00:00Z\n" || MarkerSuperseded(b) != "atlas" || !MarkerTime(b).Equal(at) {
+		t.Errorf("%q", b)
+	}
+	os.WriteFile(p, nil, 0o644) // a marker from before markers had a time
+	Supersede(p, "atlas", at)
+	if b, _ = os.ReadFile(p); MarkerSuperseded(b) != "atlas" || !MarkerTime(b).IsZero() {
+		t.Errorf("an empty marker: %q", b)
+	}
+	if MarkerSuperseded([]byte("2026-10-26T01:00:00Z\n")) != "" {
+		t.Error("a marker of its own is superseded by no one")
+	}
+}

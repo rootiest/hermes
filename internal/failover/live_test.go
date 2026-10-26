@@ -507,3 +507,32 @@ func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 		t.Errorf("asked only: promoted %d, %q", r.w.promoted, r.w.asks[len(r.w.asks)-1].Body)
 	}
 }
+
+// D3 (docs/m4g.md): a decider held while its state says it holds the group (its promotion was superseded) forgets that state, so that it never
+// fails back a copy it no longer holds.
+func TestAHeldDeciderForgetsAPromotionItNoLongerHolds(t *testing.T) {
+	r := newLiveRig(t)
+	superseded := false
+	r.l.Tier = func(context.Context, State, bool) (bool, string) {
+		return superseded, "this host's promotion was superseded by atlas's"
+	}
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 4)
+	r.w.answers[r.w.asks[0].ID] = []Answer{{ID: r.w.asks[0].ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 1)
+	if r.w.promoted != 1 {
+		t.Fatal("promoted")
+	}
+	superseded = true
+	*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+	r.minutes(t, 60)
+	superseded = false // a person reconciled and removed the marker
+	r.minutes(t, 60)
+	raw, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	var st State
+	json.Unmarshal(raw, &st)
+	if r.w.failed != 0 || st.Promoted {
+		t.Errorf("no failback of a copy it no longer holds: %d failbacks, state %+v", r.w.failed, st)
+	}
+}

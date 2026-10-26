@@ -11,6 +11,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -131,11 +132,44 @@ func fenceFor(m *manifest.Manifest, group, self, home string, db *state.DB, dock
 	}
 }
 
+// backupFenceGroups are the real groups with more than one backup that this host is a backup of: each has a backup fence here (docs/m4g.md, D3).
+func backupFenceGroups(m *manifest.Manifest, self string) []string {
+	var out []string
+	for name, g := range m.FailoverGroups {
+		if !g.Drill && len(g.Backups) > 1 && slices.Contains(g.Backups, self) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// backupFenceFor builds one group's fence on this backup.
+func backupFenceFor(m *manifest.Manifest, group, self, home string, db *state.DB, docker dockeract.API, send func(title, body string)) *fence.Backup {
+	g := m.FailoverGroups[group]
+	return &fence.Backup{
+		Group: group, Self: self, Home: g.Home, Backups: g.Backups, Mode: g.Fence, Params: fence.DefaultParams, DB: db,
+		Marker: absUnder(home, m.GroupMarker(group)), Copies: fenceCopies(m, group, self, home, docker), Stop: fenceStop,
+		Killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
+		Notify: func(n fence.Note) {
+			if send != nil {
+				send(n.Title, n.Body)
+			}
+		},
+		Record: func(ctx context.Context, kind, detail string) {
+			if err := db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: kind, Detail: detail}); err != nil {
+				log.Printf("fence: group %s: recording an event: %v", group, err)
+			}
+		},
+		Logf: log.Printf,
+	}
+}
+
 // startFence runs a fence for each real group whose home is this host (docs/m4.md, "The fence"). It only ever stops copies, and only when the
 // backup is heard to hold the group; a group's `fence: off` leaves it out and the default is a dry run.
 func startFence(ctx context.Context, m *manifest.Manifest, self, home string, docker dockeract.API, e *notify.Engine) func() {
-	groups := fenceGroups(m, self)
-	if len(groups) == 0 {
+	groups, backups := fenceGroups(m, self), backupFenceGroups(m, self)
+	if len(groups) == 0 && len(backups) == 0 {
 		return func() {}
 	}
 	db, err := state.Open(defaultStatePath())
@@ -162,6 +196,18 @@ func startFence(ctx context.Context, m *manifest.Manifest, self, home string, do
 		}
 		log.Printf("fence: group %s: %s; stops this host's copies only when %s is heard to hold the group", name, mode, strings.Join(m.FailoverGroups[name].Backups, " or "))
 		go fenceFor(m, name, self, home, db, docker, send).Run(ctx)
+	}
+	// on a backup of a group with two: a promotion of its own that another backup's newer one superseded (docs/m4g.md, D3)
+	for _, name := range backups {
+		mode := m.FailoverGroups[name].Fence
+		if mode == fence.ModeOff {
+			continue
+		}
+		if mode == "" {
+			mode = fence.ModeDryRun
+		}
+		log.Printf("fence: group %s: %s on this backup; stops its copies and marks its marker superseded only when another backup's newer promotion holds the group", name, mode)
+		go backupFenceFor(m, name, self, home, db, docker, send).Run(ctx)
 	}
 	return func() { db.Close() }
 }
@@ -191,11 +237,14 @@ func failoverFence(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: %q is not a real failover group\n", group)
 		return 1
 	}
-	if g.Home != self {
+	if g.Home != self && !slices.Contains(backupFenceGroups(m, self), group) {
 		fmt.Fprintf(stderr, "hermes: group %s's home is %s: its fence runs there, not on %s\n", group, g.Home, self)
 		return 1
 	}
 	home, _ := os.UserHomeDir()
+	if g.Home != self {
+		return backupFenceStatus(m, group, self, home, *statePath, *dockerSocket, stdout, stderr)
+	}
 	db, err := state.Open(*statePath)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -241,6 +290,49 @@ func failoverFence(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout)
 	} else {
 		fmt.Fprintf(stdout, "decision: nothing to stop (%s)\n", d.Why)
+	}
+	return 0
+}
+
+// backupFenceStatus is `hermes failover fence <group>` on a backup of a group with two: what its fence sees and would do (read-only).
+func backupFenceStatus(m *manifest.Manifest, group, self, home, statePath, socket string, stdout, stderr io.Writer) int {
+	db, err := state.Open(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	b := backupFenceFor(m, group, self, home, db, dockeract.New(socket), nil)
+	ctx := context.Background()
+	f, err := b.Facts(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	mode := m.FailoverGroups[group].Fence
+	if mode == "" {
+		mode = fence.ModeDryRun
+	}
+	fmt.Fprintf(stdout, "group %s: on its backup %s (of %s), fence %s\n", group, self, strings.Join(b.Backups, ", "), mode)
+	fmt.Fprintf(stdout, "  a promotion of its own here (marker %s, not superseded): %v\n", b.Marker, f.Own)
+	owner := f.Owner
+	if owner == "" {
+		owner = "not known yet"
+	}
+	fmt.Fprintf(stdout, "  the placement's owner: %s", owner)
+	if !f.Heard.IsZero() {
+		fmt.Fprintf(stdout, " (heard %s ago)", f.Now.Sub(f.Heard).Round(time.Second))
+	}
+	fmt.Fprintln(stdout)
+	d := fence.DecideBackup(f, self, b.Home, b.Params)
+	if d.Stop {
+		fmt.Fprintf(stdout, "decision: stop its copies and mark its marker superseded (%s)", d.Why)
+		if mode != fence.ModeOn {
+			fmt.Fprintf(stdout, "; fence is %s, so it would not", mode)
+		}
+		fmt.Fprintln(stdout)
+	} else {
+		fmt.Fprintf(stdout, "decision: nothing (%s)\n", d.Why)
 	}
 	return 0
 }

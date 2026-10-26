@@ -532,3 +532,35 @@ func TestEveryBackupIsAskedAndAnswers(t *testing.T) {
 		t.Errorf("still atlas: %+v", v.Groups[1])
 	}
 }
+
+// D3 (docs/m4g.md): a superseded marker is answered as not present, so it never makes its backup the owner again once the newer one fails back;
+// the view says who superseded it.
+func TestASupersededMarkerIsNoOwners(t *testing.T) {
+	m := loadTwo(t)
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := t0
+	k := &Keeper{Self: "heracles", Manifest: m, Home: t.TempDir(), DB: db, Now: func() time.Time { return now }, Logf: t.Logf,
+		Peer: func(context.Context, string, string) (bool, time.Time, error) { return false, time.Time{}, nil }} // atlas has failed back
+	os.MkdirAll(filepath.Join(k.Home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(k.Home, "docker/failover/PROMOTED-C"), []byte("2026-10-19T01:00:00Z\nsuperseded by atlas at 2026-10-19T01:30:00Z\n"), 0o644)
+	if err := k.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := k.View(context.Background())
+	if c := v.Groups[1]; c.Owner != "prometheus" || c.Promoted {
+		t.Errorf("at home, heracles's superseded marker aside: %+v", c)
+	}
+	var mk GroupMarker
+	for _, x := range v.Markers {
+		if x.Group == "c" {
+			mk = x
+		}
+	}
+	if mk.Present || mk.Superseded != "atlas" {
+		t.Errorf("heracles's answer: %+v", mk)
+	}
+}

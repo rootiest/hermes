@@ -31,11 +31,16 @@ type TierFacts struct {
 	Internet bool
 	// Drill: drill mode, whose checks are made up: the deciders before this one are taken as unable to act, the internet as there.
 	Drill bool
+	// Superseded names the backup whose newer promotion superseded this host's own (its marker says so, docs/m4g.md D3): this host holds nothing,
+	// whatever its state says, until a person reconciles its writes and removes the marker.
+	Superseded string
 }
 
 // Tier says whether this decider's policy is held this run, and why.
 func Tier(f TierFacts) (bool, string) {
 	switch {
+	case f.Superseded != "":
+		return true, fmt.Sprintf("this host's promotion was superseded by %s's: a person reconciles its writes and removes its marker", f.Superseded)
 	case f.Promoted:
 		return false, ""
 	case f.Owner != "" && f.Owner != f.Home && f.Owner != f.Self:

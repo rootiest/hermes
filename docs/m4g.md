@@ -171,13 +171,15 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
    backup, since the plans would act on the wrong host's compose directory until PR 4 (`plans.go:395`, `:586`).
 2. **The simulator, N backups and ordered deciders**, with today's single-decider code: scenario 8, and 1 to 4 recorded as what happens today
    (the group stays down), so the later PRs turn them green.
-3. **Markers and placement per backup**: the marker word per backup, `Derive` from all, the marker's time, `/v1/placement` listing every group a
-   host backs up; the replica's keep-away, `/problems`, the planned scope, the fence's word and notices, the self-fence's marker by group.
-   Scenario 6.
+3. **Markers and placement per backup** (built): the marker word per backup (`g/<group>@<host>` beside the first backup's `g/<group>`), the
+   marker's time (written by the promotion, kept in the `present` column), `Derive` from every backup's word (the newer promotion wins), every
+   host asked about and answering for every group it backs up, the words in `hermes placement --json`; the replica's keep-away, `/problems`,
+   the planned scope, the fence's word (the owner's) and notices, the self-fence's marker by group. Inert with one backup: every existing test
+   passes unchanged. The backup-side fence of D3 and scenario 6 move to PR 5: only a promotion to the second backup can make two markers.
 4. **The plans on any backup**, and #189: `failback.Backup` on any backup, `promote.stop` by host, `policyConfig` per host, `check-standby`, the
    standing check, the update follow; the manifest then takes `promote.stop` on any backup. Scenario 1 driven by hand.
 5. **Ordered deciders**: the live runner and shadow on every decider, the gate (D1, D2), the cancel notice, takeover and drills on the n-th; the manifest then takes a `decider:` on any backup.
-   Scenarios 1 to 5 and 7.
+   Scenarios 1 to 7, with the backup-side fence of D3 (a backup that is not the owner stops its copies).
 6. **Docs**: m4.md's M4g, manifest.md, this file's status.
 
 ## Rollout (each live step asked first; every manifest deploy signed by the owner, `make deploy SIGN_KEY=...`)

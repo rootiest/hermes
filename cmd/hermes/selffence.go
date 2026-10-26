@@ -288,10 +288,22 @@ func askPlacement(ctx context.Context, c *http.Client, decider manifest.Host, gr
 			if g.Owner == "" {
 				return nil, errors.New("the decider has no owner for the group yet")
 			}
-			return &selffence.Placement{Owner: g.Owner, Since: g.Since, Marker: v.Marker != nil && v.Marker.Present}, nil
+			return &selffence.Placement{Owner: g.Owner, Since: g.Since, Marker: deciderMarker(v, group)}, nil
 		}
 	}
 	return nil, fmt.Errorf("the decider does not know group %s", group)
+}
+
+// deciderMarker is whether the decider has the group's promoted marker: its word for the group among its markers (it has one for each group it backs
+// up), else, from a build that has only one, that one. The single marker is the first group's the decider is the first backup of, so read alone it
+// could be another group's (Atlas's is group B's, docs/m4g.md).
+func deciderMarker(v placement.View, group string) bool {
+	for _, gm := range v.Markers {
+		if gm.Group == group {
+			return gm.Present
+		}
+	}
+	return len(v.Markers) == 0 && v.Marker != nil && v.Marker.Present
 }
 
 // selfFenceStart is `docker compose up -d` of the copies the self-fence stopped, one compose directory at a time.

@@ -171,9 +171,19 @@ func TestProblemsJudgeStandbyCopiesByTheirOwnGroup(t *testing.T) {
 		t.Fatalf("drill group promoted: want the drill copy (and the runner, which follows the host's own marker), got %q", got)
 	}
 
-	// a group is only promoted on its first backup
+	// a group is only promoted on one of its backups
 	if GroupPromotedFunc(m, "atlas", home)("a") || GroupPromotedFunc(m, "heracles", home)("nope") {
-		t.Fatal("promoted only where the group's first backup is, and only for a group that exists")
+		t.Fatal("promoted only on the group's backups, and only for a group that exists")
+	}
+	// ...any of them (docs/m4g.md): a later backup with the group's marker serves it
+	two := *m
+	two.FailoverGroups = map[string]manifest.FailoverGroup{"c": {Home: "prometheus", Backups: []string{"heracles", "atlas"}, Marker: "docker/failover/PROMOTED-C"}}
+	if GroupPromotedFunc(&two, "atlas", home)("c") {
+		t.Fatal("no marker yet")
+	}
+	mark("docker/failover/PROMOTED-C")
+	if !GroupPromotedFunc(&two, "atlas", home)("c") {
+		t.Error("atlas, group c's second backup, has its marker: promoted there")
 	}
 }
 

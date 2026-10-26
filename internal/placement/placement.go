@@ -1,9 +1,10 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package placement says which host serves each failover group (docs/m4.md, M4a). Until the controller decides, placement is derived: a group is
-// served by its home, unless its first backup has its promoted marker (the file the bash failover scripts write when they promote it). Every host
-// asks the first backups about their markers and keeps the last answer, so a host that stops answering is remembered as it was (fail static).
+// Package placement says which host serves each failover group (docs/m4.md, M4a). Placement is derived: a group is served by its home, unless one
+// of its backups has the group's promoted marker (the file a promotion writes); of two that have it, the one whose promotion is newer (docs/m4g.md,
+// D3). Every host asks each group's backups about their markers and keeps the last answers, so a host that stops answering is remembered as it was
+// (fail static).
 package placement
 
 import (
@@ -11,9 +12,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
@@ -39,10 +43,21 @@ type Group struct {
 	Epoch    int64     `json:"epoch"`
 	Since    time.Time `json:"since"`
 	Reason   string    `json:"reason"`
-	// Heard is when the first backup last said whether it has its marker; Stale is set when that is longer ago than StaleAfter (or never).
+	// Heard is when the owner last said it has the marker (a backup owner), or the first backup that it has not (at home: the latest word, when the
+	// first backup has never been heard); Stale is set when that is longer ago than StaleAfter (or never).
 	Heard    time.Time `json:"heard"`
 	Stale    bool      `json:"stale,omitempty"`
 	Services []Service `json:"services"`
+	// Words are each backup's last word about the marker, in the group's order (absent: never heard).
+	Words []Word `json:"words,omitempty"`
+}
+
+// Word is what one backup last said about the group's marker.
+type Word struct {
+	Host    string    `json:"host"`
+	Present bool      `json:"present"`
+	Since   time.Time `json:"since,omitzero"` // when its promotion began, as its marker says
+	Heard   time.Time `json:"heard"`
 }
 
 // Uncovered is a service that names no group and would be adopted by Candidate, but has no copy on its first backup.
@@ -57,11 +72,12 @@ type Marker struct {
 	Present bool   `json:"present"`
 }
 
-// GroupMarker is the promoted marker of one group this host is the first backup of (a host that is the first backup of two groups has two).
+// GroupMarker is the promoted marker of one group this host is a backup of (a host that backs up two groups has two).
 type GroupMarker struct {
-	Group   string `json:"group"`
-	Path    string `json:"path"`
-	Present bool   `json:"present"`
+	Group   string    `json:"group"`
+	Path    string    `json:"path"`
+	Present bool      `json:"present"`
+	Since   time.Time `json:"since,omitzero"` // when the promotion began, as the marker says (zero: it does not)
 }
 
 // View is what GET /v1/placement answers and `hermes placement` prints.
@@ -69,13 +85,24 @@ type View struct {
 	Host      string        `json:"host"`
 	TakenAt   time.Time     `json:"taken_at"`
 	Marker    *Marker       `json:"marker,omitempty"`  // this host's marker, when it has one (of the first group it is a first backup of: what a build that knew one per host asks for)
-	Markers   []GroupMarker `json:"markers,omitempty"` // the marker of every group it is the first backup of, by group
+	Markers   []GroupMarker `json:"markers,omitempty"` // the marker of every group it is a backup of, by group
 	Groups    []Group       `json:"groups"`
 	Uncovered []Uncovered   `json:"uncovered"`
 }
 
-// Derive works out every group's placement from the markers last heard (by group) and the placements recorded before, which give the epoch: it stays
-// while the owner does and grows by one when the owner changes. A group whose first backup has never been heard from keeps its recorded owner.
+// WordKey is where the word of a group's backup is kept (state.GroupMarker.Key): the first backup's under the group, as a build from before second
+// backups keeps it.
+func WordKey(m *manifest.Manifest, group, host string) string {
+	if bs := m.FailoverGroups[group].Backups; len(bs) > 0 && bs[0] == host {
+		return state.WordKey(group, "")
+	}
+	return state.WordKey(group, host)
+}
+
+// Derive works out every group's placement from the backups' last words about the markers and the placements recorded before, which give the
+// epoch: it stays while the owner does and grows by one when the owner changes. The owner is the backup whose marker is present; of two, the one
+// whose promotion is newer, a marker with no time being the oldest and a tie going to the earlier backup; none present among those heard, the home.
+// A backup never heard from is left out, and a group none of whose backups has been heard from keeps its recorded owner.
 func Derive(m *manifest.Manifest, markers map[string]state.GroupMarker, prev map[string]state.Placement, now time.Time) []Group {
 	names := make([]string, 0, len(m.FailoverGroups))
 	for n, g := range m.FailoverGroups {
@@ -88,19 +115,41 @@ func Derive(m *manifest.Manifest, markers map[string]state.GroupMarker, prev map
 	for _, name := range names {
 		fg := m.FailoverGroups[name]
 		g := Group{Name: name, Home: fg.Home, Backups: fg.Backups, Decider: m.Decider(name), Services: []Service{}}
-		b := fg.Backups[0]
 		marker := m.GroupMarker(name)
-		mk, heard := markers[name]
-		switch {
-		case !heard:
-			g.Reason = fmt.Sprintf("%s has not been heard from", b)
-		case mk.Present:
-			g.Owner, g.Reason = b, fmt.Sprintf("promoted: %s has %s", b, marker)
-		default:
-			g.Owner, g.Reason = fg.Home, fmt.Sprintf("at home: %s has no %s", b, marker)
+		var owner *state.GroupMarker
+		var heard []string
+		var latest time.Time
+		for _, b := range fg.Backups {
+			mk, ok := markers[WordKey(m, name, b)]
+			if !ok {
+				continue
+			}
+			g.Words = append(g.Words, Word{Host: b, Present: mk.Present, Since: mk.Since, Heard: mk.Seen})
+			heard = append(heard, b)
+			if mk.Seen.After(latest) {
+				latest = mk.Seen
+			}
+			if mk.Present && (owner == nil || mk.Since.After(owner.Since)) {
+				mk.Host = b
+				owner = &mk
+			}
 		}
-		g.Heard = mk.Seen                       // zero when never heard
-		g.Stale = now.Sub(g.Heard) > StaleAfter // and so stale
+		switch {
+		case owner != nil:
+			g.Owner, g.Heard, g.Reason = owner.Host, owner.Seen, fmt.Sprintf("promoted: %s has %s", owner.Host, marker)
+			if others := len(present(g.Words)); others > 1 {
+				g.Reason += fmt.Sprintf(" (the newest of %d backups that have it)", others)
+			}
+		case len(heard) == 0:
+			g.Reason = fmt.Sprintf("%s %s not been heard from", strings.Join(fg.Backups, " and "), has(len(fg.Backups)))
+		default:
+			g.Owner, g.Reason = fg.Home, fmt.Sprintf("at home: %s %s no %s", strings.Join(heard, " and "), has(len(heard)), marker)
+			g.Heard = latest
+			if w := markers[WordKey(m, name, fg.Backups[0])]; heard[0] == fg.Backups[0] {
+				g.Heard = w.Seen
+			}
+		}
+		g.Stale = now.Sub(g.Heard) > StaleAfter // zero when never heard, and so stale
 		p := prev[name]
 		switch {
 		case g.Owner == "":
@@ -115,6 +164,23 @@ func Derive(m *manifest.Manifest, markers map[string]state.GroupMarker, prev map
 			g.Services = append(g.Services, Service{ID: id, Adopted: m.Membership(id).Adopted})
 		}
 		out = append(out, g)
+	}
+	return out
+}
+
+func has(n int) string {
+	if n > 1 {
+		return "have"
+	}
+	return "has"
+}
+
+func present(ws []Word) []Word {
+	var out []Word
+	for _, w := range ws {
+		if w.Present {
+			out = append(out, w)
+		}
 	}
 	return out
 }
@@ -142,8 +208,8 @@ type Keeper struct {
 	Manifest *manifest.Manifest
 	Home     string // the promoted marker's path is relative to it
 	DB       *state.DB
-	// Peer asks another host whether it has the promoted marker of a group it is the first backup of.
-	Peer func(ctx context.Context, host, group string) (bool, error)
+	// Peer asks another host whether it has the promoted marker of a group it is a backup of, and since when its promotion began.
+	Peer func(ctx context.Context, host, group string) (present bool, since time.Time, err error)
 	Now  func() time.Time
 	Logf func(string, ...any)
 }
@@ -191,6 +257,7 @@ func (k *Keeper) ownMarkerPath() string {
 }
 
 // groups are the groups whose markers say something: every group but a drill group (its marker is its own and its placement is left out), by name.
+// The legacy marker counts only those this host is the first backup of; the others are asked of every backup.
 func (k *Keeper) groups() []string {
 	var out []string
 	for n, g := range k.Manifest.FailoverGroups {
@@ -202,7 +269,7 @@ func (k *Keeper) groups() []string {
 	return out
 }
 
-// groupMarker is a group's promoted marker on its first backup, read now when that is this host; nil when the manifest gives it none.
+// groupMarker is a group's promoted marker on this host, read now; nil when the manifest gives it none.
 func (k *Keeper) groupMarker(group string) *GroupMarker {
 	p := k.Manifest.GroupMarker(group)
 	if p == "" {
@@ -212,8 +279,12 @@ func (k *Keeper) groupMarker(group string) *GroupMarker {
 	if !filepath.IsAbs(full) {
 		full = filepath.Join(k.Home, full)
 	}
-	_, err := os.Stat(full)
-	return &GroupMarker{Group: group, Path: p, Present: err == nil}
+	b, err := os.ReadFile(full)
+	if err != nil {
+		_, serr := os.Stat(full) // a marker that cannot be read is there all the same
+		return &GroupMarker{Group: group, Path: p, Present: serr == nil}
+	}
+	return &GroupMarker{Group: group, Path: p, Present: true, Since: executor.MarkerTime(b)}
 }
 
 // legacyMarker is the one marker a build from before group markers asked a host for, and used for every group the host backs up. It is only right when the
@@ -232,11 +303,11 @@ func (k *Keeper) legacyMarker() *Marker {
 	return k.OwnMarker()
 }
 
-// ownMarkers are the markers of the groups this host is the first backup of, read now.
+// ownMarkers are the markers of the groups this host is a backup of, read now.
 func (k *Keeper) ownMarkers() []GroupMarker {
 	var out []GroupMarker
 	for _, n := range k.groups() {
-		if k.Manifest.FailoverGroups[n].Backups[0] == k.Self {
+		if slices.Contains(k.Manifest.FailoverGroups[n].Backups, k.Self) {
 			if m := k.groupMarker(n); m != nil {
 				out = append(out, *m)
 			}
@@ -245,26 +316,34 @@ func (k *Keeper) ownMarkers() []GroupMarker {
 	return out
 }
 
-// Refresh asks each group's first backup about the group's marker (this host by reading the file), records what they said, and records every
+// Refresh asks each group's backups about the group's marker (this host by reading the file), records what they said, and records every
 // placement that changed. A host that does not answer is left as it was last heard; its error is returned with the others, after everything that
 // could be recorded has been.
 func (k *Keeper) Refresh(ctx context.Context) error {
 	var errs []error
 	for _, name := range k.groups() {
-		h := k.Manifest.FailoverGroups[name].Backups[0]
-		var present bool
-		if h == k.Self {
-			m := k.groupMarker(name)
-			present = m != nil && m.Present // no marker configured: nothing can be promoted here
-		} else {
-			var err error
-			if present, err = k.Peer(ctx, h, name); err != nil {
-				errs = append(errs, fmt.Errorf("%s (group %s): %w", h, name, err))
-				continue
+		bs := k.Manifest.FailoverGroups[name].Backups
+		for i, h := range bs {
+			var present bool
+			var since time.Time
+			if h == k.Self {
+				if m := k.groupMarker(name); m != nil { // no marker configured: nothing can be promoted here
+					present, since = m.Present, m.Since
+				}
+			} else {
+				var err error
+				if present, since, err = k.Peer(ctx, h, name); err != nil {
+					errs = append(errs, fmt.Errorf("%s (group %s): %w", h, name, err))
+					continue
+				}
 			}
-		}
-		if err := k.DB.SetGroupMarker(ctx, state.GroupMarker{Group: name, Present: present, Seen: k.now()}); err != nil {
-			return err
+			w := state.GroupMarker{Group: name, Present: present, Since: since, Seen: k.now()}
+			if i > 0 {
+				w.Host = h
+			}
+			if err := k.DB.SetGroupMarker(ctx, w); err != nil {
+				return err
+			}
 		}
 	}
 	markers, err := k.DB.GroupMarkers(ctx)

@@ -6,6 +6,7 @@ package state
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestPlacementAndMarkersRoundTrip(t *testing.T) {
@@ -86,5 +87,29 @@ func TestGroupMarkersLiveBesideTheHostMarkers(t *testing.T) {
 	}
 	if got, err := d.Markers(ctx); err != nil || !reflect.DeepEqual(got, map[string]Marker{"heracles": host}) {
 		t.Errorf("the host rows do not include the group rows: %+v %v", got, err)
+	}
+}
+
+// docs/m4g.md: a group's later backup has a word of its own beside the first backup's, and a word keeps the promotion's time in the present column
+// (non-zero is present to a build that knows only present or not).
+func TestAWordPerBackupWithThePromotionsTime(t *testing.T) {
+	d, _ := open(t)
+	first := GroupMarker{Group: "c", Present: true, Since: ts(5), Seen: ts(30)}
+	later := GroupMarker{Group: "c", Host: "atlas", Present: true, Since: ts(9), Seen: ts(31)}
+	untimed := GroupMarker{Group: "a", Present: true, Seen: ts(32)}
+	absent := GroupMarker{Group: "b", Host: "hestia", Since: ts(7), Seen: ts(33)} // a time without the marker is not kept
+	for _, m := range []GroupMarker{first, later, untimed, absent} {
+		if err := d.SetGroupMarker(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	absent.Since = time.Time{}
+	want := map[string]GroupMarker{"c": first, "c@atlas": later, "a": untimed, "b@hestia": absent}
+	if got, err := d.GroupMarkers(ctx); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("words: %+v %v", got, err)
+	}
+	var raw int64
+	if err := d.db.QueryRowContext(ctx, `SELECT present FROM promoted_markers WHERE host = 'g/c@atlas'`).Scan(&raw); err != nil || raw != ts(9).Unix() {
+		t.Errorf("the later backup's row: %d %v", raw, err)
 	}
 }

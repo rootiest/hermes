@@ -109,14 +109,14 @@ func TestDeriveFailsStatic(t *testing.T) {
 
 type peers map[string]any // host -> bool, or an error
 
-func (p peers) ask(_ context.Context, h, _ string) (bool, error) {
+func (p peers) ask(_ context.Context, h, _ string) (bool, time.Time, error) {
 	switch v := p[h].(type) {
 	case bool:
-		return v, nil
+		return v, time.Time{}, nil
 	case error:
-		return false, v
+		return false, time.Time{}, v
 	}
-	return false, errors.New("unknown host")
+	return false, time.Time{}, errors.New("unknown host")
 }
 
 func keeper(t *testing.T, self string, p peers, now *time.Time) (*Keeper, *[]string) {
@@ -196,7 +196,10 @@ func TestAHostWithNoMarkerAsksOnly(t *testing.T) {
 	now := t0
 	asked := []string{}
 	k, _ := keeper(t, "hestia", nil, &now)
-	k.Peer = func(_ context.Context, h, _ string) (bool, error) { asked = append(asked, h); return h == "atlas", nil }
+	k.Peer = func(_ context.Context, h, _ string) (bool, time.Time, error) {
+		asked = append(asked, h)
+		return h == "atlas", time.Time{}, nil
+	}
 	if k.OwnMarker() != nil {
 		t.Error("hestia has no marker")
 	}
@@ -258,10 +261,10 @@ services:
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mk := func(self string, peer func(context.Context, string, string) (bool, error)) *Keeper {
+	mk := func(self string, peer func(context.Context, string, string) (bool, time.Time, error)) *Keeper {
 		return &Keeper{Self: self, Manifest: m, Home: t.TempDir(), DB: db, Peer: peer, Now: func() time.Time { return now }, Logf: t.Logf}
 	}
-	k := mk("prometheus", func(_ context.Context, h, _ string) (bool, error) { return false, nil })
+	k := mk("prometheus", func(_ context.Context, h, _ string) (bool, time.Time, error) { return false, time.Time{}, nil })
 	if got := k.OwnMarker(); got == nil || got.Present || got.Path != "docker/failover/PROMOTED-C" {
 		t.Fatalf("prometheus's marker is group c's: %+v", got)
 	}
@@ -284,7 +287,7 @@ services:
 		t.Errorf("promoted: %+v", v.Groups[1])
 	}
 	// heracles keeps its host-level marker for group a (group d's is a drill's own)
-	h := mk("heracles", func(context.Context, string, string) (bool, error) { return false, nil })
+	h := mk("heracles", func(context.Context, string, string) (bool, time.Time, error) { return false, time.Time{}, nil })
 	if got := h.OwnMarker(); got == nil || got.Path != "docker/standby/PROMOTED" {
 		t.Errorf("heracles: %+v", got)
 	}
@@ -294,7 +297,7 @@ services:
 	g := m.FailoverGroups["c"]
 	g.Marker = ""
 	m.FailoverGroups["c"] = g
-	bare := mk("prometheus", func(context.Context, string, string) (bool, error) { return false, nil })
+	bare := mk("prometheus", func(context.Context, string, string) (bool, time.Time, error) { return false, time.Time{}, nil })
 	if bare.OwnMarker() != nil {
 		t.Error("no marker anywhere")
 	}
@@ -327,7 +330,7 @@ services:
 		t.Fatal(err)
 	}
 	now := t0
-	newKeeper := func(self string, peer func(context.Context, string, string) (bool, error)) *Keeper {
+	newKeeper := func(self string, peer func(context.Context, string, string) (bool, time.Time, error)) *Keeper {
 		db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
 		if err != nil {
 			t.Fatal(err)
@@ -359,9 +362,9 @@ services:
 
 	// on atlas: each group's first backup is asked about that group, and the answers do not mix
 	var asked []string
-	a := newKeeper("atlas", func(_ context.Context, host, group string) (bool, error) {
+	a := newKeeper("atlas", func(_ context.Context, host, group string) (bool, time.Time, error) {
 		asked = append(asked, host+" "+group)
-		return group == "a", nil // heracles has group a's marker, not c's
+		return group == "a", time.Time{}, nil // heracles has group a's marker, not c's
 	})
 	if err := a.Refresh(ctx); err != nil {
 		t.Fatal(err)
@@ -385,5 +388,147 @@ func TestAHostThatBacksUpOneGroupStillGivesTheSingleMarker(t *testing.T) {
 	}
 	if v.Marker == nil || v.Marker.Path != "docker/standby/PROMOTED" || len(v.Markers) != 1 || v.Markers[0].Group != "a" {
 		t.Errorf("%+v %+v", v.Marker, v.Markers)
+	}
+}
+
+// group C with a second backup (docs/m4g.md): home prometheus, heracles, then atlas, its own marker on both; atlas is group b's first backup too.
+const twoBackups = `
+version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+  prometheus: {tailnet: 100.64.0.3, role: worker}
+failover_groups:
+  b: {home: heracles, backups: [atlas]}
+  c: {home: prometheus, backups: [heracles, atlas], marker: docker/failover/PROMOTED-C}
+services:
+  hub: {compose: docker/hub, home: heracles, fallbacks: [atlas], failover: b}
+  gitea: {compose: docker/gitea, home: prometheus, fallbacks: [heracles, atlas], failover: c}
+`
+
+func loadTwo(t *testing.T) *manifest.Manifest {
+	t.Helper()
+	m, err := manifest.Parse(strings.NewReader(twoBackups))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The owner is the backup whose marker is present; of two, the newer promotion (a marker with no time is the oldest, a tie goes to the first
+// backup); none among those heard, the home. The first backup's word is kept under the group, the second's under the group and host.
+func TestDeriveFromEveryBackupsWord(t *testing.T) {
+	m := loadTwo(t)
+	h := func(present bool, since time.Time) state.GroupMarker {
+		return state.GroupMarker{Group: "c", Present: present, Since: since, Seen: t0}
+	}
+	a := func(present bool, since time.Time) state.GroupMarker {
+		w := h(present, since)
+		w.Host = "atlas"
+		return w
+	}
+	early, late := t0.Add(-time.Hour), t0.Add(-time.Minute)
+	for name, c := range map[string]struct {
+		words       []state.GroupMarker
+		owner, why  string
+		wordsListed int
+	}{
+		"both say no":          {[]state.GroupMarker{h(false, time.Time{}), a(false, time.Time{})}, "prometheus", "at home: heracles and atlas have no docker/failover/PROMOTED-C", 2},
+		"atlas holds it":       {[]state.GroupMarker{h(false, time.Time{}), a(true, late)}, "atlas", "promoted: atlas has docker/failover/PROMOTED-C", 2},
+		"heracles holds it":    {[]state.GroupMarker{h(true, early), a(false, time.Time{})}, "heracles", "promoted: heracles has docker/failover/PROMOTED-C", 2},
+		"both, atlas newer":    {[]state.GroupMarker{h(true, early), a(true, late)}, "atlas", "promoted: atlas has docker/failover/PROMOTED-C (the newest of 2 backups that have it)", 2},
+		"both, heracles newer": {[]state.GroupMarker{h(true, late), a(true, early)}, "heracles", "", 2},
+		"a time beats none":    {[]state.GroupMarker{h(true, time.Time{}), a(true, early)}, "atlas", "", 2},
+		"neither has a time":   {[]state.GroupMarker{h(true, time.Time{}), a(true, time.Time{})}, "heracles", "", 2},
+		"atlas never heard":    {[]state.GroupMarker{h(false, time.Time{})}, "prometheus", "at home: heracles has no docker/failover/PROMOTED-C", 1},
+		"only atlas heard":     {[]state.GroupMarker{a(true, late)}, "atlas", "", 1},
+		"neither heard":        {nil, "", "heracles and atlas have not been heard from", 0},
+	} {
+		words := map[string]state.GroupMarker{"b": {Group: "b", Seen: t0}}
+		for _, w := range c.words {
+			words[w.Key()] = w
+		}
+		g := Derive(m, words, nil, t0)[1]
+		if g.Name != "c" || g.Owner != c.owner || (c.why != "" && g.Reason != c.why) || len(g.Words) != c.wordsListed {
+			t.Errorf("%s: owner %q (%s), %d words; want %q (%s), %d", name, g.Owner, g.Reason, len(g.Words), c.owner, c.why, c.wordsListed)
+		}
+		if g.Owner == "atlas" && !g.Heard.Equal(t0) {
+			t.Errorf("%s: heard is the owner's word: %v", name, g.Heard)
+		}
+	}
+}
+
+// Every backup is asked about the group, and each answers for every group it backs up, in any place: atlas for b (first) and c (second). Its single
+// marker, for builds from before group markers, is still group b's: c's is not one it is the first backup of.
+func TestEveryBackupIsAskedAndAnswers(t *testing.T) {
+	m := loadTwo(t)
+	now := t0
+	newKeeper := func(self string, peer func(context.Context, string, string) (bool, time.Time, error)) *Keeper {
+		db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return &Keeper{Self: self, Manifest: m, Home: t.TempDir(), DB: db, Peer: peer, Now: func() time.Time { return now }, Logf: t.Logf}
+	}
+	ctx := context.Background()
+	promoted := t0.Add(-10 * time.Minute)
+
+	// atlas holds group c: its marker says when the promotion began
+	at := newKeeper("atlas", nil)
+	os.MkdirAll(filepath.Join(at.Home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(at.Home, "docker/failover/PROMOTED-C"), []byte(promoted.Format(time.RFC3339)+"\n"), 0o644)
+	v, err := at.View(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []GroupMarker{{Group: "b", Path: "docker/failover/PROMOTED-REV"}, {Group: "c", Path: "docker/failover/PROMOTED-C", Present: true, Since: promoted}}
+	if !slices.Equal(v.Markers, want) {
+		t.Errorf("atlas's markers: %+v", v.Markers)
+	}
+	if v.Marker == nil || v.Marker.Path != "docker/failover/PROMOTED-REV" {
+		t.Errorf("the single marker is group b's, as before: %+v", v.Marker)
+	}
+
+	// prometheus asks atlas about b, and both backups about c; each word is kept apart
+	var asked []string
+	p := newKeeper("prometheus", func(_ context.Context, host, group string) (bool, time.Time, error) {
+		asked = append(asked, host+" "+group)
+		if host == "atlas" && group == "c" {
+			return true, promoted, nil
+		}
+		return false, time.Time{}, nil
+	})
+	if err := p.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(asked, []string{"atlas b", "heracles c", "atlas c"}) {
+		t.Errorf("asked %v", asked)
+	}
+	words, _ := p.DB.GroupMarkers(ctx)
+	if w := words["c@atlas"]; !w.Present || !w.Since.Equal(promoted) || words["c"].Present || words["b"].Present {
+		t.Errorf("the words: %+v", words)
+	}
+	v, _ = p.View(ctx)
+	if c := v.Groups[1]; c.Owner != "atlas" || !c.Promoted || c.Epoch != 1 {
+		t.Errorf("c is served by atlas: %+v", c)
+	}
+
+	// atlas stops answering: its last word stands (fail static)
+	p.Peer = func(_ context.Context, host, _ string) (bool, time.Time, error) {
+		if host == "atlas" {
+			return false, time.Time{}, errors.New("no route")
+		}
+		return false, time.Time{}, nil
+	}
+	now = now.Add(time.Minute)
+	if err := p.Refresh(ctx); err == nil {
+		t.Error("atlas's silence is an error")
+	}
+	if v, _ = p.View(ctx); v.Groups[1].Owner != "atlas" {
+		t.Errorf("still atlas: %+v", v.Groups[1])
 	}
 }

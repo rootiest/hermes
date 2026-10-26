@@ -44,42 +44,42 @@ func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string
 	return func(ctx context.Context) (any, error) { return k.View(ctx) }, func() { db.Close() }
 }
 
-// httpPeer asks a host's API for its placement and reads from the answer the marker of the group asked about. A host that answers with the markers
-// of its groups (`markers`) is read by group; one that answers only with its single marker (a build from before group markers) is read by that, as
-// it always was: its marker is the group's.
-func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string, string) (bool, error) {
-	return func(ctx context.Context, host, group string) (bool, error) {
+// httpPeer asks a host's API for its placement and reads from the answer the marker of the group asked about, and its time. A host that answers
+// with the markers of its groups (`markers`) is read by group; one that answers only with its single marker (a build from before group markers) is
+// read by that, as it always was, but only for a group it is the first backup of, and the only one: its marker is then the group's.
+func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string, string) (bool, time.Time, error) {
+	return func(ctx context.Context, host, group string) (bool, time.Time, error) {
 		url := "http://" + net.JoinHostPort(m.Hosts[host].Tailnet, strconv.Itoa(api.DefaultPort)) + "/v1/placement"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return false, err
+			return false, time.Time{}, err
 		}
 		resp, err := c.Do(req)
 		if err != nil {
-			return false, err
+			return false, time.Time{}, err
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return false, fmt.Errorf("answered %s", resp.Status)
+			return false, time.Time{}, fmt.Errorf("answered %s", resp.Status)
 		}
 		var v placement.View
 		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
-			return false, fmt.Errorf("unreadable placement: %w", err)
+			return false, time.Time{}, fmt.Errorf("unreadable placement: %w", err)
 		}
 		if v.Host != host {
-			return false, fmt.Errorf("its answer says nothing of its promoted marker (host %q)", v.Host)
+			return false, time.Time{}, fmt.Errorf("its answer says nothing of its promoted marker (host %q)", v.Host)
 		}
 		for _, gm := range v.Markers {
 			if gm.Group == group {
-				return gm.Present, nil
+				return gm.Present, gm.Since, nil
 			}
 		}
-		// a peer from before group markers has one marker, which is the group's only when it backs up that one group: it is not read for a host the
-		// manifest has as the first backup of two (fail static: the recorded owner stands)
-		if len(v.Markers) == 0 && v.Marker != nil && firstBackupOf(m, host) <= 1 {
-			return v.Marker.Present, nil
+		// a peer from before group markers has one marker, which is the group's only when it backs up that one group, as its first backup: it is not
+		// read for a host the manifest has as the first backup of two, or for a later backup (fail static: the recorded owner stands)
+		if bs := m.FailoverGroups[group].Backups; len(v.Markers) == 0 && v.Marker != nil && len(bs) > 0 && bs[0] == host && firstBackupOf(m, host) <= 1 {
+			return v.Marker.Present, time.Time{}, nil
 		}
-		return false, fmt.Errorf("its answer says nothing of the promoted marker of group %s (host %q)", group, v.Host)
+		return false, time.Time{}, fmt.Errorf("its answer says nothing of the promoted marker of group %s (host %q)", group, v.Host)
 	}
 }
 

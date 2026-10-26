@@ -57,6 +57,15 @@ type Steps struct {
 	// Room says whether this host can run these services as well as what it runs (design.md 7.3); nil: no check is configured, and a promotion
 	// has no room step (what counts as room, budgets or measured use, is not decided).
 	Room func(ctx context.Context, services []string) error
+	// Now is the clock a promoted marker records (default: the system's).
+	Now func() time.Time
+}
+
+func (s *Steps) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // CheckRoom is a promotion's first step when a room check is configured: before anything is pinned or started, the backup must have room for
@@ -177,7 +186,7 @@ func (s *Steps) PointTarget(target, addr, host, back string) Step {
 func (s *Steps) SetMarker(marker string) Step {
 	p := s.path(marker)
 	return Step{Name: "set the promoted marker " + marker,
-		Do:   func(context.Context) error { return touch(p) },
+		Do:   func(context.Context) error { return s.mark(p) },
 		Undo: func(context.Context) error { return removeIfThere(p) }}
 }
 
@@ -186,18 +195,28 @@ func (s *Steps) ClearMarker(marker string) Step {
 	p := s.path(marker)
 	return Step{Name: "clear the promoted marker " + marker,
 		Do:   func(context.Context) error { return removeIfThere(p) },
-		Undo: func(context.Context) error { return touch(p) }}
+		Undo: func(context.Context) error { return s.mark(p) }}
 }
 
-func touch(p string) error {
+// mark creates the promoted marker with the time the promotion began, so that of two backups' markers the newer can be told (docs/m4g.md, D3). A
+// marker already there keeps its time: a resumed promotion is the same promotion.
+func (s *Steps) mark(p string) error {
+	if _, err := os.Stat(p); err == nil {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o644)
+	return os.WriteFile(p, []byte(s.now().Format(time.RFC3339)+"\n"), 0o644)
+}
+
+// MarkerTime is when the promotion of a marker's content began; zero when it says nothing readable (a marker from before it had a time).
+func MarkerTime(content []byte) time.Time {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(content)))
 	if err != nil {
-		return err
+		return time.Time{}
 	}
-	return f.Close()
+	return t.UTC()
 }
 
 func removeIfThere(p string) error {

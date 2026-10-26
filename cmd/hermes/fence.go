@@ -114,7 +114,7 @@ func fenceStop(ctx context.Context, copies []fence.Copy) error {
 func fenceFor(m *manifest.Manifest, group, self, home string, db *state.DB, docker dockeract.API, send func(title, body string)) *fence.Fence {
 	g := m.FailoverGroups[group]
 	return &fence.Fence{
-		Group: group, Home: g.Home, Backup: g.Backups[0], Mode: g.Fence, Params: fence.DefaultParams, DB: db,
+		Group: group, Home: g.Home, Backups: g.Backups, Mode: g.Fence, Params: fence.DefaultParams, DB: db,
 		Copies: fenceCopies(m, group, self, home, docker), Stop: fenceStop,
 		Killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		Notify: func(n fence.Note) {
@@ -160,7 +160,7 @@ func startFence(ctx context.Context, m *manifest.Manifest, self, home string, do
 		if mode == "" {
 			mode = fence.ModeDryRun
 		}
-		log.Printf("fence: group %s: %s; stops this host's copies only when %s is heard to hold the group", name, mode, m.FailoverGroups[name].Backups[0])
+		log.Printf("fence: group %s: %s; stops this host's copies only when %s is heard to hold the group", name, mode, strings.Join(m.FailoverGroups[name].Backups, " or "))
 		go fenceFor(m, name, self, home, db, docker, send).Run(ctx)
 	}
 	return func() { db.Close() }
@@ -214,7 +214,7 @@ func failoverFence(args []string, stdout, stderr io.Writer) int {
 		mode = fence.ModeDryRun
 	}
 	d := fence.Decide(facts, f.Params)
-	fmt.Fprintf(stdout, "group %s: home %s, backup %s, fence %s\n", group, self, g.Backups[0], mode)
+	fmt.Fprintf(stdout, "group %s: home %s, backups %s, fence %s\n", group, self, strings.Join(g.Backups, ", "), mode)
 	fmt.Fprintf(stdout, "  the backup holds the group: %v (for %s)\n", facts.Promoted, facts.Now.Sub(facts.Since).Round(time.Second))
 	if facts.Heard.IsZero() {
 		fmt.Fprintln(stdout, "  last heard from the backup: never")

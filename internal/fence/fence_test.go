@@ -63,7 +63,7 @@ func newRig(t *testing.T) *rig {
 	}
 	t.Cleanup(func() { db.Close() })
 	r := &rig{db: db, now: t0, copies: []Copy{{Service: "hub", Dir: "docker/hub", Compose: "hub-support"}}}
-	r.f = &Fence{Group: "b", Home: "heracles", Backup: "atlas", Mode: ModeOn, Params: DefaultParams, DB: db,
+	r.f = &Fence{Group: "b", Home: "heracles", Backups: []string{"atlas"}, Mode: ModeOn, Params: DefaultParams, DB: db,
 		Copies: func(context.Context) ([]Copy, error) { return r.copies, nil },
 		Stop: func(_ context.Context, c []Copy) error {
 			if r.stopErr != nil {
@@ -278,5 +278,30 @@ func TestTheFenceReadsTheGroupsOwnMarker(t *testing.T) {
 	}
 	if f, err = r.f.Facts(ctx); err != nil || !f.Heard.Equal(heard) {
 		t.Errorf("another group's word is not this group's: %+v %v", f, err)
+	}
+}
+
+// docs/m4g.md: with two backups the fence reads the owner's word, which for a later backup is kept under the group and host. The first backup's word
+// says nothing of a promotion to the second, and the fence names the owner.
+func TestTheFenceReadsTheOwnersWord(t *testing.T) {
+	r := newRig(t)
+	r.f.Backups = []string{"atlas", "iolaus"}
+	ctx := context.Background()
+	if err := r.db.SetPlacement(ctx, state.Placement{Group: "b", Owner: "iolaus", Epoch: 2, Since: r.now.Add(-5 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	// the first backup's word that it has the marker (a race, docs/m4g.md D3) is not the owner's
+	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: true, Seen: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	if out := r.check(t); len(r.stopped) != 0 || !strings.Contains(out, "not been heard") {
+		t.Fatalf("iolaus's word is not heard yet: %s", out)
+	}
+	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Host: "iolaus", Present: true, Seen: r.now.Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	r.check(t)
+	if len(r.stopped) != 1 || len(r.notes) != 1 || !strings.Contains(r.notes[0].Title, "while iolaus serves group b") {
+		t.Errorf("stopped once, the owner named: %v %+v", r.stopped, r.notes)
 	}
 }

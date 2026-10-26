@@ -198,3 +198,25 @@ func TestADrillFileIsCheckedWhenRead(t *testing.T) {
 		t.Errorf("%+v %v %v", m, on, err)
 	}
 }
+
+// A group without a pool reads in a drill as it does for real: the witnesses' view, no pool (found in group B's drill, 2026-10-26, which
+// printed pool=unhealthy for a group that had none).
+func TestDrillChecksOfAGroupWithoutAPoolNameNoPool(t *testing.T) {
+	for _, c := range []struct {
+		down, noPool bool
+		want         string
+	}{
+		{true, false, "http=down tailscale=down pool=unhealthy"},
+		{false, false, "http=up tailscale=up pool=healthy"},
+		{true, true, "http=down tailscale=down edge=down (drill mode)"},
+		{false, true, "http=up tailscale=up edge=up"},
+	} {
+		o := DrillObs(c.down, c.noPool)
+		if got := o.String(); got != c.want {
+			t.Errorf("DrillObs(%v, %v) = %q, want %q", c.down, c.noPool, got, c.want)
+		}
+		if want := map[bool]Pool{true: PoolUnhealthy, false: PoolHealthy}[c.down]; o.Pool != want {
+			t.Errorf("DrillObs(%v, %v).Pool = %v, want %v: the policy reads the same", c.down, c.noPool, o.Pool, want)
+		}
+	}
+}

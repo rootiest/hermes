@@ -63,7 +63,7 @@ func TestOwnerCrashSilenceThenFailback(t *testing.T) {
 	w.Run(120, at(10, crash("atlas")), at(60, restore("atlas")))
 	clean(t, w)
 	traced(t, w, w.Promotions == 1 && w.Failbacks == 1, "promoted and failed back once")
-	traced(t, w, w.Serving("gitea") == "atlas" && !w.Pinned && !w.Marker, "served from home at the end")
+	traced(t, w, w.Serving("gitea") == "atlas" && !w.Moved() && !w.Marker, "served from home at the end")
 	for _, s := range services {
 		traced(t, w, w.Hosts["atlas"].Copies[s].Version == w.Latest(s), s+": the writes on the backup came home")
 	}
@@ -132,9 +132,9 @@ func TestTheDeciderLostThenTheHomeNothingMoves(t *testing.T) {
 
 func TestABlindDeciderNeverPromotes(t *testing.T) {
 	w := groupA(nil)
-	w.Run(120, at(1, func(w *World) { w.CFDown = true }), at(5, crash("atlas")))
+	w.Run(120, at(1, func(w *World) { w.WitnessesDown = true }), at(5, crash("atlas")))
 	clean(t, w)
-	traced(t, w, w.Promotions == 0, "Cloudflare unreadable: never all three checks")
+	traced(t, w, w.Promotions == 0, "no witness answers: never all three checks")
 	traced(t, w, hasNote(w, "Heracles watcher is blind"), "and it says so")
 }
 
@@ -143,7 +143,7 @@ func TestNoRoomRefusesBeforeAnythingChanges(t *testing.T) {
 	w.Hosts["heracles"].Capacity = 1 // room for one of two
 	w.Run(60, at(5, crash("atlas")))
 	clean(t, w)
-	traced(t, w, w.Promotions == 0 && !w.Pinned && !w.Marker, "nothing pinned, marked or started")
+	traced(t, w, w.Promotions == 0 && !w.Moved() && !w.Marker, "nothing pointed, marked or started")
 	traced(t, w, !w.Hosts["heracles"].Copies["gitea"].Running && hasNote(w, "Heracles failover blocked"), "refused and reported")
 	// room is made: it promotes at its next try, within one backoff (failed tries back off to every 15 min, hermes #94)
 	traced(t, w, countNotes(w, "Heracles failover blocked") == 1, "the same refusal is said once, not every run")
@@ -163,7 +163,7 @@ func TestBothDownThenTheBackupReturns(t *testing.T) {
 
 func TestTheDeciderDiesMidPromotion(t *testing.T) {
 	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
-	w.CrashIn = 4 // room, pin, marker, then dies before starting the first service
+	w.CrashIn = 4 // room, point the target, marker, then dies before starting the first service
 	w.Run(30, at(5, crash("atlas")), at(15, restore("heracles")))
 	clean(t, w)
 	traced(t, w, hasLine(w, "CRASH: the decider dies before start docker/gitea"), "it died half-way")
@@ -236,7 +236,7 @@ func TestTheHomeLosingTheInternetAndALostDeciderStopsOnlyTheHome(t *testing.T) {
 	w := groupA(nil)
 	w.Run(40, at(5, crash("heracles")), at(6, func(w *World) { w.Hosts["atlas"].Internet = false }), at(30, func(w *World) { w.Hosts["atlas"].Internet = true }))
 	clean(t, w)
-	traced(t, w, hasLine(w, "008 self-fence") && hasLine(w, "030 self-fence: atlas is back"), "no internet and no decider: stopped; the internet back and the pool not pinned: started")
+	traced(t, w, hasLine(w, "008 self-fence") && hasLine(w, "030 self-fence: atlas is back"), "no internet and no decider: stopped; the internet back and the target not moved: started")
 	traced(t, w, w.Promotions == 0, "nobody promoted (the decider is down)")
 }
 
@@ -302,13 +302,13 @@ func TestTheChecksOfTheData(t *testing.T) {
 	traced(t, w, violated(w, "never lose the last good copy"), "a write on stale data is caught")
 }
 
-func TestAHomeBackOnTheInternetStaysStoppedWhenThePoolIsPinned(t *testing.T) {
+func TestAHomeBackOnTheInternetStaysStoppedWhenTheTargetMoved(t *testing.T) {
 	w := groupA(func(c *Config) { c.TailnetClient = true; c.Owner = Always(failover.Allow, time.Minute) })
 	// split; promoted at 9; atlas's internet returns at 30 but the tailnet to heracles stays cut
 	w.Run(60, at(5, split), at(30, func(w *World) { w.Hosts["atlas"].Internet = true }))
 	clean(t, w)
-	traced(t, w, w.Promotions == 1 && w.Pinned, "promoted")
-	traced(t, w, !hasLine(w, "atlas is back") && !w.Hosts["atlas"].Copies["gitea"].Running, "Cloudflare says the group moved: atlas stays stopped")
+	traced(t, w, w.Promotions == 1 && w.Moved(), "promoted")
+	traced(t, w, !hasLine(w, "atlas is back") && !w.Hosts["atlas"].Copies["gitea"].Running, "the target says the group moved: atlas stays stopped")
 }
 
 func TestAWitnessTheDeciderCannotReachIsNoOpinion(t *testing.T) {

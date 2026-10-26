@@ -5,7 +5,7 @@ package sim
 
 // The decider's promotion and failback are the real plans (failback.PromotePlan and FailbackPlan, docs/m4.md E4a), run by the real executor on a
 // state database of its own, and the home's receive is the real receive plan run by the home's executor on its own (E3c). The world stands in for
-// what the plans act on: Cloudflare's pool, Docker Compose on each host, a container's health, the home's public address, the helper container
+// what the plans act on: the group's DNS target, Docker Compose on each host, a container's health, the home's public address, the helper container
 // (which installs the data on the home) and the home's API (which runs its receive). A crash or a failure can be injected before any step, so the
 // invariants are checked against the engine's undo, points of no return and resuming, not against a model of them.
 
@@ -32,7 +32,8 @@ import (
 // TempRoot is where worlds keep their state databases and files ("" is the system's temporary directory); a test points it at one it removes.
 var TempRoot string
 
-const simPool = "f15a7c0dc359306842f7b06d06e9638c"
+// simTarget is the group's target name (docs/flip.md): its A record is the address of the host that serves the group.
+const simTarget = "svc-target.example.dev"
 
 // marker is the backup's promoted marker, relative to its home directory; groupMarker the group's own, which a group with later backups needs
 // (docs/m4g.md), the same path on each.
@@ -81,9 +82,10 @@ func (w *World) setupPlans() {
 	for i, l := range w.c.Later {
 		fmt.Fprintf(&b, "  %s: {tailnet: 100.64.1.%d, public: 192.0.2.%d, role: worker}\n", l, i+1, 101+i)
 	}
-	fmt.Fprintf(&b, "cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}\nfailover_groups:\n")
-	fmt.Fprintf(&b, "  %s: {home: %s, backups: [%s]%s, check: {url: \"https://svc.example.dev/\", pool: %s}, receive: {}, failback: {verify: [{url: \"https://svc.example.dev/\"}]}}\n",
-		group, w.c.Home, backups, own, simPool)
+	fmt.Fprintf(&b, "failover_groups:\n")
+	fmt.Fprintf(&b, "  %s: {home: %s, backups: [%s]%s, check: {url: \"https://svc.example.dev/\"}, receive: {}, failback: {verify: [{url: \"https://svc.example.dev/\"}]}}\n",
+		group, w.c.Home, backups, own)
+	fmt.Fprintf(&b, "dns: {targets: [{name: %s, group: %s}], default: %s}\n", simTarget, group, simTarget)
 	b.WriteString("services:\n")
 	for _, s := range w.c.Services {
 		fmt.Fprintf(&b, "  %s: {compose: docker/%s, home: %s, fallbacks: [%s], failover: %s}\n", s, s, w.c.Home, backups, group)
@@ -117,7 +119,7 @@ func (w *World) setupPlans() {
 			panic(err)
 		}
 		d.lender = &replicate.Lender{Out: d.lend}
-		d.steps = &executor.Steps{Home: filepath.Join(dir, "backup"+suffix), Compose: compose{w, b}, Pools: pools{w, host, b}, Health: w.health(b),
+		d.steps = &executor.Steps{Home: filepath.Join(dir, "backup"+suffix), Compose: compose{w, b}, DNS: dns{w, host}, Health: w.health(b),
 			HTTP: w.http(host), Sleep: noSleep, Root: root{w}, Room: w.room(b), Now: now}
 		w.deciders = append(w.deciders, d)
 	}
@@ -308,32 +310,49 @@ func (w *World) planLog(f string, a ...any) {
 	}
 }
 
-// pools is Cloudflare's API: only the home's pool, reached by a decider over the internet, pinned to the backup its plans run on.
-type pools struct {
-	w               *World
-	decider, backup string
+// dns is Cloudflare's DNS API: only the group's target, reached by a decider over the internet, its A record a host's public address.
+type dns struct {
+	w       *World
+	decider string
 }
 
-func (p pools) SetEnabled(_ context.Context, pool string, enabled bool) error {
-	w := p.w
-	if !w.Hosts[p.decider].Internet || w.CFDown {
+func (d dns) reach(name string) error {
+	if !d.w.Hosts[d.decider].Internet || d.w.DNSDown {
 		return errors.New("Cloudflare unreachable")
 	}
-	if pool != simPool {
-		return fmt.Errorf("no pool %s", pool)
-	}
-	w.Pinned = !enabled
-	switch {
-	case enabled:
-		w.logf("unpin the pool")
-	case p.backup == w.c.Backup:
-		w.PinnedTo = p.backup
-		w.logf("pin the pool to the backup")
-	default:
-		w.PinnedTo = p.backup
-		w.logf("pin the pool to %s", p.backup)
+	if name != simTarget {
+		return fmt.Errorf("no record %s", name)
 	}
 	return nil
+}
+
+func (d dns) Address(_ context.Context, name string) (string, error) {
+	if err := d.reach(name); err != nil {
+		return "", err
+	}
+	return d.w.plans.m.Hosts[d.w.Target].Public, nil
+}
+
+func (d dns) Point(_ context.Context, name, addr string) error {
+	w := d.w
+	if err := d.reach(name); err != nil {
+		return err
+	}
+	for h, host := range w.plans.m.Hosts {
+		if host.Public == addr {
+			w.Target = h
+			switch h {
+			case w.c.Home:
+				w.logf("point the target home")
+			case w.c.Backup:
+				w.logf("point the target at the backup")
+			default:
+				w.logf("point the target at %s", h)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("no host has the address %s", addr)
 }
 
 // compose is Docker Compose on one host: a service's directory is docker/<service>.

@@ -134,6 +134,8 @@ type Live struct {
 	DrillFile string
 	// QuiescedFile is QuiescedPath; with Do.Unquiesce the runner starts the home's services again (see Quiesced). "" for none.
 	QuiescedFile string
+	// NoPool is a group without a pool: drill mode's made-up checks are then the witnesses' view (DrillObs).
+	NoPool bool
 	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/m4g.md): a decider
 	// before it can act, or another backup holds the group. drill is whether drill mode is on. nil: never held.
 	Tier func(ctx context.Context, st State, drill bool) (bool, string)
@@ -218,10 +220,7 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		// as drill.env: a drill does not wait the real three minutes, nor an hour to be asked again after a failback that failed (found in group A's
 		// first drill, 2026-10-22: the failback failed and the next ask was an hour away)
 		cfg.Request, cfg.Failback, cfg.Remind = time.Minute, time.Minute, 2*time.Minute
-		o = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
-		if mode.Home == DrillDown {
-			o = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
-		}
+		o = DrillObs(mode.Home == DrillDown, l.NoPool)
 		if mode.Home != l.lastDrill {
 			l.lastDrill = mode.Home
 			l.record(ctx, "drill", fmt.Sprintf("drill mode: the checks see the home as %s (until %s UTC)", mode.Home, mode.Until.UTC().Format("15:04")))

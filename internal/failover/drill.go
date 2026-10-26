@@ -128,10 +128,25 @@ type Drill struct {
 	File   string // DrillPath
 	DB     *state.DB
 	Do     Actions
+	// NoPool is a group without a pool (docs/flip.md, step 4): the made-up checks are then the witnesses' view, as its real ones.
+	NoPool bool
 	Now    func() time.Time
 	Logf   func(string, ...any)
 
 	lastMode string
+}
+
+// DrillObs is drill mode's made-up checks: all three see the home down, or all healthy. For a group without a pool the third is the witnesses'
+// view, as in its real checks, so the events read as they will when the home is really down.
+func DrillObs(down, noPool bool) Obs {
+	o := Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+	if down {
+		o = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	}
+	if noPool {
+		o.NoPool, o.HasEdge, o.Edge, o.EdgeViews = true, true, o.HTTP, "drill mode"
+	}
+	return o
 }
 
 func (d *Drill) now() time.Time {
@@ -170,10 +185,7 @@ func (d *Drill) RunOnce(ctx context.Context) error {
 		d.lastMode = mode.Home
 		d.record(ctx, "drill", fmt.Sprintf("drill mode: the checks see the home as %s (until %s UTC)", mode.Home, mode.Until.UTC().Format("15:04")))
 	}
-	o := Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
-	if mode.Home == DrillDown {
-		o = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
-	}
+	o := DrillObs(mode.Home == DrillDown, d.NoPool)
 	var st State
 	raw, _, err := d.DB.LoadShadow(ctx, d.Group)
 	if err != nil {

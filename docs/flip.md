@@ -1,6 +1,7 @@
 # The flip: public DNS without Cloudflare's load balancers
 
-Status: **steps 1 to 3 done** (the manifest model and `hermes dns plan`; the live decider, on and drilled; `hermes dns apply`, applied); **step 4 built**, the groups still on their pools, 2026-10-23. Decided by the owner on 2026-10-23 (hermes #169):
+Status: **done, 2026-10-26** (hermes #175): steps 1 to 3 on 2026-10-23; step 4 built that day and used by every group since rootiest-infra #82
+and #83; step 5, the load balancers, pools and monitor deleted, the manifest's `cloudflare` block and the pool tokens removed. Decided by the owner on 2026-10-23 (hermes #169):
 replace Cloudflare Load Balancing with plain DNS records that Hermes points itself. DNS stays on Cloudflare's free tier, so its uptime is unchanged.
 This removes the \$5 base and the per-query charge on load-balanced names (\$7.50 for 2026-10-09 to 2026-10-20), and the limit on origins, which
 opens moving Gitea to Prometheus in a group of its own and a third tier (docs/m4.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
@@ -76,4 +77,12 @@ API Key is never on a host.
      "blind" counter, then the notice); the target is pointed where the pin was (before the marker, undone by pointing it home) and home again
      where the unpin was (required); the self-fence reads the target (at the home: no promotion began; elsewhere: one did); takeover needs the
      witnesses' view healthy and the decider's DNS token. Then a drill of each group, which moves its services for real.
-5. **Delete the five load balancers.** Each has its plain record under it now; those take over.
+5. **Done, 2026-10-26: the five load balancers deleted** (hermes #175). Per group, the load balancers on its names first (their records already
+   pointed at the home, so visitors saw no change), then the pool left out of its check, then a drill: group A (`racknerd.rootiest.dev`,
+   `rootiest.link`; rootiest-infra #82) and group B (`edge2.rootiest.dev`; #83) each moved to its backup and home again with the target
+   pointed, not a pool pinned. Then `rootiest.org` and `pds.rootiest.org`, the pools `racknerd` and `racknerd-2`, and their monitor. The three
+   apex names a load balancer had held, `rootiest.link`, `rootiest.org` and `pds.rootiest.org`, were A records, which `hermes dns apply` does not
+   change into CNAMEs (it changes a record of the same type only): made CNAMEs by hand, the same address. Then the manifest's `cloudflare` block
+   (#84) and the read-only pool tokens (`hermes-heracles-lb`, `hermes-atlas-lb`, and `~/.config/hermes/cloudflare-token` on both). The drills'
+   made-up checks now read as a group without a pool (`edge=` in place of `pool=`), and the simulator models the target and the witnesses where
+   it modelled the pool. Hermes still accepts a pool (`check.pool` with the `cloudflare` block); no group has one.

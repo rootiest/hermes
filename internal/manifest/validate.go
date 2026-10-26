@@ -230,6 +230,19 @@ func (m *Manifest) Validate() error {
 					add(where+".service", "unknown service %q", b.Service)
 				}
 			}
+			for j, p := range b.Paths {
+				if err := checkDirPath(p); err != nil {
+					add(fmt.Sprintf("%s.paths[%d]", where, j), "%v", err)
+				}
+			}
+			if (len(b.Paths) > 0 || b.Stays) && b.Service == "" {
+				add(where, "paths and stays need the service the backup is of")
+			}
+		}
+		if r := m.Hosts[name].BackupReports; r != "" {
+			if err := checkDirPath(r); err != nil {
+				add("hosts."+name+".backup_reports", "%v", err)
+			}
 		}
 	}
 

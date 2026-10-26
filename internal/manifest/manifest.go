@@ -101,6 +101,9 @@ type Host struct {
 	// maintenance page; relative to the home directory). An update of a service here puts the service's page up while it is recreated
 	// (docs/m4.md, "Updating the home"); unset, it puts up none.
 	MaintenancePages string `yaml:"maintenance_pages,omitempty"`
+	// BackupReports is the folder where this host's restic job writes its reports (relative to the home directory). On a backup of a failover
+	// group it also publishes the group's moving backups from there, as the job writes them while it serves the group (docs/m5.md, M5d).
+	BackupReports string `yaml:"backup_reports,omitempty"`
 }
 
 // Notify is where a host finds its notification credentials. No credential enters the manifest. Secrets names the mode-0600 YAML file with the secrets
@@ -233,6 +236,12 @@ type Backup struct {
 	ID      string `yaml:"id"`
 	Report  string `yaml:"report"` // path of the report file, relative to the home directory (or absolute)
 	Service string `yaml:"service,omitempty"`
+	// A backup of a service in a failover group moves with the group (docs/m5.md, M5d): while the group is served away from this host, the host
+	// that serves it backs the data up and publishes the report. Paths are the directories that hold it there (relative to the home directory);
+	// none: the service's compose directory on that host, which holds its data and its standby copy. Stays keeps the backup here whatever the
+	// group does (the hub's status history, which each host keeps for itself).
+	Paths []string `yaml:"paths,omitempty"`
+	Stays bool     `yaml:"stays,omitempty"`
 }
 
 // Service is one Compose project, or a group of them.

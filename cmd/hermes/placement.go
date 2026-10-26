@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -111,48 +112,7 @@ func runPlacement(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	mp := *manifestPath
-	if mp == "" {
-		if mp = defaultManifestPath(); mp == "" {
-			fmt.Fprintf(stderr, "hermes: no manifest found (looked in %v); use --manifest\n", manifestSearch())
-			return 1
-		}
-	}
-	m, err := loadManifest(mp)
-	if err == nil {
-		err = m.Validate()
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	self := *host
-	if self == "" {
-		if self = catalog.Self(m); self == "" {
-			fmt.Fprintln(stderr, "hermes: this host's tailnet address is not in the manifest; use --host")
-			return 1
-		}
-	}
-	if _, ok := m.Hosts[self]; !ok {
-		fmt.Fprintf(stderr, "hermes: host %q is not in the manifest\n", self)
-		return 1
-	}
-	if len(m.FailoverGroups) == 0 {
-		fmt.Fprintln(stderr, "hermes: the manifest has no failover_groups")
-		return 1
-	}
-	if _, err := os.Stat(*statePath); err != nil {
-		fmt.Fprintf(stderr, "hermes: no state database at %s: the daemon has not recorded a placement yet\n", *statePath)
-		return 1
-	}
-	db, err := state.Open(*statePath)
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	defer db.Close()
-	home, _ := os.UserHomeDir()
-	v, err := (&placement.Keeper{Self: self, Manifest: m, Home: home, DB: db}).View(context.Background())
+	_, _, v, err := recordedPlacement(*manifestPath, *host, *statePath)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
@@ -165,6 +125,50 @@ func runPlacement(args []string, stdout, stderr io.Writer) int {
 	}
 	printPlacement(stdout, v)
 	return 0
+}
+
+// recordedPlacement is the placement this host last recorded (read-only, as `hermes placement` shows it), with the manifest and this host's
+// name. manifestPath and host may be empty: the host's own are found.
+func recordedPlacement(manifestPath, host, statePath string) (*manifest.Manifest, string, *placement.View, error) {
+	mp := manifestPath
+	if mp == "" {
+		if mp = defaultManifestPath(); mp == "" {
+			return nil, "", nil, fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
+		}
+	}
+	m, err := loadManifest(mp)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		return nil, "", nil, err
+	}
+	self := host
+	if self == "" {
+		if self = catalog.Self(m); self == "" {
+			return nil, "", nil, errors.New("this host's tailnet address is not in the manifest; use --host")
+		}
+	}
+	if _, ok := m.Hosts[self]; !ok {
+		return nil, "", nil, fmt.Errorf("host %q is not in the manifest", self)
+	}
+	if len(m.FailoverGroups) == 0 {
+		return nil, "", nil, errors.New("the manifest has no failover_groups")
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		return nil, "", nil, fmt.Errorf("no state database at %s: the daemon has not recorded a placement yet", statePath)
+	}
+	db, err := state.Open(statePath)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	defer db.Close()
+	home, _ := os.UserHomeDir()
+	v, err := (&placement.Keeper{Self: self, Manifest: m, Home: home, DB: db}).View(context.Background())
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return m, self, v, nil
 }
 
 func printPlacement(w io.Writer, v *placement.View) {

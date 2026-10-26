@@ -11,16 +11,18 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // openRO opens a SQLite database read-only, waiting out a writer for up to wait (Gitea and Kutt use rollback journals, so a read must wait out a write instead of
@@ -68,13 +70,17 @@ func SnapshotSQLite(ctx context.Context, src, dst string, wait time.Duration) (I
 	os.Remove(tmp)
 	fail := func(err error) (Info, error) { os.Remove(tmp); return Info{}, err }
 
-	db, err := openRO(src, wait)
-	if err != nil {
-		return fail(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-		return fail(fmt.Errorf("snapshot of %s: %w", src, err))
+	if err := vacuumInto(ctx, src, tmp, wait); err != nil {
+		if !cannotRecoverInPlace(err) {
+			return fail(fmt.Errorf("snapshot of %s: %w", src, err))
+		}
+		// A database in WAL mode whose writer has stopped must be recovered by its next reader, which writes beside it (its -shm): a reader that
+		// may not (the database belongs to a container's own user, as Memos's does, and the service is stopped, as for a drill's last copy) is
+		// refused, as read-only, or, when there is no -shm to open, as unable to open the file.
+		// With no writer the files are still, so a private copy of them is the database, and is recovered and read there.
+		if err2 := viaCopy(ctx, src, tmp, filepath.Dir(dst), wait); err2 != nil {
+			return fail(fmt.Errorf("snapshot of %s: %w; from a private copy: %w", src, err, err2))
+		}
 	}
 	if err := quickCheck(ctx, tmp, wait); err != nil {
 		return fail(fmt.Errorf("the snapshot of %s: %w", src, err))
@@ -93,6 +99,80 @@ func SnapshotSQLite(ctx context.Context, src, dst string, wait time.Duration) (I
 		return fail(err)
 	}
 	return Info{Bytes: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+// vacuumInto writes a consistent copy of the database at src to dst with VACUUM INTO, on a read-only connection.
+func vacuumInto(ctx context.Context, src, dst string, wait time.Duration) error {
+	db, err := openRO(src, wait)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, dst)
+	return err
+}
+
+// cannotRecoverInPlace says whether err is SQLite's SQLITE_READONLY ("attempt to write a readonly database") or SQLITE_CANTOPEN ("unable to open
+// database file"), with any extended code: what a reader that may not write beside a database it must recover is told. Asked only of a file
+// that exists.
+func cannotRecoverInPlace(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && (e.Code()&0xff == 8 || e.Code()&0xff == 14)
+}
+
+// viaCopy writes the snapshot of src to dst from a copy of its files (the database and its -wal; the -shm is rebuilt) in a private directory under
+// dir, which SQLite may recover. The copy is refused if either file changed while it was taken: a writer is then running, and the copy could be torn.
+func viaCopy(ctx context.Context, src, dst, dir string, wait time.Duration) error {
+	priv, err := os.MkdirTemp(dir, ".snapshot-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(priv)
+	cp := filepath.Join(priv, filepath.Base(src))
+	for _, suffix := range []string{"", "-wal"} {
+		before, err := os.Stat(src + suffix)
+		if errors.Is(err, os.ErrNotExist) && suffix != "" {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := copyPrivate(src+suffix, cp+suffix); err != nil {
+			return err
+		}
+		after, err := os.Stat(src + suffix)
+		if err != nil {
+			return err
+		}
+		if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+			return fmt.Errorf("%s changed while it was copied: something writes it", src+suffix)
+		}
+	}
+	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: cp}).EscapedPath()+fmt.Sprintf("?_pragma=busy_timeout(%d)", wait.Milliseconds()))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, dst)
+	return err
+}
+
+func copyPrivate(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // TableDigest summarises one table: how many rows, and a hash of its contents that does not depend on row order.

@@ -403,10 +403,10 @@ func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
 		t.Errorf("the group's own: %s", got)
 	}
 	for name, c := range map[string]struct{ extra, want string }{
-		"unknown":          {", decider: zeus", `decider: unknown host "zeus"`},
-		"standalone":       {", decider: hestia", "standalone and cannot judge"},
-		"the home":         {", decider: atlas", "decider must see it from outside"},
-		"not a backup":     {", decider: heracles", "must be one of the group's backups [prometheus]"},
+		"unknown":      {", decider: zeus", `decider: unknown host "zeus"`},
+		"standalone":   {", decider: hestia", "standalone and cannot judge"},
+		"the home":     {", decider: atlas", "decider must see it from outside"},
+		"not a backup": {", decider: heracles", "must be one of the group's backups [prometheus]"},
 	} {
 		if err := parse(t, with(c.extra)).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", name, err)

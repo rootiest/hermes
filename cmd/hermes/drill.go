@@ -278,7 +278,7 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 		err = failover.WriteDrill(file, failover.DrillMode{Home: failover.DrillDown, Until: now.Add(*dur)})
 		if err == nil {
 			fmt.Fprintf(stdout, "drill mode on for group %s until %s UTC: the checks see %s as down. A DRILL request comes in about a minute; Allow promotes on %s.\n",
-				group, now.Add(*dur).Format("15:04"), g.Home, g.Backups[0])
+				group, now.Add(*dur).Format("15:04"), g.Home, self)
 		}
 	case "home":
 		if !on {
@@ -343,7 +343,51 @@ func stopTheHome(m *manifest.Manifest, group, self, home string, stdout, stderr 
 		fmt.Fprintf(stderr, "hermes: %v (a plan that failed started what it had stopped again; check %s)\n", err, g.Home)
 		return 1
 	}
-	if err := failover.WriteQuiesced(failover.QuiescedPath(dataDir(), group), failover.Quiesced{Since: time.Now().UTC(), Ref: ref}); err != nil {
+	return drillLastCopy(ctx, m, group, self, ref, drillCopy{
+		Last: lastCopy(m, group, self, home, db, plans.sign),
+		Start: func(ctx context.Context) error {
+			return failback.QuiesceHome(ctx, plans.asker(), g.Home, group, ref, true, 2*time.Second, 5*time.Minute)
+		},
+		Record: func() error {
+			return failover.WriteQuiesced(failover.QuiescedPath(dataDir(), group), failover.Quiesced{Since: time.Now().UTC(), Ref: ref})
+		},
+	}, stdout, stderr)
+}
+
+// drillCopy is what drillLastCopy does to the world: take one service's last copy from the stopped home, have the home start its services again,
+// record that a drill stopped them.
+type drillCopy struct {
+	Last   func(ctx context.Context, service string) error
+	Start  func(ctx context.Context) error
+	Record func() error
+}
+
+// drillLastCopy follows the home's stop at a drill's start. A drill promotes the copy here, which is only as new as the replica's last install, so
+// the stopped home's last copy is taken first, as a move does, and the promotion starts from what the home held when it stopped (found in group
+// C's drill on Atlas, 2026-10-26: Allow came before the next scheduled install, and Atlas promoted a copy six minutes behind). The stop is recorded
+// only after it, and drill mode turned on after that: a recorded stop with no drill on is one the live decider starts again, which it must not do
+// while the copy is taken. If a copy fails there is no drill, and the home is asked to start again here (recorded only if that fails, for the live
+// decider to retry). A service no replica installs here is promoted as it is, and said so.
+func drillLastCopy(ctx context.Context, m *manifest.Manifest, group, self, ref string, do drillCopy, stdout, stderr io.Writer) int {
+	g := m.FailoverGroups[group]
+	for _, id := range m.GroupServices(group) {
+		s := m.Services[id]
+		if _, to := s.ReplicaHosts(); s.Replica == nil || !s.Replica.Install || !slices.Contains(to, self) {
+			fmt.Fprintf(stdout, "  %s: no replica installs it here: the drill promotes the copy here as it is\n", id)
+			continue
+		}
+		fmt.Fprintf(stdout, "taking %s's last copy from the stopped %s and installing it here...\n", id, g.Home)
+		if err := do.Last(ctx, id); err != nil {
+			fmt.Fprintf(stderr, "hermes: %s's last copy: %v. No drill: asking %s to start its services again...\n", id, err, g.Home)
+			if serr := do.Start(ctx); serr != nil {
+				_ = do.Record() // the live decider tries again every minute
+				fmt.Fprintf(stderr, "hermes: starting them failed (%v): the live decider tries again within a minute\n", serr)
+			}
+			return 1
+		}
+		fmt.Fprintf(stdout, "  %s: the copy here is %s's last\n", id, g.Home)
+	}
+	if err := do.Record(); err != nil {
 		fmt.Fprintf(stderr, "hermes: %s's services are stopped but this could not be recorded: %v (start them again by hand)\n", g.Home, err)
 		return 1
 	}

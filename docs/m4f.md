@@ -147,7 +147,8 @@ Before: group A's drill (hermes #175) is done, and the manifest of P3 is ready (
 
 ### P4. Drill, then the M4g half
 
-A drill of group C (start, home, end): Gitea to Heracles and back, `edge3` following. Then M4g can add Atlas as a second backup.
+A drill of group C (start, home, end): Gitea to Heracles and back, `edge3` following (done 2026-10-25, hermes #188). Then M4g added Atlas as a
+second backup, drilled to Atlas and back on 2026-10-26 ([m4g.md](m4g.md), "As it ran").
 
 ## What the code needed (built)
 

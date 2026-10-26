@@ -120,7 +120,7 @@ func (p *Planned) scope(group string) []string {
 	}
 	sort.Strings(names)
 	var out []string
-	for _, host := range []string{g.Home, g.Backups[0]} {
+	for _, host := range append([]string{g.Home}, g.Backups...) {
 		for _, n := range names {
 			out = append(out, fmt.Sprintf("scope %s %s %s", group, host, n))
 		}

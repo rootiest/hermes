@@ -205,3 +205,29 @@ func TestMaintenancePage(t *testing.T) {
 		t.Fatalf("%d %q", code, body)
 	}
 }
+
+// A drill's scope covers every backup of the group (docs/m4g.md): a later backup's copies are the group's too.
+func TestPlannedScopeCoversEveryBackup(t *testing.T) {
+	e := newPlannedEnv(t, "heracles")
+	y := strings.NewReplacer("  heracles: {tailnet: 100.64.0.2", "  iolaus: {tailnet: 100.64.0.5, role: worker}\n  heracles: {tailnet: 100.64.0.2",
+		"a: {home: atlas, backups: [heracles]}", "a: {home: atlas, backups: [heracles, iolaus], marker: docker/failover/PROMOTED-A}",
+		"fallbacks: [heracles], failover: a", "fallbacks: [heracles, iolaus], failover: a").Replace(plannedMan)
+	m, err := manifest.Parse(strings.NewReader(y))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.p.Manifest = m
+	e.drill(t, "a", failover.DrillDown, time.Hour)
+	var scope []string
+	for _, l := range e.lines() {
+		if strings.HasPrefix(l, "scope a iolaus ") {
+			scope = append(scope, l)
+		}
+	}
+	if want := []string{"scope a iolaus gitea", "scope a iolaus vault-db", "scope a iolaus vaultwarden"}; !reflect.DeepEqual(scope, want) {
+		t.Errorf("the second backup's scope: %q", scope)
+	}
+}

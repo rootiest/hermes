@@ -92,6 +92,19 @@ func TestMarkers(t *testing.T) {
 	if !there() {
 		t.Error("clear undone")
 	}
+	// the marker says when the promotion began (docs/m4g.md), and setting it again keeps that time: a resumed promotion is the same one
+	at := time.Date(2026, 10, 26, 1, 2, 3, 0, time.UTC)
+	set.Undo(ctx)
+	s.Now = func() time.Time { return at }
+	set.Do(ctx)
+	s.Now = func() time.Time { return at.Add(time.Hour) }
+	set.Do(ctx)
+	if b, err := os.ReadFile(filepath.Join(s.Home, m)); err != nil || !MarkerTime(b).Equal(at) {
+		t.Errorf("the marker's time: %q %v", b, err)
+	}
+	if !MarkerTime(nil).IsZero() || !MarkerTime([]byte("junk")).IsZero() {
+		t.Error("a marker with no time (from before) has none")
+	}
 	set.Undo(ctx)
 	if there() {
 		t.Error("set undone")

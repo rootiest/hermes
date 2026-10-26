@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,12 +45,12 @@ func GroupAwayFunc(m *manifest.Manifest, self string, owners func() map[string]s
 	}
 }
 
-// GroupPromotedFunc is Rules.GroupPromoted for host self: a group is promoted here when self is its first backup and its marker file exists (a relative path is
-// under home).
+// GroupPromotedFunc is Rules.GroupPromoted for host self: a group is promoted here when self is one of its backups and its marker file exists there (a
+// relative path is under home).
 func GroupPromotedFunc(m *manifest.Manifest, self, home string) func(string) bool {
 	return func(group string) bool {
 		g, ok := m.FailoverGroups[group]
-		if !ok || len(g.Backups) == 0 || g.Backups[0] != self {
+		if !ok || !slices.Contains(g.Backups, self) {
 			return false
 		}
 		marker := m.GroupMarker(group)

@@ -179,3 +179,25 @@ func TestAHostIsNamedByItsNickname(t *testing.T) {
 		t.Errorf("%q %q", nicknameOf(m, "heracles"), nicknameOf(m, "atlas"))
 	}
 }
+
+// A later backup's copy in use (docs/m4g.md): atlas, group c's second backup, holds the group, and the replica that keeps its copy current must
+// not install over it. Before, only the first backup's marker was watched, and atlas would have been installed over while it served.
+func TestALaterBackupsMarkerHoldsTheInstall(t *testing.T) {
+	home := t.TempDir()
+	m := &manifest.Manifest{
+		Hosts: map[string]manifest.Host{"atlas": {}, "heracles": {}},
+		FailoverGroups: map[string]manifest.FailoverGroup{
+			"c": {Home: "prometheus", Backups: []string{"heracles", "atlas"}, Marker: "docker/failover/PROMOTED-C"},
+		},
+		Services: map[string]manifest.Service{"gitea": {Compose: "docker/gitea", Home: "prometheus", Failover: "c"}},
+	}
+	in := standbyInstall(m, "gitea", m.Services["gitea"], "atlas", home, nil)
+	if in.Promoted == nil || in.Promoted() {
+		t.Fatal("the group's marker is watched on its second backup, and absent")
+	}
+	os.MkdirAll(filepath.Join(home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(home, "docker/failover/PROMOTED-C"), nil, 0o644)
+	if !in.Promoted() {
+		t.Error("atlas holds group c: its copy serves, nothing is installed over it")
+	}
+}

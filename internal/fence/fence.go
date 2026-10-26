@@ -10,6 +10,7 @@ package fence
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,9 +27,10 @@ const (
 
 // Facts is what the fence knows about one group, on its home, at one moment.
 type Facts struct {
-	// Promoted says the placement names another owner: the backup's promoted marker is set.
+	// Promoted says the placement names another owner, Owner: that backup's promoted marker is set.
 	Promoted bool
-	// Heard is when the backup last said so (zero: never). Since is when the placement has said so.
+	Owner    string
+	// Heard is when the owner last said so (zero: never). Since is when the placement has said so.
 	Heard, Since time.Time
 	Now          time.Time
 	// ReceiveHolds says this host's receive of this promotion is running, or past its point of no return: its copies are its own to start.
@@ -86,10 +88,11 @@ type Note struct{ Title, Body string }
 
 // Fence is one group's fence on its home.
 type Fence struct {
-	Group, Home, Backup string
-	Mode                string // ModeDryRun unless set
-	Params              Params
-	DB                  *state.DB
+	Group, Home string
+	Backups     []string // the group's, in order: the owner's word is read where it is kept (docs/m4g.md)
+	Mode        string   // ModeDryRun unless set
+	Params      Params
+	DB          *state.DB
 	// Copies are the group's copies running on this host now.
 	Copies func(ctx context.Context) ([]Copy, error)
 	// Stop stops them (and only stops: there is no Start).
@@ -118,7 +121,7 @@ func (f *Fence) logf(format string, a ...any) {
 	}
 }
 
-// Facts reads them: the placement and the backup's marker as Hermes last recorded them, and this host's receive plans.
+// Facts reads them: the placement and the owner's marker as Hermes last recorded them, and this host's receive plans.
 func (f *Fence) Facts(ctx context.Context) (Facts, error) {
 	now := f.now()
 	facts := Facts{Now: now}
@@ -128,14 +131,19 @@ func (f *Fence) Facts(ctx context.Context) (Facts, error) {
 	}
 	p, ok := places[f.Group]
 	facts.Promoted = ok && p.Owner != "" && p.Owner != f.Home
-	facts.Since = p.Since
-	// the group's marker, as the backup last said it. No word yet (the daemon asks as it starts) is not heard: a host row from before group markers
-	// would be one word for every group the backup holds, and the fence must not stop copies on another group's marker.
+	facts.Owner, facts.Since = p.Owner, p.Since
+	// the group's marker, as the owner last said it. No word yet (the daemon asks as it starts) is not heard: a host row from before group markers
+	// would be one word for every group the backup holds, and the fence must not stop copies on another group's marker. The first backup's word is
+	// kept under the group, any other's under the group and the host.
 	gm, err := f.DB.GroupMarkers(ctx)
 	if err != nil {
 		return facts, err
 	}
-	if m, ok := gm[f.Group]; ok && m.Present {
+	key := state.WordKey(f.Group, "") // the first backup's, and so when the owner is no backup (at home, or not known)
+	if i := slices.Index(f.Backups, p.Owner); i > 0 {
+		key = state.WordKey(f.Group, p.Owner)
+	}
+	if m, ok := gm[key]; ok && m.Present {
 		facts.Heard = m.Seen
 	}
 	if f.Killed != nil {
@@ -189,14 +197,14 @@ func (f *Fence) Check(ctx context.Context) (string, error) {
 	if mode != ModeOn {
 		if list != f.lastWould {
 			f.lastWould = list
-			f.logf("fence: group %s: %s holds the group and these copies run here: it would stop %s (dry run)", f.Group, f.Backup, list)
+			f.logf("fence: group %s: %s holds the group and these copies run here: it would stop %s (dry run)", f.Group, facts.Owner, list)
 			if f.Record != nil {
 				f.Record(ctx, "fence", "would stop (dry run): "+list)
 			}
 		}
 		return "dry run: would stop " + list, nil
 	}
-	f.logf("fence: group %s: %s holds the group: stopping %s here", f.Group, f.Backup, list)
+	f.logf("fence: group %s: %s holds the group: stopping %s here", f.Group, facts.Owner, list)
 	if err := f.Stop(ctx, copies); err != nil {
 		if f.Record != nil {
 			f.Record(ctx, "fence", "stopping "+list+" failed (tried again at the next look): "+err.Error())
@@ -204,11 +212,11 @@ func (f *Fence) Check(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("stopping %s: %w", list, err)
 	}
 	if f.Record != nil {
-		f.Record(ctx, "fence", "stopped "+list+": "+f.Backup+" holds the group")
+		f.Record(ctx, "fence", "stopped "+list+": "+facts.Owner+" holds the group")
 	}
 	if f.Notify != nil {
-		f.Notify(Note{Title: fmt.Sprintf("%s's stale copies were stopped while %s serves group %s", f.Home, f.Backup, f.Group),
-			Body: fmt.Sprintf("%s was running %s while %s holds the group (a reboot, or a home that came back). The fence stopped them; they return through the failback.", f.Home, list, f.Backup)})
+		f.Notify(Note{Title: fmt.Sprintf("%s's stale copies were stopped while %s serves group %s", f.Home, facts.Owner, f.Group),
+			Body: fmt.Sprintf("%s was running %s while %s holds the group (a reboot, or a home that came back). The fence stopped them; they return through the failback.", f.Home, list, facts.Owner)})
 	}
 	return "stopped " + list, nil
 }

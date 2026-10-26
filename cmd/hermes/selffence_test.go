@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
+	"git.rootiest.dev/rootiest/hermes/internal/placement"
 	"git.rootiest.dev/rootiest/hermes/internal/selffence"
 )
 
@@ -129,5 +130,22 @@ func TestTheSelfFenceRemembersAcrossARestart(t *testing.T) {
 	r2.run(t, 15*time.Second)
 	if len(r2.running) != 2 {
 		t.Errorf("the restarted daemon starts what the first one stopped: %v", r2.running)
+	}
+}
+
+// The self-fence reads the decider's marker for the group asked about (docs/m4g.md): atlas's single marker is group b's, and would be read as group
+// c's once atlas decides c. A build with only the single marker is read by that, as before.
+func TestTheDecidersMarkerIsReadByGroup(t *testing.T) {
+	v := placement.View{Host: "atlas", Marker: &placement.Marker{Path: "docker/failover/PROMOTED-REV", Present: true},
+		Markers: []placement.GroupMarker{{Group: "b", Present: true}, {Group: "c", Present: false}}}
+	if deciderMarker(v, "c") || !deciderMarker(v, "b") {
+		t.Error("each group's own word")
+	}
+	if deciderMarker(v, "a") {
+		t.Error("a group the decider backs up none of: no marker")
+	}
+	old := placement.View{Host: "heracles", Marker: &placement.Marker{Present: true}}
+	if !deciderMarker(old, "a") {
+		t.Error("a build from before group markers: its one marker")
 	}
 }

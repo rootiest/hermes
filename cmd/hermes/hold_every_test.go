@@ -113,10 +113,13 @@ func TestAHoldIsSentToTheOtherDeciders(t *testing.T) {
 
 type headerTransport struct{ host string }
 
+// plainTransport is what headerTransport sends with, whatever a test makes http.DefaultTransport.
+var plainTransport = http.DefaultTransport.(*http.Transport).Clone()
+
 func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("X-Test-Host", h.host)
-	return http.DefaultTransport.RoundTrip(r)
+	return plainTransport.RoundTrip(r)
 }
 
 // Atlas's runner holds as it last heard heracles: it takes heracles's hold, keeps it while heracles is silent (lost with the home), drops it once
@@ -160,5 +163,32 @@ func TestADeciderHoldsAsItLastHeardTheOthers(t *testing.T) {
 	answer.HoldWord = failover.HoldWord{Held: true, Why: "x", By: "heracles"}
 	if held() {
 		t.Error("an answer for another host is no word of heracles")
+	}
+}
+
+// A backup asks the home for its compose's hashed keys (docs/m4g.md, "Compose drift"); a home that is not the service's answers nothing.
+func TestTheHomeAnswersItsComposeHashes(t *testing.T) {
+	m, _ := tierRig(t)
+	prometheus := &api.Server{Self: "prometheus", Manifest: m, Auth: byHeader{},
+		ComposeHashes: func(_ context.Context, s string) (map[string]string, error) {
+			if s != "gitea" {
+				return nil, nil
+			}
+			return map[string]string{"gitea.image": "ab"}, nil
+		}}
+	srv := httptest.NewServer(prometheus.Handler())
+	defer srv.Close()
+	atPeer(t, srv.URL)
+	m.Services["other"] = manifest.Service{Compose: "docker/other", Home: "prometheus"}
+	ask := homeCompose(m)
+	ctx := context.Background()
+	old := http.DefaultTransport
+	http.DefaultTransport = headerTransport{"atlas"}
+	defer func() { http.DefaultTransport = old }()
+	if h, err := ask(ctx, "gitea"); err != nil || h["gitea.image"] != "ab" {
+		t.Errorf("gitea: %v %v", h, err)
+	}
+	if h, err := ask(ctx, "other"); err != nil || h != nil {
+		t.Errorf("nothing to give: %v %v", h, err)
 	}
 }

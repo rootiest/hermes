@@ -99,6 +99,8 @@ type Compose struct {
 	Project  string
 	Services map[string]ComposeService
 	Networks map[string]ComposeNetwork
+	// Hashes are its compose services' keys, hashed (Hashes): what is compared with the home's.
+	Hashes map[string]string
 }
 
 // ComposeService is one service of it.
@@ -141,6 +143,9 @@ type Checker struct {
 	// HomeImages is the image ID the home runs for each image reference of the group's services (empty when it cannot be asked: the skew is then
 	// not judged). Optional.
 	HomeImages func(ctx context.Context) (map[string]string, error)
+	// HomeCompose is the hashed keys of a service's compose on its home (Hashes), to report a standby's compose drifting from the home's; nil maps
+	// mean the home has none to give. Optional.
+	HomeCompose func(ctx context.Context, service string) (map[string]string, error)
 	// Crontab is this user's crontab, to look for a prune that would remove the standby images. Optional.
 	Crontab func() (string, error)
 	// CrontabBlind says the crontab cannot be read from where this runs, and that this is not a finding: the daemon runs with NoNewPrivileges, so the
@@ -217,7 +222,15 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 
 	used := map[string]string{}  // every image reference a standby service uses -> a service that does, for the prune check
 	seenNet := map[string]bool{} // by compose project
+	visited := map[string]Compose{}
+	var order []string
+	names := map[string][]string{} // the compose services a promotion starts, by manifest service
 	c.walk(ctx, add, func(id, label string, cfg Compose, n string, s ComposeService) {
+		if _, ok := visited[id]; !ok {
+			order = append(order, id)
+		}
+		visited[id] = cfg
+		names[id] = append(names[id], n)
 		for _, key := range s.Networks {
 			def, ok := cfg.Networks[key]
 			name := key
@@ -236,6 +249,9 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 		}
 		c.checkImage(label, cfg, n, s, local, home, used, add)
 	})
+	for _, id := range order {
+		c.checkDrift(ctx, id, visited[id], names[id], add)
+	}
 	c.checkData(ctx, add)
 	c.checkDisk(ctx, add)
 	c.checkPrune(used, add)
@@ -509,4 +525,73 @@ func oneLine(err error) string {
 		s = s[:220] + "..."
 	}
 	return s
+}
+
+// checkDrift compares a service's compose here with its home's, key by key (Hashes), for the compose services a promotion starts here: a key only
+// on one side, or different, is a warning, unless the manifest's compose_differs lists it (a difference the backup needs, docs/m4g.md "Compose
+// drift"). A home that cannot be asked is a warning too: the drift is then not judged.
+func (c *Checker) checkDrift(ctx context.Context, id string, cfg Compose, names []string, add func(string, string, Status, string, ...any)) {
+	svc := c.M.Services[id]
+	if c.HomeCompose == nil || svc.Home == "" || svc.Home == c.Self {
+		return
+	}
+	home, err := c.HomeCompose(ctx, id)
+	switch {
+	case err != nil:
+		add(id, "drift", Warn, "%s could not be asked for its compose (%v): drift is not judged", svc.Home, oneLine(err))
+		return
+	case home == nil:
+		return
+	}
+	in := func(k string) bool {
+		for _, n := range names {
+			if strings.HasPrefix(k, n+".") {
+				return true
+			}
+		}
+		return false
+	}
+	allowed := map[string]bool{}
+	for _, k := range svc.ComposeDiffers {
+		allowed[k] = true
+	}
+	var differ, allowedSeen []string
+	seen := map[string]bool{}
+	for _, side := range []map[string]string{cfg.Hashes, home} {
+		for k := range side {
+			if seen[k] || !in(k) {
+				continue
+			}
+			seen[k] = true
+			mine, here := cfg.Hashes[k]
+			theirs, there := home[k]
+			var what string
+			switch {
+			case !there:
+				what = k + " (only here)"
+			case !here:
+				what = k + " (only on " + svc.Home + ")"
+			case mine != theirs:
+				what = k + " (differs)"
+			default:
+				continue
+			}
+			if allowed[k] {
+				allowedSeen = append(allowedSeen, k)
+			} else {
+				differ = append(differ, what)
+			}
+		}
+	}
+	sort.Strings(differ)
+	sort.Strings(allowedSeen)
+	also := ""
+	if len(allowedSeen) > 0 {
+		also = fmt.Sprintf(" (allowed to differ by compose_differs: %s)", strings.Join(allowedSeen, ", "))
+	}
+	if len(differ) > 0 {
+		add(id, "drift", Warn, "the compose differs from %s's: %s%s; line it up with the home's, or list a needed difference in compose_differs", svc.Home, strings.Join(differ, ", "), also)
+		return
+	}
+	add(id, "drift", OK, "the compose matches %s's%s", svc.Home, also)
 }

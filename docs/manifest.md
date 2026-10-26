@@ -221,6 +221,10 @@ A service joins a group with `failover: <group>`:
 - A **home** service must have the group's home as its `home` and the group's backups, in the same order, as its `fallbacks` (they are where its copy is kept).
 - A **live** service (the hub) must run on every host of the group and have `standby_containers` on each backup: those are what a promotion starts.
 - `failover: none` leaves a service where it is, silently.
+- `compose_differs` lists the keys of a home service's compose that a backup's may differ in from the home's, because the backup needs them
+  (`gitea.networks.hooks_net`, `gitea.environment.GITEA__security__ALLOWED_HOST_LIST`: `<compose service>.<field>`, with the environment and
+  networks one key per variable or network). `hermes failover check-standby` compares a backup's compose with the home's by hashed keys
+  (`GET /v1/compose/<service>` on the home, never a value) and warns of any other difference ([m4g.md](m4g.md), "Compose drift").
 - **Unset**, a service is adopted by the group with the most members whose home is its home (a tie goes to the group name that sorts first), if its
   `fallbacks` include that group's first backup. If they do not, it has no copy there and is **uncovered**: it is not promoted. Either way
   `hermes manifest check` prints a note, so that it gets a group or `none`. Live services and services on a standalone host are never adopted.

@@ -265,8 +265,11 @@ type Service struct {
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
 	Watch              string              `yaml:"watch,omitempty"`                // "ignore": never reported as a problem
-	RunnerDB           string              `yaml:"runner_db,omitempty"`            // Gitea's SQLite database (relative to the home directory), opened read-only to find CI runners it has not heard from
-	Notes              string              `yaml:"notes,omitempty"`
+	// ComposeDiffers are the keys of the service's compose ("gitea.networks.hooks_net", "gitea.environment.X") a backup's may differ in from the
+	// home's: the backup needs them (docs/m4g.md, "Compose drift"). check-standby warns of any other difference.
+	ComposeDiffers []string `yaml:"compose_differs,omitempty"`
+	RunnerDB       string   `yaml:"runner_db,omitempty"` // Gitea's SQLite database (relative to the home directory), opened read-only to find CI runners it has not heard from
+	Notes          string   `yaml:"notes,omitempty"`
 }
 
 // IconTarget is one place a service shows an icon. Source is the file of rootiest-icons it should equal. How it is looked at is exactly one of

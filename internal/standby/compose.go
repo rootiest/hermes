@@ -6,6 +6,8 @@ package standby
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -50,7 +52,13 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return Compose{}, fmt.Errorf("docker compose config: %w", err)
 	}
-	c := Compose{Project: raw.Name, Services: map[string]ComposeService{}, Networks: map[string]ComposeNetwork{}}
+	var whole struct {
+		Services map[string]map[string]json.RawMessage `json:"services"`
+	}
+	if err := json.Unmarshal(b, &whole); err != nil {
+		return Compose{}, fmt.Errorf("docker compose config: %w", err)
+	}
+	c := Compose{Project: raw.Name, Services: map[string]ComposeService{}, Networks: map[string]ComposeNetwork{}, Hashes: Hashes(whole.Services)}
 	for name, s := range raw.Services {
 		cs := ComposeService{Image: s.Image}
 		if s.Build != nil {
@@ -77,4 +85,39 @@ func FreeBytes(path string) (uint64, error) {
 		return 0, err
 	}
 	return st.Bavail * uint64(st.Bsize), nil
+}
+
+// Hashes is each key of the compose services, as `docker compose config` resolves them, hashed: "<service>.<field>" for each field, with the
+// environment and networks one key per variable and per network ("gitea.environment.USER_UID", "gitea.networks.caddy_net"). Two hosts' compose
+// files are compared by these (docs/m4g.md, "Compose drift"), so neither ever sends the other a value: an environment may hold a secret.
+func Hashes(services map[string]map[string]json.RawMessage) map[string]string {
+	out := map[string]string{}
+	for svc, fields := range services {
+		for field, v := range fields {
+			switch field {
+			case "environment", "networks":
+				var m map[string]json.RawMessage
+				if json.Unmarshal(v, &m) == nil {
+					for k, sub := range m {
+						out[svc+"."+field+"."+k] = hashJSON(sub)
+					}
+					continue
+				}
+			}
+			out[svc+"."+field] = hashJSON(v)
+		}
+	}
+	return out
+}
+
+// hashJSON hashes a JSON value in a canonical form (objects' keys sorted), so equal values hash equally whatever order compose printed them in.
+func hashJSON(v json.RawMessage) string {
+	var x any
+	if json.Unmarshal(v, &x) == nil {
+		if b, err := json.Marshal(x); err == nil {
+			v = b
+		}
+	}
+	sum := sha256.Sum256(v)
+	return hex.EncodeToString(sum[:16])
 }

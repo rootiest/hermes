@@ -61,13 +61,16 @@ func Always(v failover.Verb, d time.Duration) Owner {
 // Config is the group and the world's starting point.
 type Config struct {
 	Home, Backup, Decider string // the decider defaults to the backup (as both groups today)
-	Services              []string
-	Policy                failover.Config
-	Owner                 Owner
-	Start                 time.Time
-	BackupCapacity        int  // default: room for every service
-	TailnetClient         bool // the owner's device writes to the home over the tailnet each minute it can reach it
-	NoFencing             bool // turn the agents' fencing off (to prove the invariant check catches what fencing prevents)
+	// Later are the group's backups after Backup, in order (docs/m4g.md): each keeps a current copy, sent while the home is up and it does not run
+	// one. Nothing promotes to them yet, as in the daemon today, where only the first backup's runner acts.
+	Later          []string
+	Services       []string
+	Policy         failover.Config
+	Owner          Owner
+	Start          time.Time
+	BackupCapacity int  // default: room for every service
+	TailnetClient  bool // the owner's device writes to the home over the tailnet each minute it can reach it
+	NoFencing      bool // turn the agents' fencing off (to prove the invariant check catches what fencing prevents)
 	// Witnesses are the other hosts the decider asks to ping the home before it counts it down (the second opinion, docs/m4.md M4d).
 	Witnesses   []string
 	NoSelfFence bool // turn the home's self-fencing off
@@ -168,7 +171,7 @@ func New(c Config) *World {
 	w := &World{c: c, Now: c.Start, Hosts: map[string]*Host{}, cut: map[[2]string]bool{}, asked: map[string]askRecord{},
 		answers: map[string][]failover.Answer{}, latest: map[string]int{}, Epoch: 1}
 	w.promotedFrom, w.Unreplicated, w.KeptAside = map[string]int{}, map[string]int{}, map[string]int{}
-	for _, h := range append([]string{c.Home, c.Backup, c.Decider}, c.Witnesses...) {
+	for _, h := range append(append([]string{c.Home, c.Backup, c.Decider}, c.Later...), c.Witnesses...) {
 		if w.Hosts[h] == nil {
 			w.Hosts[h] = &Host{Up: true, Internet: true, Copies: map[string]*Copy{}}
 		}
@@ -177,6 +180,9 @@ func New(c Config) *World {
 	for _, s := range c.Services {
 		w.Hosts[c.Home].Copies[s] = &Copy{Running: true}
 		w.Hosts[c.Backup].Copies[s] = &Copy{}
+		for _, b := range c.Later {
+			w.Hosts[b].Copies[s] = &Copy{}
+		}
 	}
 	w.setupPlans()
 	return w
@@ -352,6 +358,12 @@ func (w *World) traffic() {
 		home, b := w.Hosts[w.c.Home].Copies[s], w.Hosts[w.c.Backup].Copies[s]
 		if !w.Marker && !b.Running && w.Hosts[w.c.Home].Up && w.tailnet(w.c.Home, w.c.Backup) {
 			b.Version, b.Writes = home.Version, home.Writes
+		}
+		// the replica sends to the later backups too (Gitea's replica.to: [heracles, atlas]), from the home only
+		for _, l := range w.c.Later {
+			if c := w.Hosts[l].Copies[s]; !c.Running && w.Hosts[w.c.Home].Up && w.tailnet(w.c.Home, l) {
+				c.Version, c.Writes = home.Version, home.Writes
+			}
 		}
 	}
 }

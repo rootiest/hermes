@@ -33,14 +33,19 @@ var TempRoot string
 
 const simPool = "f15a7c0dc359306842f7b06d06e9638c"
 
-// marker is the backup's promoted marker, relative to its home directory.
-const marker = "docker/standby/PROMOTED"
+// marker is the backup's promoted marker, relative to its home directory; groupMarker the group's own, which a group with later backups needs
+// (docs/m4g.md), the same path on each.
+const (
+	marker      = "docker/standby/PROMOTED"
+	groupMarker = "docker/failover/PROMOTED-SIM"
+)
 
 // plans is the machinery behind the plans: the manifest they are built from, the two hosts' executors and directories, the backup's lending
 // window (in its memory: a restart loses it).
 type plans struct {
 	dir          string
 	group        string
+	marker       string // the group's promoted marker on a backup: marker, or groupMarker with later backups
 	m            *manifest.Manifest
 	deciderDB    *state.DB
 	homeDB       *state.DB
@@ -63,15 +68,22 @@ func (w *World) setupPlans() {
 	if group == "" {
 		group = "a"
 	}
+	backups, own, mk := strings.Join(append([]string{w.c.Backup}, w.c.Later...), ", "), "", marker
+	if len(w.c.Later) > 0 {
+		own, mk = ", marker: "+groupMarker, groupMarker
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "version: 1\nhosts:\n  %s: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker}\n", w.c.Home)
 	fmt.Fprintf(&b, "  %s: {tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, promoted_marker: %s}\n", w.c.Backup, marker)
+	for i, l := range w.c.Later {
+		fmt.Fprintf(&b, "  %s: {tailnet: 100.64.1.%d, public: 192.0.2.%d, role: worker}\n", l, i+1, 101+i)
+	}
 	fmt.Fprintf(&b, "cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}\nfailover_groups:\n")
-	fmt.Fprintf(&b, "  %s: {home: %s, backups: [%s], check: {url: \"https://svc.example.dev/\", pool: %s}, receive: {}, failback: {verify: [{url: \"https://svc.example.dev/\"}]}}\n",
-		group, w.c.Home, w.c.Backup, simPool)
+	fmt.Fprintf(&b, "  %s: {home: %s, backups: [%s]%s, check: {url: \"https://svc.example.dev/\", pool: %s}, receive: {}, failback: {verify: [{url: \"https://svc.example.dev/\"}]}}\n",
+		group, w.c.Home, backups, own, simPool)
 	b.WriteString("services:\n")
 	for _, s := range w.c.Services {
-		fmt.Fprintf(&b, "  %s: {compose: docker/%s, home: %s, fallbacks: [%s], failover: %s}\n", s, s, w.c.Home, w.c.Backup, group)
+		fmt.Fprintf(&b, "  %s: {compose: docker/%s, home: %s, fallbacks: [%s], failover: %s}\n", s, s, w.c.Home, backups, group)
 	}
 	m, err := manifest.Parse(strings.NewReader(b.String()))
 	if err == nil {
@@ -80,7 +92,7 @@ func (w *World) setupPlans() {
 	if err != nil {
 		panic(fmt.Sprintf("the simulator's manifest: %v\n%s", err, b.String()))
 	}
-	p := &plans{dir: dir, group: group, m: m, aside: map[string]Copy{}}
+	p := &plans{dir: dir, group: group, marker: mk, m: m, aside: map[string]Copy{}}
 	if p.deciderDB, err = state.Open(filepath.Join(dir, "decider.db")); err == nil {
 		p.homeDB, err = state.Open(filepath.Join(dir, "home.db"))
 	}
@@ -104,7 +116,7 @@ func (w *World) Close() {
 
 // syncMarker reads the backup's promoted marker from its file, as the pulls and the fences do; each change is a new epoch.
 func (w *World) syncMarker() {
-	_, err := os.Stat(filepath.Join(w.plans.deciderSteps.Home, marker))
+	_, err := os.Stat(filepath.Join(w.plans.deciderSteps.Home, w.plans.marker))
 	if set := err == nil; set != w.Marker {
 		w.Marker = set
 		w.Epoch++

@@ -26,7 +26,7 @@ one-click restore during onboarding.
 ## Status page
 
 Each backed-up service has a "Backup of …" row: `backup.sh` writes `stage/reports/<id>.json` after every successful
-run (`services` in the host's job lists which paths belong to which service, and the size is that part of the
+run (each of the host's `backups` in the manifest says which paths and dumps belong to it, and the size is that part of the
 snapshot). The heartbeat passes them on (the host's `backups` in the Hermes manifest), and the Caddy site publishes its own as
 `/.well-known/rootiest-backup.json` (`import backup <heartbeat> <id>`). A row warns when no backup has finished for
 26 hours. If a database dump fails, the backup is still saved but the reports are not renewed, so the rows go stale.
@@ -69,7 +69,7 @@ Once a week each host checks that its backups can be read back ([m5.md](m5.md), 
 backup (`run.lock`, up to an hour), then, in the `restic-backup` image (`verify.sh`):
 
 - `restic check --read-data-subset=<n>/52`, n the ISO week, so a year reads every pack once;
-- for each service in `services`, one piece of the latest snapshot, restored with `restic restore --verify` into `stage/verify/` (removed
+- for each service in `stage/job/services`, one piece of the latest snapshot, restored with `restic restore --verify` into `stage/verify/` (removed
   after): its largest SQLite copy (`PRAGMA quick_check` must say `ok`), else its first dump (a `.sql` must end with "PostgreSQL database
   cluster dump complete", an `.archive` start with mongodump's magic bytes), else its largest file. Each is at most `VERIFY_MAX_MB` (1024).
   A service with nothing in the snapshot fails.
@@ -80,7 +80,7 @@ piece it would restore per service without reading file data. Time limits in `.e
 
 ## Hermes's state database
 
-Every host's job also backs up `~/.local/share/hermes` (in `paths` and `MOUNTS`, writable like the other SQLite mounts), minus `releases/`
+Every host's job also backs up `~/.local/share/hermes` (in its `backup_job.paths`, writable like the other SQLite mounts), minus `releases/`
 and `staging/`, the binaries a deploy puts back. Its standby copies (`replicas/`) and the snapshots it lends (`replica-out/`) are left out too: they are copies of data their home
 backs up (on Heracles and Prometheus they were most of the snapshot, Gitea's 6.5 to 6.9 GB). What it keeps is `state.db`, copied by `backup.sh` like any SQLite file (`VACUUM INTO`, then
 `PRAGMA quick_check`); the snapshot holds it at `/stage/sqlite/home/rootiest/.local/share/hermes/state.db`. The task history in it is rebuilt
@@ -91,8 +91,14 @@ into a directory, and copy it over `state.db` with Hermes stopped.
 
 `deploy/restic`, installed per host from the workstation with `deploy/restic/install.sh <host>`:
 
-- `hosts/<host>/`: `job.env` (SSH name, directory, schedule, memory cap, mounts), `paths`, `excludes` and `services`.
-- On the host, `~/docks/restic` (Hestia) or `~/docker/restic` (Atlas): those files, the scripts, `.env`
+- `hosts/<host>/job.env`: SSH name, directory, schedules, memory cap.
+- **What is backed up is the manifest's** ([manifest.md](manifest.md), `backup_job` and each backup's `paths` and `dumps`; [m5.md](m5.md),
+  M5e): the directories (also the container's mounts, `ro: true` for read-only), the excludes, and per report its paths and dumps. At the
+  start of every run (and of `run.sh verify`) `hermes backup job --files` writes them into `stage/job/` (`paths`, `mounts`, `excludes`,
+  `services`), with a header saying so. If Hermes does not answer, the run uses the files of the last answer and says so in its log; with no
+  answer ever (a new host whose Hermes is not deployed yet) the run fails. A change of what is backed up is a manifest change and a deploy;
+  nothing on the host is edited.
+- On the host, `~/docks/restic` (Hestia) or `~/docker/restic` (the others): `job.env`, the scripts, `.env`
   (`RESTIC_REPOSITORY`, `RESTIC_PASSWORD`, the host's B2 key; mode 0600), `backup.log`, and a crontab entry wrapped in
   `hermes-job restic`.
 - `run.sh` first runs `dumps.sh` on the host: every running Postgres and Mongo container (found by image) is dumped
@@ -115,7 +121,8 @@ its own backups (not the other host's). A second copy elsewhere (for example `re
 answer to that.
 
 To add a host: create a B2 key limited to `<host>/`, add `<HOST>_B2_KEY_ID` and `<HOST>_B2_KEY` to the key file, copy
-`hosts/atlas` to `hosts/<host>`, adjust it, and run the installer.
+`hosts/atlas` to `hosts/<host>` and adjust its `job.env`, give the host a `backup_job` and its `backups` their `paths` in the manifest and
+deploy it, then run the installer.
 
 ## The passwords
 

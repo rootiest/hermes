@@ -1,4 +1,0 @@
-# Backed up from Atlas (each also mounted in job.env)
-/home/rootiest/docker
-/var/lib/docker/volumes/caddy_caddy_data/_data
-/home/rootiest/.local/share/hermes

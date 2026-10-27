@@ -1,3 +1,0 @@
-# <catalog service id> <paths...>: one status page report each (stage/reports/<id>.json), sized from the snapshot.
-status  /home/rootiest/docker/hub/data/status
-support /home/rootiest/docker/hub/data/support

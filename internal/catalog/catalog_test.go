@@ -307,12 +307,15 @@ services:
 func TestCollectSaysWhenTheManifestWasSigned(t *testing.T) {
 	d := fakeDocker(t)
 	at := time.Date(2026, 10, 19, 15, 58, 0, 0, time.FixedZone("EDT", -4*3600))
-	snap, err := Collect(context.Background(), d, Options{Self: "beta", Home: "/home/u", Proc: t.TempDir(), Signed: at})
+	snap, err := Collect(context.Background(), d, Options{Self: "beta", Home: "/home/u", Proc: t.TempDir(), Signed: at, SHA256: "ffe2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s := snap.Host.ManifestSigned; s == nil || !s.Equal(at) || s.Location() != time.UTC {
 		t.Errorf("signed: %v", s)
+	}
+	if snap.Host.ManifestSHA256 != "ffe2" {
+		t.Errorf("manifest hash: %q", snap.Host.ManifestSHA256)
 	}
 	if snap, _ := Collect(context.Background(), d, Options{Self: "beta", Home: "/home/u", Proc: t.TempDir()}); snap.Host.ManifestSigned != nil {
 		t.Error("unsigned: absent")

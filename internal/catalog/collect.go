@@ -25,6 +25,7 @@ type Options struct {
 	Proc      string                   // /proc, overridable for tests
 	Version   string                   // Hermes version
 	Signed    time.Time                // when the manifest was signed (zero: not signed)
+	SHA256    string                   // the manifest file's hash
 	Memory    bool                     // also read each running container's memory use (one Engine call per container)
 	Units     []string                 // systemd units to report the state of
 	UnitState func(name string) string // state of a unit; default runs `systemctl is-active` (overridable for tests)
@@ -91,6 +92,7 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 
 	snap := &Snapshot{TakenAt: o.Now().UTC(), Host: ReadHost(o.Proc, o.Version)}
 	snap.Host.Name = o.Self
+	snap.Host.ManifestSHA256 = o.SHA256
 	if !o.Signed.IsZero() {
 		at := o.Signed.UTC()
 		snap.Host.ManifestSigned = &at

@@ -269,9 +269,6 @@ services:
 		},
 		"bad runner_db": func(s string) string { return strings.Replace(s, "docker/svc/data/gitea.db", "../gitea.db", 1) },
 		"unclean paths": func(s string) string { return strings.Replace(s, "paths: [docker/svc/data]", "paths: [../data]", 1) },
-		"paths without a service": func(s string) string {
-			return strings.Replace(s, "report: /abs/report.json}", "report: /abs/report.json, paths: [x]}", 1)
-		},
 		"stays without a service": func(s string) string {
 			return strings.Replace(s, "report: /abs/report.json}", "report: /abs/report.json, stays: true}", 1)
 		},
@@ -282,6 +279,70 @@ services:
 		if err := parse(t, edit(bk)).Validate(); err == nil {
 			t.Errorf("%s must be rejected", name)
 		}
+	}
+}
+
+func TestBackupJob(t *testing.T) {
+	const bj = `
+version: 1
+hosts:
+  a:
+    tailnet: 100.64.0.1
+    role: witness
+    backup_job:
+      paths: [docker, {path: /var/lib/docker/volumes/caddy_data/_data, ro: true}, /var/lib/homeassistant]
+      excludes: [docker/restic, "/home/x/docker/obsidian/.config/**/Code Cache", "*.log"]
+    backups:
+      - {id: vault, report: docker/restic/stage/reports/vault.json, service: vw, paths: [docker/vaultwarden]}
+      - {id: home, report: docker/restic/stage/reports/home.json, paths: [/var/lib]}
+      - {id: wakapi, report: docker/restic/stage/reports/wakapi.json, service: wakapi, paths: [docker/wakapi], dumps: [wakapi-db.sql]}
+  b: {tailnet: 100.64.0.2, role: worker}
+failover_groups:
+  g: {home: a, backups: [b], marker: docker/failover/PROMOTED-G}
+services:
+  vw: {compose: docker/vaultwarden, home: a, fallbacks: [b], failover: g}
+  wakapi: {compose: docker/wakapi, home: a, failover: none}
+`
+	m := parse(t, bj)
+	if err := m.Validate(); err != nil {
+		t.Fatalf("valid backup_job: %v", err)
+	}
+	if got := m.Hosts["a"].BackupJob.Paths; len(got) != 3 || got[0] != (JobPath{Path: "docker"}) || !got[1].RO || got[2].RO {
+		t.Errorf("a plain path and {path, ro} both read: %+v", got)
+	}
+	for name, edit := range map[string]func(string) string{
+		"a backup without paths": func(s string) string { return strings.Replace(s, ", paths: [docker/vaultwarden]", "", 1) },
+		"paths outside the job": func(s string) string {
+			return strings.Replace(s, "paths: [docker/vaultwarden]", "paths: [srv/vaultwarden]", 1)
+		},
+		"absolute vs relative": func(s string) string {
+			return strings.Replace(s, "paths: [docker/vaultwarden]", "paths: [/home/x/docker/vaultwarden]", 1)
+		},
+		"a dump with a slash": func(s string) string {
+			return strings.Replace(s, "dumps: [wakapi-db.sql]", "dumps: [x/wakapi-db.sql]", 1)
+		},
+		"a dump listed twice": func(s string) string { return strings.Replace(s, "dumps: [wakapi-db.sql]", "dumps: [a.sql, a.sql]", 1) },
+		"no job paths": func(s string) string {
+			return strings.Replace(s, "paths: [docker, {path: /var/lib/docker/volumes/caddy_data/_data, ro: true}, /var/lib/homeassistant]", "paths: []", 1)
+		},
+		"a job path listed twice": func(s string) string { return strings.Replace(s, "paths: [docker,", "paths: [docker, docker,", 1) },
+		"a job path with a colon": func(s string) string { return strings.Replace(s, "paths: [docker,", "paths: [docker, \"x:y\",", 1) },
+		"an unclean job path":     func(s string) string { return strings.Replace(s, "paths: [docker,", "paths: [../docker,", 1) },
+		"an empty exclude":        func(s string) string { return strings.Replace(s, `"*.log"]`, `"*.log", ""]`, 1) },
+		"stays without a service": func(s string) string {
+			return strings.Replace(s, "paths: [/var/lib]}", "paths: [/var/lib], stays: true}", 1)
+		},
+		"moving, elsewhere on a backup": func(s string) string {
+			return strings.Replace(s, "vw: {compose: docker/vaultwarden,", "vw: {compose: docker/vaultwarden, compose_on: {b: docker/vw2},", 1)
+		},
+	} {
+		if err := parse(t, edit(bj)).Validate(); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+	// a host without backup_job keeps the old rules: paths optional
+	if err := parse(t, strings.Replace(bj, "    backup_job:\n      paths: [docker, {path: /var/lib/docker/volumes/caddy_data/_data, ro: true}, /var/lib/homeassistant]\n      excludes: [docker/restic, \"/home/x/docker/obsidian/.config/**/Code Cache\", \"*.log\"]\n", "", 1)).Validate(); err != nil {
+		t.Errorf("without backup_job the backups are as before: %v", err)
 	}
 }
 

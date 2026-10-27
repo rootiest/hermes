@@ -235,9 +235,25 @@ func (m *Manifest) Validate() error {
 					add(fmt.Sprintf("%s.paths[%d]", where, j), "%v", err)
 				}
 			}
-			if (len(b.Paths) > 0 || b.Stays) && b.Service == "" {
-				add(where, "paths and stays need the service the backup is of")
+			if b.Stays && b.Service == "" {
+				add(where, "stays needs the service the backup is of")
 			}
+			seenDump := map[string]bool{}
+			for j, d := range b.Dumps {
+				if d == "" || d == "." || d == ".." || strings.ContainsAny(d, "/ \t\n") {
+					add(fmt.Sprintf("%s.dumps[%d]", where, j), "must be a file name under the job's stage/dumps, got %q", d)
+				}
+				if seenDump[d] {
+					add(fmt.Sprintf("%s.dumps[%d]", where, j), "%q is listed twice", d)
+				}
+				seenDump[d] = true
+			}
+			if job := m.Hosts[name].BackupJob; job != nil {
+				m.validateJobBackup(where, b, job, add)
+			}
+		}
+		if job := m.Hosts[name].BackupJob; job != nil {
+			validateBackupJob("hosts."+name+".backup_job", job, add)
 		}
 		if r := m.Hosts[name].BackupReports; r != "" {
 			if err := checkDirPath(r); err != nil {
@@ -921,4 +937,63 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// validateBackupJob checks a host's backup_job: at least one path, each clean and listed once, mounted at its own path; excludes one line each.
+func validateBackupJob(where string, job *BackupJob, add func(string, string, ...any)) {
+	if len(job.Paths) == 0 {
+		add(where+".paths", "must list at least one directory")
+	}
+	seen := map[string]bool{}
+	for i, p := range job.Paths {
+		if err := checkDirPath(p.Path); err != nil {
+			add(fmt.Sprintf("%s.paths[%d]", where, i), "%v", err)
+		} else if strings.ContainsAny(p.Path, " \t\n:") {
+			add(fmt.Sprintf("%s.paths[%d]", where, i), "must have no spaces or colons (it is mounted as path:path), got %q", p.Path)
+		}
+		if seen[p.Path] {
+			add(fmt.Sprintf("%s.paths[%d]", where, i), "%q is listed twice", p.Path)
+		}
+		seen[p.Path] = true
+	}
+	for i, e := range job.Excludes {
+		if strings.TrimSpace(e) == "" || strings.ContainsAny(e, "\n\r") {
+			add(fmt.Sprintf("%s.excludes[%d]", where, i), "must be one non-empty pattern, got %q", e)
+		}
+	}
+}
+
+// validateJobBackup checks a backup on a host whose job the manifest describes: its paths are required (the job reports and checks them),
+// overlap the job's paths, and, for a backup that moves with its group, are where its data is on every host of the group.
+func (m *Manifest) validateJobBackup(where string, b Backup, job *BackupJob, add func(string, string, ...any)) {
+	if len(b.Paths) == 0 {
+		add(where+".paths", "required on a host with backup_job: where the backup's data is")
+	}
+	// a backup path lies under a job path, or holds some (Hestia's home is /var/lib/homeassistant, the job backs up five folders of it)
+	overlaps := func(p string) bool {
+		for _, jp := range job.Paths {
+			if p == jp.Path || strings.HasPrefix(p, jp.Path+"/") || strings.HasPrefix(jp.Path, p+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for j, p := range b.Paths {
+		if !overlaps(p) {
+			add(fmt.Sprintf("%s.paths[%d]", where, j), "%q neither lies under nor holds any of the job's paths (written the same way: relative or absolute)", p)
+		}
+	}
+	svc, ok := m.Services[b.Service]
+	if b.Stays || !ok {
+		return
+	}
+	g, ok := m.FailoverGroups[svc.Failover]
+	if !ok || g.Drill {
+		return
+	}
+	for _, h := range append([]string{g.Home}, g.Backups...) {
+		if d, ok := svc.ComposeOn[h]; ok && d != svc.Compose {
+			add(where+".paths", "the backup moves with group %s and its paths are used on every host of it, but %s keeps %s in %s on %s", svc.Failover, b.Service, b.Service, d, h)
+		}
+	}
 }

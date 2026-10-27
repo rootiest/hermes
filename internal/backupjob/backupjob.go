@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package backupjob says what a host's restic job adds to a run, and leaves out of its reports, because of where the failover groups are
-// served (docs/m5.md, M5d). The job (rootiest-hub deploy/restic) asks with `hermes backup job` at the start of each run.
+// served (docs/m5.md, M5d), and, from the manifest, what the job backs up at all (Files, M5e). The job (deploy/restic) asks with
+// `hermes backup job` at the start of each run.
 //
 // A backup moves with its service's group unless it stays: while the group is served away from the host that lists the backup, the serving host
 // backs the data up and writes the report, and the listing host writes none (it goes on backing up its stopped copies, but a fresh report of a
@@ -10,9 +11,11 @@
 package backupjob
 
 import (
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
@@ -101,4 +104,49 @@ func dirs(m *manifest.Manifest, b manifest.Backup, host, home string) []string {
 		out = append(out, p)
 	}
 	return out
+}
+
+// StageDumps is where the job's container sees dumps.sh's dumps; a backup's dumps are files there.
+const StageDumps = "/stage/dumps"
+
+// Files are the job's lists for one run, one entry per line of the file of that name in the job's stage/job (docs/m5.md, M5e): what it
+// backs up and mounts, what it leaves out, and per backup the report's id with the paths (and dumps) it covers. Paths are absolute.
+type Files struct {
+	Paths, Mounts, Excludes, Services []string
+}
+
+// JobFiles are self's job lists from the manifest, with home as the home directory. The placement is not applied: run.sh still adds and
+// skips from Lines (M5d). An error when the manifest describes no job for self.
+func JobFiles(m *manifest.Manifest, self, home string) (Files, error) {
+	h, ok := m.Hosts[self]
+	if !ok || h.BackupJob == nil {
+		return Files{}, fmt.Errorf("the manifest has no backup_job for %s", self)
+	}
+	abs := func(p string) string {
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(home, p)
+	}
+	var f Files
+	for _, p := range h.BackupJob.Paths {
+		f.Paths = append(f.Paths, abs(p.Path))
+		mount := abs(p.Path)
+		if p.RO {
+			mount += ":ro"
+		}
+		f.Mounts = append(f.Mounts, mount)
+	}
+	f.Excludes = slices.Clone(h.BackupJob.Excludes)
+	for _, b := range h.Backups {
+		line := []string{b.ID}
+		for _, p := range b.Paths {
+			line = append(line, abs(p))
+		}
+		for _, d := range b.Dumps {
+			line = append(line, StageDumps+"/"+d)
+		}
+		f.Services = append(f.Services, strings.Join(line, " "))
+	}
+	return f, nil
 }

@@ -19,9 +19,9 @@ LABEL org.opencontainers.image.licenses="GPL-3.0-or-later"
 ENV GOTOOLCHAIN=auto \
     LANG=C.UTF-8
 
-# jq is handy in workflows; xz-utils unpacks shellcheck.
+# jq is handy in workflows; xz-utils unpacks shellcheck; jq and sqlite3 are what the restic job's tests (tests/restic) need, as its image has them.
 RUN apt-get update -qq \
- && apt-get install --no-install-recommends -y jq xz-utils \
+ && apt-get install --no-install-recommends -y jq sqlite3 xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 # tests/run-tests.sh runs shellcheck when it is installed. It is pinned to the release the owner runs, not Debian's (bookworm has 0.9.0, which

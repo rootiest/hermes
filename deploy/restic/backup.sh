@@ -1,0 +1,122 @@
+#!/bin/sh
+# backup.sh: runs inside the restic-backup image (run.sh starts it). One incremental backup of this host to its restic
+# repository on Backblaze B2 (RESTIC_REPOSITORY, RESTIC_PASSWORD, B2_ACCOUNT_ID, B2_ACCOUNT_KEY), then the retention
+# policy, then a report per service for the status page.
+#   /job      the job directory, read-only: paths, excludes, services (see hosts/<host>/ in rootiest-hub)
+#   /stage    <job>/stage: dumps/ (database dumps written by dumps.sh on the host), sqlite/ (copies made here),
+#             reports/<id>.json
+#   every path in /job/paths is mounted at its own path, so snapshots show the host's real paths
+# Live SQLite databases cannot be copied file by file while their app writes, so every SQLite file found under the
+# paths is copied with VACUUM INTO (one read transaction, so a busy writer cannot restart it) to
+# /stage/sqlite/<its path>, checked, and the live file left out. A database that cannot be copied within 15 seconds
+# (an app holding it in exclusive locking mode, like Music Assistant) stays in as it is (logged). Postgres and Mongo data directories are left out the same
+# way; dumps.sh dumped them first.
+# Retention: the last 6 snapshots, then one a day for 7 days, a week for 4 weeks and a month for 6 months. The first run
+# after 00:00 UTC also prunes unreferenced data.
+set -eu
+umask 077 # database copies; the reports below are made readable for the heartbeat
+# Time limits (seconds) for every restic step that talks to B2. A step stuck on a stalled connection once held the Atlas
+# job for 20 hours (2026-10-14): every later run was skipped as "previous backup still running", so no snapshot and
+# no report for a day. A step over its limit is killed (30 s grace), so the next run starts fresh. Override in .env.
+t_backup=${RESTIC_TIMEOUT_BACKUP:-10800} t_forget=${RESTIC_TIMEOUT_FORGET:-900} t_prune=${RESTIC_TIMEOUT_PRUNE:-7200} t_ls=${RESTIC_TIMEOUT_LS:-600}
+stage=${STAGE:-/stage} job=${JOB:-/job} # the container's mounts; the test points them elsewhere
+echo "== $(date -Iseconds) backup ($SOURCE)"
+# move.* (written by run.sh from `hermes backup job`, hermes docs/m5.md, M5d): the directories of a failover group this host serves away from
+# its home, their reports, and the reports of this host's groups served elsewhere, which this run does not write
+paths=$({ grep -v '^[[:space:]]*\(#\|$\)' "$job/paths"; cat "$stage/move.paths" 2>/dev/null || true; })
+excl=$stage/excludes.run
+{ grep -v '^[[:space:]]*\(#\|$\)' "$job/excludes"; cat "$stage/dumps/excludes" 2>/dev/null || true; } > "$excl"
+# an exclude that covers a moved-in directory is dropped for this run (Atlas leaves ~/docker/gitea out while Prometheus serves Gitea)
+if [ -s "$stage/move.paths" ]; then
+  awk 'NR == FNR { moved[$0] = 1; next } { for (p in moved) if (p == $0 || index(p, $0 "/") == 1) next; print }' "$stage/move.paths" "$excl" > "$excl.tmp"
+  mv -f "$excl.tmp" "$excl"
+fi
+
+# find(1) skips the excluded directories too (absolute patterns only; find's -path globs are close enough)
+set --
+while IFS= read -r p; do
+  case "$p" in /*) set -- "$@" -path "$p" -prune -o ;; esac
+done < "$excl"
+rm -rf "$stage/sqlite"
+# restic is given this folder below even when the host has no SQLite database (Prometheus: Postgres only); a missing path
+# makes restic exit 3 and the run stops before any report
+mkdir -p "$stage/sqlite"
+copied=0 kept=0
+# each database once: a moved-in directory under a listed path (Atlas's ~/docker/hub/data/support under ~/docker) is found twice, and a
+# second VACUUM INTO the copy fails and removed it, while the original was already excluded, so neither was backed up
+# shellcheck disable=SC2086 # the paths are one per line, none with spaces (file names below may have them)
+find $paths "$@" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print | sort -u > "$stage/sqlite.list"
+while IFS= read -r f; do
+  [ "$(head -c 15 "$f")" = "SQLite format 3" ] || continue
+  copy=$stage/sqlite$f
+  mkdir -p "$(dirname "$copy")"
+  if sqlite3 "$f" ".timeout 15000" "VACUUM INTO '$copy'" 2>/dev/null &&
+    [ "$(sqlite3 "$copy" 'PRAGMA quick_check' 2>/dev/null)" = ok ]; then
+    printf '%s\n%s-wal\n%s-shm\n%s-journal\n' "$f" "$f" "$f" "$f" >> "$excl"
+    copied=$((copied + 1))
+  else
+    echo "WARN: $f could not be copied consistently; backed up as it is"
+    rm -f "$copy"
+    kept=$((kept + 1))
+  fi
+  # opening a WAL database can create its -shm/-wal as root; give them back to the database's owner
+  owner=$(stat -c %u:%g "$f")
+  for side in "$f-wal" "$f-shm"; do
+    if [ -e "$side" ] && [ "$(stat -c %u:%g "$side")" != "$owner" ]; then
+      chown "$owner" "$side" 2>/dev/null || echo "WARN: could not give $side back to $owner"
+    fi
+  done
+done < "$stage/sqlite.list"
+echo "sqlite: $copied copied, $kept as is"
+
+# shellcheck disable=SC2086
+timeout -k 30 "$t_backup" nice -n 19 restic backup --host "$SOURCE" --exclude-file "$excl" --exclude-caches --json \
+  $paths "$stage/sqlite" "$stage/dumps" > "$stage/backup.json"
+summary=$(jq -c 'select(.message_type == "summary")' "$stage/backup.json")
+rm -f "$stage/backup.json"
+snap=$(echo "$summary" | jq -r '.snapshot_id')
+echo "$summary" | jq -r '"snapshot \(.snapshot_id[0:8]): \(.total_files_processed) files, \(.total_bytes_processed) bytes, \(.data_added) added"'
+
+prune="" t_forget_run=$t_forget
+if [ "$(date -u +%H)" -lt 4 ]; then prune=--prune t_forget_run=$t_prune; fi
+# A forget that fails or times out only skips retention this run: the snapshot is safe and the reports below still renew.
+timeout -k 30 "$t_forget_run" nice -n 19 restic forget --host "$SOURCE" --group-by host \
+  --keep-last 6 --keep-daily 7 --keep-weekly 4 --keep-monthly 6 $prune > "$stage/forget.out" ||
+  echo "WARN: restic forget failed or timed out after ${t_forget_run}s; retention skipped this run" >&2
+grep -E '^(remove|keep|total)|snapshots' "$stage/forget.out" || true
+rm -f "$stage/forget.out"
+
+if [ "${DUMPS_OK:-1}" != 1 ]; then
+  echo "a database dump failed (see above): backup saved, status page reports left as they were" >&2
+  exit 1
+fi
+
+# One report per service: its size in this snapshot (files under its paths, plus the SQLite copies of them).
+mkdir -p "$stage/reports"
+chmod 755 "$stage/reports"
+t=$(date +%s)
+{ grep -v '^[[:space:]]*\(#\|$\)' "$job/services"; cat "$stage/move.services" 2>/dev/null || true; } | while read -r id spaths; do
+  if grep -qxF "$id" "$stage/move.skip" 2>/dev/null; then
+    echo "report $id: not written: its group is served elsewhere"
+    continue
+  fi
+  dirs=""
+  for p in $spaths; do
+    dirs="$dirs $p"
+    case "$p" in "$stage"/*) ;; *) dirs="$dirs $stage/sqlite$p" ;; esac
+  done
+  # shellcheck disable=SC2086
+  # through a file, so a listing cut off by the time limit is never summed as if it were whole
+  if ! timeout -k 30 "$t_ls" restic ls --json --recursive "$snap" $dirs > "$stage/ls.json"; then
+    echo "WARN: restic ls for $id failed or timed out after ${t_ls}s; its report is left as it was" >&2
+    continue
+  fi
+  bytes=$(jq -s '[.[] | select(.struct_type == "node" and .type == "file") | .size] | add // 0' "$stage/ls.json")
+  jq -n --arg id "$id" --arg src "${NAME:-$SOURCE}" --argjson t "$t" --argjson bytes "$bytes" \
+    '{service: $id, last_backup: ($t | todate), last_backup_epoch: $t, source: $src,
+      destination: "Backblaze", docs: 0, bytes: $bytes}' > "$stage/reports/$id.json.tmp"
+  chmod 644 "$stage/reports/$id.json.tmp"
+  mv -f "$stage/reports/$id.json.tmp" "$stage/reports/$id.json"
+  echo "report $id: $bytes bytes"
+done
+rm -f "$stage/ls.json"

@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Tests deploy/restic/verify.sh (hermes docs/m5.md, M5b) with a stub restic whose snapshot is a fixture directory: the piece it picks for each
+# service (the largest SQLite copy, else the first dump, else the largest file), the check of each kind, a broken piece failing the run, and
+# a dry run restoring nothing.
+set -u
+cd "$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)" || exit 1
+pass=0; fail=0
+ok() { pass=$((pass + 1)); }
+bad() { fail=$((fail + 1)); echo "FAIL: $1" >&2; }
+if ! command -v sqlite3 > /dev/null; then
+  echo "restic-verify: sqlite3 missing, skipped"
+  exit 0
+fi
+
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/job" "$T/stage"
+F=$T/snap # what the snapshot holds, at its paths under $F
+d=$T/data
+mkdir -p "$F$d/vault" "$F$T/stage/sqlite$d/vault" "$F$d/photos/lib" "$F$d/git" "$F$T/stage/dumps"
+sqlite3 "$F$T/stage/sqlite$d/vault/db.sqlite3" 'CREATE TABLE t(x); INSERT INTO t VALUES (1)'
+echo small > "$F$T/stage/sqlite$d/vault/small.db"
+printf 'x%.0s' $(seq 1 100) > "$F$d/vault/rsa_key.pem"
+printf '%s\n' '-- PostgreSQL database cluster dump' 'SELECT 1;' '--' '-- PostgreSQL database cluster dump complete' '--' > "$F$T/stage/dumps/pg.sql"
+printf '\x6d\xe2\x99\x81rest' > "$F$T/stage/dumps/chat.archive"
+head -c 3000 /dev/zero > "$F$d/photos/lib/big.jpg"; head -c 10 /dev/zero > "$F$d/photos/lib/small.jpg"
+head -c 5000 /dev/zero > "$F$d/git/repo.pack"
+cat > "$T/job/services" <<EOF
+# id paths
+vault $d/vault
+photos $d/photos $T/stage/dumps/pg.sql
+chat $d/chat $T/stage/dumps/chat.archive
+git $d/git
+gone $d/gone
+EOF
+
+cat > "$T/bin/restic" <<'S'
+#!/bin/sh
+# stub: one snapshot, the files under $SNAP; restore copies one --include into --target
+case "$1" in
+  check) echo "check $*" >> "$STAGE/calls"; [ -z "${CHECK_FAILS:-}" ] && echo "no errors were found" || { echo "error: pack damaged"; exit 1; } ;;
+  snapshots) echo '[{"id":"aaaa1111bbbb2222","time":"2026-10-01T00:00:00Z"},{"id":"cccc3333dddd4444","time":"2026-10-27T00:00:00Z"}]' ;;
+  ls) for a; do last=$a; done; [ "$last" = cccc3333dddd4444 ] || exit 1
+    echo '{"struct_type":"snapshot","id":"cccc3333dddd4444"}'
+    (cd "$SNAP" && find . -type f) | while read -r p; do
+      echo "{\"struct_type\":\"node\",\"type\":\"file\",\"path\":\"${p#.}\",\"size\":$(stat -c %s "$SNAP/$p")}"; done ;;
+  restore) echo "restore $*" >> "$STAGE/calls"; shift 2
+    while [ $# -gt 0 ]; do case "$1" in --target) t=$2; shift ;; --include) i=$2; shift ;; esac; shift; done
+    mkdir -p "$t$(dirname "$i")" && cp "$SNAP$i" "$t$i" ;;
+esac
+S
+chmod +x "$T/bin/restic"
+export PATH="$T/bin:$PATH" STAGE="$T/stage" JOB="$T/job" SNAP="$F" SOURCE=testhost
+run() { rm -f "$T/stage/calls"; sh deploy/restic/verify.sh "$@" > "$T/out" 2> "$T/err"; echo $?; }
+res() { jq -r --arg id "$1" '.items[] | select(.id == $id) | "\(.kind) \(.result) \(.path)"' "$T/stage/verify.json"; }
+
+[ "$(run)" = 1 ] && ok || bad "a run with a service missing from the snapshot did not fail: $(cat "$T/out" "$T/err")"
+[ "$(res vault)" = "sqlite ok $T/stage/sqlite$d/vault/db.sqlite3" ] && ok || bad "vault: $(res vault)"
+[ "$(res photos)" = "dump ok $T/stage/dumps/pg.sql" ] && ok || bad "photos: $(res photos)"
+[ "$(res chat)" = "dump ok $T/stage/dumps/chat.archive" ] && ok || bad "chat: $(res chat)"
+[ "$(res git)" = "file ok $d/git/repo.pack" ] && ok || bad "git: $(res git)"
+[ "$(res gone)" = "none failed $d/gone" ] && ok || bad "gone: $(res gone)"
+week=$(date -u +%V | sed 's/^0//'); [ "$week" -gt 52 ] && week=52
+grep -q -- "--read-data-subset=$week/52" "$T/stage/calls" && ok || bad "the check is not of this week's subset: $(cat "$T/stage/calls")"
+grep -q -- "restore cccc3333dddd4444 .*--verify" "$T/stage/calls" && ok || bad "not restored from the latest snapshot with --verify"
+[ "$(jq -r '.snapshot, .check' "$T/stage/verify.json" | tr '\n' ' ')" = "cccc3333dddd4444 ok " ] && ok || bad "verify.json: $(cat "$T/stage/verify.json")"
+[ -e "$T/stage/verify" ] && bad "the restored files were left behind" || ok
+
+sed -i '/^gone/d' "$T/job/services"
+[ "$(run)" = 0 ] && ok || bad "a run with every piece good fails: $(cat "$T/out")"
+grep -q '^verify: ok' "$T/out" && ok || bad "no 'verify: ok'"
+
+# a damaged database, a cut-off dump, a failed check: each fails the run
+echo 'not a database at all, but big enough to be chosen over small.db' > "$F$T/stage/sqlite$d/vault/db.sqlite3"
+[ "$(run)" = 1 ] && ok || bad "a damaged database passed"
+res vault | grep -q '^sqlite failed' && ok || bad "vault after damage: $(res vault)"
+sed -i '/dump complete/d' "$F$T/stage/dumps/pg.sql"
+run > /dev/null; res photos | grep -q '^dump failed' && ok || bad "a cut-off dump passed: $(res photos)"
+sqlite3 "$F$T/stage/sqlite$d/vault/db.sqlite3.new" 'CREATE TABLE t(x)' && mv "$F$T/stage/sqlite$d/vault/db.sqlite3.new" "$F$T/stage/sqlite$d/vault/db.sqlite3"
+echo '-- PostgreSQL database cluster dump complete' >> "$F$T/stage/dumps/pg.sql"
+[ "$(CHECK_FAILS=1 run)" = 1 ] && ok || bad "a failed check passed"
+[ "$(jq -r .check "$T/stage/verify.json")" = failed ] && ok || bad "verify.json does not say the check failed"
+
+# a dry run: says what it would restore, checks and restores nothing
+[ "$(run --dry-run)" = 0 ] && ok || bad "a dry run fails: $(cat "$T/out")"
+grep -qE '^(check|restore)' "$T/stage/calls" 2>/dev/null && bad "a dry run read data: $(cat "$T/stage/calls")" || ok
+[ "$(res git)" = "file planned $d/git/repo.pack" ] && ok || bad "dry run git: $(res git)"
+
+# VERIFY_MAX_MB: a database over it is passed over for the next
+[ "$(VERIFY_MAX_MB=0 run)" = 1 ] && ok || bad "with nothing small enough the run passed"
+
+echo "restic-verify: $pass passed, $fail failed"
+[ "$fail" = 0 ]

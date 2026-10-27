@@ -1,0 +1,45 @@
+# Left out of every Hestia snapshot (restic exclude patterns). Live SQLite files and the Postgres/Mongo data
+# directories are left out by backup.sh itself, after copying or dumping them.
+# this job and the one before it (stage, cache)
+/home/rootiest/docks/restic
+/home/rootiest/docks/restic-ha
+# Immich: thumbnails and transcoded videos are generated again from the originals
+/home/rootiest/docks/immich-app/library/thumbs
+/home/rootiest/docks/immich-app/library/encoded-video
+# LibreChat: the git checkout (the images hold the app), the search index (rebuilt from Mongo) and logs
+/home/rootiest/docks/LibreChat/.git
+/home/rootiest/docks/LibreChat/.github
+/home/rootiest/docks/LibreChat/api
+/home/rootiest/docks/LibreChat/client
+/home/rootiest/docks/LibreChat/packages
+/home/rootiest/docks/LibreChat/e2e
+/home/rootiest/docks/LibreChat/helm
+/home/rootiest/docks/LibreChat/utils
+/home/rootiest/docks/LibreChat/node_modules
+/home/rootiest/docks/LibreChat/meili_data_*
+/home/rootiest/docks/LibreChat/logs
+# Obsidian (web): browser caches
+/home/rootiest/docks/obsidian-web/config/.cache
+/home/rootiest/docks/obsidian-web/config/.config/**/Cache
+/home/rootiest/docks/obsidian-web/config/.config/**/Code Cache
+/home/rootiest/docks/obsidian-web/config/.config/**/GPUCache
+# Home Assistant: crash dumps, corrupt databases set aside, its own backups, and what it downloads again
+/var/lib/homeassistant/homeassistant/core
+/var/lib/homeassistant/homeassistant/core.*
+/var/lib/homeassistant/homeassistant/*.corrupt.*
+/var/lib/homeassistant/homeassistant/.cache
+/var/lib/homeassistant/homeassistant/.skyfield
+/var/lib/homeassistant/homeassistant/tts
+/var/lib/homeassistant/homeassistant/backups
+/var/lib/homeassistant/homeassistant/tmp_backups
+# add-on caches
+/var/lib/homeassistant/apps/data/*/.cache
+# Hermes: only its state database matters (icon deployment records); the binaries are rebuilt by a deploy, and its standby copies
+# (replicas/) and the snapshots it lends (replica-out/) are copies of data its home backs up (hermes docs/m5.md, M5a)
+/home/rootiest/.local/share/hermes/releases
+/home/rootiest/.local/share/hermes/staging
+/home/rootiest/.local/share/hermes/replicas
+/home/rootiest/.local/share/hermes/replica-out
+__pycache__
+*.log
+*.log.*

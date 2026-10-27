@@ -17,6 +17,7 @@ the source and regenerate.
 - [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
 - [m1.md](m1.md): the heartbeat milestone (done): what the hub reads and how the cutover went.
 - [tasks.md](tasks.md): the maintenance tasks on each host: state, schedules, modes and how to stop them.
+- [backup.md](backup.md): the restic job on each host (`deploy/restic`): what it backs up, the B2 repositories, the weekly restore check and restoring.
 - [icons.md](icons.md): icon tracking: which icon each service shows, whether it is the current one in rootiest-icons.
 - [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
 - [notify.md](notify.md): the plan for one notification function (notifiers, routes, failover) between M3 and M4.

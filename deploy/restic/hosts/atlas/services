@@ -1,0 +1,13 @@
+# <catalog service id> <paths...>: one status page report each (stage/reports/<id>.json), sized from the snapshot.
+# Dumps are named after their container (dumps.sh).
+vault  /home/rootiest/docker/vaultwarden
+auth   /home/rootiest/docker/pocket-id
+gate   /home/rootiest/docker/tinyauth
+gists  /home/rootiest/docker/opengist
+wakapi /home/rootiest/docker/wakapi /stage/dumps/wakapi-db.sql
+notes  /home/rootiest/docker/memos
+joplin /home/rootiest/docker/joplin /stage/dumps/joplin-joplin-db-1.sql
+links  /home/rootiest/docker/kutt
+ntfy   /home/rootiest/docker/netfy/ntfy
+molly  /home/rootiest/docker/netfy/molly
+pds    /home/rootiest/docker/pds

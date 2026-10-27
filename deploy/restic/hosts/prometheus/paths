@@ -1,0 +1,3 @@
+# Backed up from Prometheus (each also mounted in job.env)
+/home/rootiest/docker
+/home/rootiest/.local/share/hermes

@@ -1,0 +1,21 @@
+# Left out of every Atlas snapshot (restic exclude patterns). Live SQLite files and the Postgres data directories are
+# left out by backup.sh itself, after copying or dumping them.
+# this job (stage, cache)
+/home/rootiest/docker/restic
+# copies made for the standby on Heracles, and manual copies from before upgrades
+/home/rootiest/docker/.standby
+/home/rootiest/docker/pocket-id-data-backup-*
+# Gitea's standby copy since the move to Prometheus (2026-10-24): the live data is backed up there
+/home/rootiest/docker/gitea
+# caches
+/home/rootiest/docker/netfy/ntfy/cache
+/home/rootiest/docker/vaultwarden/vw-data/icon_cache
+# Hermes: only its state database matters (icon deployment records); the binaries are rebuilt by a deploy, and its standby copies
+# (replicas/) and the snapshots it lends (replica-out/) are copies of data its home backs up (hermes docs/m5.md, M5a)
+/home/rootiest/.local/share/hermes/releases
+/home/rootiest/.local/share/hermes/staging
+/home/rootiest/.local/share/hermes/replicas
+/home/rootiest/.local/share/hermes/replica-out
+__pycache__
+*.log
+*.log.*

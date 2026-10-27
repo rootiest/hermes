@@ -1,0 +1,160 @@
+# Backups (restic to Backblaze B2)
+
+The job's code is `deploy/restic/` here, moved from rootiest-hub on 2026-10-27 ([m5.md](m5.md), M5e); the status page rows that read its reports
+are rootiest-hub's.
+
+Each host with data runs one restic job that backs up everything worth keeping, incrementally, to its own encrypted
+repository in the B2 bucket `rootiest-backups`:
+
+| Host | Repository | When | What |
+|---|---|---|---|
+| Hestia (rootiest-server) | `b2:rootiest-backups:hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, CopyParty, SFTPGo, Obsidian web and the rest of `~/docks` |
+| Atlas (racknerd) | `b2:rootiest-backups:atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
+| Heracles (racknerd-2) | `b2:rootiest-backups:heracles` | every 6 hours (:47) | the hub: the status page history and the support desk (its other directories are standby copies of Atlas) |
+| Prometheus (contabo) | `b2:rootiest-backups:prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
+
+Each server running the status page keeps its own history (`status.db`), so each is backed up from its own host.
+The page's "Backup of Status page" and "Backup of Support desk" rows follow Heracles's job; Atlas's copy of the history
+is in the Atlas job and has no row of its own.
+Only changed data is uploaded, compressed and encrypted on the host before it leaves. Retention, per host: the last 6
+snapshots, then one a day for 7 days, one a week for 4 weeks and one a month for 6 months; the first run after 00:00 UTC
+prunes what no snapshot needs any more.
+
+Home Assistant also keeps its own daily backup (all add-ons but Puppet, with history) on Hestia and Google Drive, for a
+one-click restore during onboarding.
+
+## Status page
+
+Each backed-up service has a "Backup of …" row: `backup.sh` writes `stage/reports/<id>.json` after every successful
+run (`services` in the host's job lists which paths belong to which service, and the size is that part of the
+snapshot). The heartbeat passes them on (the host's `backups` in the Hermes manifest), and the Caddy site publishes its own as
+`/.well-known/rootiest-backup.json` (`import backup <heartbeat> <id>`). A row warns when no backup has finished for
+26 hours. If a database dump fails, the backup is still saved but the reports are not renewed, so the rows go stale.
+
+A restic step that talks to B2 has a time limit, so one stuck on a stalled connection cannot hold the job: on 2026-10-14 a hung
+`restic forget` kept Atlas's job running for 20 hours and every later run was skipped ("previous backup still running"), which
+left no snapshots and stale reports (the status rows warned after 26 hours). Now `backup` gets 3 hours, `forget` 15 minutes (2 hours
+when it also prunes) and each `ls` 10 minutes, killed after a 30 s grace. A forget that times out only skips retention that run; a
+`ls` that times out leaves that service's report as it was; a backup that times out fails the run. Override with
+`RESTIC_TIMEOUT_BACKUP`, `_FORGET`, `_PRUNE` and `_LS` (seconds) in the host's `.env`. Each database dump gets 30 minutes
+(`RESTIC_TIMEOUT_DUMP` in `dumps.sh`'s environment); one over it counts as a failed dump.
+
+The crontab line runs `run.sh` through Hermes's `hermes-job restic` ([m5.md](m5.md), M5c), so the status page shows a run that
+fails (`task restic failed (exit N, ...)`) at once, and one that stops running after the job's `max_age` in the manifest. A run that finds
+another still going (a backup, or the weekly check) waits up to an hour (`BACKUP_WAIT`), then fails: a stuck job shows as failed, where it
+used to be skipped quietly. Hermes holds the job while a failback replaces the home's data (`receive.pause_jobs`); a held run exits 0 and
+is not recorded. By hand: `~/.local/share/hermes/hermes-job restic -- ~/docker/restic/run.sh` (Hestia: `~/docks/restic`).
+
+## When a failover group is served by its backup
+
+A service in a failover group is backed up where it runs ([m5.md](m5.md), M5d). At its start each run asks Hermes
+(`hermes backup job`, from the host's placement) what to add and what to leave unreported:
+
+- `add <id> <dir>...`: a group this host serves away from its home. The directories (the service's compose directory here, or the
+  backup's `paths` in the Hermes manifest) are mounted, backed up into **this host's** repository, and reported as `<id>`, with
+  `source` this host. An exclude that covers them is dropped for the run (Atlas leaves out `~/docker/gitea` otherwise).
+- `skip <id>`: a group of this host served elsewhere. Its stopped copy is still backed up, but its report is not written: a fresh
+  report of a stale copy would hide where the writes are. The status page reads the serving host's report.
+
+While every group is at home Hermes says nothing, and when Hermes is missing or cannot read its placement the run is as written
+(`move: ... the run is as written` in the log). The hub's status history (`status`) never moves.
+
+To restore a period spent away, use the serving host's repository: the reports' `source` and each snapshot's host
+(`./run.sh snapshots`) say which. Group A's data while Heracles served it is in `b2:rootiest-backups:heracles`, under the same paths as on Atlas.
+
+## Restore checks
+
+Once a week each host checks that its backups can be read back ([m5.md](m5.md), M5b): `run.sh verify`, from cron at `VERIFY_CRON`
+(`job.env`), wrapped as `hermes-job restic-verify` so the status page shows a failed check, or none for 8 days. It waits for a running
+backup (`run.lock`, up to an hour), then, in the `restic-backup` image (`verify.sh`):
+
+- `restic check --read-data-subset=<n>/52`, n the ISO week, so a year reads every pack once;
+- for each service in `services`, one piece of the latest snapshot, restored with `restic restore --verify` into `stage/verify/` (removed
+  after): its largest SQLite copy (`PRAGMA quick_check` must say `ok`), else its first dump (a `.sql` must end with "PostgreSQL database
+  cluster dump complete", an `.archive` start with mongodump's magic bytes), else its largest file. Each is at most `VERIFY_MAX_MB` (1024).
+  A service with nothing in the snapshot fails.
+
+Each item and the result go to `verify.log`, `stage/verify.json` and the exit code. `./run.sh verify --dry-run` shows the subset and the
+piece it would restore per service without reading file data. Time limits in `.env`: `RESTIC_TIMEOUT_CHECK` (7200 s),
+`RESTIC_TIMEOUT_RESTORE` (3600 s per piece).
+
+## Hermes's state database
+
+Every host's job also backs up `~/.local/share/hermes` (in `paths` and `MOUNTS`, writable like the other SQLite mounts), minus `releases/`
+and `staging/`, the binaries a deploy puts back. Its standby copies (`replicas/`) and the snapshots it lends (`replica-out/`) are left out too: they are copies of data their home
+backs up (on Heracles and Prometheus they were most of the snapshot, Gitea's 6.5 to 6.9 GB). What it keeps is `state.db`, copied by `backup.sh` like any SQLite file (`VACUUM INTO`, then
+`PRAGMA quick_check`); the snapshot holds it at `/stage/sqlite/home/rootiest/.local/share/hermes/state.db`. The task history in it is rebuilt
+by the tasks, but the icon deployment records (Hermes M2e) cannot be, which is why it is backed up. Restore it by hand with the `restore` example below,
+into a directory, and copy it over `state.db` with Hermes stopped.
+
+## How it works
+
+`deploy/restic`, installed per host from the workstation with `deploy/restic/install.sh <host>`:
+
+- `hosts/<host>/`: `job.env` (SSH name, directory, schedule, memory cap, mounts), `paths`, `excludes` and `services`.
+- On the host, `~/docks/restic` (Hestia) or `~/docker/restic` (Atlas): those files, the scripts, `.env`
+  (`RESTIC_REPOSITORY`, `RESTIC_PASSWORD`, the host's B2 key; mode 0600), `backup.log`, and a crontab entry wrapped in
+  `hermes-job restic`.
+- `run.sh` first runs `dumps.sh` on the host: every running Postgres and Mongo container (found by image) is dumped
+  into `stage/dumps/<container>.sql` or `.archive`, and its data directory left out of the snapshot.
+- Then `backup.sh` runs in the `restic-backup` image (restic 0.19, sqlite3, jq) with the paths mounted at their real
+  locations: every SQLite database found is copied with `VACUUM INTO` into `stage/sqlite/<its path>`, checked with
+  `PRAGMA quick_check`, and the live file left out. A database that cannot be read within 15 seconds (Music Assistant
+  holds its own in exclusive mode) is backed up as it is, with a warning in the log.
+- The container is memory-capped and runs at low CPU priority, so a backup cannot push its host into swap. A run that
+  meets one still going waits up to an hour for it, then fails.
+- Regenerable data is left out: Immich thumbnails and transcodes, LibreChat's source checkout and search index,
+  caches, logs, Home Assistant's crash dumps and its own backup files.
+
+The B2 keys are one per host, each limited to the bucket and its own folder (`hestia/`, `atlas/`, `heracles/`, `prometheus/`), so one host cannot
+touch the other's backups. They live on the workstation in `~/.config/rootiest/b2-backup.env` (mode 0600:
+`B2_BUCKET` and `<HOST>_B2_KEY_ID`, `<HOST>_B2_KEY` for `HESTIA`, `ATLAS`, `HERACLES` and `PROMETHEUS`); the installer copies each host's
+own key into its `.env`. restic deletes every version of a file it removes, so the bucket's lifecycle rule (hidden
+versions deleted after 30 days) only covers files hidden in the B2 web UI: a host whose key is stolen can still delete
+its own backups (not the other host's). A second copy elsewhere (for example `restic copy` to Google Drive) is the
+answer to that.
+
+To add a host: create a B2 key limited to `<host>/`, add `<HOST>_B2_KEY_ID` and `<HOST>_B2_KEY` to the key file, copy
+`hosts/atlas` to `hosts/<host>`, adjust it, and run the installer.
+
+## The passwords
+
+Each repository password exists only in that host's `.env`. **Without it the backups cannot be read.** Copy each into
+Vaultwarden:
+
+```sh
+ssh rootiest-server 'grep RESTIC_PASSWORD ~/docks/restic/.env'
+ssh racknerd 'grep RESTIC_PASSWORD ~/docker/restic/.env'
+ssh racknerd-2 'grep RESTIC_PASSWORD ~/docker/restic/.env'
+```
+
+## Restore
+
+On the host, `run.sh` with arguments runs restic in the same container, with the same mounts and `stage` at `/stage`:
+
+```sh
+cd ~/docker/restic                                     # Atlas and Heracles; ~/docks/restic on Hestia
+./run.sh snapshots                                     # list
+./run.sh ls latest /home/rootiest/docker/vaultwarden   # browse
+./run.sh restore latest --target /stage/restore --include /home/rootiest/docker/vaultwarden
+```
+
+The files land in `stage/restore/<original path>`. Databases are restored from their copies, not from the live paths:
+
+- SQLite: `/stage/sqlite/<original path>`, for example `/stage/sqlite/home/rootiest/docker/vaultwarden/vw-data/db.sqlite3`.
+  Stop the app, put the file back, delete any `-wal`/`-shm` beside it, start the app.
+- Postgres: `/stage/dumps/<container>.sql` (`pg_dumpall`). Start the database container on an empty data directory,
+  then `docker exec -i <container> psql -U <user> -d postgres < <container>.sql`.
+- Mongo (LibreChat): `/stage/dumps/chat-mongodb.archive`, restored with
+  `docker exec -i chat-mongodb mongorestore --archive --drop < chat-mongodb.archive`.
+- Home Assistant: stop it (`ha core stop`), restore `/var/lib/homeassistant/homeassistant` and `apps`, put the
+  database copy back as `home-assistant_v2.db`, then start it.
+
+If the host itself is gone, any machine with restic, the host's B2 key and its password can read the repository:
+
+```sh
+export B2_ACCOUNT_ID=… B2_ACCOUNT_KEY=… RESTIC_PASSWORD=…
+restic -r b2:rootiest-backups:atlas snapshots
+```
+
+The Hestia repository also holds the Home Assistant snapshots from before B2 (copied from Heracles, paths under `/ha`).

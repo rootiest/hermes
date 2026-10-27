@@ -1,0 +1,5 @@
+# <catalog service id> <paths...>: one status page report each (stage/reports/<id>.json), sized from the snapshot.
+# Dumps are named after their container (dumps.sh).
+mattermost /home/rootiest/docker/mattermost /stage/dumps/mattermost-postgres.sql
+# git: Gitea, moved here from Atlas on 2026-10-24 (hermes docs/m4f.md)
+git        /home/rootiest/docker/gitea

@@ -169,3 +169,41 @@ func TestTheBackupsOfAGroupPublishTheirMovingReports(t *testing.T) {
 		t.Errorf("prometheus: %+v", got)
 	}
 }
+
+func TestJobFiles(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(`
+version: 1
+hosts:
+  atlas:
+    tailnet: 100.64.0.1
+    role: witness
+    backup_job:
+      paths: [docker, {path: /var/lib/docker/volumes/caddy_data/_data, ro: true}]
+      excludes: [/home/u/docker/restic, "/home/u/docker/x/**/Code Cache", "*.log"]
+    backups:
+      - {id: vault, report: docker/restic/stage/reports/vault.json, paths: [docker/vaultwarden]}
+      - {id: wakapi, report: docker/restic/stage/reports/wakapi.json, paths: [docker/wakapi], dumps: [wakapi-db.sql]}
+  heracles: {tailnet: 100.64.0.2, role: worker}
+services:
+  x: {compose: docker/x, home: atlas}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := JobFiles(m, "atlas", "/home/u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Files{
+		Paths:    []string{"/home/u/docker", "/var/lib/docker/volumes/caddy_data/_data"},
+		Mounts:   []string{"/home/u/docker", "/var/lib/docker/volumes/caddy_data/_data:ro"},
+		Excludes: []string{"/home/u/docker/restic", "/home/u/docker/x/**/Code Cache", "*.log"},
+		Services: []string{"vault /home/u/docker/vaultwarden", "wakapi /home/u/docker/wakapi /stage/dumps/wakapi-db.sql"},
+	}
+	if !reflect.DeepEqual(f, want) {
+		t.Errorf("JobFiles:\n got %+v\nwant %+v", f, want)
+	}
+	if _, err := JobFiles(m, "heracles", "/home/u"); err == nil {
+		t.Error("a host with no backup_job has no job files")
+	}
+}

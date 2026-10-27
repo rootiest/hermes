@@ -104,6 +104,33 @@ type Host struct {
 	// BackupReports is the folder where this host's restic job writes its reports (relative to the home directory). On a backup of a failover
 	// group it also publishes the group's moving backups from there, as the job writes them while it serves the group (docs/m5.md, M5d).
 	BackupReports string `yaml:"backup_reports,omitempty"`
+	// BackupJob is what this host's restic job (deploy/restic) backs up; with it, each of the host's backups says its paths and dumps. The
+	// job is given both on each run by `hermes backup job --files` (docs/m5.md, M5e).
+	BackupJob *BackupJob `yaml:"backup_job,omitempty"`
+}
+
+// BackupJob is the restic job's own part: the directories it backs up (each also mounted into its container at its own path) and the restic
+// exclude patterns, written as restic reads them (an absolute pattern for one directory, a bare name for every match).
+type BackupJob struct {
+	Paths    []JobPath `yaml:"paths"`
+	Excludes []string  `yaml:"excludes,omitempty"`
+}
+
+// JobPath is a directory the job backs up: relative to the home directory, or absolute. RO mounts it read-only (the job then cannot copy a
+// SQLite database there, which needs to take its lock). Written as a plain path, or as {path, ro}.
+type JobPath struct {
+	Path string `yaml:"path"`
+	RO   bool   `yaml:"ro,omitempty"`
+}
+
+// UnmarshalYAML reads a plain path, or {path, ro}.
+func (p *JobPath) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		*p = JobPath{}
+		return n.Decode(&p.Path)
+	}
+	type plain JobPath
+	return n.Decode((*plain)(p))
 }
 
 // Notify is where a host finds its notification credentials. No credential enters the manifest. Secrets names the mode-0600 YAML file with the secrets
@@ -239,9 +266,13 @@ type Backup struct {
 	// A backup of a service in a failover group moves with the group (docs/m5.md, M5d): while the group is served away from this host, the host
 	// that serves it backs the data up and publishes the report. Paths are the directories that hold it there (relative to the home directory);
 	// none: the service's compose directory on that host, which holds its data and its standby copy. Stays keeps the backup here whatever the
-	// group does (the hub's status history, which each host keeps for itself).
+	// group does (the hub's status history, which each host keeps for itself). A backup of no service may have paths, but cannot move.
 	Paths []string `yaml:"paths,omitempty"`
 	Stays bool     `yaml:"stays,omitempty"`
+	// Dumps are the database dumps that belong to the backup, file names under the job's stage/dumps (dumps.sh names them after their
+	// container: wakapi-db.sql, chat-mongodb.archive). On a host with backup_job, Paths is required and holds where the data is on this host
+	// (docs/m5.md, M5e).
+	Dumps []string `yaml:"dumps,omitempty"`
 }
 
 // Service is one Compose project, or a group of them.

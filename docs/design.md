@@ -371,7 +371,7 @@ Each stage ends in a state where the old scripts still work and can be switched 
 | **M3.5** (plan: [notify.md](notify.md)) | One notification function in the binary: notifiers (ntfy, MQTT, Mattermost) and severity routes in the manifest with endpoint and channel failover, `hermes notify`, `POST /v1/notify`, a key on every host | Every existing alert goes through it; a drill with the first ntfy endpoint blocked still delivers; the M4 simulator can assert on a fake notifier |
 | **M4** (plan: [m4.md](m4.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
 | **M5** | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
-| **M6** | Docs generated from the catalog; infra skills use the API; Iolaus retired | `rootiest-ai-private` facts reduced to narrative |
+| **M6** (plan: [m6.md](m6.md)) | Docs generated from the catalog; infra skills use the API. Iolaus stays for now (the owner, 2026-10-27; its retirement is decided later) | `rootiest-ai-private` facts reduced to narrative |
 
 The Gitea move (issue #55 in `rootiest-ai-private`, plan on file) is paused and becomes the pilot of M4 so the group C bash scripts are never
 written.

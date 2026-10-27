@@ -1,7 +1,0 @@
-# <catalog service id> <paths...>: one status page report each (stage/reports/<id>.json), sized from the snapshot.
-# Dumps are named after their container (dumps.sh).
-home   /var/lib/homeassistant
-photos /home/rootiest/docks/immich-app /stage/dumps/immich_postgres.sql
-chat   /home/rootiest/docks/LibreChat /stage/dumps/chat-mongodb.archive /stage/dumps/vectordb.sql
-disk   /mnt/copyparty
-files  /home/rootiest/docks/sftpgo

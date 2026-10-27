@@ -2,10 +2,11 @@
 # backup.sh: runs inside the restic-backup image (run.sh starts it). One incremental backup of this host to its restic
 # repository on Backblaze B2 (RESTIC_REPOSITORY, RESTIC_PASSWORD, B2_ACCOUNT_ID, B2_ACCOUNT_KEY), then the retention
 # policy, then a report per service for the status page.
-#   /job      the job directory, read-only: paths, excludes, services (see hosts/<host>/ in rootiest-hub)
+#   /job      the job directory, read-only (job.env)
 #   /stage    <job>/stage: dumps/ (database dumps written by dumps.sh on the host), sqlite/ (copies made here),
 #             reports/<id>.json
-#   every path in /job/paths is mounted at its own path, so snapshots show the host's real paths
+#   /stage/job  paths, excludes, services: what to back up, from the manifest (hermes docs/m5.md, M5e)
+#   every path in /stage/job/paths is mounted at its own path, so snapshots show the host's real paths
 # Live SQLite databases cannot be copied file by file while their app writes, so every SQLite file found under the
 # paths is copied with VACUUM INTO (one read transaction, so a busy writer cannot restart it) to
 # /stage/sqlite/<its path>, checked, and the live file left out. A database that cannot be copied within 15 seconds
@@ -19,7 +20,8 @@ umask 077 # database copies; the reports below are made readable for the heartbe
 # job for 20 hours (2026-10-14): every later run was skipped as "previous backup still running", so no snapshot and
 # no report for a day. A step over its limit is killed (30 s grace), so the next run starts fresh. Override in .env.
 t_backup=${RESTIC_TIMEOUT_BACKUP:-10800} t_forget=${RESTIC_TIMEOUT_FORGET:-900} t_prune=${RESTIC_TIMEOUT_PRUNE:-7200} t_ls=${RESTIC_TIMEOUT_LS:-600}
-stage=${STAGE:-/stage} job=${JOB:-/job} # the container's mounts; the test points them elsewhere
+stage=${STAGE:-/stage}
+job=${JOB:-$stage/job} # paths, excludes, services: the manifest's, written by run.sh from `hermes backup job --files` (M5e); the tests point it elsewhere
 echo "== $(date -Iseconds) backup ($SOURCE)"
 # move.* (written by run.sh from `hermes backup job`, hermes docs/m5.md, M5d): the directories of a failover group this host serves away from
 # its home, their reports, and the reports of this host's groups served elsewhere, which this run does not write

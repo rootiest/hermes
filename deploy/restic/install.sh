@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # install.sh <host>: run by the owner on the workstation. Sets up incremental restic backups of one host to Backblaze B2
-# (docs/backup.md); <host> is a directory under hosts/ (hestia, atlas, heracles, prometheus).
-#   1. copies the scripts and the host's job files to ~/<DIR> on the host
+# (docs/backup.md); <host> is a directory under hosts/ (hestia, atlas, heracles, prometheus). What it backs up is the manifest's
+# (backup_job, backups), given to each run by Hermes (docs/m5.md, M5e).
+#   1. copies the scripts and the host's job.env to ~/<DIR> on the host
 #   2. the first time, writes the host's .env (mode 0600): the B2 key for that host from
 #      ~/.config/rootiest/b2-backup.env on this machine (<HOST>_B2_KEY_ID, <HOST>_B2_KEY, B2_BUCKET) and a repository
 #      password made on the host itself, never printed or stored here
@@ -37,7 +38,9 @@ for f in Dockerfile backup.sh verify.sh dumps.sh run.sh; do
   m=755; [ "$f" = Dockerfile ] && m=644
   put "$f" "$f" "$m"
 done
-for f in job.env paths excludes services; do put "hosts/$host/$f" "$f" 644; done
+put "hosts/$host/job.env" job.env 644
+# what to back up comes from the manifest since M5e (hermes backup job --files, at each run): the hand-written lists are set aside
+R "cd ~/$DIR && for f in paths excludes services; do if [ -e \$f ]; then mv -f \$f \$f.bak-$ts; echo \"  ~/$DIR/\$f set aside (\$f.bak-$ts)\"; fi; done"
 
 echo "2/4 $SSH_HOST: secrets"
 if R "test -f ~/$DIR/.env"; then

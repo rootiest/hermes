@@ -1,9 +1,0 @@
-# Backed up from Hestia (each also mounted in job.env)
-/var/lib/homeassistant/homeassistant
-/var/lib/homeassistant/apps
-/var/lib/homeassistant/app_configs
-/var/lib/homeassistant/ssl
-/var/lib/homeassistant/share
-/home/rootiest/docks
-/mnt/copyparty
-/home/rootiest/.local/share/hermes

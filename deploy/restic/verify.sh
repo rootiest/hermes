@@ -2,7 +2,7 @@
 # verify.sh [--dry-run]: runs inside the restic-backup image (`run.sh verify`, weekly from cron). Checks that this host's backups can be read
 # back (hermes docs/m5.md, M5b):
 #   1. restic check --read-data-subset=<n>/52, n the ISO week (52 for week 53): each week reads a different part, a year every pack once;
-#   2. one piece per service in /job/services, from the host's latest snapshot, restored with --verify (restic re-reads what it wrote and
+#   2. one piece per service in /stage/job/services, from the host's latest snapshot, restored with --verify (restic re-reads what it wrote and
 #      compares it with the snapshot) into /stage/verify and checked by kind, the first that exists of:
 #        its largest SQLite copy under /stage/sqlite<path> (PRAGMA quick_check is ok),
 #        its first dump (a .sql ends "PostgreSQL database cluster dump complete", an .archive starts with mongodump's magic bytes),
@@ -13,7 +13,8 @@
 set -eu
 umask 077
 t_check=${RESTIC_TIMEOUT_CHECK:-7200} t_restore=${RESTIC_TIMEOUT_RESTORE:-3600} t_ls=${RESTIC_TIMEOUT_LS:-600}
-stage=${STAGE:-/stage} job=${JOB:-/job} # the container's mounts; the test points them elsewhere
+stage=${STAGE:-/stage}
+job=${JOB:-$stage/job} # services: the manifest's, written by run.sh (M5e); the test points it elsewhere
 max=$((${VERIFY_MAX_MB:-1024} * 1048576))
 dry=0
 [ "${1:-}" = --dry-run ] && dry=1

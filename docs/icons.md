@@ -1,6 +1,6 @@
 # Icon tracking
 
-Hermes checks that the icons a service shows are the current ones in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons) (design: [m2.md](m2.md), M2e). It only **checks and reports**; nothing is deployed. A stale icon is not an outage, so it is **drift** (see [catalog.md](catalog.md)), never a `/problems` line or a status-page row.
+Hermes checks that the icons a service shows are the current ones in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons) (design: [m2.md](m2.md), M2e). The checks only **report**; a deploy is a person's command, `hermes icons deploy` ([below](#deploying), [m5.md](m5.md), M5f). A stale icon is not an outage, so it is **drift** (see [catalog.md](catalog.md)), never a `/problems` line or a status-page row.
 
 ## What it compares
 
@@ -54,6 +54,37 @@ hermes icons mark --baseline --as-of 2026-10-16T23:59:59Z [--force]
 
 `GET /v1/icons` serves the same report ([api.md](api.md)); the findings are also in the catalog's drift.
 
+## Deploying
+
+```
+hermes icons deploy SERVICE [--target SOURCE] [--apply] [--force] [--backup-dir DIR] [--manifest FILE] [--host H]
+```
+
+Without `--apply` it prints the plan (each target: `current`, `would replace` with the old and new SHA-256, or `refused` and why) and changes
+nothing. With it, each stale target (each one, with `--force`) is:
+
+1. fetched from `https://pages.rootiest.fyi/icons/<source>`;
+2. backed up: the deployed bytes, read as `verify` reads them, into the run's folder;
+3. written by its adapter;
+4. read back: bytes that differ from the published file fail the run, which names the folder with the old ones.
+
+| `verify` | Adapter | Runs |
+|---|---|---|
+| `file` | written in place through a temporary file (the old file's mode is kept; its folder must exist) | on the target's host |
+| `container` | the path is mapped to the container's bind mount and written there (Kutt's `custom/`); no bind mount: refused | on the target's host |
+| `url` on Pocket ID's API (`/api/oidc/clients/<id>/logo`, `/api/application-images/<kind>`, on a `pocket-id` hostname) | uploaded as `rid.sh` does: POST for a client's logo, PUT for an application image | wherever `ROOTIEST_ID_API_KEY` is set: the workstation, with `--manifest` |
+| any other `url` (the hub's images) | none: a release of its own (rootiest-hub `docs/deploy.md`) | verified only |
+
+A file or container target of a service in a failover group is written only on the host that serves the group now (`hermes placement`): a
+file written where the group is not served would be replaced by the failback. A `record: true` target is refused (deploy it by hand, then
+`hermes icons mark`).
+
+**The record.** Each applied run makes a folder, `<time>-<service>`, under `--backup-dir` (on a host `~/.local/share/hermes/icon-backups`,
+which the restic job backs up; on the workstation `~/projects/rootiest-icons/backup`): the old files at their paths (`file/...`,
+`container/<name>/...`, `url/<host>/...`) and `deploy.json` (per target the source, where, adapter, old and new SHA-256, the upstream commit
+and the result). To roll back, copy a file back from there (or upload it again with `rid.sh`). The renders that are not targets (Vaultwarden's
+290×60 logos, Kutt's `favicon-196x196.png` and `logo.png`) stay by hand, as rootiest-icons `docs/deployments.md` describes.
+
 ## What is stored
 
-`state.db` holds `icon_upstream` (a rebuildable cache) and `icon_records` (not rebuildable: they are why the database is in the restic backups, see rootiest-hub `docs/backup.md`).
+`state.db` holds `icon_upstream` (a rebuildable cache) and `icon_records` (not rebuildable: they are why the database is in the restic backups, see [backup.md](backup.md)).

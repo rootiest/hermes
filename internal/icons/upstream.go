@@ -102,22 +102,31 @@ func Sum(b []byte) string {
 
 // Hash is the SHA-256 of the file as published at the public icons URL.
 func (f *Fetcher) Hash(ctx context.Context, source string) (string, error) {
-	resp, err := f.get(ctx, f.pages()+escapePath(source))
+	b, err := f.File(ctx, source)
 	if err != nil {
 		return "", err
+	}
+	return Sum(b), nil
+}
+
+// File is the file as published at the public icons URL.
+func (f *Fetcher) File(ctx context.Context, source string) ([]byte, error) {
+	resp, err := f.get(ctx, f.pages()+escapePath(source))
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return "", ErrNotFound
+		return nil, ErrNotFound
 	case resp.StatusCode != http.StatusOK:
-		return "", fmt.Errorf("%s: %s", source, resp.Status)
+		return nil, fmt.Errorf("%s: %s", source, resp.Status)
 	}
 	b, err := read(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", source, err)
+		return nil, fmt.Errorf("%s: %w", source, err)
 	}
-	return Sum(b), nil
+	return b, nil
 }
 
 type apiCommit struct {

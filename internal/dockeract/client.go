@@ -498,6 +498,45 @@ func (c *Client) MountDest(ctx context.Context, container, volume string) (strin
 	return "", fmt.Errorf("docker: %s does not have the volume %s mounted: %w", container, volume, ErrNotFound)
 }
 
+// BindSource is the host path behind path in a container, through the bind mount whose destination holds it: how a file in a container is
+// written from the host (hermes icons deploy, docs/m5.md, M5f). ErrNotFound when no bind mount holds path.
+func (c *Client) BindSource(ctx context.Context, container, path string) (string, error) {
+	if err := validRef(container); err != nil {
+		return "", err
+	}
+	var raw struct {
+		Mounts []struct {
+			Type        string `json:"Type"`
+			Source      string `json:"Source"`
+			Destination string `json:"Destination"`
+		} `json:"Mounts"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/containers/"+container+"/json", nil, &raw); err != nil {
+		return "", err
+	}
+	binds := map[string]string{}
+	for _, m := range raw.Mounts {
+		if m.Type == "bind" {
+			binds[m.Destination] = m.Source
+		}
+	}
+	return bindSource(binds, container, path)
+}
+
+// bindSource maps path through the longest bind destination that holds it.
+func bindSource(binds map[string]string, container, path string) (string, error) {
+	best := ""
+	for dest := range binds {
+		if (path == dest || strings.HasPrefix(path, strings.TrimSuffix(dest, "/")+"/")) && len(dest) > len(best) {
+			best = dest
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("docker: no bind mount of %s holds %s: %w", container, path, ErrNotFound)
+	}
+	return binds[best] + strings.TrimPrefix(path, best), nil
+}
+
 // RemoveVolume removes a volume, never forced.
 func (c *Client) RemoveVolume(ctx context.Context, name string) error {
 	if err := validRef(name); err != nil {

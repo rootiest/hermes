@@ -611,3 +611,25 @@ func TestFakeNetworks(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+func TestBindSource(t *testing.T) {
+	binds := map[string]string{"/kutt/custom": "/home/u/docker/kutt/data/custom", "/kutt": "/srv/kutt", "/var/lib/kutt": "/home/u/docker/kutt/data/db"}
+	for path, want := range map[string]string{
+		"/kutt/custom/images/favicon.ico": "/home/u/docker/kutt/data/custom/images/favicon.ico", // the longest destination wins
+		"/kutt/other":                     "/srv/kutt/other",
+		"/kutt/custom":                    "/home/u/docker/kutt/data/custom",
+		"/kuttx/a":                        "",
+		"/etc/hosts":                      "",
+	} {
+		got, err := bindSource(binds, "kutt", path)
+		if want == "" {
+			if !errors.Is(err, ErrNotFound) {
+				t.Errorf("%s: want not found, got %q %v", path, got, err)
+			}
+			continue
+		}
+		if err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", path, got, err, want)
+		}
+	}
+}

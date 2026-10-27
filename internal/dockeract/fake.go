@@ -27,6 +27,7 @@ type Fake struct {
 	Now           func() time.Time             // default time.Now
 	Archives      map[string][]byte            // "container:/path" -> the tar Archive answers
 	Mounts        map[string]map[string]string // container -> volume -> destination
+	Binds         map[string]map[string]string // container -> bind destination -> host source
 	Files         map[string][]byte            // "container:/path" -> the bytes ReadFile answers; a path with a trailing "/" key is a directory
 	Fail          map[string]error             // "RemoveImage ref" (and so on) -> the error to return, to test failures
 	Calls         []string
@@ -349,4 +350,12 @@ func (f *Fake) MountDest(_ context.Context, container, volume string) (string, e
 		return d, nil
 	}
 	return "", fmt.Errorf("%w: %s has no volume %s", ErrNotFound, container, volume)
+}
+
+// BindSource answers from Binds.
+func (f *Fake) BindSource(_ context.Context, container, path string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("BindSource %s:%s", container, path)
+	return bindSource(f.Binds[container], container, path)
 }

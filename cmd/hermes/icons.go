@@ -25,9 +25,13 @@ const iconsUsage = `usage:
   hermes icons mark SERVICE [--target SOURCE] [--commit SHA] [--checkout DIR] [--note TEXT]
                                                                             record that a record: true target was deployed from the file as of a commit
   hermes icons mark --baseline --as-of TIME [--force] [--note TEXT]         record every record target as current as of a moment (RFC 3339, UTC)
+  hermes icons deploy SERVICE [--target SOURCE] [--apply] [--force]         replace the service's icons with upstream (a backup each run)
 `
 
 func runIcons(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "deploy" {
+		return runIconsDeploy(args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && (args[0] == "status" || args[0] == "refresh" || args[0] == "mark") {
 		return runIconsHost(args[0], args[1:], stdout, stderr)
 	}

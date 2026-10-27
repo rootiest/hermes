@@ -80,6 +80,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	log.Printf("hermes: %s", trusted)
 	signed := manifestSignedAt(o.manifest)
+	manifestSHA := fileSHA256(o.manifest)
 	if err := m.Validate(); err != nil {
 		return fmt.Errorf("%s is not valid: %w", o.manifest, err)
 	}
@@ -122,7 +123,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
-			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Signed: signed, Memory: true, Units: m.Hosts[self].Units})
+			return catalog.Collect(ctx, docker, catalog.Options{Self: self, Home: home, Manifest: m, Version: version, Signed: signed, SHA256: manifestSHA, Memory: true, Units: m.Hosts[self].Units})
 		},
 	}
 	go w.Run(ctx)

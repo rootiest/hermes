@@ -42,6 +42,9 @@ type HostFacts struct {
 	// ManifestSigned is when the manifest this host runs was signed (its .sig), which orders deploys: a host whose peers run a manifest signed later
 	// was left behind by one. Absent when it is not signed.
 	ManifestSigned *time.Time `json:"manifest_signed,omitempty"`
+	// ManifestSHA256 is the hash of the manifest file this host runs, so a reader can tell whether its own copy is the one deployed (hermes docs,
+	// docs/m6.md).
+	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
 }
 
 // Service is a Compose project (or a lone container), with the manifest's view of it when there is one.

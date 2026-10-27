@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"sort"
@@ -30,6 +32,16 @@ func manifestSignedAt(path string) time.Time {
 		return time.Time{}
 	}
 	return at
+}
+
+// fileSHA256 is the hex SHA-256 of a file, "" when it cannot be read.
+func fileSHA256(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // ahead is the peer whose deploy is newest, when it is newer than this host's: a manifest signed later (every deploy signs afresh). Peers that did

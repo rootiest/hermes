@@ -54,6 +54,18 @@ printf 'support %s\n' "$T/data/desk" > "$T/stage/move.services"
 [ "$(run)" = 0 ] && ok || bad "a run with a nested moved-in directory fails: $(cat "$T/err")"
 grep -q "sqlite: 1 copied, 0 as is" "$T/out" && ok || bad "the nested database was not copied once: $(grep -E 'sqlite|WARN' "$T/out")"
 [ -f "$T/stage/sqlite$T/data/desk/support.db" ] && ok || bad "the copy of the nested database is gone"
+
+# SQLITE_DUMP (hermes #223): a database named there is written as SQL text in place of a copy, and left out like a copied one
+rm -f "$T/stage/move.paths" "$T/stage/move.services"
+sqlite3 "$T/data/status.db" 'CREATE TABLE history(ts INTEGER, key TEXT, PRIMARY KEY (ts, key)) WITHOUT ROWID; INSERT INTO history VALUES (1, char(97))'
+out=$(SQLITE_DUMP="$T/elsewhere.db $T/data/status.db" sh deploy/restic/backup.sh 2> "$T/err"; echo "rc=$?")
+case "$out" in *rc=0) ok ;; *) bad "a run with SQLITE_DUMP fails: $(cat "$T/err")" ;; esac
+[ "$(tail -n 1 "$T/stage/sqlite$T/data/status.db.sql" 2>/dev/null)" = "COMMIT;" ] && ok || bad "no finished SQL dump of status.db"
+[ "$(sqlite3 "$T/loaded.db" < "$T/stage/sqlite$T/data/status.db.sql" && sqlite3 "$T/loaded.db" 'SELECT key FROM history')" = a ] && ok || bad "the dump does not load back"
+[ -e "$T/stage/sqlite$T/data/status.db" ] && bad "status.db was copied as well as dumped" || ok
+grep -qx "$T/data/status.db" "$T/stage/excludes.seen" && ok || bad "the dumped database itself was not left out"
+[ -f "$T/stage/sqlite$T/data/desk/support.db" ] && ok || bad "a database not in SQLITE_DUMP was not copied"
+echo "$out" | grep -q "sqlite: 2 copied, 0 as is" && ok || bad "the dump is not counted: $(echo "$out" | grep sqlite)"
 fi
 
 echo "restic-moves: $pass passed, $fail failed"

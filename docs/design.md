@@ -366,15 +366,15 @@ Each stage ends in a state where the old scripts still work and can be switched 
 |---|---|---|
 | **M0** (done 2026-10-16) | Repo scaffold, manifest schema and `manifest check`, `hermes catalog` and the read-only API on every host (user service), `just deploy`, CI. No actions | Catalog matches `docker ps` on all five hosts; drift report understood; deploy and rollback exercised |
 | **M1** (done 2026-10-16, see [m1.md](m1.md)) | Heartbeat parity, status page reads the heartbeat pages | Outputs match the bash heartbeat on each host; old script retired host by host. Talos keeps the old heartbeat (HAOS cannot run Hermes) |
-| **M2** (plan: [m2.md](m2.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
-| **M3** | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
-| **M3.5** (plan: [notify.md](notify.md)) | One notification function in the binary: notifiers (ntfy, MQTT, Mattermost) and severity routes in the manifest with endpoint and channel failover, `hermes notify`, `POST /v1/notify`, a key on every host | Every existing alert goes through it; a drill with the first ntfy endpoint blocked still delivers; the M4 simulator can assert on a fake notifier |
-| **M4** (plan: [m4.md](m4.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
-| **M5** | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
+| **M2** (done 2026-10-17, see [m2.md](m2.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
+| **M3** (done: Hermes's copies replaced the bash pulls at the replication cutover, 2026-10-22, see [m3.md](m3.md)) | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
+| **M3.5** (built in slices M3.5a to d, see [notify.md](notify.md); its action buttons went live with M4) | One notification function in the binary: notifiers (ntfy, MQTT, Mattermost) and severity routes in the manifest with endpoint and channel failover, `hermes notify`, `POST /v1/notify`, a key on every host | Every existing alert goes through it; a drill with the first ntfy endpoint blocked still delivers; the M4 simulator can assert on a fake notifier |
+| **M4** (done 2026-10-26: groups A and B taken over 2026-10-22 and the bash failover retired 2026-10-23, the DNS flip, Gitea's group C; see [m4.md](m4.md), [flip.md](flip.md), [m4g.md](m4g.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
+| **M5** (done 2026-10-27, see [m5.md](m5.md)) | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
 | **M6** (done 2026-10-28, see [m6.md](m6.md)) | Docs generated from the catalog; infra skills use the API. Iolaus stays for now (the owner, 2026-10-27; its retirement is decided later) | `rootiest-ai-private` facts reduced to narrative |
 
-The Gitea move (issue #55 in `rootiest-ai-private`, plan on file) is paused and becomes the pilot of M4 so the group C bash scripts are never
-written.
+The Gitea move (issue #55 in `rootiest-ai-private`) became the pilot of M4, so the group C bash scripts were never written: Gitea moved to
+Prometheus on 2026-10-24 as group C ([m4f.md](m4f.md)).
 
 ## 13. Decisions and open questions
 
@@ -391,8 +391,12 @@ Decided on 2026-10-16:
 | 7 | Runner placement | Done: two runners on Prometheus (user and org scope), which the CI deploy job can use |
 | 8 | Metrics endpoint | Not in M0; add only when something will scrape it |
 
-Still open:
+Still open (reviewed 2026-10-28, after M6):
 
-1. The API port (placeholder `8421`) and the exact allowlist and tag names.
-2. How the witness-silence time and the approval wording are configured per host in the manifest.
-3. Whether the status page reads `/v1/fleet` directly or through a small cache on the witness (decide when M1 starts).
+1. **The API port and the access names.** In use since M0 and relied on by its clients (`fleet.sh`, `hermes docs`, the Home Assistant relay, the hosts themselves):
+   port `8421`, tag `tag:rootiest-server` for hosts and `device_tags: [tag:server]` in the manifest's `access` block. Settled in practice;
+   [api.md](api.md) still calls the port a placeholder, so changing it is a decision of its own.
+2. **Witness adoption by button**, with the witness-silence time and the approval wording per host in the manifest. Not built
+   ([m4.md](m4.md), "Not in M4").
+3. **The status page and the catalog.** Since M1 the status page reads each host's heartbeat pages, not `/v1/fleet`, so no cache on the witness
+   was needed. Reading Hermes's catalog instead of rootiest-hub's `config/catalog.json` is later work ([m6.md](m6.md), "Not in M6").

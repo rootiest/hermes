@@ -12,6 +12,11 @@
 # /stage/sqlite/<its path>, checked, and the live file left out. A database that cannot be copied within 15 seconds
 # (an app holding it in exclusive locking mode, like Music Assistant) stays in as it is (logged). Postgres and Mongo data directories are left out the same
 # way; dumps.sh dumped them first.
+# A database named in SQLITE_DUMP (job.env, space-separated) is written as SQL text instead, to /stage/sqlite/<its path>.sql (hermes #223): a
+# VACUUM INTO copy lays the tables out one after another, so when a table near the front (the status page's 48-hour samples) changes size, every
+# interior b-tree page behind it (which holds page numbers) changes too. Those sit about one per 100 pages, so nearly every chunk restic cuts
+# changes and the whole database is uploaded again each run. The dump lists rows in key order, so a table that only grows at its end changes
+# only at its end, and restic stores a few MB instead of the whole file. Restore: sqlite3 <db> < <db>.sql.
 # Retention: the last 6 snapshots, then one a day for 7 days, a week for 4 weeks and a month for 6 months. The first run
 # after 00:00 UTC also prunes unreferenced data.
 set -eu
@@ -52,8 +57,21 @@ while IFS= read -r f; do
   [ "$(head -c 15 "$f")" = "SQLite format 3" ] || continue
   copy=$stage/sqlite$f
   mkdir -p "$(dirname "$copy")"
-  if sqlite3 "$f" ".timeout 15000" "VACUUM INTO '$copy'" 2>/dev/null &&
-    [ "$(sqlite3 "$copy" 'PRAGMA quick_check' 2>/dev/null)" = ok ]; then
+  dump=0
+  case " ${SQLITE_DUMP:-} " in *" $f "*) dump=1 ;; esac
+  # .dump reads in one transaction and its last line is COMMIT; only when it finished. One that fails falls back to VACUUM INTO.
+  if [ $dump = 1 ]; then
+    if sqlite3 "$f" ".timeout 15000" ".dump" > "$copy.sql.tmp" 2>/dev/null && [ "$(tail -n 1 "$copy.sql.tmp")" = "COMMIT;" ]; then
+      mv -f "$copy.sql.tmp" "$copy.sql"
+      echo "sqlite: $f dumped as SQL ($(du -m "$copy.sql" | cut -f1) MB)"
+    else
+      rm -f "$copy.sql.tmp"
+      echo "WARN: $f could not be dumped; copied with VACUUM INTO instead"
+      dump=0
+    fi
+  fi
+  if [ $dump = 1 ] || { sqlite3 "$f" ".timeout 15000" "VACUUM INTO '$copy'" 2>/dev/null &&
+    [ "$(sqlite3 "$copy" 'PRAGMA quick_check' 2>/dev/null)" = ok ]; }; then
     printf '%s\n%s-wal\n%s-shm\n%s-journal\n' "$f" "$f" "$f" "$f" >> "$excl"
     copied=$((copied + 1))
   else

@@ -85,6 +85,20 @@ echo '-- PostgreSQL database cluster dump complete' >> "$F$T/stage/dumps/pg.sql"
 grep -qE '^(check|restore)' "$T/stage/calls" 2>/dev/null && bad "a dry run read data: $(cat "$T/stage/calls")" || ok
 [ "$(res git)" = "file planned $d/git/repo.pack" ] && ok || bad "dry run git: $(res git)"
 
+# a database dumped as SQL (SQLITE_DUMP, hermes #223): the .sql is the largest piece, loaded into a scratch database and checked
+mkdir -p "$F$d/status" "$F$T/stage/sqlite$d/status"
+sqlite3 "$T/status.db" 'CREATE TABLE history(ts INTEGER, key TEXT, PRIMARY KEY (ts, key)) WITHOUT ROWID; INSERT INTO history VALUES (1, char(97)), (2, char(98))'
+sqlite3 "$T/status.db" .dump > "$F$T/stage/sqlite$d/status/status.db.sql"
+echo "status $d/status" >> "$T/job/services"
+[ "$(run)" = 0 ] && ok || bad "a run with a good SQL dump fails: $(cat "$T/out")"
+[ "$(res status)" = "sqlite ok $T/stage/sqlite$d/status/status.db.sql" ] && ok || bad "status: $(res status)"
+[ -e "$T/stage/verify.db" ] && bad "the scratch database was left behind" || ok
+head -n 3 "$F$T/stage/sqlite$d/status/status.db.sql" > "$T/cut.sql"; echo 'INSERT INTO history VALUES(3,' >> "$T/cut.sql"
+mv "$T/cut.sql" "$F$T/stage/sqlite$d/status/status.db.sql"
+[ "$(run)" = 1 ] && ok || bad "a broken SQL dump passed"
+res status | grep -q '^sqlite failed' && ok || bad "status after damage: $(res status)"
+sed -i '/^status/d' "$T/job/services"
+
 # VERIFY_MAX_MB: a database over it is passed over for the next
 [ "$(VERIFY_MAX_MB=0 run)" = 1 ] && ok || bad "with nothing small enough the run passed"
 

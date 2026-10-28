@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 . ./job.env
 mkdir -p stage
-args=(--rm --network host --env-file .env -e "SOURCE=$SOURCE" -e "NAME=$NAME" -e GOGC=50 --memory "$MEMORY" --cpus 2 --cpu-shares 128
+args=(--rm --network host --env-file .env -e "SOURCE=$SOURCE" -e "NAME=$NAME" -e "SQLITE_DUMP=${SQLITE_DUMP:-}" -e GOGC=50 --memory "$MEMORY" --cpus 2 --cpu-shares 128
   -v "$PWD:/job:ro" -v "$PWD/stage:/stage" -v "$PWD/cache:/root/.cache/restic")
 mounts=()
 # add_mounts: each path of stage/job/mounts at its own path (":ro" read-only), so snapshots show the host's real paths

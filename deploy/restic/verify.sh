@@ -4,7 +4,8 @@
 #   1. restic check --read-data-subset=<n>/52, n the ISO week (52 for week 53): each week reads a different part, a year every pack once;
 #   2. one piece per service in /stage/job/services, from the host's latest snapshot, restored with --verify (restic re-reads what it wrote and
 #      compares it with the snapshot) into /stage/verify and checked by kind, the first that exists of:
-#        its largest SQLite copy under /stage/sqlite<path> (PRAGMA quick_check is ok),
+#        its largest SQLite copy under /stage/sqlite<path> (PRAGMA quick_check is ok; a .sql dump of one, SQLITE_DUMP in job.env, is loaded
+#        into a scratch database first),
 #        its first dump (a .sql ends "PostgreSQL database cluster dump complete", an .archive starts with mongodump's magic bytes),
 #        its largest file under its paths (--verify alone),
 #      each up to VERIFY_MAX_MB (default 1024). A service with nothing in the snapshot fails.
@@ -95,6 +96,16 @@ grep -v '^[[:space:]]*\(#\|$\)' "$job/services" | while read -r id spaths; do
   fi
   r=$out$f
   case "$kind:$f" in
+    sqlite:*.sql)
+      rm -f "$out.db"
+      # -bail: the first error ends the load with a non-zero status (a load cut short by the time limit has one too)
+      if ! timeout -k 30 "$t_restore" sqlite3 -bail "$out.db" < "$r" > "$stage/load.out" 2>&1; then
+        item "$id" "$kind" "$f" failed "loading the dump: $(head -n 1 "$stage/load.out")"
+      else
+        q=$(sqlite3 "$out.db" 'PRAGMA quick_check' 2>&1 | head -n 1)
+        if [ "$q" = ok ]; then item "$id" "$kind" "$f" ok; else item "$id" "$kind" "$f" failed "quick_check: $q"; fi
+      fi
+      rm -f "$out.db" ;;
     sqlite:*)
       q=$(sqlite3 "$r" 'PRAGMA quick_check' 2>&1 | head -n 1)
       if [ "$q" = ok ]; then item "$id" "$kind" "$f" ok; else item "$id" "$kind" "$f" failed "quick_check: $q"; fi ;;
@@ -107,7 +118,7 @@ grep -v '^[[:space:]]*\(#\|$\)' "$job/services" | while read -r id spaths; do
     *) item "$id" "$kind" "$f" ok ;;
   esac
 done
-rm -rf "$out" "$stage/restore.out" "$stage/verify.ls"
+rm -rf "$out" "$out.db" "$stage/load.out" "$stage/restore.out" "$stage/verify.ls"
 
 grep -q '"result":"failed"' "$stage/verify.items" && failed=1
 jq -s --arg host "$SOURCE" --arg t "$(date -Iseconds)" --argjson week "$week" --arg check "$check" --arg snap "$snap" --argjson dry "$dry" \

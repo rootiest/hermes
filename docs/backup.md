@@ -70,7 +70,8 @@ backup (`run.lock`, up to an hour), then, in the `restic-backup` image (`verify.
 
 - `restic check --read-data-subset=<n>/52`, n the ISO week, so a year reads every pack once;
 - for each service in `stage/job/services`, one piece of the latest snapshot, restored with `restic restore --verify` into `stage/verify/` (removed
-  after): its largest SQLite copy (`PRAGMA quick_check` must say `ok`), else its first dump (a `.sql` must end with "PostgreSQL database
+  after): its largest SQLite copy (`PRAGMA quick_check` must say `ok`; a `.sql` dump of one is first loaded into a scratch database, which
+  must load without an error), else its first dump (a `.sql` must end with "PostgreSQL database
   cluster dump complete", an `.archive` start with mongodump's magic bytes), else its largest file. Each is at most `VERIFY_MAX_MB` (1024).
   A service with nothing in the snapshot fails.
 
@@ -107,6 +108,13 @@ into a directory, and copy it over `state.db` with Hermes stopped.
   locations: every SQLite database found is copied with `VACUUM INTO` into `stage/sqlite/<its path>`, checked with
   `PRAGMA quick_check`, and the live file left out. A database that cannot be read within 15 seconds (Music Assistant
   holds its own in exclusive mode) is backed up as it is, with a warning in the log.
+- **A database named in `SQLITE_DUMP`** (job.env; the status page's `status.db` on Atlas and Heracles) is written as SQL text instead, into
+  `stage/sqlite/<its path>.sql` (hermes #223). A `VACUUM INTO` copy lays the tables out one after another; when a table near the front (the
+  page's 48-hour samples) changes size, every interior b-tree page behind it changes too, since those hold page numbers, and they sit about one
+  per 100 pages, so nearly every chunk restic cuts differs and the whole database is uploaded again. Measured on Heracles, 2026-10-28, with a
+  throwaway repository and two copies 7 minutes apart: the copy added 23 MB (the whole database, compressed) and the dump about 1 MB. The dump
+  takes about 15 s for 180 MB and is about 330 MB of text, so its service's report is larger than the database. A dump that fails is copied
+  with `VACUUM INTO` as before (logged).
 - The container is memory-capped and runs at low CPU priority, so a backup cannot push its host into swap. A run that
   meets one still going waits up to an hour for it, then fails.
 - Regenerable data is left out: Immich thumbnails and transcodes, LibreChat's source checkout and search index,
@@ -150,6 +158,8 @@ The files land in `stage/restore/<original path>`. Databases are restored from t
 
 - SQLite: `/stage/sqlite/<original path>`, for example `/stage/sqlite/home/rootiest/docker/vaultwarden/vw-data/db.sqlite3`.
   Stop the app, put the file back, delete any `-wal`/`-shm` beside it, start the app.
+- SQLite dumped as SQL (`SQLITE_DUMP`): `/stage/sqlite/<original path>.sql`. Load it into a new file, `sqlite3 status.db < status.db.sql`, then
+  put that back as above.
 - Postgres: `/stage/dumps/<container>.sql` (`pg_dumpall`). Start the database container on an empty data directory,
   then `docker exec -i <container> psql -U <user> -d postgres < <container>.sql`.
 - Mongo (LibreChat): `/stage/dumps/chat-mongodb.archive`, restored with

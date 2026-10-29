@@ -126,7 +126,7 @@ func (s *Server) actPost(w http.ResponseWriter, r *http.Request) {
 
 func actPage(title, text string) string {
 	return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>" +
-		html.EscapeString(title) + "</title></head><body><h2>" + html.EscapeString(title) + "</h2><p>" + html.EscapeString(text) + "</p></body></html>"
+		html.EscapeString(title) + "</title>" + pageStyle + "</head><body><div><h2>" + html.EscapeString(title) + "</h2><p>" + html.EscapeString(text) + "</p></div></body></html>"
 }
 
 // maxMattermostBody bounds a Mattermost press: its context carries the post (title and text) besides the token.

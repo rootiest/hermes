@@ -66,6 +66,7 @@ func TestComposeImages(t *testing.T) {
 	write("docker/standby/compose.yml", "services:\n  s:\n    image: standby/img:3\n")
 	write("docker/elsewhere/docker-compose.yaml", "services:\n  e:\n    image: not/on-this-host:1\n")
 	write("abs/compose.yaml", "services:\n  a:\n    image: abs/img:1\n")
+	write("abs/compose.override.yaml", "services:\n  a:\n    image: abs/img:override\n")
 	m := &manifest.Manifest{Services: map[string]manifest.Service{
 		"web":       {Compose: "docker/web", Home: "a"},
 		"standby":   {Compose: "docker/standby", Home: "b", Fallbacks: []string{"a"}, VersionLock: &manifest.Lock{Image: "locked/img"}},
@@ -80,7 +81,7 @@ func TestComposeImages(t *testing.T) {
 	}
 	sort.Strings(refs)
 	want := []string{
-		"abs/img:1",
+		"abs/img:1", "abs/img:override",
 		"alpine@sha256:abc", "alpine@sha256:abc", // a digest pin stays as it is
 		"ghcr.io/x/web:1.2", "ghcr.io/x/web:1.2", "ghcr.io/x/web:override", "ghcr.io/x/web:override", // web, and "moved" which uses the same directory here
 		"locked/img:latest", "postgres:latest", "postgres:latest",

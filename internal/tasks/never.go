@@ -110,7 +110,7 @@ func ComposeImages(home string, m *manifest.Manifest, self string) (entries []ne
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(home, dir)
 		}
-		for _, name := range []string{"docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml", "docker-compose.override.yaml", "docker-compose.override.yml"} {
+		for _, name := range []string{"docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml", "docker-compose.override.yaml", "docker-compose.override.yml", "compose.override.yaml", "compose.override.yml"} {
 			b, err := os.ReadFile(filepath.Join(dir, name))
 			if err != nil {
 				continue

@@ -45,6 +45,8 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 | `maintenance` | Scheduled upkeep tasks (below). A task that is not listed does not run on this host |
 | `jobs` | Cron jobs that stay bash and that Hermes watches (below) |
+| `support_dirs` | The entries of `~/docker` that are not Compose projects (`restic`, `failover`, `ntfy.env`): plain names. Rule `C3` of the compose standard ([compose.md](compose.md)) reports any other entry |
+| `compose_exceptions` | Excuses this host from a rule of the compose standard, for every project on it or for a host-wide rule (`H1`): a list of `{rule, reason}`, the reason required ([compose.md](compose.md)) |
 
 ## Jobs
 

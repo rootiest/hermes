@@ -94,6 +94,8 @@ func (m *Manifest) Validate() error {
 		if !nameRE.MatchString(name) {
 			add(where, "name must match %s", nameRE)
 		}
+		validateComposeExceptions(where, h.ComposeExceptions, add)
+		validateSupportDirs(where, h.SupportDirs, add)
 		if _, err := netip.ParseAddr(h.Tailnet); err != nil {
 			add(where+".tailnet", "not an IP address: %q", h.Tailnet)
 		}
@@ -270,6 +272,7 @@ func (m *Manifest) Validate() error {
 		if !nameRE.MatchString(id) {
 			add(where, "id must match %s", nameRE)
 		}
+		validateComposeExceptions(where, s.ComposeExceptions, add)
 		if err := checkDirPath(s.Compose); err != nil {
 			add(where+".compose", "%v", err)
 		}

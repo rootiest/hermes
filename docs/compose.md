@@ -1,0 +1,66 @@
+# hermes compose check
+
+Checks this host's Compose projects against the compose standard (rootiest-infra `docs/compose-standard.md`, which defines the rules and their ids).
+
+```
+hermes compose check [--manifest F] [--host H] [--json] [--daemon-json F] [<project dir>...]
+```
+
+With no folders it checks every entry of `~/docker`, plus the rules about the host as a whole: `C1` (a service of this host keeps its project
+outside `~/docker`), `C3` (an entry that is neither a project, one of the host's `support_dirs`, nor `.retired/`) and `H1` (`/etc/docker/daemon.json`).
+Given folders, it checks only those.
+
+Output is one line per finding, errors first: `<rule> <level> <project>[/<compose service>] <detail>`. Exit 0 when there is no error (warnings
+are allowed), 1 when there is one, 2 when it could not check (no manifest, an unknown host).
+
+It reads file names, modes and Compose files only. It never opens an `.env` file, and a finding names keys, never what they hold.
+
+## Rules checked
+
+| Rule | Level | What it looks at |
+|---|---|---|
+| `C1` | error | The folder is not in `~/docker`, or a manifest service on this host has its `compose` elsewhere |
+| `C2` | error | The folder name is not lowercase kebab-case |
+| `C3` | error | Entries of `~/docker` that are neither projects nor `support_dirs` |
+| `C4` | error | No manifest service on this host has `compose: docker/<folder>` |
+| `C5` | error | `*.bak*`, `*.old`, `*.orig` files in the folder (they belong in `.bak/`) |
+| `F1` | error | No `compose.yaml`, or another Compose file name (`docker-compose.yml`, `compose.yml`, ...) |
+| `F2` | error | The first key of `compose.yaml` is not `name: <folder>` |
+| `F3` | warn | `compose.yaml` does not start with a comment |
+| `F4` | error | A `version:` key |
+| `F5` | error | A git checkout of upstream with tracked files changed or deleted in place |
+| `S1` | error, warn | An image with no tag or a floating one (`latest`, `stable`, `lts`, ...): error. A major- or minor-only tag (`postgres:16`): warn. Images with `build:`, a digest, a `${VAR}` or from `git.rootiest.dev` are not checked |
+| `S2` | error | `restart` other than `unless-stopped` (`"no"` is allowed, for one-shot services) |
+| `S3` | warn | `container_name` unset, or not `<project>` or `<project>-<service>` |
+| `S4` | warn | No `healthcheck` (one-shot services excepted) |
+| `S5` | warn | A `logging:` block |
+| `S6` | warn | No `mem_limit` (or `deploy.resources.limits.memory`) on a host with `ram_mb` of 2048 or less |
+| `K1` | error | An `environment` key that looks secret (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `SALT`, ...; not `..._URL`, `..._PATH`, `..._FILE`, ...) with a literal value |
+| `K2` | error | An env file other than `.env` and `.env.example`, or an env file (also in `.bak/`) readable by others than its owner |
+| `D2` | error | A volume source under `/home/`, `~` or `$HOME` |
+| `D3` | warn | A named volume |
+| `N2` | error | A published port bound to every interface, unless the port is in one of the project's services' `public_ports` |
+| `H1` | warn | `daemon.json` missing, a log driver other than `json-file` or `local`, no `max-size`/`max-file`, or `live-restore` off |
+
+Compose services are read merged from the files Compose loads: the `include:`d files, `compose.yaml`, then `compose.override.yaml` (a key in a
+later file replaces the whole key). Files git tracks from upstream are exempt from the file rules (`F5` covers them).
+
+Not checked: `D1` (whether data is a relative bind mount: `D2` and `D3` catch the common breaks), `N1` (needs to know which services are web
+apps) and `H2` (`hermes drift` reports it as `unmanaged-container`).
+
+## Exceptions
+
+A rule that a project cannot meet is excused in the manifest, beside the service, with a reason (`hermes manifest check` rejects an unknown rule
+or an empty reason). `service` narrows it to one Compose service:
+
+```yaml
+services:
+  dockge:
+    compose: docker/dockge
+    compose_exceptions:
+      - {rule: D2, reason: "Dockge needs the stacks folder at the same path inside and outside its container"}
+      - {rule: S2, service: agent, reason: "..."}
+```
+
+A host's `compose_exceptions` excuse a rule for every project on it, and the host-wide `H1`. Its `support_dirs` list what `C3` allows besides
+projects ([manifest.md](manifest.md), Host).

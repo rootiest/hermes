@@ -8,7 +8,7 @@ repository in the B2 bucket `rootiest-backups`:
 
 | Host | Repository | When | What |
 |---|---|---|---|
-| Hestia (rootiest-server) | `b2:rootiest-backups:hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, CopyParty, SFTPGo, Obsidian web and the rest of `~/docks` |
+| Hestia (rootiest-server) | `b2:rootiest-backups:hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, CopyParty, SFTPGo, Obsidian web and the rest of `~/docker` |
 | Atlas (racknerd) | `b2:rootiest-backups:atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
 | Heracles (racknerd-2) | `b2:rootiest-backups:heracles` | every 6 hours (:47) | the hub: the status page history and the support desk (its other directories are standby copies of Atlas) |
 | Prometheus (contabo) | `b2:rootiest-backups:prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
@@ -43,7 +43,7 @@ The crontab line runs `run.sh` through Hermes's `hermes-job restic` ([m5.md](m5.
 fails (`task restic failed (exit N, ...)`) at once, and one that stops running after the job's `max_age` in the manifest. A run that finds
 another still going (a backup, or the weekly check) waits up to an hour (`BACKUP_WAIT`), then fails: a stuck job shows as failed, where it
 used to be skipped quietly. Hermes holds the job while a failback replaces the home's data (`receive.pause_jobs`); a held run exits 0 and
-is not recorded. By hand: `~/.local/share/hermes/hermes-job restic -- ~/docker/restic/run.sh` (Hestia: `~/docks/restic`).
+is not recorded. By hand: `~/.local/share/hermes/hermes-job restic -- ~/docker/restic/run.sh`.
 
 ## When a failover group is served by its backup
 
@@ -99,7 +99,7 @@ into a directory, and copy it over `state.db` with Hermes stopped.
   `services`), with a header saying so. If Hermes does not answer, the run uses the files of the last answer and says so in its log; with no
   answer ever (a new host whose Hermes is not deployed yet) the run fails. A change of what is backed up is a manifest change and a deploy;
   nothing on the host is edited.
-- On the host, `~/docks/restic` (Hestia) or `~/docker/restic` (the others): `job.env`, the scripts, `.env`
+- On the host, `~/docker/restic`: `job.env`, the scripts, `.env`
   (`RESTIC_REPOSITORY`, `RESTIC_PASSWORD`, the host's B2 key; mode 0600), `backup.log`, and a crontab entry wrapped in
   `hermes-job restic`.
 - `run.sh` first runs `dumps.sh` on the host: every running Postgres and Mongo container (found by image) is dumped
@@ -138,7 +138,7 @@ Each repository password exists only in that host's `.env`. **Without it the bac
 Vaultwarden:
 
 ```sh
-ssh rootiest-server 'grep RESTIC_PASSWORD ~/docks/restic/.env'
+ssh rootiest-server 'grep RESTIC_PASSWORD ~/docker/restic/.env'
 ssh racknerd 'grep RESTIC_PASSWORD ~/docker/restic/.env'
 ssh racknerd-2 'grep RESTIC_PASSWORD ~/docker/restic/.env'
 ```
@@ -148,7 +148,7 @@ ssh racknerd-2 'grep RESTIC_PASSWORD ~/docker/restic/.env'
 On the host, `run.sh` with arguments runs restic in the same container, with the same mounts and `stage` at `/stage`:
 
 ```sh
-cd ~/docker/restic                                     # Atlas and Heracles; ~/docks/restic on Hestia
+cd ~/docker/restic
 ./run.sh snapshots                                     # list
 ./run.sh ls latest /home/rootiest/docker/vaultwarden   # browse
 ./run.sh restore latest --target /stage/restore --include /home/rootiest/docker/vaultwarden

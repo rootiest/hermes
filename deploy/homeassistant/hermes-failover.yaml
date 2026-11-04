@@ -8,7 +8,7 @@
 # notification (data.tag) with its outcome. Anything else is an alert.
 
 # configuration.yaml (YAML only: rest_command has no config flow). The url is checked by the automation before the call. The press goes through
-# the hestia-ha relay (ha-tailnet/ here, ~/docks/ha-tailnet on Hestia): this Home Assistant runs on Hestia with host networking, so a direct call
+# the hestia-ha relay (ha-tailnet/ here, ~/docker/ha-tailnet on Hestia): this Home Assistant runs on Hestia with host networking, so a direct call
 # would come from Hestia, a host, and a host never presses. hestia-ha is its own tailnet node (tag:server only), a device to Hermes. The relay
 # key is generated on Hestia (relay-key.conf for nginx, mode 0600) and is in HA's secrets.yaml as hermes_relay_key.
 rest_command:
@@ -95,7 +95,7 @@ automation:
                 token: "{{ a.token }}"
               response_variable: resp
               continue_on_error: true
-              note: "Through the hestia-ha relay (~/docks/ha-tailnet on Hestia), so the press comes from Home Assistant's own tailnet device, not from Hestia."
+              note: "Through the hestia-ha relay (~/docker/ha-tailnet on Hestia), so the press comes from Home Assistant's own tailnet device, not from Hestia."
             - action: "{{ phone }}"
               data:
                 title: "{{ a.label }}: {{ 'done' if resp is defined and resp.status == 200 else 'not done' }}"

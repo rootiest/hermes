@@ -89,7 +89,7 @@ func Check(o Options) ([]Finding, error) {
 		}
 		if o.DaemonJSON != "" {
 			for _, d := range checkDaemon(o.DaemonJSON) {
-				add(nil, "H1", HostProject, "", "%s", d)
+				add(nil, "H1", HostProject, d.Part, "%s", d.Detail)
 			}
 		}
 	}

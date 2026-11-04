@@ -134,7 +134,7 @@ volumes:
 		"C1 apps/other/", "C3 loose.sh/", "C3 stray/", "C4 Undeclared/", "C2 Undeclared/",
 		"C5 bad/", "F1 bad/", "F2 bad/", "F4 bad/", "K2 bad/", "S1 bad/web", "S2 bad/web", "K1 bad/web", "D2 bad/web", "N2 bad/web",
 		"F3 bad/", "S3 bad/web", "S4 bad/web", "S5 bad/web", "S6 bad/web", "D3 bad/",
-		"H1 host/", "S6 good/app",
+		"H1 host/log-driver", "H1 host/live-restore", "S6 good/app",
 	}
 	for _, w := range want {
 		if !slices.Contains(keys, w) {
@@ -163,7 +163,18 @@ volumes:
 		t.Errorf("errors do not sort first")
 	}
 
-	m.Hosts["h"] = manifest.Host{RAMMB: 2048, SupportDirs: []string{"restic"}, ComposeExceptions: []manifest.ComposeException{{Rule: "S6", Reason: "r"}}}
+	m.Hosts["h"] = manifest.Host{RAMMB: 2048, SupportDirs: []string{"restic"},
+		ComposeExceptions: []manifest.ComposeException{{Rule: "S6", Reason: "r"}, {Rule: "H1", Service: "log-driver", Reason: "r"}}}
+	got, _ = Check(Options{Home: home, Host: "h", Manifest: m, DaemonJSON: daemon})
+	var h1 []string
+	for _, f := range got {
+		if f.Rule == "H1" {
+			h1 = append(h1, f.Service)
+		}
+	}
+	if !slices.Equal(h1, []string{"live-restore"}) {
+		t.Errorf("H1 with log-driver excused: %v, want [live-restore]", h1)
+	}
 	m.Services["bad"] = manifest.Service{Compose: "docker/bad", Home: "h", PublicPorts: []int{80},
 		ComposeExceptions: []manifest.ComposeException{{Rule: "S2", Service: "web", Reason: "r"}, {Rule: "D3", Reason: "r"}}}
 	got, _ = Check(Options{Home: home, Host: "h", Manifest: m, Dirs: []string{filepath.Join(d, "bad")}})

@@ -62,5 +62,7 @@ services:
       - {rule: S2, service: agent, reason: "..."}
 ```
 
-A host's `compose_exceptions` excuse a rule for every project on it, and the host-wide `H1`. Its `support_dirs` list what `C3` allows besides
+A host's `compose_exceptions` excuse a rule for every project on it, and the host-wide `H1`. An `H1` finding names the part of `daemon.json`
+it is about in place of a Compose service (`log-driver`, `log-opts`, `live-restore`, `file`), so `{rule: H1, service: log-driver, reason: ...}`
+excuses the log driver alone and still reports live-restore. Its `support_dirs` list what `C3` allows besides
 projects ([manifest.md](manifest.md), Host).

@@ -101,6 +101,9 @@ volumes:
 `, 0o644)
 	write(t, filepath.Join(d, "bad", "docker-compose.yml"), "services: {}\n", 0o644)
 	write(t, filepath.Join(d, "bad", "compose.yaml.bak"), "x", 0o644)
+	write(t, filepath.Join(d, "bad", "compose.yaml.pre-upgrade"), "x", 0o644)
+	write(t, filepath.Join(d, "bad", ".env.pre-admin"), "x", 0o644)
+	write(t, filepath.Join(d, "good", ".pre-commit-config.yaml"), "x", 0o644)
 	write(t, filepath.Join(d, "bad", ".env"), "x", 0o644)
 	write(t, filepath.Join(d, "bad", "stack.env"), "x", 0o600)
 	write(t, filepath.Join(d, "Undeclared", "compose.yaml"), "name: Undeclared\nservices: {}\n", 0o644)
@@ -146,6 +149,21 @@ volumes:
 			strings.HasPrefix(k, "C3 .retired") || strings.HasPrefix(k, "K2 good") {
 			t.Errorf("unexpected finding %s", k)
 		}
+	}
+	for _, f := range got {
+		if f.Rule == "C5" && f.Project == "bad" && (!strings.Contains(f.Detail, "compose.yaml.pre-upgrade") || !strings.Contains(f.Detail, ".env.pre-admin")) {
+			t.Errorf("C5 misses the .pre- copies: %s", f.Detail)
+		}
+		if f.Rule == "K2" && strings.Contains(f.Detail, ".env.pre-admin") && !strings.Contains(f.Detail, "mode") {
+			t.Errorf("an env copy is reported as an extra env file, not a backup: %s", f.Detail)
+		}
+	}
+	modeFound := false
+	for _, f := range got {
+		modeFound = modeFound || f.Rule == "K2" && strings.HasPrefix(f.Detail, ".env.pre-admin is mode")
+	}
+	if !modeFound {
+		t.Error("an env copy readable by others is not reported")
 	}
 	n2 := 0
 	for _, f := range got {

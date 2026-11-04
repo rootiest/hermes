@@ -25,7 +25,9 @@ type project struct {
 	tracked   map[string]bool                                 // files git tracks from upstream (F5): exempt from the file rules
 }
 
-var backupRE = regexp.MustCompile(`\.bak|\.old$|\.orig$`)
+// backupRE matches copies kept beside the files: x.bak, x.bak-2026, x.old, x.orig, x.pre-<change>, x.backup, x.prev, x.save, x~. The pre- and
+// backup forms need a name before them, so a dotfile like .pre-commit-config.yaml is not one.
+var backupRE = regexp.MustCompile(`\.bak|\.old$|\.orig$|.\.pre-|.\.backup|\.prev$|\.save$|~$`)
 
 func (p *project) add(rule, svc, format string, a ...any) { p.addAt("", rule, svc, format, a...) }
 
@@ -104,6 +106,9 @@ func (p *project) checkFiles() {
 		switch {
 		case backupRE.MatchString(n):
 			backups = append(backups, n)
+			if isEnvFile(n) {
+				p.checkMode(n) // a copy of .env holds the same secrets
+			}
 		case slices.Contains(composeNames, n) && n != "compose.yaml" && n != "compose.override.yaml":
 			p.add("F1", "", "%s (the project file is compose.yaml, host changes go in compose.override.yaml)", n)
 		case isEnvFile(n):

@@ -23,7 +23,7 @@ It reads file names, modes and Compose files only. It never opens an `.env` file
 | `C2` | error | The folder name is not lowercase kebab-case |
 | `C3` | error | Entries of `~/docker` that are neither projects nor `support_dirs` |
 | `C4` | error | No manifest service on this host has `compose: docker/<folder>` |
-| `C5` | error | `*.bak*`, `*.old`, `*.orig` files in the folder (they belong in `.bak/`) |
+| `C5` | error | Copies kept beside the files: `*.bak*`, `*.old`, `*.orig`, `*.pre-*`, `*.backup*`, `*.prev`, `*.save`, `*~` (they belong in `.bak/`; a copy of an env file must also be `0600`). A dotfile such as `.pre-commit-config.yaml` is not a copy |
 | `F1` | error | No `compose.yaml`, or another Compose file name (`docker-compose.yml`, `compose.yml`, ...) |
 | `F2` | error | The first key of `compose.yaml` is not `name: <folder>` |
 | `F3` | warn | `compose.yaml` does not start with a comment |

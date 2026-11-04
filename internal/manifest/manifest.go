@@ -107,6 +107,10 @@ type Host struct {
 	// BackupJob is what this host's restic job (deploy/restic) backs up; with it, each of the host's backups says its paths and dumps. The
 	// job is given both on each run by `hermes backup job --files` (docs/m5.md, M5e).
 	BackupJob *BackupJob `yaml:"backup_job,omitempty"`
+	// SupportDirs are the entries of ~/docker that are not Compose projects (restic, failover, ntfy.env): the compose standard's rule C3.
+	SupportDirs []string `yaml:"support_dirs,omitempty"`
+	// ComposeExceptions excuse this host from host-wide rules of the compose standard (H1), or every project on it from one, each with a reason.
+	ComposeExceptions []ComposeException `yaml:"compose_exceptions,omitempty"`
 }
 
 // BackupJob is the restic job's own part: the directories it backs up (each also mounted into its container at its own path) and the restic
@@ -310,6 +314,8 @@ type Service struct {
 	ComposeDiffers []string `yaml:"compose_differs,omitempty"`
 	RunnerDB       string   `yaml:"runner_db,omitempty"` // Gitea's SQLite database (relative to the home directory), opened read-only to find CI runners it has not heard from
 	Notes          string   `yaml:"notes,omitempty"`
+	// ComposeExceptions excuse the service's Compose project from rules of the compose standard (hermes compose check), each with a reason.
+	ComposeExceptions []ComposeException `yaml:"compose_exceptions,omitempty"`
 }
 
 // IconTarget is one place a service shows an icon. Source is the file of rootiest-icons it should equal. How it is looked at is exactly one of

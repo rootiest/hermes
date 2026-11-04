@@ -1,0 +1,178 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package composecheck
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+func TestImageTag(t *testing.T) {
+	for img, want := range map[string]string{
+		"couchdb:3.5.3":                "",
+		"ghcr.io/x/y:v1.2.3-alpine":    "",
+		"postgres:16":                  "warn",
+		"postgres:16-alpine":           "warn",
+		"gitea/gitea:1.24":             "warn",
+		"vaultwarden/server:latest":    "error",
+		"neosmemo/memos:stable":        "error",
+		"redis":                        "error",
+		"localhost:5000/app":           "error",
+		"git.rootiest.dev/x/hub:main":  "",
+		"x/y@sha256:abc":               "",
+		"${IMAGE:-x/y:latest}":         "",
+		"portainer/portainer-ce:lts":   "error",
+		"registry.example:5000/app:v2": "warn",
+	} {
+		if got, _ := imageTag(img); got != want {
+			t.Errorf("imageTag(%q) = %q, want %q", img, got, want)
+		}
+	}
+}
+
+func TestPublishes(t *testing.T) {
+	for _, c := range []struct {
+		in   any
+		port int
+		all  bool
+	}{
+		{"80:80", 80, true},
+		{"0.0.0.0:443:443/tcp", 443, true},
+		{"127.0.0.1:8080:80", 8080, false},
+		{"100.1.2.3:5001:5001", 5001, false},
+		{"3000", 0, true},
+		{8080, 0, true},
+		{"${PORT}:80", 0, false},
+		{map[string]any{"target": 80, "published": 8080}, 8080, true},
+		{map[string]any{"target": 80, "published": 8080, "host_ip": "127.0.0.1"}, 8080, false},
+	} {
+		if p, all := publishes(c.in); p != c.port || all != c.all {
+			t.Errorf("publishes(%v) = %d, %v; want %d, %v", c.in, p, all, c.port, c.all)
+		}
+	}
+}
+
+func write(t *testing.T, path, body string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	home := t.TempDir()
+	d := filepath.Join(home, "docker")
+	write(t, filepath.Join(d, "good", "compose.yaml"), `# Good (manifest service good).
+name: good
+services:
+  app:
+    image: couchdb:3.5.3
+    container_name: good
+    restart: unless-stopped
+    healthcheck: {test: [CMD, "true"]}
+    environment:
+      DB_PASSWORD: ${DB_PASSWORD}
+      PUBLIC_URL: https://x
+    volumes: [./data:/data]
+    ports: ["127.0.0.1:8080:80"]
+`, 0o644)
+	write(t, filepath.Join(d, "good", ".env"), "DB_PASSWORD=x\n", 0o600)
+	write(t, filepath.Join(d, "good", ".bak", "compose.yaml.20261103"), "x", 0o644)
+	write(t, filepath.Join(d, "bad", "compose.yaml"), `version: "3"
+services:
+  web:
+    image: nginx:latest
+    restart: always
+    logging: {driver: none}
+    environment: [API_TOKEN=abc, OAUTH_TOKENURL=https://x]
+    volumes: [/home/rootiest/x:/x, data:/data]
+    ports: ["80:80", "8080:80"]
+volumes:
+  data:
+`, 0o644)
+	write(t, filepath.Join(d, "bad", "docker-compose.yml"), "services: {}\n", 0o644)
+	write(t, filepath.Join(d, "bad", "compose.yaml.bak"), "x", 0o644)
+	write(t, filepath.Join(d, "bad", ".env"), "x", 0o644)
+	write(t, filepath.Join(d, "bad", "stack.env"), "x", 0o600)
+	write(t, filepath.Join(d, "Undeclared", "compose.yaml"), "name: Undeclared\nservices: {}\n", 0o644)
+	write(t, filepath.Join(d, "restic", "job.env"), "x", 0o600)
+	write(t, filepath.Join(d, "stray", "notes.txt"), "x", 0o644)
+	write(t, filepath.Join(d, "loose.sh"), "x", 0o644)
+	write(t, filepath.Join(d, ".retired", "old", "compose.yaml"), "x", 0o644)
+	daemon := filepath.Join(home, "daemon.json")
+	write(t, daemon, `{"log-driver":"journald"}`, 0o644)
+
+	m := &manifest.Manifest{
+		Hosts: map[string]manifest.Host{"h": {RAMMB: 2048, SupportDirs: []string{"restic"}}},
+		Services: map[string]manifest.Service{
+			"good":  {Compose: "docker/good", Home: "h"},
+			"bad":   {Compose: "docker/bad", Home: "h", PublicPorts: []int{80}},
+			"other": {Compose: "apps/other", Home: "h", ComposeExceptions: []manifest.ComposeException{{Rule: "S6", Reason: "r"}}},
+		},
+	}
+	got, err := Check(Options{Home: home, Host: "h", Manifest: m, DaemonJSON: daemon})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, f := range got {
+		keys = append(keys, f.Rule+" "+f.Project+"/"+f.Service)
+		if strings.Contains(f.Detail, "abc") {
+			t.Errorf("a finding prints a value: %+v", f)
+		}
+	}
+	want := []string{
+		"C1 apps/other/", "C3 loose.sh/", "C3 stray/", "C4 Undeclared/", "C2 Undeclared/",
+		"C5 bad/", "F1 bad/", "F2 bad/", "F4 bad/", "K2 bad/", "S1 bad/web", "S2 bad/web", "K1 bad/web", "D2 bad/web", "N2 bad/web",
+		"F3 bad/", "S3 bad/web", "S4 bad/web", "S5 bad/web", "S6 bad/web", "D3 bad/",
+		"H1 host/", "S6 good/app",
+	}
+	for _, w := range want {
+		if !slices.Contains(keys, w) {
+			t.Errorf("missing finding %s", w)
+		}
+	}
+	for _, k := range keys {
+		if strings.HasPrefix(k, "C5 good") || strings.HasPrefix(k, "F") && strings.Contains(k, " good/") || strings.HasPrefix(k, "C3 restic") ||
+			strings.HasPrefix(k, "C3 .retired") || strings.HasPrefix(k, "K2 good") {
+			t.Errorf("unexpected finding %s", k)
+		}
+	}
+	n2 := 0
+	for _, f := range got {
+		if f.Rule == "N2" {
+			n2++
+		}
+		if f.Rule == "K1" && strings.Contains(f.Detail, "TOKENURL") {
+			t.Errorf("K1 flags a URL key: %s", f.Detail)
+		}
+	}
+	if n2 != 1 {
+		t.Errorf("N2: %d findings, want 1 (port 80 is public)", n2)
+	}
+	if got[0].Level != "error" || got[len(got)-1].Level != "warn" {
+		t.Errorf("errors do not sort first")
+	}
+
+	m.Hosts["h"] = manifest.Host{RAMMB: 2048, SupportDirs: []string{"restic"}, ComposeExceptions: []manifest.ComposeException{{Rule: "S6", Reason: "r"}}}
+	m.Services["bad"] = manifest.Service{Compose: "docker/bad", Home: "h", PublicPorts: []int{80},
+		ComposeExceptions: []manifest.ComposeException{{Rule: "S2", Service: "web", Reason: "r"}, {Rule: "D3", Reason: "r"}}}
+	got, _ = Check(Options{Home: home, Host: "h", Manifest: m, Dirs: []string{filepath.Join(d, "bad")}})
+	for _, f := range got {
+		switch f.Rule {
+		case "S6", "S2", "D3":
+			t.Errorf("excused finding reported: %+v", f)
+		case "C3", "H1", "C1":
+			t.Errorf("host-wide rule run for a single folder: %+v", f)
+		}
+	}
+}

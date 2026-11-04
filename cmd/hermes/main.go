@@ -60,6 +60,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runDNS(args[1:], stdout, stderr)
 	case "docs":
 		return runDocs(args[1:], stdout, stderr)
+	case "compose":
+		return runCompose(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -96,6 +98,7 @@ Commands:
   docs --manifest F --out D  write the estate's reference files from the fleet view; --check says if they are current (docs/m6.md)
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
+  compose check [dir...]     this host's Compose projects against the compose standard (exit 1 if any is an error)
   help                       print this help
 
 More commands arrive with each milestone (see docs/design.md, section 12).

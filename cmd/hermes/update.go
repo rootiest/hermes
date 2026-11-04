@@ -24,6 +24,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/tasks"
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
@@ -204,6 +205,14 @@ func standbySyncer(m *manifest.Manifest, group, self, home string) *update.Synce
 			for _, im := range ims {
 				for _, t := range im.Tags {
 					out[t] = im.ID
+					for _, d := range im.Digests { // a compose file's repo:tag@sha256:... names this image too
+						if repo, _ := tasks.SplitRef(t); strings.HasPrefix(d, repo+"@") {
+							out[t+d[len(repo):]] = im.ID
+						}
+					}
+				}
+				for _, d := range im.Digests {
+					out[d] = im.ID
 				}
 			}
 			return out, nil

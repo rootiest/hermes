@@ -470,3 +470,17 @@ func TestASecondBackupMayCheck(t *testing.T) {
 		t.Errorf("the check runs on the second backup: %v %+v", err, rep)
 	}
 }
+
+func TestDigestRef(t *testing.T) {
+	for in, want := range map[string]string{
+		"vaultwarden/server:1.37.4@sha256:abc": "vaultwarden/server@sha256:abc",
+		"registry.io:5000/x/y:v1@sha256:abc":   "registry.io:5000/x/y@sha256:abc",
+		"x/y@sha256:abc":                       "x/y@sha256:abc",
+		"gitea/gitea:28":                       "gitea/gitea:28",
+		"registry.io:5000/x/y":                 "registry.io:5000/x/y",
+	} {
+		if got := digestRef(in); got != want {
+			t.Errorf("digestRef(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

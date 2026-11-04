@@ -116,10 +116,16 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	})
 	defer closeStandby()
 	updateDrift := startUpdateWatch(ctx, m, self, home)
+	var notifyNotice atomic.Pointer[func(source, title, body string)]
+	composeDrift := startComposeWatch(ctx, m, self, home, func(title, body string) {
+		if f := notifyNotice.Load(); f != nil {
+			(*f)("compose", title, body)
+		}
+	})
 
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
-		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift, updateDrift),
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift, updateDrift, composeDrift),
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()
@@ -138,6 +144,12 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		notifyWarn.Store(&send)
+		sendNotice := func(source, title, body string) {
+			if _, err := notifier.Send(context.Background(), notify.Message{Source: self + "/" + source, Severity: string(manifest.SeverityNotice), Title: title, Body: body}); err != nil {
+				log.Printf("%s: notifying: %v", source, err)
+			}
+		}
+		notifyNotice.Store(&sendNotice)
 	}
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {

@@ -9,7 +9,7 @@
 #   3. builds the restic-backup image, initialises the repository (b2:<bucket>:<host>; with MIGRATE_FROM, copying the
 #      older repository's snapshots), and puts run.sh in the crontab wrapped in hermes-job, replacing the job before B2
 #   4. starts the first backup in the background (log: ~/<DIR>/backup.log)
-# Re-running updates the scripts and keeps the secrets. Every file it replaces is copied to <file>.bak-<timestamp>.
+# Re-running updates the scripts and keeps the secrets. Every file it replaces is copied to .bak/<file>.<timestamp> (compose standard C5).
 # The repository password exists only in the host's .env: keep a copy in Vaultwarden, or the backups cannot be restored
 # without the host.
 set -euo pipefail
@@ -28,7 +28,7 @@ R() { ssh "${K[@]}" "$SSH_HOST" "/bin/bash -c '$1'"; }
 ts=$(date +%Y%m%d%H%M)
 # put <local file> <name in the job directory> [mode]
 put() {
-  R "f=\$HOME/$DIR/$2; if [ -e \$f ]; then cp -p \$f \$f.bak-$ts; fi; cat > \$f.new && chmod ${3:-755} \$f.new && mv -f \$f.new \$f" < "$1"
+  R "f=\$HOME/$DIR/$2; if [ -e \$f ]; then mkdir -p \$HOME/$DIR/.bak; cp -p \$f \$HOME/$DIR/.bak/$2.$ts; fi; cat > \$f.new && chmod ${3:-755} \$f.new && mv -f \$f.new \$f" < "$1"
   echo "  ~/$DIR/$2"
 }
 
@@ -38,9 +38,9 @@ for f in Dockerfile backup.sh verify.sh dumps.sh run.sh; do
   m=755; [ "$f" = Dockerfile ] && m=644
   put "$f" "$f" "$m"
 done
-put "hosts/$host/job.env" job.env 644
+put "hosts/$host/job.env" job.env 600
 # what to back up comes from the manifest since M5e (hermes backup job --files, at each run): the hand-written lists are set aside
-R "cd ~/$DIR && for f in paths excludes services; do if [ -e \$f ]; then mv -f \$f \$f.bak-$ts; echo \"  ~/$DIR/\$f set aside (\$f.bak-$ts)\"; fi; done"
+R "cd ~/$DIR && for f in paths excludes services; do if [ -e \$f ]; then mkdir -p .bak; mv -f \$f .bak/\$f.$ts; echo \"  ~/$DIR/\$f set aside (.bak/\$f.$ts)\"; fi; done"
 
 echo "2/4 $SSH_HOST: secrets"
 if R "test -f ~/$DIR/.env"; then
@@ -79,13 +79,14 @@ elif [ -f "$old" ]; then
 else
   ./run.sh init
 fi
-crontab -l > "crontab.bak-$ts" 2>/dev/null || : > "crontab.bak-$ts"
+mkdir -p .bak
+crontab -l > ".bak/crontab.$ts" 2>/dev/null || : > ".bak/crontab.$ts"
 . ./job.env
 # wrapped, so Hermes sees a run fail or stop running, and can hold it during a failback (hermes docs/m5.md, M5c)
 line="$CRON \$HOME/.local/share/hermes/hermes-job restic -- $PWD/run.sh >> $PWD/backup.log 2>&1"
 # the weekly restore check (VERIFY_CRON), wrapped so Hermes sees it fail or stop running (hermes docs/m5.md, M5b)
 vline=${VERIFY_CRON:+"$VERIFY_CRON \$HOME/.local/share/hermes/hermes-job restic-verify -- $PWD/run.sh verify >> $PWD/verify.log 2>&1"}
-{ grep -vF -e "$PWD/run.sh" -e "/restic-ha/run.sh" "crontab.bak-$ts" || true; echo "$line"; [ -z "$vline" ] || echo "$vline"; } | crontab -
+{ grep -vF -e "$PWD/run.sh" -e "/restic-ha/run.sh" ".bak/crontab.$ts" || true; echo "$line"; [ -z "$vline" ] || echo "$vline"; } | crontab -
 crontab -l | grep -F run.sh
 echo "4/4 first backup, in the background: tail -f $PWD/backup.log"
 nohup ./run.sh >> backup.log 2>&1 < /dev/null &

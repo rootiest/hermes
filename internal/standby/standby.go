@@ -201,10 +201,13 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("listing networks: %w", err)
 	}
-	local := map[string]string{} // image reference -> ID
+	local := map[string]string{} // image reference (repo:tag, or repo@sha256:...) -> ID
 	for _, im := range images {
 		for _, t := range im.Tags {
 			local[t] = im.ID
+		}
+		for _, d := range im.Digests {
+			local[d] = im.ID
 		}
 	}
 	have := map[string]bool{}
@@ -358,6 +361,9 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 	}
 	used[ref] = label
 	id, present := local[ref]
+	if !present {
+		id, present = local[digestRef(ref)] // repo:tag@sha256:... is pulled, and listed, by its digest alone
+	}
 	switch {
 	case s.Build != nil:
 		ctxDir, dockerfile := s.Build.Context, s.Build.Dockerfile
@@ -594,4 +600,17 @@ func (c *Checker) checkDrift(ctx context.Context, id string, cfg Compose, names 
 		return
 	}
 	add(id, "drift", OK, "the compose matches %s's%s", svc.Home, also)
+}
+
+// digestRef turns repo:tag@sha256:... into repo@sha256:..., the form Docker lists an image's digests in. Any other reference is returned as it is.
+func digestRef(ref string) string {
+	i := strings.Index(ref, "@")
+	if i < 0 {
+		return ref
+	}
+	name := ref[:i]
+	if j := strings.LastIndex(name, ":"); j > strings.LastIndex(name, "/") {
+		name = name[:j]
+	}
+	return name + ref[i:]
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"testing"
 
@@ -97,5 +98,28 @@ func TestComposeImages(t *testing.T) {
 		if r == "not/on-this-host:1" {
 			t.Error("a service that is not on this host is not protected here")
 		}
+	}
+}
+
+func TestPinnedRefs(t *testing.T) {
+	for in, want := range map[string][]string{
+		"vaultwarden/server:1.37.4@sha256:abc": {"vaultwarden/server:1.37.4", "vaultwarden/server@sha256:abc"},
+		"x/y@sha256:abc":                       {"x/y@sha256:abc"},
+		"redis":                                {"redis:latest"},
+		"reg:5000/a/b:v2":                      {"reg:5000/a/b:v2"},
+	} {
+		if got := pinnedRefs(in); !slices.Equal(got, want) {
+			t.Errorf("pinnedRefs(%q) = %v, want %v", in, got, want)
+		}
+	}
+	var n Never
+	for _, r := range pinnedRefs("vaultwarden/server:1.37.4@sha256:abc") {
+		n.Add(r, "test")
+	}
+	if _, ok := n.Protects("sha256:img", "vaultwarden/server:1.37.4"); !ok {
+		t.Error("the pinned tag is not protected")
+	}
+	if _, ok := n.ProtectsDigests("sha256:img", []string{"vaultwarden/server@sha256:abc"}); !ok {
+		t.Error("the pinned digest is not protected")
 	}
 }

@@ -102,7 +102,7 @@ func ComposeImages(home string, m *manifest.Manifest, self string) (entries []ne
 			continue
 		}
 		if s.VersionLock != nil && s.VersionLock.Image != "" {
-			if ref, ok := exactRef(s.VersionLock.Image); ok {
+			for _, ref := range pinnedRefs(s.VersionLock.Image) {
 				entries = append(entries, neverEntry{ref, "the version_lock image of service " + id})
 			}
 		}
@@ -135,7 +135,7 @@ func ComposeImages(home string, m *manifest.Manifest, self string) (entries []ne
 				case strings.Contains(img, "${"):
 					unresolved = append(unresolved, fmt.Sprintf("%s (%s)", img, id))
 				default:
-					if ref, ok := exactRef(img); ok {
+					for _, ref := range pinnedRefs(img) {
 						entries = append(entries, neverEntry{ref, "named by " + filepath.Join(dir, name)})
 					}
 				}
@@ -156,6 +156,18 @@ func exactRef(img string) (string, bool) {
 		return img + ":latest", true
 	}
 	return img, true
+}
+
+// pinnedRefs are the references that protect an image a compose file names. repository:tag@sha256:... is both its tag and its digest (Docker lists
+// it as repository:tag in its tags and repository@sha256:... in its digests); any other reference is exactRef's.
+func pinnedRefs(img string) []string {
+	if i := strings.Index(img, "@"); i >= 0 {
+		if repo, tag := SplitRef(img[:i]); tag != "" {
+			return []string{img[:i], repo + img[i:]}
+		}
+	}
+	ref, _ := exactRef(img)
+	return []string{ref}
 }
 
 // onHost reports whether a service has, or may have after a promotion, containers on host.

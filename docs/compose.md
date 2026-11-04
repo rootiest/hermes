@@ -66,3 +66,14 @@ A host's `compose_exceptions` excuse a rule for every project on it, and the hos
 it is about in place of a Compose service (`log-driver`, `log-opts`, `live-restore`, `file`), so `{rule: H1, service: log-driver, reason: ...}`
 excuses the log driver alone and still reports live-restore. Its `support_dirs` list what `C3` allows besides
 projects ([manifest.md](manifest.md), Host).
+
+## In the daemon
+
+`hermes run` runs the same check a minute after it starts and then every 10 minutes, and adds the findings to this host's drift
+(`hermes drift`, `GET /v1/drift`, `fleet.sh drift`) as `compose:<rule>`, with the project as the service and the Compose service as the container.
+An error of the standard is drift at `warn` (it is reported, it does not page); a warning is `info` (shown with `--all`).
+
+Errors that were not there before send one `notice` (`<host>: N new compose standard error(s)`), at most one a day per host; new errors found
+within the day wait for the next notice. What has been told is kept in `~/.local/share/hermes/compose-check.json`, so a restart does not send it
+again. The first run on a host notifies nothing: the errors already there are known (the standard's phase 3 list). An error that is fixed and
+comes back is new again. Delete the file to take the current errors as known again.

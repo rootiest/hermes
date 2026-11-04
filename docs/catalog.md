@@ -44,6 +44,7 @@ Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `priv
 | `restart-always` | warn | A service with fallbacks has restart policy `always`: a stopped standby copy starts again when Docker restarts (use `unless-stopped`) |
 | `image-lock` | warn | The running image differs from the manifest's `version_lock` |
 | `public-bind` | warn (info for lone containers) | A port is published on every interface and is not in the service's `public_ports` |
+| `compose:<rule>` | warn (an error of the standard), info (a warning) | A Compose project breaks a rule of the compose standard: `hermes compose check`, run by the daemon every 10 minutes ([compose.md](compose.md)) |
 | `nonlocal-bind-off` | warn | A container binds a tailnet address but `net.ipv4.ip_nonlocal_bind` is 0, so it can fail to start at boot before Tailscale is up |
 | `unmanaged-container` | info | A running container that is not part of a Compose project |
 | `docker-socket` | info | The host's Docker socket is mounted into the container (root-equivalent on that host) |

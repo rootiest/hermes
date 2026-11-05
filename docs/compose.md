@@ -15,6 +15,16 @@ are allowed), 1 when there is one, 2 when it could not check (no manifest, an un
 
 It reads file names, modes and Compose files only. It never opens an `.env` file, and a finding names keys, never what they hold.
 
+```
+hermes compose trim [--keep N] [--dry-run] [<project dir>...]
+```
+
+Keeps the newest 10 copies (`--keep`) of each file in every project's `.bak/` (all of `~/docker`, or the folders given) and removes the older
+ones, printing each. Only regular files named `<file>.<YYYYMMDDHHMMSS>` count, as the standard names them (C5); anything else in `.bak/` (an
+older name such as `catalog.json.bak-heartbeat`, a folder, a symlink) is left for a person, since its age cannot be read from its name. Folders
+whose name starts with a dot (`.retired/`) are not projects and are not trimmed. `--dry-run` removes nothing. The daemon does the same on its own
+(below); run it by hand to see what it would do. Exit 0 done, 1 a folder could not be read or a copy removed, 2 bad usage.
+
 ## Rules checked
 
 | Rule | Level | What it looks at |
@@ -69,7 +79,8 @@ projects ([manifest.md](manifest.md), Host).
 
 ## In the daemon
 
-`hermes run` runs the same check a minute after it starts and then every 10 minutes, and adds the findings to this host's drift
+`hermes run` runs the same check a minute after it starts and then every 10 minutes, each time first trimming `.bak/` as `hermes compose trim`
+does (it logs each copy it removes), and adds the findings to this host's drift
 (`hermes drift`, `GET /v1/drift`, `fleet.sh drift`) as `compose:<rule>`, with the project as the service and the Compose service as the container.
 An error of the standard is drift at `warn` (it is reported, it does not page); a warning is `info` (shown with `--all`).
 

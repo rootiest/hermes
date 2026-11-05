@@ -27,12 +27,13 @@ const composeWatchEvery = 10 * time.Minute
 const composeNoticeEvery = 24 * time.Hour
 
 // composeWatch runs hermes compose check in the daemon: its findings become drift (compose:<rule>), and errors that were not there before become one
-// notice, at most one a day. What it has told the owner about is kept in a file, so a restart (every deploy) does not tell it again.
+// notice, at most one a day. Before each check it trims every project's .bak/ to the newest composecheck.BackupKeep copies of each file. What it has told the owner about is kept in a file, so a restart (every deploy) does not tell it again.
 type composeWatch struct {
 	mu     sync.Mutex
 	latest []composecheck.Finding
 	check  func() ([]composecheck.Finding, error)
-	path   string // the state file: the errors already told and when the last notice went
+	trim   func() ([]composecheck.Trimmed, error) // nil: no trimming
+	path   string                                 // the state file: the errors already told and when the last notice went
 	every  time.Duration
 	first  time.Duration // before the first run; 1 minute unless set
 	now    func() time.Time
@@ -54,10 +55,14 @@ func startComposeWatch(ctx context.Context, m *manifest.Manifest, self, home str
 		check: func() ([]composecheck.Finding, error) {
 			return composecheck.Check(composecheck.Options{Home: home, Host: self, Manifest: m, DaemonJSON: "/etc/docker/daemon.json"})
 		},
+		trim: func() ([]composecheck.Trimmed, error) {
+			return composecheck.TrimBackups(home, nil, composecheck.BackupKeep, false)
+		},
 		path: filepath.Join(dataDir(), "compose-check.json"), every: composeWatchEvery, now: time.Now, logf: log.Printf, notify: notify, self: self,
 	}
 	go w.Run(ctx)
-	log.Printf("compose: checking ~/docker against the compose standard every %s (docs/compose.md)", composeWatchEvery)
+	log.Printf("compose: checking ~/docker against the compose standard every %s, keeping the newest %d copies of each file in .bak/ (docs/compose.md)",
+		composeWatchEvery, composecheck.BackupKeep)
 	return w.drift
 }
 
@@ -96,6 +101,15 @@ func (w *composeWatch) Run(ctx context.Context) {
 }
 
 func (w *composeWatch) once() {
+	if w.trim != nil {
+		ts, err := w.trim()
+		for _, t := range ts {
+			w.logf("compose: trimmed %s/.bak/%s (older than the newest %d copies of that file)", t.Project, t.File, composecheck.BackupKeep)
+		}
+		if err != nil {
+			w.logf("compose: trimming .bak/: %v", err)
+		}
+	}
 	fs, err := w.check()
 	if err != nil {
 		w.logf("compose: the check could not run: %v", err)

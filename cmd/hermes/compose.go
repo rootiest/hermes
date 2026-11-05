@@ -14,11 +14,17 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/composecheck"
 )
 
+const composeUsage = `usage: hermes compose check [--manifest F] [--host H] [--json] [<project dir>...]
+       hermes compose trim [--keep N] [--dry-run] [<project dir>...]`
+
 // runCompose is hermes compose check: this host's Compose projects against the compose standard. Exit 0 clean (warnings allowed), 1 errors,
-// 2 could not check.
+// 2 could not check. hermes compose trim is the daemon's .bak/ trimming, run by hand.
 func runCompose(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "trim" {
+		return runComposeTrim(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "check" {
-		fmt.Fprintln(stderr, "usage: hermes compose check [--manifest F] [--host H] [--json] [<project dir>...]")
+		fmt.Fprintln(stderr, composeUsage)
 		return 2
 	}
 	fs := flag.NewFlagSet("compose check", flag.ContinueOnError)
@@ -85,6 +91,39 @@ func runCompose(args []string, stdout, stderr io.Writer) int {
 		if f.Level == "error" {
 			return 1
 		}
+	}
+	return 0
+}
+
+// runComposeTrim keeps the newest copies of each file in every project's .bak/ (all of ~/docker, or the folders given) and removes the rest; only
+// copies named <file>.<YYYYMMDDHHMMSS> count. Exit 0 done, 1 something could not be removed or read, 2 bad usage.
+func runComposeTrim(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("compose trim", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	keep := fs.Int("keep", composecheck.BackupKeep, "copies of each file to keep")
+	dry := fs.Bool("dry-run", false, "remove nothing; list what would be removed")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 2
+	}
+	ts, err := composecheck.TrimBackups(home, fs.Args(), *keep, *dry)
+	verb := "removed"
+	if *dry {
+		verb = "would remove"
+	}
+	for _, t := range ts {
+		fmt.Fprintf(stdout, "%s %s/.bak/%s\n", verb, t.Project, t.File)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		if ts == nil && *keep < 1 {
+			return 2
+		}
+		return 1
 	}
 	return 0
 }

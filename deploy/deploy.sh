@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 # deploy.sh: build Hermes, check the manifest, and install both on hosts, one at a time, canary first.
 #
-#   deploy/deploy.sh [-m MANIFEST] [-k KEY] [-n] [host ...]
+#   deploy/deploy.sh [-m MANIFEST] [-w] [-k KEY] [-n] [host ...]
 #
-#   -m MANIFEST   the manifest to ship (default: $HERMES_MANIFEST, else ../rootiest-infra/manifest/manifest.yaml)
+#   -m MANIFEST   ship this manifest file as it is (default: $HERMES_MANIFEST, else manifest/manifest.yaml of rootiest-infra's origin/main)
+#   -w            build Hermes from this working tree (default: from origin/main, whatever is checked out here)
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY). A host that pins owner
 #                 keys installs only a manifest one of them signed; without a key the manifest goes unsigned.
 #   -n            dry run: build and check, print the plan, change nothing
 #   host ...      manifest host names; default is every host, in that order. The first one named (else the first by name) is the canary.
 #
-# This is the local, break-glass path: it needs the workstation, SSH and the manifest file, nothing else (not Gitea, not CI).
+# By default a deploy ships what is merged: it fetches both repositories and builds Hermes from origin/main in a temporary worktree, and takes the
+# manifest from rootiest-infra's origin/main ($HERMES_INFRA, default ../rootiest-infra). The checkouts are never switched or changed, so a branch
+# or uncommitted work in either one is not shipped; deploy.sh says so when they differ from what it ships.
+#
+# This is the local, break-glass path: it needs the workstation, SSH and the two repositories, nothing else (not CI). Without Gitea the fetch
+# fails and deploy.sh warns and ships the last fetched origin/main; -m and -w ship exactly the file or working tree you point at.
 # Each host's install-on-host.sh verifies the checksum, installs, restarts, waits for /healthz and rolls back on failure. It runs detached from
 # the SSH session (run-install.sh), so a dropped connection cannot stop it halfway; deploy.sh follows it until it has finished.
 #
@@ -22,12 +28,15 @@ set -euo pipefail
 unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
 cd -- "$(dirname -- "$0")/.." || exit 1
 
-MANIFEST=${HERMES_MANIFEST:-../rootiest-infra/manifest/manifest.yaml}
+MANIFEST=${HERMES_MANIFEST:-}
+INFRA=${HERMES_INFRA:-../rootiest-infra}
 SIGN_KEY=${HERMES_SIGN_KEY:-}
 DRY=0
-while getopts "m:k:n" opt; do
+LOCAL=0
+while getopts "m:wk:n" opt; do
   case $opt in
     m) MANIFEST=$OPTARG ;;
+    w) LOCAL=1 ;;
     k) SIGN_KEY=$OPTARG ;;
     n) DRY=1 ;;
     *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
@@ -35,7 +44,49 @@ while getopts "m:k:n" opt; do
 done
 shift $((OPTIND - 1))
 
-[ -f "$MANIFEST" ] || { echo "deploy: no manifest at $MANIFEST (use -m)" >&2; exit 1; }
+REPO=$PWD
+tmp=$(mktemp -d)
+src=""
+cleanup() {
+  [ -z "$src" ] || git -C "$REPO" worktree remove --force "$src" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+# fetch DIR: bring DIR's origin/main up to date; without Gitea, say so and go on with the last one fetched.
+fetch() {
+  git -C "$1" fetch -q origin main 2>/dev/null ||
+    echo "deploy: warning: could not fetch $1 (is Gitea down?); shipping its last fetched origin/main" >&2
+}
+
+# The manifest: rootiest-infra's origin/main, unless -m names a file.
+if [ -z "$MANIFEST" ]; then
+  [ -d "$INFRA/.git" ] || { echo "deploy: no rootiest-infra checkout at $INFRA (set \$HERMES_INFRA, or use -m)" >&2; exit 1; }
+  fetch "$INFRA"
+  git -C "$INFRA" show origin/main:manifest/manifest.yaml >"$tmp/manifest.yaml"
+  echo "deploy: manifest from rootiest-infra origin/main ($(git -C "$INFRA" log -1 --format='%h %s' origin/main))"
+  cmp -s "$tmp/manifest.yaml" "$INFRA/manifest/manifest.yaml" ||
+    echo "deploy: note: $INFRA/manifest/manifest.yaml differs from origin/main ($(git -C "$INFRA" branch --show-current || true)); it is not shipped"
+  MANIFEST=$tmp/manifest.yaml
+else
+  [ -f "$MANIFEST" ] || { echo "deploy: no manifest at $MANIFEST" >&2; exit 1; }
+  MANIFEST=$(realpath -- "$MANIFEST")
+  echo "deploy: warning: shipping $MANIFEST as it is, not rootiest-infra's main" >&2
+fi
+
+# Hermes: built from origin/main in a temporary worktree, unless -w. Everything after this runs in the tree being shipped (deploy/ files too).
+if [ "$LOCAL" = 0 ]; then
+  fetch "$REPO"
+  src=$tmp/src
+  git worktree add -q --detach "$src" origin/main
+  echo "deploy: hermes from origin/main ($(git -C "$src" log -1 --format='%h %s'))"
+  if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+    echo "deploy: note: this checkout ($(git branch --show-current || true)) differs from origin/main; it is not shipped (-w ships it)"
+  fi
+  cd -- "$src"
+else
+  echo "deploy: warning: building Hermes from the working tree ($(git branch --show-current || true)), not origin/main" >&2
+fi
 
 make build >/dev/null
 BIN=bin/hermes
@@ -59,9 +110,8 @@ echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary:
 # One signature for the whole deploy (one touch of a FIDO2 key), made fresh, so it is never older than what the hosts run.
 SIG=""
 if [ -n "$SIGN_KEY" ]; then
-  sigdir=$(mktemp -d)
-  trap 'rm -rf "$sigdir"' EXIT
-  SIG="$sigdir/manifest.yaml.sig"
+  mkdir "$tmp/sig"
+  SIG="$tmp/sig/manifest.yaml.sig"
   echo "deploy: signing the manifest with $SIGN_KEY (touch the key if it asks)"
   "$BIN" manifest sign --key "$SIGN_KEY" --out "$SIG" "$MANIFEST" | sed 's/^/deploy: /'
 else
@@ -130,9 +180,7 @@ attempt() {
   return 1
 }
 
-workdir=$(mktemp -d)
-envfile=$workdir/install.env
-trap 'rm -rf "$workdir" "${sigdir:-}"' EXIT
+envfile=$tmp/install.env
 pending=("${want[@]}")
 trap 'echo; echo "deploy: interrupted; not deployed: ${pending[*]} (run the same command again)" >&2; exit 130' INT TERM
 wait=$WAIT

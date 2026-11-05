@@ -13,23 +13,43 @@ command (`ACTION NEEDED`) when it is missing; `deploy.sh` repeats it at the end.
 
 ## Deploy
 
-From a clean checkout of `hermes` with `rootiest-infra` next to it:
+From a checkout of `hermes` with `rootiest-infra` next to it (any branch: what ships is `origin/main`, see below):
 
 ```sh
 make deploy                       # every host in the manifest, canary first, until every host has it
 make deploy HOSTS="prometheus"    # just those hosts (the first one named is the canary)
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
-make deploy MANIFEST=/path/to/manifest.yaml
+make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead of rootiest-infra's origin/main
+make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
 make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign the manifest for this deploy (one touch); or set $HERMES_SIGN_KEY
 ```
 
 A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)); without `SIGN_KEY` the deploy warns and ships the
 manifest unsigned, which such a host refuses before it changes anything.
 
+### What ships: origin/main
+
+By default a deploy ships what is merged, whatever the checkouts hold. `deploy.sh` fetches both repositories, builds Hermes from `origin/main` in a
+temporary worktree (the `deploy/` files it copies come from there too), and takes `manifest/manifest.yaml` from rootiest-infra's `origin/main`
+(`$HERMES_INFRA`, default `../rootiest-infra`). It never switches or changes a checkout, so a branch or uncommitted work is not shipped by
+accident. It prints the two commits it ships, and a note when a checkout differs from them:
+
+```text
+deploy: manifest from rootiest-infra origin/main (82f2920 Merge pull request '…' (#140) …)
+deploy: hermes from origin/main (e13738a Merge pull request '…' (#239) …)
+deploy: note: this checkout (feat/deploy-from-main) differs from origin/main; it is not shipped (-w ships it)
+```
+
+`MANIFEST=` (`-m`) and `LOCAL=1` (`-w`) ship exactly the file or working tree you point at, with a warning that it is not `main`: for testing,
+and for the break-glass case below.
+
+### How it installs
+
 `deploy/deploy.sh` builds a static binary stamped with `git describe`, validates the manifest, signs it (once, before any host: a signing that
 fails stops the deploy with nothing changed), and for each host in turn copies the binary, the manifest, the unit, `install-on-host.sh` and
 `run-install.sh` into `~/.local/share/hermes/staging/<version>-<run>/` and starts the installer there. It needs the workstation and SSH and
-**nothing else: not Gitea, not CI**. That is deliberate, so a deploy still works when the thing being deployed is what broke.
+**nothing else: not Gitea, not CI**. That is deliberate, so a deploy still works when the thing being deployed is what broke. Without Gitea the
+fetch fails: `deploy.sh` warns and ships the last fetched `origin/main` (or use `-m`/`-w`).
 
 **The install runs detached from SSH** (`run-install.sh`: its own session under `nohup setsid`, one install at a time per host under a lock), so a
 dropped connection or a closed terminal cannot stop it between swapping `current` and its health check or roll-back. It records its output and exit

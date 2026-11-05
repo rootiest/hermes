@@ -51,13 +51,20 @@ type Server struct {
 	Now     func() time.Time
 }
 
-// Handler returns the handler for /, /problems, /vitals, /checks, /maintenance and /backup/.
+// Handler returns the handler for /, /problems, /vitals, /health, /checks, /maintenance and /backup/.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /problems", s.problems)
 	mux.HandleFunc("GET /vitals", s.vitals)
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if !s.fresh() {
+			text(w, nil) // nothing is better than an old answer: the status page keeps what it had
+			return
+		}
+		text(w, Health(s.Source.Latest().Snapshot))
+	})
 	mux.HandleFunc("GET /maintenance", func(w http.ResponseWriter, r *http.Request) {
 		if s.Planned == nil {
 			text(w, nil)

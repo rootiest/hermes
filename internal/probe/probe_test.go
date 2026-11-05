@@ -300,6 +300,9 @@ func TestPages(t *testing.T) {
 	if _, body := serve(t, s, "/vitals"); !strings.HasPrefix(body, "beat "+strconv.FormatInt(now.Add(-10*time.Second).Unix(), 10)+"\n") {
 		t.Errorf("/vitals must begin with the loop's clock: %q", body)
 	}
+	if code, body := serve(t, s, "/health"); code != 200 || body != "" {
+		t.Errorf("/health = %d %q (gitea is not running)", code, body)
+	}
 	if code, body := serve(t, s, "/checks"); code != 200 || body != "" {
 		t.Errorf("/checks = %d %q (empty until M1b)", code, body)
 	}
@@ -326,6 +329,9 @@ func TestPages(t *testing.T) {
 	}
 	if _, body := serve(t, s, "/vitals"); strings.Count(body, "\n") != 1 || !strings.HasPrefix(body, "beat ") {
 		t.Errorf("/vitals stale = %q", body)
+	}
+	if _, body := serve(t, s, "/health"); body != "" {
+		t.Errorf("/health stale = %q, want nothing", body)
 	}
 	// Never scanned at all.
 	src.ok, src.attempt = time.Time{}, time.Time{}
@@ -431,5 +437,29 @@ services:
 	}
 	if GroupAwayFunc(m, "atlas", nil)("a") || GroupAwayFunc(m, "atlas", func() map[string]string { return owners })("nope") {
 		t.Error("no owners, or no such group, is not away")
+	}
+}
+
+func TestHealth(t *testing.T) {
+	up := func(name, health string) catalog.Container {
+		return catalog.Container{Name: name, State: "running", Health: health}
+	}
+	snap := &catalog.Snapshot{Services: []catalog.Service{
+		{ID: "vaultwarden", Declared: true, Hostnames: []string{"vault.rootiest.dev"}, Containers: []catalog.Container{up("vaultwarden", "unhealthy")}},
+		{ID: "ntfy", Declared: true, Hostnames: []string{"ntfy.rootiest.dev", "molly.rootiest.dev"},
+			Containers: []catalog.Container{up("ntfy", "healthy"), up("mollysocket", "starting")}},
+		{ID: "portainer-agent", Declared: true, Containers: []catalog.Container{up("portainer_agent", "")}},
+		{ID: "gitea", Declared: true, Hostnames: []string{"git.rootiest.dev"}, Containers: []catalog.Container{{Name: "gitea", State: "exited"}}},
+		{ID: "stray", Containers: []catalog.Container{up("stray", "healthy")}},
+		{ID: "runner", Declared: true, Containers: []catalog.Container{{Name: "job", State: "running", Ephemeral: true}}},
+	}}
+	want := []string{
+		"ntfy mollysocket starting ntfy.rootiest.dev,molly.rootiest.dev",
+		"ntfy ntfy healthy ntfy.rootiest.dev,molly.rootiest.dev",
+		"portainer-agent portainer_agent none -",
+		"vaultwarden vaultwarden unhealthy vault.rootiest.dev",
+	}
+	if got := Health(snap); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("Health =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

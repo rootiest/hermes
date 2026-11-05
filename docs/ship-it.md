@@ -1,0 +1,81 @@
+# Shipping this project
+
+Instructions for `/ship-it` and its steps. Each `##` section is read by the step of the same
+name; anything left out uses that step's defaults.
+
+## ship-it
+- Follow the PR lifecycle in `CONTRIBUTING.md`. `ship-it` does not label: add the `Kind/*` and
+  `Area/*` labels as soon as `push-it` opens the PR, and `Reviewed/Fixed` to each closed issue
+  after `merge-it` merges.
+
+## doc-it
+- `docs/` is the documentation root. `docs/README.md` lists every document under Contents; add
+  a line there for a new one.
+- Milestone work is recorded in its milestone document (`m1.md` to `m6.md`, `m4e-retirement.md`,
+  `m4f.md`, `m4g.md`) and in `design.md` section 12. Update the one the change belongs to.
+- Hosts are named by nickname in prose (Atlas, Heracles, Hestia, Iolaus, Talos, Prometheus).
+- `hermes docs` writes the generated infra reference in `rootiest-ai-private`. When a change
+  alters what it writes, regenerate there in a PR of that repo; don't edit those files by hand.
+
+## push-it
+- Branch `<type>/<topic>`, with the commit type: `feat/`, `fix/`, `docs/`, `chore/`.
+- Commit scopes in use: the subsystem (`compose`, `failover`, `restic`, `replicate`, `dns`,
+  `placement`, `manifest`, `deploy`, `heartbeat`, `images`, `backup`, `flip`) or the milestone
+  (`m4f`, `m4g`, `m5`, `m6`).
+- Before pushing, run `./tests/run-tests.sh` (`make test`). The pre-push hook
+  (`.githooks/pre-push`) refuses a push to `main` and, when commit signing is on, unsigned
+  commits.
+- PR body: the template's `## Summary` (ending with `Closes #N` when it resolves an issue) and
+  its `## Verification` checkbox list, checked only for what was actually verified.
+- Labels at creation: exactly one `Kind/*` and at least one `Area/*` for each area touched:
+  `Area/Catalog`, `Area/CI`, `Area/Deploy`, `Area/Docs`, `Area/Failover`, `Area/Maintenance`,
+  `Area/Replication`, `Area/Tests`.
+
+## verify-it
+- `CI` runs `./tests/run-tests.sh` on Gitea for every PR and every push to `main`, in the
+  `hermes-ci` image. It takes about five minutes.
+- `CI image` runs only when `go.mod`, `go.sum`, `ci/` or its own workflow changes. It builds on
+  the `docker` runner.
+- Both are skipped on the GitHub mirror.
+
+## merge-it
+- Merge method: merge commit.
+- Always ask before merging, one PR at a time. An approval covers the head commit CI checked; a
+  new push needs a new approval.
+- After the merge, label each issue the PR closed `Reviewed/Fixed`.
+
+## sync-it
+- No automated commits follow a merge.
+
+## deploy-it
+Deploying installs the merged Hermes on every host with `make deploy` (`docs/deploy.md` is the
+reference). Always ask before deploying: it restarts Hermes on every host, and it needs the
+owner at the workstation to touch the signing key.
+
+**Nothing to deploy** when the merge changed only `docs/`, `tests/`, `ci/`, `.github/` or
+Markdown files. Files under `deploy/` that are not part of the Hermes install (`restic/`,
+`mqtt/`, `homeassistant/`, `notify-secrets.sh`, `pin-*.sh`) have their own install steps in
+their docs. When one changed, say so and ask before doing anything with it.
+
+1. **What ships.** The deploy builds Hermes from `origin/main` and takes the manifest from
+   `rootiest-infra`'s `origin/main` (checked out at `../rootiest-infra`). It fetches both itself
+   and never touches either checkout, so the branch you are on does not matter. Don't use
+   `LOCAL=1` or `MANIFEST=` unless the user asks for them.
+2. **Plan:** `make deploy DRY=1`. Show the two commits it would ship and the host order.
+3. **Deploy:** `make deploy SIGN_KEY=<key>`, with the key the user names (their FIDO2 key under
+   `~/.ssh/`), or with no `SIGN_KEY` when `HERMES_SIGN_KEY` is set. Tell the user to touch the
+   key when it asks: it signs once, before any host changes. Run it in the background and follow
+   its output. It goes canary first and retries unreachable or failed hosts with growing waits
+   (up to 15 minutes) until every host has the release. To stop early, interrupt it; running the
+   same command again is safe and finishes the rest.
+4. **Verify:** each host prints `install: <version> is running` and
+   `install: manifest <hash> is in place`, all with the same version and hash. Report hosts by
+   nickname.
+
+A host that refuses the release before any host has taken it means a bad build or manifest:
+report it and stop. Don't retry.
+
+**Rollback:** each host rolls itself back when its health check fails. For a manual rollback,
+ask first, then on the host:
+`ln -sfn (readlink ~/.local/share/hermes/previous) ~/.local/share/hermes/current` and
+`systemctl --user restart hermes`. That runs in the host's fish shell.

@@ -15,6 +15,7 @@ the source and regenerate.
 - [compose.md](compose.md): `hermes compose check`, the compose standard's rules as Hermes checks them, and their exceptions.
 - [api.md](api.md): `hermes run`, the endpoints and who may call them.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
+- [ship-it.md](ship-it.md): the rules for pull requests, merging and deploying, step by step.
 - [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
 - [m1.md](m1.md): the heartbeat milestone (done): what the hub reads and how the cutover went.
 - [tasks.md](tasks.md): the maintenance tasks on each host: state, schedules, modes and how to stop them.

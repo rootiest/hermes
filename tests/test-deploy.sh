@@ -337,7 +337,7 @@ printf '#!/bin/sh\necho yes\n' > "$D/bin/loginctl"
 chmod +x "$D/bin/"*
 deploy() {
   DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY='' \
-    timeout 120 bash deploy/deploy.sh -m "$D/fleet.yaml" "$@" 2>&1 # a deploy that never ends fails the test instead of hanging it
+    timeout 120 bash deploy/deploy.sh -w -m "$D/fleet.yaml" "$@" 2>&1 # a deploy that never ends fails the test instead of hanging it
 }
 hv() { "$D/hosts/$1/.local/share/hermes/current/hermes" version 2>/dev/null | cut -d' ' -f2; }
 restarts() { grep -c -- '--user restart hermes' "$D/hosts/$1/systemctl.log" 2>/dev/null || echo 0; }

@@ -4,7 +4,12 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +76,63 @@ func TestComposeWatch(t *testing.T) {
 	w.once()
 	if len(sent) != 3 {
 		t.Fatalf("an error that came back was not notified: %v", sent)
+	}
+}
+
+func TestComposeWatchTrims(t *testing.T) {
+	var order, logged []string
+	w := &composeWatch{
+		trim: func() ([]composecheck.Trimmed, error) {
+			order = append(order, "trim")
+			return []composecheck.Trimmed{{Project: "hub", File: "catalog.json.20261010120000"}}, nil
+		},
+		check: func() ([]composecheck.Finding, error) { order = append(order, "check"); return nil, nil },
+		path:  filepath.Join(t.TempDir(), "compose-check.json"), now: time.Now,
+		logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }, self: "atlas",
+	}
+	w.once()
+	if !slices.Equal(order, []string{"trim", "check"}) {
+		t.Fatalf("want trim before the check, got %v", order)
+	}
+	if !slices.ContainsFunc(logged, func(s string) bool { return strings.Contains(s, "trimmed hub/.bak/catalog.json.20261010120000") }) {
+		t.Fatalf("the removed copy is not logged: %v", logged)
+	}
+	// A check that cannot run still trims first.
+	order = nil
+	w.check = func() ([]composecheck.Finding, error) { order = append(order, "check"); return nil, fmt.Errorf("boom") }
+	w.once()
+	if !slices.Equal(order, []string{"trim", "check"}) {
+		t.Fatalf("a failing check: got %v", order)
+	}
+}
+
+func TestComposeTrimCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bak := filepath.Join(home, "docker", "hub", ".bak")
+	if err := os.MkdirAll(bak, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 10; i < 13; i++ {
+		if err := os.WriteFile(filepath.Join(bak, fmt.Sprintf("catalog.json.202610%02d000000", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := runCompose([]string{"trim", "--keep", "2", "--dry-run"}, &out, &errb); code != 0 || out.String() != "would remove hub/.bak/catalog.json.20261010000000\n" {
+		t.Fatalf("dry run: %d %q %q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := runCompose([]string{"trim", "--keep", "2"}, &out, &errb); code != 0 || out.String() != "removed hub/.bak/catalog.json.20261010000000\n" {
+		t.Fatalf("run: %d %q %q", code, out.String(), errb.String())
+	}
+	if _, err := os.Stat(filepath.Join(bak, "catalog.json.20261010000000")); !os.IsNotExist(err) {
+		t.Fatalf("the oldest copy is still there")
+	}
+	if code := runCompose([]string{"trim", "--keep", "0"}, &out, &errb); code != 2 {
+		t.Fatalf("keep 0: exit %d", code)
+	}
+	if code := runCompose([]string{"nonsense"}, &out, &errb); code != 2 || !strings.Contains(errb.String(), "compose trim") {
+		t.Fatalf("usage: %d %q", code, errb.String())
 	}
 }

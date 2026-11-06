@@ -13,7 +13,7 @@ Each host judges only the targets of its own services (a target's `host`, defaul
 
 ## Upstream
 
-Hourly, each host fetches for its sources the file's hash from `https://pages.rootiest.fyi/icons/<source>` and the newest commit that changed `icons/<source>` from Gitea's public API, and keeps them in `state.db` (`icon_upstream`). **A failed fetch keeps the cache and never marks anything stale or missing**; only a clear 404 from the icons URL marks a file missing, and a fetch that works again clears it. Targets are judged every ten minutes from the cache, so a redeployed icon clears its finding soon.
+Hourly, each host fetches for its sources the file's hash from `https://pages.rootiest.fyi/icons/<source>` and the newest commit that changed `icons/<source>` from Gitea's API, and keeps them in `state.db` (`icon_upstream`). The published files are public; the repository is private (since 2026-11-05), so the API requests carry the host's own read-only token (below, [Gitea token](#gitea-token)). **A failed fetch keeps the cache and never marks anything stale or missing**; only a clear 404 from the icons URL marks a file missing, and a fetch that works again clears it. Targets are judged every ten minutes from the cache, so a redeployed icon clears its finding soon.
 
 ## Findings
 
@@ -53,6 +53,19 @@ hermes icons mark --baseline --as-of 2026-10-16T23:59:59Z [--force]
 `--baseline` records **every** record target of this host as current as of a moment: the file as of the last commit that touched it at or before then, **not today's head**, so an icon edited after that moment reads stale. Targets that have a record are kept unless `--force`; a file that did not exist yet is reported as an error and left alone.
 
 `GET /v1/icons` serves the same report ([api.md](api.md)); the findings are also in the catalog's drift.
+
+## Gitea token
+
+rootiest-icons is private, so Gitea's API answers 404 to a request without a token. Each host that tracks icons (Atlas, Heracles, Hestia, Prometheus)
+keeps its own token in `~/.config/hermes/gitea-icons-token`, mode 0600: a token of the Gitea user `hermes-icons`, a restricted account that can only
+read rootiest-icons, with the `read:repository` scope, named after the host (`hermes-<host>`) so one host's token is revoked alone
+([security.md](security.md)). It is read on each request, so a new token needs no restart, and it is sent to Gitea's API only, never to
+`pages.rootiest.fyi`. On a workstation, `HERMES_ICONS_TOKEN` takes its place. A file that group or others can read is refused.
+
+Without a token the hashes and `hermes icons deploy` still work (they read the published files); the newest commit of a changed file stays unknown (a
+finding loses its explanation, not its verdict), and `hermes icons mark` needs `--checkout` (it reads old versions of a file from Gitea otherwise). Each
+refresh then logs one line, `the newest commit of N file(s) is unknown`, with the reason (for a missing token, that Gitea answered 404 to a request
+without one), and `mark`'s errors say the same. `hermes icons refresh` prints that line too, so it is the check after installing a token.
 
 ## Deploying
 

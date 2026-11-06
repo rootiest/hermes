@@ -13,14 +13,18 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
-// Where the public copies of rootiest-icons are (checked 2026-10-16: neither needs a token).
+// Where rootiest-icons is read from. The published files are public; the repository is private since 2026-11-05, so Gitea's API needs a token
+// that can read it (DefaultTokenFile, or HERMES_ICONS_TOKEN on a workstation).
 const (
 	DefaultPagesURL = "https://pages.rootiest.fyi/icons/"
 	DefaultAPIURL   = "https://git.rootiest.dev/api/v1/repos/rootiest/rootiest-icons"
+	// DefaultTokenFile holds a Gitea token that may read rootiest-icons, relative to the home directory. Only API requests carry it.
+	DefaultTokenFile = ".config/hermes/gitea-icons-token"
 )
 
 // MaxFileBytes is the most a file is read for: an icon is far smaller, and a bigger answer is a mistake or an attack.
@@ -36,11 +40,15 @@ type Commit struct {
 	Message string // the first line
 }
 
-// Fetcher reads rootiest-icons through its public URLs. Zero values of the URLs use the defaults.
+// Fetcher reads rootiest-icons: files from where they are published, commits from Gitea's API. Zero values of the URLs use the defaults.
 type Fetcher struct {
 	HTTP     *http.Client
 	PagesURL string // where icons/ is published, ending in a slash
 	APIURL   string // Gitea's API for the repository
+	// Token is sent to Gitea's API, never to PagesURL. When it is empty, TokenFile is read on each API request (so a new token needs no restart):
+	// a missing file means no token, and a file that group or others can read is refused.
+	Token     string
+	TokenFile string
 }
 
 func (f *Fetcher) client() *http.Client {
@@ -74,13 +82,55 @@ func escapePath(p string) string {
 }
 
 func (f *Fetcher) get(ctx context.Context, u string) (*http.Response, error) {
+	return f.do(ctx, u, "")
+}
+
+func (f *Fetcher) do(ctx context.Context, u, token string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "hermes-icons")
+	if token != "" {
+		req.Header.Set("Authorization", "token "+token)
+	}
 	return f.client().Do(req)
 }
+
+// token is the Gitea token for API requests: Token, else TokenFile's content, else none.
+func (f *Fetcher) token() (string, error) {
+	if f.Token != "" || f.TokenFile == "" {
+		return f.Token, nil
+	}
+	fi, err := os.Stat(f.TokenFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("the Gitea token: %w", err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("the Gitea token %s can be read by group or others (chmod 600 it)", f.TokenFile)
+	}
+	b, err := os.ReadFile(f.TokenFile)
+	if err != nil {
+		return "", fmt.Errorf("the Gitea token: %w", err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// apiGet is a request to Gitea's API, with the token when there is one. anonymous is true when none was sent: a private repository then answers 404.
+func (f *Fetcher) apiGet(ctx context.Context, u string) (resp *http.Response, anonymous bool, err error) {
+	t, err := f.token()
+	if err != nil {
+		return nil, false, err
+	}
+	resp, err = f.do(ctx, u, t)
+	return resp, t == "", err
+}
+
+// noTokenHint explains a 404 from the API to a request that carried no token.
+const noTokenHint = "Gitea answered 404 to a request without a token; rootiest-icons is private, so Hermes needs one (" + DefaultTokenFile + ")"
 
 // read returns at most MaxFileBytes of a response, and an error for a larger one.
 func read(r io.Reader) ([]byte, error) {
@@ -150,12 +200,15 @@ func (f *Fetcher) commitsFor(ctx context.Context, source string, until time.Time
 	if !until.IsZero() {
 		q.Set("until", until.UTC().Format(time.RFC3339))
 	}
-	resp, err := f.get(ctx, f.api()+"/commits?"+q.Encode())
+	resp, anonymous, err := f.apiGet(ctx, f.api()+"/commits?"+q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case resp.StatusCode == http.StatusNotFound && anonymous:
+		return nil, fmt.Errorf("commits of %s: %s", source, noTokenHint)
+	case resp.StatusCode != http.StatusOK:
 		return nil, fmt.Errorf("commits of %s: %s", source, resp.Status)
 	}
 	b, err := read(resp.Body)
@@ -199,12 +252,15 @@ func (f *Fetcher) CommitAt(ctx context.Context, source string, until time.Time) 
 
 // HashAt is the SHA-256 of the file as it was at a commit, read through the repository's raw endpoint.
 func (f *Fetcher) HashAt(ctx context.Context, source, sha string) (string, error) {
-	resp, err := f.get(ctx, f.api()+"/raw/"+escapePath("icons/"+source)+"?ref="+url.QueryEscape(sha))
+	resp, anonymous, err := f.apiGet(ctx, f.api()+"/raw/"+escapePath("icons/"+source)+"?ref="+url.QueryEscape(sha))
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	switch {
+	case resp.StatusCode == http.StatusNotFound && anonymous:
+		// Not at that commit, or a private repository: without a token Gitea cannot tell us which.
+		return "", fmt.Errorf("%s at %.8s: %w (or %s)", source, sha, ErrNotFound, noTokenHint)
 	case resp.StatusCode == http.StatusNotFound:
 		return "", ErrNotFound
 	case resp.StatusCode != http.StatusOK:

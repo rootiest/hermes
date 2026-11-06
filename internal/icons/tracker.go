@@ -62,35 +62,50 @@ func (t *Tracker) logf(format string, args ...any) {
 // stale or missing because rootiest-icons could not be reached. Only a clear "not there" answer marks a file missing.
 func (t *Tracker) Refresh(ctx context.Context) {
 	errs := map[string]error{}
+	var commitFails int
+	var commitErr error
 	for _, src := range t.Sources() {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := t.refreshOne(ctx, src); err != nil {
+		cerr, err := t.refreshOne(ctx, src)
+		if err != nil {
 			errs[src] = err
 			t.logf("hermes: icons: %s: %v (keeping what is cached)", src, err)
 		}
+		if cerr != nil {
+			commitFails++
+			commitErr = cerr
+		}
+	}
+	// A commit only explains a finding, so it is one line per refresh, not one per file: it is how a missing or wrong Gitea token shows.
+	if commitFails > 0 {
+		t.logf("hermes: icons: the newest commit of %d file(s) is unknown, e.g. %v", commitFails, commitErr)
 	}
 	t.mu.Lock()
 	t.lastErr, t.lastRun = errs, t.now()
 	t.mu.Unlock()
 }
 
-func (t *Tracker) refreshOne(ctx context.Context, src string) error {
+// refreshOne fetches one source. commitErr is a failed commit lookup, which leaves the commit unknown but fails nothing.
+func (t *Tracker) refreshOne(ctx context.Context, src string) (commitErr, err error) {
 	now := t.now()
 	hash, err := t.Fetcher.Hash(ctx, src)
 	if errors.Is(err, ErrNotFound) {
-		return t.State.MarkUpstreamMissing(ctx, src, now)
+		return nil, t.State.MarkUpstreamMissing(ctx, src, now)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	prev, err := t.State.Upstream(ctx, src)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	u := state.Upstream{Source: src, SHA256: hash, FetchedAt: now}
 	c, cerr := t.Fetcher.LastCommit(ctx, src)
+	if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+		commitErr = cerr
+	}
 	switch {
 	case cerr == nil:
 		u.Commit, u.CommitDate, u.CommitMsg = c.SHA, c.Date, c.Message
@@ -99,7 +114,7 @@ func (t *Tracker) refreshOne(ctx context.Context, src string) error {
 		u.Commit, u.CommitDate, u.CommitMsg = prev.Commit, prev.CommitDate, prev.CommitMsg
 	}
 	// else: the file changed (or is new) and its commit is not known yet; the hash is what staleness is judged by, the commit only explains it.
-	return t.State.SetUpstream(ctx, u)
+	return commitErr, t.State.SetUpstream(ctx, u)
 }
 
 // Errors is the last failed fetch per source since the last Refresh, and when that Refresh ended (zero before the first).

@@ -114,6 +114,10 @@ hermes drift                                        # run on the host: the same 
 
 Manual rollback: `ln -sfn "$(readlink ~/.local/share/hermes/previous)" ~/.local/share/hermes/current` then `systemctl --user restart hermes`.
 
+Shell completion (fish): `hermes completion fish > ~/.config/fish/completions/hermes.fish` writes completions for every command, subcommand and
+flag. The flags are read from each command's own `-h` when it runs (every command answers `-h` with its usage and does nothing else; a test
+holds them to it), so write the file again after updating Hermes.
+
 ## Tests
 
 `tests/test-deploy.sh` runs the installer in a sandbox with stub `systemctl`, `curl` and `loginctl` and real binaries of several versions: first install,

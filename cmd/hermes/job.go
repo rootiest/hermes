@@ -58,10 +58,13 @@ func jobRun(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	statePath := fs.String("state", defaultStatePath(), "state database")
 	if command == nil {
-		fmt.Fprintf(stderr, "hermes job run: no `--` and command\n\n%s", jobUsage)
-		return 2
+		head = args
 	}
 	if err := fs.Parse(head); err != nil {
+		return 2
+	}
+	if command == nil {
+		fmt.Fprintf(stderr, "hermes job run: no `--` and command\n\n%s", jobUsage)
 		return 2
 	}
 	if fs.NArg() != 1 || len(command) == 0 || !jobs.NameRE.MatchString(fs.Arg(0)) {

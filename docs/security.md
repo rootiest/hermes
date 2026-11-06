@@ -17,7 +17,7 @@ mode-0600 files that never enter git or the deploy.
 | **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered | It does not encrypt (WireGuard does) |
 | **Owner signature on the manifest** | A host runs and installs only a manifest the owner signed (a FIDO2 key: a touch per deploy), never one signed before the one it runs. Protects the list of hosts, addresses and keys from a compromised Gitea, CI or working copy, and from an edit on a host | Someone who has the owner's account on a host can replace the binary too |
 | **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
-| Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic) | |
+| Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic); a Gitea token per host for the read-only `hermes` user, which can read only the repositories it is added to ([icons.md](icons.md#gitea-token)) | |
 
 ## Host identity keys
 
@@ -101,6 +101,9 @@ replacement token's line the same way.
   Hermes, check with `hermes notify check --send`, then remove the old token.
 - MQTT: `deploy/mqtt/mqtt-users.py` for that host, remove the old user's lines on Hestia, `sudo bash mqtt-apply.sh`, put the password in the host's file,
   reload Hermes, check.
+- Gitea: as the `hermes` user, make a token named after the host with the `read:repository` scope, write it to the host's
+  `~/.config/hermes/gitea-token` (mode 0600; it is read on each request, so no reload), check with `hermes icons refresh` (no `the newest commit of N file(s) is unknown` line),
+  then delete the old token in that user's settings.
 - **Reload, not restart.** `systemctl --user reload hermes` (SIGHUP) reads the secrets file and the host key again, without dropping the API or the outbox, and
   logs `reload: N notifier secret(s), host key <fingerprint>` (never a value). A file it cannot use (unreadable, mode not 0600, invalid YAML) is logged and
   the credentials it had are kept. The token of an M2 `ntfy_env` is read again too; its URL and topic, the manifest and everything else still need a restart

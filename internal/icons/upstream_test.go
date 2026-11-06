@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -35,14 +37,19 @@ type fakeUpstream struct {
 	rawAt       map[string]string // "sha:path" -> bytes
 	pagesPaths  []string
 	commitCalls int
+	private     bool   // the API answers 404 unless the request carries "token good", as Gitea does for a private repository
+	pagesAuth   string // the Authorization header of the last pages request
+	apiAuth     string // and of the last API request
 }
 
 func (f *fakeUpstream) handler() http.Handler {
 	mux := http.NewServeMux()
+	api := http.NewServeMux()
 	mux.HandleFunc("/icons/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.pagesPaths = append(f.pagesPaths, r.URL.EscapedPath())
+		f.pagesAuth = r.Header.Get("Authorization")
 		if f.pagesDown {
 			http.Error(w, "down", http.StatusBadGateway)
 			return
@@ -54,7 +61,7 @@ func (f *fakeUpstream) handler() http.Handler {
 		}
 		w.Write([]byte(b))
 	})
-	mux.HandleFunc("/api/commits", func(w http.ResponseWriter, r *http.Request) {
+	api.HandleFunc("/api/commits", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.commitCalls++
@@ -72,7 +79,7 @@ func (f *fakeUpstream) handler() http.Handler {
 		}
 		json.NewEncoder(w).Encode(list)
 	})
-	mux.HandleFunc("/api/raw/", func(w http.ResponseWriter, r *http.Request) {
+	api.HandleFunc("/api/raw/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.lastRef = r.URL.Query().Get("ref")
@@ -82,6 +89,17 @@ func (f *fakeUpstream) handler() http.Handler {
 			return
 		}
 		w.Write([]byte(b))
+	})
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.apiAuth = r.Header.Get("Authorization")
+		hidden := f.private && f.apiAuth != "token good"
+		f.mu.Unlock()
+		if hidden {
+			http.NotFound(w, r)
+			return
+		}
+		api.ServeHTTP(w, r)
 	})
 	return mux
 }
@@ -314,5 +332,99 @@ services:
 	}
 	if got := SourcesFor(m, "nobody"); len(got) != 0 {
 		t.Errorf("a host with no targets: %v", got)
+	}
+}
+
+func TestTheTokenGoesToTheAPIOnly(t *testing.T) {
+	f, fetch := newFake(t)
+	f.private = true
+	f.files["color/a.svg"] = "bytes"
+	f.commits["color/a.svg"] = []apiCommit{commit("c1", "add a", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))}
+	fetch.Token = "good"
+	if c, err := fetch.LastCommit(bg, "color/a.svg"); err != nil || c.SHA != "c1" {
+		t.Fatalf("last commit with a token: %+v %v", c, err)
+	}
+	if _, err := fetch.Hash(bg, "color/a.svg"); err != nil {
+		t.Fatal(err)
+	}
+	if f.apiAuth != "token good" || f.pagesAuth != "" {
+		t.Errorf("Authorization: API %q, pages %q (want the token on the API only)", f.apiAuth, f.pagesAuth)
+	}
+}
+
+func TestTheTokenFile(t *testing.T) {
+	f, fetch := newFake(t)
+	f.private = true
+	f.commits["color/a.svg"] = []apiCommit{commit("c1", "add a", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))}
+	fetch.TokenFile = filepath.Join(t.TempDir(), "gitea-token")
+
+	// no file: anonymous, and a private repository's 404 says why
+	_, err := fetch.LastCommit(bg, "color/a.svg")
+	if err == nil || !strings.Contains(err.Error(), DefaultTokenFile) || f.apiAuth != "" {
+		t.Fatalf("no token file: %v (Authorization %q)", err, f.apiAuth)
+	}
+	// readable by others: refused, and nothing is sent
+	if err := os.WriteFile(fetch.TokenFile, []byte("good\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.apiAuth = "unset"
+	if _, err := fetch.LastCommit(bg, "color/a.svg"); err == nil || !strings.Contains(err.Error(), "chmod 600") || f.apiAuth != "unset" {
+		t.Fatalf("a token file others can read: %v (Authorization %q)", err, f.apiAuth)
+	}
+	// private to its owner: used, read afresh
+	if err := os.Chmod(fetch.TokenFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := fetch.LastCommit(bg, "color/a.svg"); err != nil || c.SHA != "c1" || f.apiAuth != "token good" {
+		t.Fatalf("a private token file: %+v %v (Authorization %q)", c, err, f.apiAuth)
+	}
+	// Token, when set, wins over the file
+	fetch.Token = "other"
+	if _, err := fetch.LastCommit(bg, "color/a.svg"); err == nil || f.apiAuth != "token other" {
+		t.Errorf("Token over TokenFile: %v (Authorization %q)", err, f.apiAuth)
+	}
+}
+
+func TestHashAtWithoutATokenSaysWhyOnA404(t *testing.T) {
+	f, fetch := newFake(t)
+	f.private = true
+	f.rawAt["c2:color/a.svg"] = "old bytes"
+	_, err := fetch.HashAt(bg, "color/a.svg", "c2")
+	if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), DefaultTokenFile) {
+		t.Fatalf("anonymous 404: %v", err)
+	}
+	fetch.Token = "good"
+	if got, err := fetch.HashAt(bg, "color/a.svg", "c2"); err != nil || got != Sum([]byte("old bytes")) {
+		t.Fatalf("with the token: %q %v", got, err)
+	}
+	if _, err := fetch.HashAt(bg, "color/a.svg", "c9"); !errors.Is(err, ErrNotFound) || strings.Contains(err.Error(), DefaultTokenFile) {
+		t.Errorf("not at that commit, with a token: %v", err)
+	}
+}
+
+func TestRefreshLogsUnknownCommitsOnce(t *testing.T) {
+	f, fetch := newFake(t)
+	f.private = true
+	f.files["color/a.svg"], f.files["color/b.svg"] = "a", "b"
+	tr, db, _ := newTracker(t, fetch, "color/a.svg", "color/b.svg")
+	var lines []string
+	tr.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	tr.Refresh(bg)
+	if errs, _ := tr.Errors(); len(errs) != 0 {
+		t.Fatalf("an unknown commit is not a failed fetch: %v", errs)
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "2 file(s)") || !strings.Contains(lines[0], DefaultTokenFile) {
+		t.Fatalf("log: %q (want one line for both files, naming the token file)", lines)
+	}
+	if u, err := db.Upstream(bg, "color/a.svg"); err != nil || u == nil || u.SHA256 != Sum([]byte("a")) || u.Commit != "" {
+		t.Errorf("cache: %+v %v (want the hash, no commit)", u, err)
+	}
+	fetch.Token = "good"
+	f.commits["color/a.svg"] = []apiCommit{commit("c1", "add a", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))}
+	f.commits["color/b.svg"] = []apiCommit{commit("c2", "add b", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))}
+	lines = nil
+	tr.Refresh(bg)
+	if len(lines) != 0 {
+		t.Errorf("with a token, nothing to log: %q", lines)
 	}
 }

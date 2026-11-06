@@ -6,6 +6,9 @@ package main
 import (
 	"context"
 	"log"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
@@ -15,8 +18,15 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// newIconFetcher is where rootiest-icons is read from; tests replace it.
-var newIconFetcher = func() *icons.Fetcher { return &icons.Fetcher{} }
+// newIconFetcher is where rootiest-icons is read from; tests replace it. Gitea's API gets HERMES_GITEA_TOKEN when set (a workstation), else the
+// host's ~/.config/hermes/gitea-token when it exists.
+var newIconFetcher = func() *icons.Fetcher {
+	f := &icons.Fetcher{Token: strings.TrimSpace(os.Getenv("HERMES_GITEA_TOKEN"))}
+	if home, err := os.UserHomeDir(); err == nil {
+		f.TokenFile = filepath.Join(home, icons.DefaultTokenFile)
+	}
+	return f
+}
 
 // newIconMonitor builds the icon tracking of one host: upstream cache, deployed-vs-upstream judging, and the findings.
 func newIconMonitor(m *manifest.Manifest, self, home, dockerSocket string, db *state.DB, logf func(string, ...any)) *icons.Monitor {

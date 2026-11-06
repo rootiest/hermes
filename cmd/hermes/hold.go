@@ -269,6 +269,10 @@ func tellDeciders(m *manifest.Manifest, group, self string, w failover.HoldWord,
 
 // failoverHold is `hermes failover hold <group> <why...>`.
 func failoverHold(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && isHelp(args[0]) {
+		fmt.Fprintln(stdout, "usage: hermes failover hold <group> <why...>   (on any of the group's deciders)")
+		return 0
+	}
 	if len(args) < 2 {
 		fmt.Fprintln(stderr, "usage: hermes failover hold <group> <why...>   (on any of the group's deciders)")
 		return 2
@@ -292,6 +296,10 @@ func failoverHold(args []string, stdout, stderr io.Writer) int {
 
 // failoverRelease is `hermes failover release <group>`.
 func failoverRelease(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && isHelp(args[0]) {
+		fmt.Fprintln(stdout, "usage: hermes failover release <group>   (on any of the group's deciders)")
+		return 0
+	}
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "usage: hermes failover release <group>   (on any of the group's deciders)")
 		return 2

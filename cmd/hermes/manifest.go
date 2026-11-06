@@ -19,8 +19,13 @@ func runManifest(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "verify" {
 		return runManifestVerify(args[1:], stdout, stderr)
 	}
+	const manifestUsage = "usage: hermes manifest check <file> | hosts <file> | sign --key <ssh key> <file> | verify [--current <sig>] <file>"
+	if len(args) > 0 && (isHelp(args[0]) || isHelp(args[len(args)-1])) {
+		fmt.Fprintln(stdout, manifestUsage)
+		return 0
+	}
 	if len(args) != 2 || (args[0] != "check" && args[0] != "hosts") {
-		fmt.Fprintln(stderr, "usage: hermes manifest check <file> | hosts <file> | sign --key <ssh key> <file> | verify [--current <sig>] <file>")
+		fmt.Fprintln(stderr, manifestUsage)
 		return 2
 	}
 	m, err := manifest.Load(args[1])

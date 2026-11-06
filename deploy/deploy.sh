@@ -33,12 +33,13 @@ INFRA=${HERMES_INFRA:-../rootiest-infra}
 SIGN_KEY=${HERMES_SIGN_KEY:-}
 DRY=0
 LOCAL=0
-while getopts "m:wk:n" opt; do
+while getopts "m:wk:nh" opt; do
   case $opt in
     m) MANIFEST=$OPTARG ;;
     w) LOCAL=1 ;;
     k) SIGN_KEY=$OPTARG ;;
     n) DRY=1 ;;
+    h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done

@@ -356,7 +356,7 @@ func TestTheTokenFile(t *testing.T) {
 	f, fetch := newFake(t)
 	f.private = true
 	f.commits["color/a.svg"] = []apiCommit{commit("c1", "add a", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))}
-	fetch.TokenFile = filepath.Join(t.TempDir(), "gitea-icons-token")
+	fetch.TokenFile = filepath.Join(t.TempDir(), "gitea-token")
 
 	// no file: anonymous, and a private repository's 404 says why
 	_, err := fetch.LastCommit(bg, "color/a.svg")

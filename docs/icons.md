@@ -57,10 +57,11 @@ hermes icons mark --baseline --as-of 2026-10-16T23:59:59Z [--force]
 ## Gitea token
 
 rootiest-icons is private, so Gitea's API answers 404 to a request without a token. Each host that tracks icons (Atlas, Heracles, Hestia, Prometheus)
-keeps its own token in `~/.config/hermes/gitea-icons-token`, mode 0600: a token of the Gitea user `hermes-icons`, a restricted account that can only
-read rootiest-icons, with the `read:repository` scope, named after the host (`hermes-<host>`) so one host's token is revoked alone
-([security.md](security.md)). It is read on each request, so a new token needs no restart, and it is sent to Gitea's API only, never to
-`pages.rootiest.fyi`. On a workstation, `HERMES_ICONS_TOKEN` takes its place. A file that group or others can read is refused.
+keeps its own token in `~/.config/hermes/gitea-token`, mode 0600: a token of the Gitea user `hermes`, a restricted account that can read only the
+repositories it is added to (rootiest-icons, read access), with the `read:repository` scope, named after the host (`atlas`, `heracles`, ...) so one
+host's token is revoked alone ([security.md](security.md)). For Hermes to read another repository, add `hermes` to it as a reader: the same tokens
+cover it. It is read on each request, so a new token needs no restart, and it is sent to Gitea's API only, never to
+`pages.rootiest.fyi`. On a workstation, `HERMES_GITEA_TOKEN` takes its place. A file that group or others can read is refused.
 
 Without a token the hashes and `hermes icons deploy` still work (they read the published files); the newest commit of a changed file stays unknown (a
 finding loses its explanation, not its verdict), and `hermes icons mark` needs `--checkout` (it reads old versions of a file from Gitea otherwise). Each

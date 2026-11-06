@@ -19,12 +19,12 @@ import (
 )
 
 // Where rootiest-icons is read from. The published files are public; the repository is private since 2026-11-05, so Gitea's API needs a token
-// that can read it (DefaultTokenFile, or HERMES_ICONS_TOKEN on a workstation).
+// that can read it (DefaultTokenFile, or HERMES_GITEA_TOKEN on a workstation).
 const (
 	DefaultPagesURL = "https://pages.rootiest.fyi/icons/"
 	DefaultAPIURL   = "https://git.rootiest.dev/api/v1/repos/rootiest/rootiest-icons"
-	// DefaultTokenFile holds a Gitea token that may read rootiest-icons, relative to the home directory. Only API requests carry it.
-	DefaultTokenFile = ".config/hermes/gitea-icons-token"
+	// DefaultTokenFile holds the host's Gitea token (the read-only `hermes` user's), relative to the home directory. Only API requests carry it.
+	DefaultTokenFile = ".config/hermes/gitea-token"
 )
 
 // MaxFileBytes is the most a file is read for: an icon is far smaller, and a bigger answer is a mistake or an attack.

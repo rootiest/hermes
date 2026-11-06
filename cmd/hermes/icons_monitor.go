@@ -18,10 +18,10 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// newIconFetcher is where rootiest-icons is read from; tests replace it. Gitea's API gets HERMES_ICONS_TOKEN when set (a workstation), else the
-// host's ~/.config/hermes/gitea-icons-token when it exists.
+// newIconFetcher is where rootiest-icons is read from; tests replace it. Gitea's API gets HERMES_GITEA_TOKEN when set (a workstation), else the
+// host's ~/.config/hermes/gitea-token when it exists.
 var newIconFetcher = func() *icons.Fetcher {
-	f := &icons.Fetcher{Token: strings.TrimSpace(os.Getenv("HERMES_ICONS_TOKEN"))}
+	f := &icons.Fetcher{Token: strings.TrimSpace(os.Getenv("HERMES_GITEA_TOKEN"))}
 	if home, err := os.UserHomeDir(); err == nil {
 		f.TokenFile = filepath.Join(home, icons.DefaultTokenFile)
 	}

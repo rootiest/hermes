@@ -27,9 +27,9 @@ hermes status sync
 | `none` | `yes` | no | yes |
 | `none` | `no`, or left out | refused: it would go nowhere | |
 
-A notification goes where every other one does: the routes of the manifest, to the owner's channels. It is the same whoever `--to` names, so **`--to public --notify yes` tells the owner, not the public**.
+A notification goes where every other one does: the routes of the manifest, to the owner's channels. It is the same whoever `--to` names.
 
-A post with `--notify yes` also asks the pages to wake the Android apps, so they refresh at once instead of at their next check. That carries no text: each app fetches only what its viewer may see. `--to none` wakes nothing, since there is nothing new to fetch, and `sync` never wakes anyone. For now the app does not list messages, so a wake refreshes it and shows nothing new.
+A post with `--notify yes` also asks the pages to wake the Android apps, so they refresh at once instead of at their next check. That carries no text: each app fetches only what its viewer may see. `--to none` wakes nothing, since there is nothing new to fetch, and `sync` never wakes anyone. The app lists the messages its viewer may read, and posts a phone notification for one posted with `--notify yes`, so a plain post appears there without buzzing anyone. That notification follows `--to`: **`--to public --notify yes` reaches every phone with the app**.
 
 The pages must be a version that takes `wake` before this version of Hermes posts with `--notify yes`, or they refuse the post.
 

@@ -155,6 +155,20 @@ Where a host finds its notification credentials. **No credential enters the mani
 - `secrets`: the mode-`0600` YAML file with the secrets this host's notifiers name (relative to the home directory, or an absolute clean path); default `~/.config/hermes/notify-secrets.yaml`. Format: `notifiers: {ntfy-token: tk_...}`.
 - `ntfy_env`: the M2 stopgap for the witness's icon digest, a file in the format the bash scripts source (`NTFY_URL`, `NTFY_TOPIC` and `NTFY_TOKEN`). When the manifest declares no `notifiers` it is read as the first ntfy notifier, with a route to it for every severity. Allowed on the witness only, and replaced by `notifiers` when the callers are moved ([notify.md](notify.md)).
 
+### `status_page`
+
+Where the status page runs, for `hermes status` and its Mattermost command ([status-messages.md](status-messages.md)). Optional.
+
+```yaml
+status_page:
+  hosts: [heracles, atlas]         # every host running a copy: each keeps its own database, so each is told
+  port: 8081                       # the page's tailnet listener on each host (default 8081)
+  secret: status-messages          # the NAME of the secret holding the page's STATUS_MESSAGE_TOKEN
+  command_secret: status-command   # the NAME of the secret holding the slash command's token; leave out to keep the command off
+```
+
+`command_secret` needs a mattermost notifier with `server` and `users`, which say who may use the command.
+
 ### `notifiers` and `notifications`
 
 Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, topic, endpoints, secret}`. `endpoints` are tried in order (the first that accepts a message wins); `secret` is the **name** of a secret in the host's secrets file, never a value (an unauthenticated notifier names none). `kind` is one of:

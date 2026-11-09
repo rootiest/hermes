@@ -57,6 +57,8 @@ type Server struct {
 	Sync StandbySyncer
 	// Act checks and runs the tokens of notification buttons (POST /v1/act, GET /v1/act/confirm, POST /v1/act/mattermost); nil: no button leads here.
 	Act Actor
+	// StatusCommand answers the Mattermost command that writes on the status page (POST /v1/status/mattermost, docs/status-messages.md); nil: this host does not take it.
+	StatusCommand StatusCommander
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
@@ -109,6 +111,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/act", s.actPost)
 	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)
 	mux.HandleFunc("POST /v1/act/mattermost", s.actMattermost)
+	mux.HandleFunc("POST /v1/status/mattermost", s.statusMattermost)
 	mux.HandleFunc("GET /v1/failover/receive/{group}/{ref}", s.receiveGet)
 	return mux
 }

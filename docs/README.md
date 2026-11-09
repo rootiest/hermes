@@ -24,6 +24,7 @@ the source and regenerate.
 - [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
 - [notify.md](notify.md): the plan for one notification function (notifiers, routes, failover) between M3 and M4.
 - [maintenance.md](maintenance.md): maintenance windows: `hermes maintenance on 30m`, what a host holds while one is open, the file bash monitors read, and the slices.
+- [status-messages.md](status-messages.md): writing on the status page's Recent events list: `hermes status`, the Mattermost command and how to set them up.
 - [m4g.md](m4g.md): a failover group's second backup (group C: Heracles, then Atlas): the design, the decisions and the PRs.
 - [m5.md](m5.md): backups and icon deploys, the plan (decided 2026-10-26): what the restic jobs do today, the gaps (a failed-over group's data is backed up nowhere), and the milestones.
 - [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.

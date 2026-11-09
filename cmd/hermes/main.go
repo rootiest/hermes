@@ -44,6 +44,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runJob(args[1:], stdout, stderr)
 	case "notify":
 		return runNotify(args[1:], stdout, stderr)
+	case "status":
+		return runStatus(args[1:], stdout, stderr)
 	case "maintenance":
 		return runMaintenance(args[1:], stdout, stderr)
 	case "failover":
@@ -97,6 +99,7 @@ Commands:
   update services <group>    whether the standby holds its home's images; --sync-standby pulls them; --home [--apply] updates the home (docs/m4.md)
   notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)
   maintenance on|off|status  hold this host's notifications below critical during planned work; ends by itself (docs/maintenance.md)
+  status post|list|delete|sync   write on the status page's Recent events list, for an audience you name (docs/status-messages.md)
   docs --manifest F --out D  write the estate's reference files from the fleet view; --check says if they are current (docs/m6.md)
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)

@@ -4,14 +4,14 @@ The job's code is `deploy/restic/` here, moved from rootiest-hub on 2026-10-27 (
 are rootiest-hub's.
 
 Each host with data runs one restic job that backs up everything worth keeping, incrementally, to its own encrypted
-repository in the B2 bucket `rootiest-backups`:
+repository in the B2 bucket `rootiest-backups`, reached through B2's S3-compatible API (endpoint `https://s3.us-east-005.backblazeb2.com`):
 
 | Host | Repository | When | What |
 |---|---|---|---|
-| Hestia (rootiest-server) | `b2:rootiest-backups:hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, CopyParty, SFTPGo, Obsidian web and the rest of `~/docker` |
-| Atlas (racknerd) | `b2:rootiest-backups:atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
-| Heracles (racknerd-2) | `b2:rootiest-backups:heracles` | every 6 hours (:47) | the hub: the status page history and the support desk (its other directories are standby copies of Atlas) |
-| Prometheus (contabo) | `b2:rootiest-backups:prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
+| Hestia (rootiest-server) | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, CopyParty, SFTPGo, Obsidian web and the rest of `~/docker` |
+| Atlas (racknerd) | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
+| Heracles (racknerd-2) | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/heracles` | every 6 hours (:47) | the hub: the status page history and the support desk (its other directories are standby copies of Atlas) |
+| Prometheus (contabo) | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
 
 Each server running the status page keeps its own history (`status.db`), so each is backed up from its own host.
 The page's "Backup of Status page" and "Backup of Support desk" rows follow Heracles's job; Atlas's copy of the history
@@ -39,6 +39,14 @@ when it also prunes) and each `ls` 10 minutes, killed after a 30 s grace. A forg
 `RESTIC_TIMEOUT_BACKUP`, `_FORGET`, `_PRUNE` and `_LS` (seconds) in the host's `.env`. Each database dump gets 30 minutes
 (`RESTIC_TIMEOUT_DUMP` in `dumps.sh`'s environment); one over it counts as a failed dump.
 
+Those stalls came from restic's native `b2:` backend: restic's documentation recommends B2's S3 API instead ("Due to issues with error handling in
+the current B2 library that restic uses"), and between 2026-10-15 and 2026-11-08 the native backend stalled seven runs across Hestia,
+Heracles and Prometheus until a time limit killed them (hermes #249). Since then every repository is reached as
+`s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/<host>`, with the host's B2 key as `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY`: the same objects in the same layout, so nothing was re-created or uploaded again. `install.sh` writes that form for a
+new host and moves an existing `.env` still on `b2:` (`s3env.sh`; the old file goes to `.bak/.env.<time>`, and it is put back if the
+repository cannot be read the new way). The time limits stay as the guard.
+
 The crontab line runs `run.sh` through Hermes's `hermes-job restic` ([m5.md](m5.md), M5c), so the status page shows a run that
 fails (`task restic failed (exit N, ...)`) at once, and one that stops running after the job's `max_age` in the manifest. A run that finds
 another still going (a backup, or the weekly check) waits up to an hour (`BACKUP_WAIT`), then fails: a stuck job shows as failed, where it
@@ -60,7 +68,7 @@ While every group is at home Hermes says nothing, and when Hermes is missing or 
 (`move: ... the run is as written` in the log). The hub's status history (`status`) never moves.
 
 To restore a period spent away, use the serving host's repository: the reports' `source` and each snapshot's host
-(`./run.sh snapshots`) say which. Group A's data while Heracles served it is in `b2:rootiest-backups:heracles`, under the same paths as on Atlas.
+(`./run.sh snapshots`) say which. Group A's data while Heracles served it is in the `heracles` repository, under the same paths as on Atlas.
 
 ## Restore checks
 
@@ -100,7 +108,7 @@ into a directory, and copy it over `state.db` with Hermes stopped.
   answer ever (a new host whose Hermes is not deployed yet) the run fails. A change of what is backed up is a manifest change and a deploy;
   nothing on the host is edited.
 - On the host, `~/docker/restic`: `job.env`, the scripts, `.env`
-  (`RESTIC_REPOSITORY`, `RESTIC_PASSWORD`, the host's B2 key; mode 0600), `backup.log`, and a crontab entry wrapped in
+  (`RESTIC_REPOSITORY`, `RESTIC_PASSWORD`, the host's B2 key as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; mode 0600), `backup.log`, and a crontab entry wrapped in
   `hermes-job restic`.
 - `run.sh` first runs `dumps.sh` on the host: every running Postgres and Mongo container (found by image) is dumped
   into `stage/dumps/<container>.sql` or `.archive`, and its data directory left out of the snapshot.
@@ -122,7 +130,8 @@ into a directory, and copy it over `state.db` with Hermes stopped.
 
 The B2 keys are one per host, each limited to the bucket and its own folder (`hestia/`, `atlas/`, `heracles/`, `prometheus/`), so one host cannot
 touch the other's backups. They live on the workstation in `~/.config/rootiest/b2-backup.env` (mode 0600:
-`B2_BUCKET` and `<HOST>_B2_KEY_ID`, `<HOST>_B2_KEY` for `HESTIA`, `ATLAS`, `HERACLES` and `PROMETHEUS`); the installer copies each host's
+`B2_BUCKET` and `<HOST>_B2_KEY_ID`, `<HOST>_B2_KEY` for `HESTIA`, `ATLAS`, `HERACLES` and `PROMETHEUS`, and optionally `B2_S3_ENDPOINT`
+when the bucket is not on `s3.us-east-005`); the installer copies each host's
 own key into its `.env`. restic deletes every version of a file it removes, so the bucket's lifecycle rule (hidden
 versions deleted after 30 days) only covers files hidden in the B2 web UI: a host whose key is stolen can still delete
 its own backups (not the other host's). A second copy elsewhere (for example `restic copy` to Google Drive) is the
@@ -170,8 +179,8 @@ The files land in `stage/restore/<original path>`. Databases are restored from t
 If the host itself is gone, any machine with restic, the host's B2 key and its password can read the repository:
 
 ```sh
-export B2_ACCOUNT_ID=… B2_ACCOUNT_KEY=… RESTIC_PASSWORD=…
-restic -r b2:rootiest-backups:atlas snapshots
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… RESTIC_PASSWORD=…   # the host's B2 key id and key
+restic -r s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/atlas snapshots
 ```
 
 The Hestia repository also holds the Home Assistant snapshots from before B2 (copied from Heracles, paths under `/ha`).

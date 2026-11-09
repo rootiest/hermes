@@ -42,6 +42,8 @@ type Message struct {
 	Text     string    `json:"text"`
 	By       string    `json:"by,omitempty"`
 	Deleted  bool      `json:"deleted,omitempty"`
+	// Wake asks a page to wake the Android apps when it first takes the message. A page never lists it, so a copy made by Sync wakes no one.
+	Wake bool `json:"wake,omitempty"`
 }
 
 // Page is one running copy of the status page.
@@ -177,7 +179,8 @@ func (c *Client) Post(ctx context.Context, m Message) []Result {
 }
 
 // Publish does what a post asked for. A message with no audience goes to the notifiers alone. One with an audience goes on the pages, then to the notifiers if withNotify
-// says so and any page took it: a message every page refused (a group that does not exist, say) is not worth telling anyone about.
+// says so and any page took it: a message every page refused (a group that does not exist, say) is not worth telling anyone about. A post that notifies also asks the pages to
+// wake the Android apps.
 func (c *Client) Publish(ctx context.Context, m Message, withNotify bool) (string, bool) {
 	if withNotify && c.Notify == nil {
 		return "Not sent: this machine cannot send notifications, so nothing was posted either.", false
@@ -185,6 +188,7 @@ func (c *Client) Publish(ctx context.Context, m Message, withNotify bool) (strin
 	if len(m.To) == 0 {
 		return reportNotify(c.Notify(ctx, notification(m)))
 	}
+	m.Wake = withNotify
 	results := c.Post(ctx, m)
 	text, ok := ReportPost(m, results)
 	if !withNotify {

@@ -31,6 +31,7 @@ type fakePage struct {
 	auth    string
 	srv     *httptest.Server
 	refused string
+	woken   int
 }
 
 func newFake(t *testing.T) *fakePage {
@@ -58,6 +59,10 @@ func (f *fakePage) serve(w http.ResponseWriter, r *http.Request) {
 		var m Message
 		json.NewDecoder(r.Body).Decode(&m)
 		if _, ok := f.msgs[m.ID]; !ok {
+			if m.Wake {
+				f.woken++
+			}
+			m.Wake = false // as the page: never stored
 			f.msgs[m.ID] = m
 		}
 	case r.Method == http.MethodGet:
@@ -466,5 +471,34 @@ func TestCommandNotifies(t *testing.T) {
 	}
 	if out := c.Command(context.Background(), "post --to none hello", "rootiest"); !strings.Contains(out, "--notify yes") {
 		t.Errorf("%q", out)
+	}
+}
+
+func TestPostThatNotifiesWakesTheAppsAndNothingElseDoes(t *testing.T) {
+	ctx := context.Background()
+	c, a, b := rig(t)
+	s := delivered()
+	c.Notify = s.send
+
+	c.Publish(ctx, message("plain-0001"), false)
+	if a.woken+b.woken != 0 {
+		t.Errorf("a post with no notification woke %d", a.woken+b.woken)
+	}
+	c.Publish(ctx, message("wake-00001"), true)
+	if a.woken != 1 || b.woken != 1 {
+		t.Errorf("woken %d and %d", a.woken, b.woken)
+	}
+
+	b.down = true
+	c.Publish(ctx, message("wake-00002"), true)
+	b.down = false
+	if a.woken != 2 || b.woken != 1 {
+		t.Fatalf("with a page down: woken %d and %d", a.woken, b.woken)
+	}
+	if r, err := c.Sync(ctx); err != nil || r.Copied != 1 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if b.woken != 1 {
+		t.Errorf("the copy made by sync woke the apps: %d", b.woken)
 	}
 }

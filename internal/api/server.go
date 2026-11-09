@@ -59,6 +59,8 @@ type Server struct {
 	Act Actor
 	// StatusCommand answers the Mattermost command that writes on the status page (POST /v1/status/mattermost, docs/status-messages.md); nil: this host does not take it.
 	StatusCommand StatusCommander
+	// StatusToken says whether a token is the status page's, which a device needs for POST /v1/status/notify; nil: this host does not take it.
+	StatusToken func(token string) bool
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
@@ -101,6 +103,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}", s.replicaTree(lent))
 	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}/file", s.replicaTreeFile(lent))
 	mux.HandleFunc("POST /v1/notify", s.notifyPost)
+	mux.HandleFunc("POST /v1/status/notify", s.statusNotify)
 	mux.HandleFunc("POST /v1/failover/receive", s.receivePost)
 	mux.HandleFunc("POST /v1/failover/quiesce", s.quiescePost)
 	mux.HandleFunc("GET /v1/failover/quiesce/{group}/{ref}", s.quiesceGet)

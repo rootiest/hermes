@@ -23,20 +23,25 @@ import (
 )
 
 const statusUsage = `usage:
-  hermes status post --to AUDIENCE [--severity LEVEL] TEXT   post on the status page's Recent events list
-  hermes status list [--json]                                the messages, newest first, and what any page disagrees about
-  hermes status delete ID                                    withdraw a message
-  hermes status sync                                         bring the pages level after one missed something
+  hermes status post --to AUDIENCE [--severity LEVEL] [--notify yes] TEXT   post on the status page's Recent events list, and send a notification
+  hermes status list [--json]                                               the messages, newest first, and what any page disagrees about
+  hermes status delete ID                                                   withdraw a message
+  hermes status sync                                                        bring the pages level after one missed something
 
---to is required: public, signed-in, or a comma-separated list of groups. A group must be one the status page's catalog names; the page lists them when refused.
+--to is required: public, signed-in, a comma-separated list of groups, or none. A group must be one the status page's catalog names; the page lists them when refused.
+--to none puts it on no page, so it needs --notify yes: the notification is all there is.
+--notify is yes or no (true/false, on/off, 1/0), default no. It goes to the owner's notifiers whoever --to names.
 --severity is info (the default), notice, warn or critical. Flags come before the text.
 
 common flags: --manifest FILE, --secrets FILE, --timeout D (default 30s)
 exit status: 0 when every page did it; 1 when any did not (the message says which, and sync catches it up); 2 for a usage error. docs/status-messages.md
 `
 
-// statusPagesOf finds the pages from the manifest (a variable for the tests).
-var statusPagesOf = statuspage.PagesOf
+// statusPagesOf finds the pages from the manifest, and statusHostsOf the hosts a device asks to notify for it (variables for the tests).
+var (
+	statusPagesOf = statuspage.PagesOf
+	statusHostsOf = statuspage.HostsOf
+)
 
 type statusFlags struct {
 	manifest, secrets *string
@@ -51,13 +56,15 @@ func addStatusFlags(fs *flag.FlagSet) statusFlags {
 	}
 }
 
-// statusClient builds the client from the manifest and this machine's secrets. It runs on a device as well as on a host: a machine that is not a host of the manifest uses
-// the default secrets file.
-func statusClient(f statusFlags) (*statuspage.Client, string, error) {
+// statusClient builds the client from the manifest and this machine's secrets, and what to call when done with it. It runs on a device as well as on a host: a machine that
+// is not a host of the manifest uses the default secrets file. Asked to notify, a host sends for itself as `hermes notify` does; a device, which holds no notifier
+// credentials, asks the hosts.
+func statusClient(f statusFlags, notifying bool) (*statuspage.Client, string, func(), error) {
+	done := func() {}
 	path := *f.manifest
 	if path == "" {
 		if path = defaultManifestPath(); path == "" {
-			return nil, "", fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
+			return nil, "", done, fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
 		}
 	}
 	m, err := loadManifest(path)
@@ -65,25 +72,45 @@ func statusClient(f statusFlags) (*statuspage.Client, string, error) {
 		err = m.Validate()
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, "", done, err
 	}
 	if m.StatusPage == nil {
-		return nil, "", errors.New("the manifest has no status_page section")
+		return nil, "", done, errors.New("the manifest has no status_page section")
 	}
 	self := catalog.Self(m)
 	home, _ := os.UserHomeDir()
 	secrets, err := loadHostSecrets(*f.secrets, m.Hosts[self], home)
 	if err != nil {
-		return nil, "", err
+		return nil, "", done, err
 	}
 	token, err := statusSecret(secrets, m.StatusPage.Secret)
 	if err != nil {
-		return nil, "", err
+		return nil, "", done, err
+	}
+	c := &statuspage.Client{Pages: statusPagesOf(m), Token: token}
+	if notifying && self != "" {
+		st := defaultStatePath()
+		e, db, err := loadNotifyEngine(notifyCommon{manifest: &path, host: &self, state: &st, secrets: f.secrets}, true)
+		if err != nil {
+			return nil, "", done, fmt.Errorf("notifications cannot be sent from this host, so nothing was posted: %w", err)
+		}
+		e.Timeout = *f.timeout
+		c.Notify, done = hostSender(e), func() { db.Close() }
+	} else if notifying {
+		c.Notify = c.AskHosts(statusHostsOf(m))
 	}
 	if self == "" {
 		self, _ = os.Hostname()
 	}
-	return &statuspage.Client{Pages: statusPagesOf(m), Token: token}, self, nil
+	return c, self, done, nil
+}
+
+// hostSender sends a status message's notification from this host, under this host's name.
+func hostSender(e *notify.Engine) statuspage.Sender {
+	return func(ctx context.Context, n notify.Message) (notify.Receipt, error) {
+		n.Source = e.Self + "/" + n.Source
+		return e.Send(ctx, n)
+	}
 }
 
 func statusSecret(s *notify.Secrets, name string) (string, error) {
@@ -140,11 +167,12 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, statusUsage)
 		return 2
 	}
-	c, by, err := statusClient(common)
+	c, by, done, err := statusClient(common, verb == "post" && post.Notify())
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes status: %v\n", err)
 		return 1
 	}
+	defer done()
 	ctx, cancel := context.WithTimeout(context.Background(), *common.timeout)
 	defer cancel()
 
@@ -153,7 +181,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	switch verb {
 	case "post":
 		m.By = by
-		text, ok = statuspage.ReportPost(m, c.Post(ctx, m))
+		text, ok = c.Publish(ctx, m, post.Notify())
 	case "list":
 		entries, results := c.List(ctx)
 		if *asJSON {
@@ -184,9 +212,10 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 
 // statusCommander answers the Mattermost command on this host. The secrets are read at each use, so adding them needs no restart.
 type statusCommander struct {
-	m    *manifest.Manifest
-	self string
-	home string
+	m      *manifest.Manifest
+	self   string
+	home   string
+	engine *notify.Engine // sends what the command asks to notify; nil: this host has no notifiers
 }
 
 // newStatusCommander is nil when the manifest does not switch the command on.
@@ -206,12 +235,33 @@ func (c *statusCommander) CheckToken(token string) bool {
 	if err == nil {
 		var want string
 		if want, err = statusSecret(s, c.m.StatusPage.CommandSecret); err == nil {
-			got, wanted := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(want))
-			return subtle.ConstantTimeCompare(got[:], wanted[:]) == 1
+			return sameSecret(token, want)
 		}
 	}
 	log.Printf("status command: %v", err)
 	return false
+}
+
+// sameSecret compares a secret without saying how much of it matched.
+func sameSecret(got, want string) bool {
+	a, b := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(want))
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
+}
+
+// statusTokenCheck says whether a token is the status page's own, which is what lets one of the owner's devices ask this host for a notification. The secrets are read at
+// each use, so adding them needs no restart.
+func statusTokenCheck(m *manifest.Manifest, self, home string) func(string) bool {
+	return func(token string) bool {
+		s, err := loadHostSecrets("", m.Hosts[self], home)
+		if err == nil {
+			var want string
+			if want, err = statusSecret(s, m.StatusPage.Secret); err == nil {
+				return sameSecret(token, want)
+			}
+		}
+		log.Printf("status notify: %v", err)
+		return false
+	}
 }
 
 func (c *statusCommander) Run(ctx context.Context, line, by string) string {
@@ -227,5 +277,8 @@ func (c *statusCommander) Run(ctx context.Context, line, by string) string {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	client := &statuspage.Client{Pages: statusPagesOf(c.m), Token: token}
+	if c.engine != nil {
+		client.Notify = hostSender(c.engine)
+	}
 	return client.Command(ctx, line, by)
 }

@@ -54,6 +54,8 @@ type Manifest struct {
 	// function of docs/notify.md.
 	Notifiers     map[string]Notifier `yaml:"notifiers,omitempty"`
 	Notifications *Notifications      `yaml:"notifications,omitempty"`
+	// StatusPage is where the status page runs, for posting on its Recent events list (docs/status-messages.md).
+	StatusPage *StatusPage `yaml:"status_page,omitempty"`
 	// ToolingImages are images that no container or compose file names but that must never be removed (the restic, standby and failback helpers):
 	// each is a repository (restic-backup, which protects every tag) or repository:tag, either with path.Match wildcards. See docs/tasks.md.
 	ToolingImages []string `yaml:"tooling_images,omitempty"`

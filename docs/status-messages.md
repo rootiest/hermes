@@ -1,0 +1,54 @@
+# Messages on the status page
+
+`hermes status` writes on the **Recent events** list of the status page (rootiest-hub): an outage you already know about, planned work, anything people reading the page should hear. The page stores and shows them; what it accepts, and who reads what, is in [rootiest-hub docs/README.md](https://git.rootiest.dev/rootiest/rootiest-hub/src/branch/main/docs/README.md#messages-on-the-recent-events-list).
+
+```
+hermes status post --to public --severity critical "Photos is down, we are on it"
+hermes status post --to signed-in "Maintenance tonight at 22:00"
+hermes status post --to vip,family --severity notice "Back in an hour"
+hermes status list [--json]
+hermes status delete <id>
+hermes status sync
+```
+
+- **`--to` is required**, so nothing is ever public by accident: `public`, `signed-in`, or groups separated by commas. A group must be one the page's catalog names; a page that refuses one lists the ones it knows. Staff see every message.
+- **`--severity`** is `info` (the default), `notice`, `warn` or `critical`, the same ladder as [notifications](notify.md). It only changes how the line looks: nothing is sent to anyone's phone.
+- **Flags come before the text.** A flag after it is refused, so it cannot be published as part of the message.
+
+## Both pages
+
+The page runs on Heracles and Atlas, and each keeps its own database, so every command goes to both and says which did it. It exits 1 if either did not.
+
+A message's id and time are made once, by the command, so both pages hold the same message. If one page missed something, it is said by name: `hermes status sync`, once that page is back, copies what it lacks and finishes any withdrawal it missed. It changes nothing unless it can read every page, since a page that does not answer cannot be told from one without the message. `hermes status list` marks what the pages disagree about.
+
+`delete` withdraws a message: it leaves every list and its text is erased, and posting the same id again does not bring it back.
+
+## The Mattermost command
+
+The same four, typed in Mattermost, for when a terminal is not at hand. The answer is seen only by who typed it.
+
+```
+/statuspage post --to public --severity warn Photos is slow tonight
+/statuspage list
+/statuspage delete <id>
+/statuspage sync
+/statuspage help
+```
+
+Mattermost calls `POST /v1/status/mattermost` on one host's Hermes ([api.md](api.md)). A call is carried out only when it comes from the host the mattermost notifier names as `server`, carries the slash command's token, and is typed by a user that notifier lists. The name recorded with the message is the notifier's name for that user.
+
+## Setting it up
+
+The manifest section is read by Hermes strictly, so **deploy this version of Hermes everywhere before the manifest that has `status_page`**.
+
+1. **The token.** `openssl rand -hex 32`, then `STATUS_MESSAGE_TOKEN=<it>` in `~/docker/hub/.env` on Heracles and Atlas (the same on both), `STATUS_TAILNET_ADDR` already set, and recreate `hub-status` ([rootiest-hub docs/deploy.md](https://git.rootiest.dev/rootiest/rootiest-hub/src/branch/main/docs/deploy.md)).
+2. **The manifest.** The [`status_page`](manifest.md#status_page) section.
+3. **The secret, wherever `hermes status` will run.** In that machine's `~/.config/hermes/notify-secrets.yaml` (mode 0600), under `notifiers:`, `status-messages: <the token>`. `deploy/notify-secrets.sh --force` rewrites that file from the bash scripts' credentials and would drop it.
+4. **On a workstation**, which is a device and not a host, Hermes also needs the manifest: copy it to `~/.config/hermes/manifest.yaml`, or pass `--manifest`.
+
+For the Mattermost command as well:
+
+5. **The slash command.** In Mattermost, Integrations, Slash Commands, add one: trigger `statuspage`, request URL `http://<tailnet address of the receiving host>:8421/v1/status/mattermost`, method POST. It shows a token. The receiving host must **not** be the Mattermost host: a call from the container to its own host arrives over the Docker bridge, not the tailnet, and the identity check refuses it (the same limit as buttons, [notify.md](notify.md)). `AllowedUntrustedInternalConnections` must let Mattermost reach the tailnet, which buttons already needed.
+6. **The two secrets on the receiving host**, in its notify secrets file: `status-messages` as above and `status-command: <the slash command's token>`. They are read at each use, so Hermes needs no restart.
+
+Mattermost has one URL for the command, so it is as available as the host it names. If that host is down, use `hermes status` from anywhere else that has the secret.

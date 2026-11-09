@@ -211,6 +211,7 @@ func (m *Manifest) Validate() error {
 		add("hosts", "exactly one host must have role %s, found %d", RoleWitness, witnesses)
 	}
 	m.validateNotify(add)
+	m.validateStatusPage(add)
 	m.validateHostKeys(add)
 
 	seenBackup := map[string]string{}

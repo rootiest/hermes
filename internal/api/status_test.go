@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 type fakeStatusCommand struct{ ran []string }
@@ -78,5 +80,72 @@ func TestStatusCommandRefusals(t *testing.T) {
 	off := newServer(t, host("beta"), false)
 	if rec := statusPost(off, "slash-token", statusUser); rec.Code != http.StatusForbidden {
 		t.Errorf("a host without the command: %d", rec.Code)
+	}
+}
+
+func statusNotifyServer(t *testing.T, who caller) (*Server, *fakeNotifier) {
+	s := newServer(t, who, false)
+	f := &fakeNotifier{rc: notify.Receipt{Status: state.NotifyDelivered, Route: "warn"}}
+	s.Notify = f
+	s.StatusToken = func(tok string) bool { return tok == "page-token" }
+	return s, f
+}
+
+func statusNotifyPost(s *Server, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/status/notify", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	return do(s, req)
+}
+
+func TestStatusNotifyFromADeviceWithTheToken(t *testing.T) {
+	s, f := statusNotifyServer(t, device("phone"))
+	rec := statusNotifyPost(s, "page-token", `{"source":"heracles","severity":"warn","title":"T","body":"B"}`)
+	var rc notify.Receipt
+	json.Unmarshal(rec.Body.Bytes(), &rc)
+	if rec.Code != http.StatusOK || rc.Status != state.NotifyDelivered || len(f.got) != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if m := f.got[0]; m.Source != "phone/status" || m.Severity != "warn" || m.Title != "T" || m.Body != "B" {
+		t.Errorf("the source is the caller's, whatever it claims: %+v", m)
+	}
+}
+
+func TestStatusNotifyTakesOnlyTheText(t *testing.T) {
+	s, f := statusNotifyServer(t, device("phone"))
+	statusNotifyPost(s, "page-token", `{"title":"T","body":"B","route":"failover-status","key":"k","relay":true,"id":"abcdefgh12","event":"failover.status","no_dedupe":true,"actions":[{"label":"x"}]}`)
+	if len(f.got) != 1 {
+		t.Fatalf("%+v", f.got)
+	}
+	if m := f.got[0]; m.Route != "" || m.Key != "" || m.Relay || m.ID != "" || m.Event != "" || m.NoDedupe || len(m.Actions) != 0 {
+		t.Errorf("%+v", m)
+	}
+}
+
+func TestStatusNotifyRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		who   caller
+		token string
+		off   bool
+	}{
+		"a host":          {host("beta"), "page-token", false},
+		"a stranger":      {caller{}, "page-token", false},
+		"the wrong token": {device("phone"), "nope", false},
+		"no token set":    {device("phone"), "page-token", true},
+	} {
+		s, f := statusNotifyServer(t, tc.who)
+		if tc.off {
+			s.StatusToken = nil
+		}
+		if rec := statusNotifyPost(s, tc.token, `{"body":"B"}`); rec.Code != http.StatusForbidden || len(f.got) != 0 {
+			t.Errorf("%s: %d %+v", name, rec.Code, f.got)
+		}
+	}
+	s, f := statusNotifyServer(t, device("phone"))
+	if rec := statusNotifyPost(s, "page-token", `{"body":"B","nonsense":1}`); rec.Code != http.StatusBadRequest || len(f.got) != 0 {
+		t.Errorf("an unknown field: %d", rec.Code)
+	}
+	s.Notify = nil
+	if rec := statusNotifyPost(s, "page-token", `{"body":"B"}`); rec.Code != http.StatusForbidden {
+		t.Errorf("no notifiers: %d", rec.Code)
 	}
 }

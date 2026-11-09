@@ -6,6 +6,7 @@ package statuspage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"net/http"
@@ -14,6 +15,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 var t0 = time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
@@ -26,6 +31,7 @@ type fakePage struct {
 	auth    string
 	srv     *httptest.Server
 	refused string
+	woken   int
 }
 
 func newFake(t *testing.T) *fakePage {
@@ -53,6 +59,10 @@ func (f *fakePage) serve(w http.ResponseWriter, r *http.Request) {
 		var m Message
 		json.NewDecoder(r.Body).Decode(&m)
 		if _, ok := f.msgs[m.ID]; !ok {
+			if m.Wake {
+				f.woken++
+			}
+			m.Wake = false // as the page: never stored
 			f.msgs[m.ID] = m
 		}
 	case r.Method == http.MethodGet:
@@ -258,5 +268,237 @@ func TestCommand(t *testing.T) {
 		if out := c.Command(ctx, line, "x"); !strings.Contains(out, want) {
 			t.Errorf("%q: %q", line, out)
 		}
+	}
+}
+
+// sender remembers what it was asked to send and answers rc.
+type sender struct {
+	got []notify.Message
+	rc  notify.Receipt
+	err error
+}
+
+func (s *sender) send(_ context.Context, n notify.Message) (notify.Receipt, error) {
+	s.got = append(s.got, n)
+	return s.rc, s.err
+}
+
+func delivered() *sender {
+	return &sender{rc: notify.Receipt{Status: state.NotifyDelivered, Route: "warn"}}
+}
+
+func parsed(t *testing.T, args ...string) (Message, bool, error) {
+	t.Helper()
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	f := AddPostFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return Message{}, false, err
+	}
+	m, err := f.Message(fs.Args(), "me", t0)
+	return m, f.Notify(), err
+}
+
+func TestNotifyFlagTakesAnyYesOrNo(t *testing.T) {
+	for v, want := range map[string]bool{"yes": true, "Y": true, "true": true, "ON": true, "1": true, "no": false, "n": false, "False": false, "off": false, "0": false} {
+		if _, got, err := parsed(t, "--to", "public", "--notify", v, "hello"); err != nil || got != want {
+			t.Errorf("%s: %v %v", v, got, err)
+		}
+	}
+	if _, got, err := parsed(t, "--to", "public", "hello"); err != nil || got {
+		t.Errorf("the default: %v %v", got, err)
+	}
+	if m, got, err := parsed(t, "--to", "public", "--notify", "yes", "hello"); err != nil || !got || m.Text != "hello" {
+		t.Errorf("the yes must not join the text: %+v %v %v", m, got, err)
+	}
+	if m, _, err := parsed(t, "--to", "public", "--notify", "Photos", "is", "down"); err == nil {
+		t.Errorf("a word that is not yes or no was taken: %+v", m)
+	}
+}
+
+func TestToNone(t *testing.T) {
+	for _, none := range []string{"none", "nobody", "NONE"} {
+		if m, on, err := parsed(t, "--to", none, "--notify", "yes", "hello"); err != nil || !on || len(m.To) != 0 {
+			t.Errorf("%s: %+v %v %v", none, m, on, err)
+		}
+	}
+	for name, args := range map[string][]string{
+		"no notification":   {"--to", "none", "hello"},
+		"notify no":         {"--to", "none", "--notify", "no", "hello"},
+		"listed with a one": {"--to", "none,public", "--notify", "yes", "hello"},
+		"notify after text": {"--to", "public", "hello", "--notify", "yes"},
+		"still needs a to":  {"--notify", "yes", "hello"},
+	} {
+		if m, _, err := parsed(t, args...); err == nil {
+			t.Errorf("%s: accepted %+v", name, m)
+		}
+	}
+}
+
+func TestPublish(t *testing.T) {
+	ctx := context.Background()
+	t.Run("page alone", func(t *testing.T) {
+		c, a, _ := rig(t)
+		s := delivered()
+		c.Notify = s.send
+		if text, ok := c.Publish(ctx, message("aaaaaaaa"), false); !ok || strings.Contains(text, "Notification") || len(a.msgs) != 1 || len(s.got) != 0 {
+			t.Errorf("%q %v %d %d", text, ok, len(a.msgs), len(s.got))
+		}
+	})
+	t.Run("page and notification", func(t *testing.T) {
+		c, a, b := rig(t)
+		s := delivered()
+		c.Notify = s.send
+		m := message("aaaaaaaa")
+		m.By = "rootiest"
+		text, ok := c.Publish(ctx, m, true)
+		if !ok || !strings.HasPrefix(text, "Posted ") || !strings.Contains(text, "Notification sent") || len(a.msgs) != 1 || len(b.msgs) != 1 || len(s.got) != 1 {
+			t.Fatalf("%q %v", text, ok)
+		}
+		if n := s.got[0]; n.Severity != "warn" || n.Body != m.Text || n.Title != "Status page, for public, from rootiest" || n.Source != "status" {
+			t.Errorf("%+v", n)
+		}
+	})
+	t.Run("notification alone reaches no page", func(t *testing.T) {
+		c, a, b := rig(t)
+		s := delivered()
+		c.Notify = s.send
+		m := message("aaaaaaaa")
+		m.To = nil
+		text, ok := c.Publish(ctx, m, true)
+		if !ok || strings.Contains(text, "Posted") || len(a.msgs)+len(b.msgs) != 0 || len(s.got) != 1 || s.got[0].Title != "Status message" {
+			t.Errorf("%q %v %+v", text, ok, s.got)
+		}
+	})
+	t.Run("no notifier means nothing is posted", func(t *testing.T) {
+		c, a, _ := rig(t)
+		if text, ok := c.Publish(ctx, message("aaaaaaaa"), true); ok || !strings.Contains(text, "cannot send") || len(a.msgs) != 0 {
+			t.Errorf("%q %v", text, ok)
+		}
+	})
+	t.Run("a message every page refused is not notified", func(t *testing.T) {
+		c, a, b := rig(t)
+		a.refused, b.refused = "no such group", "no such group"
+		s := delivered()
+		c.Notify = s.send
+		if text, ok := c.Publish(ctx, message("aaaaaaaa"), true); ok || !strings.Contains(text, "No notification") || len(s.got) != 0 {
+			t.Errorf("%q %v", text, ok)
+		}
+	})
+	t.Run("a page that missed it does not stop the notification", func(t *testing.T) {
+		c, a, b := rig(t)
+		b.down = true
+		s := delivered()
+		c.Notify = s.send
+		if text, ok := c.Publish(ctx, message("aaaaaaaa"), true); ok || !strings.Contains(text, "Missed by") || !strings.Contains(text, "Notification sent") || len(a.msgs) != 1 || len(s.got) != 1 {
+			t.Errorf("%q %v", text, ok)
+		}
+	})
+	for status, wantOK := range map[string]bool{state.NotifyQueued: true, state.NotifyHeld: false, state.NotifyRateLimited: false, state.NotifyFailed: false} {
+		t.Run(status, func(t *testing.T) {
+			c, _, _ := rig(t)
+			c.Notify = (&sender{rc: notify.Receipt{Status: status, Error: "why"}}).send
+			m := message("aaaaaaaa")
+			m.To = nil
+			if text, ok := c.Publish(ctx, m, true); ok != wantOK || !strings.Contains(text, "why") {
+				t.Errorf("%q %v", text, ok)
+			}
+		})
+	}
+	t.Run("a refused notification says why", func(t *testing.T) {
+		c, _, _ := rig(t)
+		c.Notify = (&sender{err: errors.New("too long")}).send
+		m := message("aaaaaaaa")
+		m.To = nil
+		if text, ok := c.Publish(ctx, m, true); ok || !strings.Contains(text, "too long") {
+			t.Errorf("%q %v", text, ok)
+		}
+	})
+}
+
+func TestNotificationTitleIsBounded(t *testing.T) {
+	m := message("aaaaaaaa")
+	m.To = []string{strings.Repeat("é", 400)}
+	if n := notification(m); len(n.Title) > maxNotifyTitle || !utf8.ValidString(n.Title) {
+		t.Errorf("%d bytes, valid %v", len(n.Title), utf8.ValidString(n.Title))
+	}
+}
+
+// fakeHost is a host's POST /v1/status/notify.
+func fakeHost(t *testing.T, calls *int, code int, answer string) Page {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*calls++
+		if r.URL.Path != "/v1/status/notify" || r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer tok" {
+			http.Error(w, "wrong call", http.StatusTeapot)
+			return
+		}
+		w.WriteHeader(code)
+		w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	return Page{Host: "h", URL: srv.URL}
+}
+
+func TestAskHosts(t *testing.T) {
+	ctx := context.Background()
+	c := &Client{Token: "tok"}
+	n := notify.Message{Body: "hello"}
+	var first, second int
+	sent := `{"status":"delivered","route":"warn"}`
+	if rc, err := c.AskHosts([]Page{fakeHost(t, &first, http.StatusForbidden, `{"error":"not allowed"}`), fakeHost(t, &second, 200, sent)})(ctx, n); err != nil || rc.Status != state.NotifyDelivered || first != 1 || second != 1 {
+		t.Errorf("past a refusal: %+v %v %d %d", rc, err, first, second)
+	}
+	first, second = 0, 0
+	if rc, err := c.AskHosts([]Page{fakeHost(t, &first, 200, `{"status":"queued"}`), fakeHost(t, &second, 200, sent)})(ctx, n); err != nil || rc.Status != state.NotifyQueued || second != 0 {
+		t.Errorf("a host that queued it keeps it: %+v %v %d", rc, err, second)
+	}
+	first = 0
+	if _, err := c.AskHosts([]Page{fakeHost(t, &first, 200, `{"status":"failed","error":"nothing took it"}`)})(ctx, n); err == nil || !strings.Contains(err.Error(), "nothing took it") {
+		t.Errorf("failed: %v", err)
+	}
+	if _, err := c.AskHosts(nil)(ctx, n); err == nil {
+		t.Error("no hosts")
+	}
+}
+
+func TestCommandNotifies(t *testing.T) {
+	c, a, _ := rig(t)
+	s := delivered()
+	c.Notify = s.send
+	out := c.Command(context.Background(), "post --to none --notify yes --severity warn Back in an hour", "rootiest")
+	if !strings.Contains(out, "Notification sent") || len(a.msgs) != 0 || len(s.got) != 1 || s.got[0].Body != "Back in an hour" {
+		t.Errorf("%q %+v", out, s.got)
+	}
+	if out := c.Command(context.Background(), "post --to none hello", "rootiest"); !strings.Contains(out, "--notify yes") {
+		t.Errorf("%q", out)
+	}
+}
+
+func TestPostThatNotifiesWakesTheAppsAndNothingElseDoes(t *testing.T) {
+	ctx := context.Background()
+	c, a, b := rig(t)
+	s := delivered()
+	c.Notify = s.send
+
+	c.Publish(ctx, message("plain-0001"), false)
+	if a.woken+b.woken != 0 {
+		t.Errorf("a post with no notification woke %d", a.woken+b.woken)
+	}
+	c.Publish(ctx, message("wake-00001"), true)
+	if a.woken != 1 || b.woken != 1 {
+		t.Errorf("woken %d and %d", a.woken, b.woken)
+	}
+
+	b.down = true
+	c.Publish(ctx, message("wake-00002"), true)
+	b.down = false
+	if a.woken != 2 || b.woken != 1 {
+		t.Fatalf("with a page down: woken %d and %d", a.woken, b.woken)
+	}
+	if r, err := c.Sync(ctx); err != nil || r.Copied != 1 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if b.woken != 1 {
+		t.Errorf("the copy made by sync woke the apps: %d", b.woken)
 	}
 }

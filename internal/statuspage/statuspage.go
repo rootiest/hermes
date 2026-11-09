@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 const requestTimeout = 10 * time.Second
@@ -40,6 +42,8 @@ type Message struct {
 	Text     string    `json:"text"`
 	By       string    `json:"by,omitempty"`
 	Deleted  bool      `json:"deleted,omitempty"`
+	// Wake asks a page to wake the Android apps when it first takes the message. A page never lists it, so a copy made by Sync wakes no one.
+	Wake bool `json:"wake,omitempty"`
 }
 
 // Page is one running copy of the status page.
@@ -60,12 +64,29 @@ func PagesOf(m *manifest.Manifest) []Page {
 	return out
 }
 
+// HostsOf lists the Hermes APIs of the hosts running the page, which is who a device asks to send a notification.
+func HostsOf(m *manifest.Manifest) []Page {
+	if m.StatusPage == nil {
+		return nil
+	}
+	var out []Page
+	for _, h := range m.StatusPage.Hosts {
+		out = append(out, Page{Host: h, URL: fmt.Sprintf("http://%s:%d", m.Hosts[h].Tailnet, notify.DefaultAPIPort)})
+	}
+	return out
+}
+
+// Sender sends a notification. *notify.Engine's Send is one.
+type Sender func(ctx context.Context, n notify.Message) (notify.Receipt, error)
+
 // Client talks to every page.
 type Client struct {
 	Pages []Page
 	Token string
 	HTTP  *http.Client // nil: a client with the usual timeout
 	Now   func() time.Time
+	// Notify sends the notification a post asks for; nil: this machine cannot, and such a post is refused before anything is done.
+	Notify Sender
 }
 
 func (c *Client) now() time.Time {
@@ -155,6 +176,92 @@ func (c *Client) deleteOn(ctx context.Context, p Page, id string) Result {
 // Post sends a message to every page.
 func (c *Client) Post(ctx context.Context, m Message) []Result {
 	return c.each(func(p Page) Result { return c.postTo(ctx, p, m) })
+}
+
+// Publish does what a post asked for. A message with no audience goes to the notifiers alone. One with an audience goes on the pages, then to the notifiers if withNotify
+// says so and any page took it: a message every page refused (a group that does not exist, say) is not worth telling anyone about. A post that notifies also asks the pages to
+// wake the Android apps.
+func (c *Client) Publish(ctx context.Context, m Message, withNotify bool) (string, bool) {
+	if withNotify && c.Notify == nil {
+		return "Not sent: this machine cannot send notifications, so nothing was posted either.", false
+	}
+	if len(m.To) == 0 {
+		return reportNotify(c.Notify(ctx, notification(m)))
+	}
+	m.Wake = withNotify
+	results := c.Post(ctx, m)
+	text, ok := ReportPost(m, results)
+	if !withNotify {
+		return text, ok
+	}
+	if done, _, _ := split(results); len(done) == 0 {
+		return text + " No notification was sent.", false
+	}
+	note, sent := reportNotify(c.Notify(ctx, notification(m)))
+	return text + " " + note, ok && sent
+}
+
+// maxNotifyTitle is the longest title the notifiers take, so a long list of groups cannot lose a notification.
+const maxNotifyTitle = 256
+
+// notification is what the owner's channels get for a message. It says whether the message is also on the page, and for whom.
+func notification(m Message) notify.Message {
+	title := "Status message"
+	if len(m.To) > 0 {
+		title = "Status page, for " + strings.Join(m.To, ", ")
+	}
+	if m.By != "" {
+		title += ", from " + m.By
+	}
+	if len(title) > maxNotifyTitle {
+		title = strings.ToValidUTF8(title[:maxNotifyTitle], "")
+	}
+	return notify.Message{Source: "status", Severity: m.Severity, Title: title, Body: m.Text}
+}
+
+// reportNotify says how a notification went, and whether it is on its way.
+func reportNotify(rc notify.Receipt, err error) (string, bool) {
+	if err != nil {
+		return "Notification not sent: " + err.Error(), false
+	}
+	switch rc.Status {
+	case state.NotifyDelivered:
+		return fmt.Sprintf("Notification sent (route %s).", rc.Route), true
+	case state.NotifyQueued:
+		return fmt.Sprintf("Notification queued: no notifier has taken it yet, and it will be retried (%s).", rc.Error), true
+	case state.NotifyHeld:
+		return fmt.Sprintf("Notification held, not sent: %s. Only critical goes through a maintenance window.", rc.Error), false
+	}
+	return fmt.Sprintf("Notification not sent (%s): %s", rc.Status, rc.Error), false
+}
+
+// notifyPath is where a host takes a notification from one of the owner's devices.
+const notifyPath = "/v1/status/notify"
+
+// AskHosts is a Sender for a device, which has no notifier credentials: the hosts send for it, the first that takes the message. Only one that could not be reached, refused
+// or failed is followed by the next, so a host that has queued the message keeps it.
+func (c *Client) AskHosts(hosts []Page) Sender {
+	return func(ctx context.Context, n notify.Message) (notify.Receipt, error) {
+		last := errors.New("the manifest names no host to ask")
+		for _, h := range hosts {
+			_, body, err := c.request(ctx, h, http.MethodPost, notifyPath, n)
+			if err != nil {
+				last = fmt.Errorf("%s: %w", h.Host, err)
+				continue
+			}
+			var rc notify.Receipt
+			if err := json.Unmarshal(body, &rc); err != nil {
+				last = fmt.Errorf("%s: reading its answer: %w", h.Host, err)
+				continue
+			}
+			if rc.Status == state.NotifyFailed {
+				last = fmt.Errorf("%s: %s", h.Host, rc.Error)
+				continue
+			}
+			return rc, nil
+		}
+		return notify.Receipt{}, last
+	}
 }
 
 // Delete withdraws a message on every page.
@@ -279,20 +386,56 @@ func NewID() string {
 // PostFlags are the flags that say what a message is, shared by `hermes status post` and the Mattermost command.
 type PostFlags struct {
 	to, severity *string
+	notify       *toggle
+}
+
+// toggle is a yes-or-no flag that takes its value as the next word (--notify yes). A flag.Bool would not: it would leave the "yes" to be published as the first word of the
+// message.
+type toggle struct{ on bool }
+
+func (t *toggle) String() string {
+	if t != nil && t.on {
+		return "yes"
+	}
+	return "no"
+}
+
+func (t *toggle) Set(v string) error {
+	switch strings.ToLower(v) {
+	case "yes", "y", "true", "t", "on", "1":
+		t.on = true
+	case "no", "n", "false", "f", "off", "0":
+		t.on = false
+	default:
+		return errors.New("say yes or no")
+	}
+	return nil
 }
 
 // AddPostFlags adds them to a flag set.
 func AddPostFlags(fs *flag.FlagSet) PostFlags {
-	return PostFlags{
-		to:       fs.String("to", "", "who may read it, required: public, signed-in, or a comma-separated list of groups"),
+	f := PostFlags{
+		to:       fs.String("to", "", "who may read it, required: public, signed-in, a comma-separated list of groups, or none to put it on no page"),
 		severity: fs.String("severity", manifest.SeverityInfo, "info, notice, warn or critical"),
+		notify:   &toggle{},
 	}
+	fs.Var(f.notify, "notify", "also send it as a notification: yes or no (default no)")
+	return f
 }
 
-var strayFlagRE = regexp.MustCompile(`^--?(to|severity|manifest|secrets|timeout)(=|$)`)
+// Notify says whether the post asks for a notification.
+func (f PostFlags) Notify() bool { return f.notify.on }
+
+var strayFlagRE = regexp.MustCompile(`^--?(to|severity|notify|manifest|secrets|timeout)(=|$)`)
+
+// isNone says whether an audience is the one that puts a message on no page.
+func isNone(to string) bool {
+	to = strings.ToLower(to)
+	return to == "none" || to == "nobody"
+}
 
 // Message builds the message from the flags and the words of the text. The flags must come first: flag parsing ends at the first word of the text, so a flag after it
-// would otherwise be published as part of the message.
+// would otherwise be published as part of the message. A message for none has no audience: it goes to the notifiers and on no page.
 func (f PostFlags) Message(words []string, by string, now time.Time) (Message, error) {
 	for _, w := range words {
 		if strayFlagRE.MatchString(w) {
@@ -306,7 +449,16 @@ func (f PostFlags) Message(words []string, by string, now time.Time) (Message, e
 		}
 	}
 	if len(to) == 0 {
-		return Message{}, errors.New("--to is required: public, signed-in, or a comma-separated list of groups")
+		return Message{}, errors.New("--to is required: public, signed-in, a comma-separated list of groups, or none")
+	}
+	if slices.ContainsFunc(to, isNone) {
+		if len(to) > 1 {
+			return Message{}, errors.New("--to none stands alone: it cannot be listed with anything else")
+		}
+		if !f.Notify() {
+			return Message{}, errors.New("--to none puts it on no page, so with no notification it goes nowhere: add --notify yes")
+		}
+		to = nil
 	}
 	if _, ok := manifest.SeverityByName(*f.severity); !ok {
 		return Message{}, fmt.Errorf("--severity must be one of %s, not %q", strings.Join(manifest.SeverityNames(), ", "), *f.severity)
@@ -423,7 +575,7 @@ func ReportSync(r SyncReport, err error) (string, bool) {
 }
 
 // CommandHelp is what the Mattermost command answers to help.
-const CommandHelp = "`post --to AUDIENCE [--severity LEVEL] TEXT` posts on the status page. AUDIENCE: `public`, `signed-in`, or groups separated by commas. LEVEL: `info` (default), `notice`, `warn`, `critical`.\n" +
+const CommandHelp = "`post --to AUDIENCE [--severity LEVEL] [--notify yes] TEXT` posts on the status page. AUDIENCE: `public`, `signed-in`, groups separated by commas, or `none` for no page. LEVEL: `info` (default), `notice`, `warn`, `critical`. `--notify yes` also sends it as a notification; with `--to none` that is all it does.\n" +
 	"`list` shows the newest messages and their ids. `delete ID` withdraws one. `sync` brings the pages level after one missed something."
 
 // commandList is how many messages the Mattermost command lists: a chat answer, not a report.
@@ -448,7 +600,7 @@ func (c *Client) Command(ctx context.Context, line, by string) string {
 		if err != nil {
 			return "Not posted: " + err.Error()
 		}
-		text, _ := ReportPost(m, c.Post(ctx, m))
+		text, _ := c.Publish(ctx, m, f.Notify())
 		return text
 	case "list":
 		text, _ := ReportList(listOf(c.List(ctx)))

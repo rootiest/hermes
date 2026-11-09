@@ -1,19 +1,43 @@
 # Messages on the status page
 
-`hermes status` writes on the **Recent events** list of the status page (rootiest-hub): an outage you already know about, planned work, anything people reading the page should hear. The page stores and shows them; what it accepts, and who reads what, is in [rootiest-hub docs/README.md](https://git.rootiest.dev/rootiest/rootiest-hub/src/branch/main/docs/README.md#messages-on-the-recent-events-list).
+`hermes status` writes on the **Recent events** list of the status page (rootiest-hub): an outage you already know about, planned work, anything people reading the page should hear. It can send the same words as a [notification](notify.md), or send only the notification. The page stores and shows them; what it accepts, and who reads what, is in [rootiest-hub docs/README.md](https://git.rootiest.dev/rootiest/rootiest-hub/src/branch/main/docs/README.md#messages-on-the-recent-events-list).
 
 ```
 hermes status post --to public --severity critical "Photos is down, we are on it"
 hermes status post --to signed-in "Maintenance tonight at 22:00"
 hermes status post --to vip,family --severity notice "Back in an hour"
+hermes status post --to public --severity warn --notify yes "Photos is slow tonight"
+hermes status post --to none --notify yes "Only for my phone"
 hermes status list [--json]
 hermes status delete <id>
 hermes status sync
 ```
 
-- **`--to` is required**, so nothing is ever public by accident: `public`, `signed-in`, or groups separated by commas. A group must be one the page's catalog names; a page that refuses one lists the ones it knows. Staff see every message.
-- **`--severity`** is `info` (the default), `notice`, `warn` or `critical`, the same ladder as [notifications](notify.md). It only changes how the line looks: nothing is sent to anyone's phone.
+- **`--to` is required**, so nothing is ever public by accident: `public`, `signed-in`, groups separated by commas, or `none` (also `nobody`) for no page at all. A group must be one the page's catalog names; a page that refuses one lists the ones it knows. Staff see every message.
+- **`--severity`** is `info` (the default), `notice`, `warn` or `critical`, the same ladder as [notifications](notify.md). On the page it changes how the line looks; with `--notify yes` it also picks the route and the priority.
+- **`--notify`** is `yes` or `no` (also `true`/`false`, `on`/`off`, `1`/`0`), `no` by default. It is always given a value, and it stands apart from `--to`, as the table shows.
 - **Flags come before the text.** A flag after it is refused, so it cannot be published as part of the message.
+
+## Notifications
+
+| `--to` | `--notify` | Recent events | Notification |
+|---|---|---|---|
+| an audience | `no`, or left out | yes | no |
+| an audience | `yes` | yes | yes |
+| `none` | `yes` | no | yes |
+| `none` | `no`, or left out | refused: it would go nowhere | |
+
+A notification goes where every other one does: the routes of the manifest, to the owner's channels. It is the same whoever `--to` names, so **`--to public --notify yes` tells the owner, not the public**.
+
+A post with `--notify yes` also asks the pages to wake the Android apps, so they refresh at once instead of at their next check. That carries no text: each app fetches only what its viewer may see. `--to none` wakes nothing, since there is nothing new to fetch, and `sync` never wakes anyone. For now the app does not list messages, so a wake refreshes it and shows nothing new.
+
+The pages must be a version that takes `wake` before this version of Hermes posts with `--notify yes`, or they refuse the post.
+
+The post comes first. A message every page refuses is not notified, and the answer says so. One that reaches only some pages is notified, and `sync` catches up the rest without sending it again.
+
+A notification alone leaves no message behind: it has no id, is not in `hermes status list` and cannot be withdrawn. `hermes notify log` on the host that sent it records it.
+
+**Who sends it.** A host sends for itself, like `hermes notify`. A device, which holds no notifier credentials, asks a host: `POST /v1/status/notify` on each of `status_page.hosts`, the next only when one could not take it. The same token that posts on the page lets it, so there is nothing new to set up. The exit status is 1 when a notification could not be sent, held by a maintenance window or rate limited, and 0 when it was queued for retry; a machine that cannot send one posts nothing either. Below `critical`, a notification sent during a [maintenance window](maintenance.md) is held like any other.
 
 ## Both pages
 
@@ -29,6 +53,7 @@ The same four, typed in Mattermost, for when a terminal is not at hand. The answ
 
 ```
 /statuspage post --to public --severity warn Photos is slow tonight
+/statuspage post --to none --notify yes Only for my phone
 /statuspage list
 /statuspage delete <id>
 /statuspage sync

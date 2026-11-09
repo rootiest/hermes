@@ -199,7 +199,11 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		srv.Notify = notifier
 	}
 	if c := newStatusCommander(m, self, home); c != nil { // a nil *statusCommander in the interface would not be nil
+		c.engine = notifier
 		srv.StatusCommand = c
+	}
+	if m.StatusPage != nil {
+		srv.StatusToken = statusTokenCheck(m, self, home)
 	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)

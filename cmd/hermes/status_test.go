@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/statuspage"
 )
 
@@ -157,5 +159,99 @@ func TestStatusCommanderIsOffWithoutItsSecret(t *testing.T) {
 	}
 	if !strings.Contains(c.Run(t.Context(), "list", "x"), "not set up") {
 		t.Error("Run with no page secret")
+	}
+}
+
+// statusNotifyRig is statusRig with a host that takes what a device asks it to send: the tests run on a machine that is no host of the manifest.
+func statusNotifyRig(t *testing.T) (func(string, ...string) []string, *[]statuspage.Message, *[]notify.Message) {
+	t.Helper()
+	args, posts := statusRig(t, http.StatusCreated)
+	var sent []notify.Message
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/status/notify" || r.Header.Get("Authorization") != "Bearer a-long-enough-token" {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		var n notify.Message
+		json.NewDecoder(r.Body).Decode(&n)
+		sent = append(sent, n)
+		json.NewEncoder(w).Encode(notify.Receipt{Status: state.NotifyDelivered, Route: "warn"})
+	}))
+	t.Cleanup(srv.Close)
+	old := statusHostsOf
+	statusHostsOf = func(*manifest.Manifest) []statuspage.Page { return []statuspage.Page{{Host: "a", URL: srv.URL}} }
+	t.Cleanup(func() { statusHostsOf = old })
+	return args, posts, &sent
+}
+
+func TestStatusPostAndNotify(t *testing.T) {
+	args, posts, sent := statusNotifyRig(t)
+	code, out, errs := hermes(t, args("post", "--to", "public", "--severity", "warn", "--notify", "yes", "Photos", "is", "down"))
+	if code != 0 || !strings.Contains(out, "Posted ") || !strings.Contains(out, "Notification sent") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if len(*posts) != 1 || (*posts)[0].Text != "Photos is down" || len(*sent) != 1 || (*sent)[0].Body != "Photos is down" || (*sent)[0].Severity != "warn" {
+		t.Errorf("%+v %+v", *posts, *sent)
+	}
+}
+
+func TestStatusNotifyAlone(t *testing.T) {
+	args, posts, sent := statusNotifyRig(t)
+	code, out, errs := hermes(t, args("post", "--to", "none", "--notify", "true", "Only", "for", "the", "phone"))
+	if code != 0 || strings.Contains(out, "Posted") || !strings.Contains(out, "Notification sent") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if len(*posts) != 0 || len(*sent) != 1 || (*sent)[0].Title == "" {
+		t.Errorf("%+v %+v", *posts, *sent)
+	}
+}
+
+func TestStatusPostWithoutNotifyDoesNotNotify(t *testing.T) {
+	args, posts, sent := statusNotifyRig(t)
+	for _, a := range [][]string{args("post", "--to", "public", "hello"), args("post", "--to", "public", "--notify", "no", "hello")} {
+		if code, _, errs := hermes(t, a); code != 0 {
+			t.Fatalf("%d %q", code, errs)
+		}
+	}
+	if len(*posts) != 2 || len(*sent) != 0 {
+		t.Errorf("%+v %+v", *posts, *sent)
+	}
+}
+
+func TestStatusNotifyRefusals(t *testing.T) {
+	args, posts, sent := statusNotifyRig(t)
+	for name, a := range map[string][]string{
+		"goes nowhere":  args("post", "--to", "none", "hello"),
+		"notify no":     args("post", "--to", "none", "--notify", "off", "hello"),
+		"not yes or no": args("post", "--to", "public", "--notify", "maybe", "hello"),
+		"after text":    args("post", "--to", "public", "hello", "--notify", "yes"),
+	} {
+		if code, _, _ := hermes(t, a); code != 2 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	if len(*posts)+len(*sent) != 0 {
+		t.Errorf("%+v %+v", *posts, *sent)
+	}
+}
+
+func TestHostSenderNamesThisHost(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(statusManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Notifiers = map[string]manifest.Notifier{"n": {Kind: manifest.NotifierNtfy, Topic: "t", Endpoints: []string{"https://ntfy.example"}}}
+	e, err := notify.New(notify.Config{Manifest: m, Self: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := notify.NewSink()
+	e.Adapters["n"] = sink.Adapter("n")
+	rc, err := hostSender(e)(t.Context(), notify.Message{Source: "status", Severity: "warn", Title: "T", Body: "B"})
+	if err != nil || rc.Status != state.NotifyDelivered {
+		t.Fatalf("%+v %v", rc, err)
+	}
+	if d := sink.Deliveries(); len(d) != 1 || d[0].Message.Source != "a/status" {
+		t.Errorf("%+v", d)
 	}
 }

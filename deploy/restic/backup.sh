@@ -17,8 +17,9 @@
 # interior b-tree page behind it (which holds page numbers) changes too. Those sit about one per 100 pages, so nearly every chunk restic cuts
 # changes and the whole database is uploaded again each run. The dump lists rows in key order, so a table that only grows at its end changes
 # only at its end, and restic stores a few MB instead of the whole file. Restore: sqlite3 <db> < <db>.sql.
-# Retention: the last 6 snapshots, then one a day for 7 days, a week for 4 weeks and a month for 6 months. The first run
-# after 00:00 UTC also prunes unreferenced data.
+# Retention: the last 6 snapshots, then one a day for 7 days, a week for 4 weeks and a month for 5 months. The first run
+# after 00:00 UTC also prunes unreferenced data, with --max-unused 0 so every pack holding any is repacked: data no snapshot
+# needs leaves the repository that night instead of lingering in half-used packs (the privacy notice's backup limit relies on it).
 set -eu
 umask 077 # database copies; the reports below are made readable for the heartbeat
 # Time limits (seconds) for every restic step that talks to B2. A step stuck on a stalled connection once held the Atlas
@@ -99,11 +100,11 @@ rm -f "$stage/backup.json"
 snap=$(echo "$summary" | jq -r '.snapshot_id')
 echo "$summary" | jq -r '"snapshot \(.snapshot_id[0:8]): \(.total_files_processed) files, \(.total_bytes_processed) bytes, \(.data_added) added"'
 
-prune="" t_forget_run=$t_forget
-if [ "$(date -u +%H)" -lt 4 ]; then prune=--prune t_forget_run=$t_prune; fi
+prune="" unused="" t_forget_run=$t_forget
+if [ "$(date -u +%H)" -lt 4 ]; then prune=--prune unused=--max-unused=0 t_forget_run=$t_prune; fi
 # A forget that fails or times out only skips retention this run: the snapshot is safe and the reports below still renew.
 timeout -k 30 "$t_forget_run" nice -n 19 restic forget --host "$SOURCE" --group-by host \
-  --keep-last 6 --keep-daily 7 --keep-weekly 4 --keep-monthly 6 $prune > "$stage/forget.out" ||
+  --keep-last 6 --keep-daily 7 --keep-weekly 4 --keep-monthly 5 $prune $unused > "$stage/forget.out" ||
   echo "WARN: restic forget failed or timed out after ${t_forget_run}s; retention skipped this run" >&2
 grep -E '^(remove|keep|total)|snapshots' "$stage/forget.out" || true
 rm -f "$stage/forget.out"

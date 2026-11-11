@@ -17,8 +17,11 @@ Each server running the status page keeps its own history (`status.db`), so each
 The page's "Backup of Status page" and "Backup of Support desk" rows follow Heracles's job; Atlas's copy of the history
 is in the Atlas job and has no row of its own.
 Only changed data is uploaded, compressed and encrypted on the host before it leaves. Retention, per host: the last 6
-snapshots, then one a day for 7 days, one a week for 4 weeks and one a month for 6 months; the first run after 00:00 UTC
-prunes what no snapshot needs any more.
+snapshots, then one a day for 7 days, one a week for 4 weeks and one a month for 5 months; the first run after 00:00 UTC
+prunes what no snapshot needs any more, with `--max-unused 0` so that no unused data stays behind in partly used packs.
+restic's deletes only hide files in B2, and the bucket's lifecycle rule deletes hidden files 30 days later, so data
+leaves B2 at most about 6 months after it was deleted on the host (5 months of snapshots, a day to the next prune, 30
+days hidden). The privacy notice at rootiest.com/privacy/services promises that limit.
 
 Home Assistant also keeps its own daily backup (all add-ons but Puppet, with history) on Hestia and Google Drive, for a
 one-click restore during onboarding.
@@ -132,10 +135,17 @@ The B2 keys are one per host, each limited to the bucket and its own folder (`he
 touch the other's backups. They live on the workstation in `~/.config/rootiest/b2-backup.env` (mode 0600:
 `B2_BUCKET` and `<HOST>_B2_KEY_ID`, `<HOST>_B2_KEY` for `HESTIA`, `ATLAS`, `HERACLES` and `PROMETHEUS`, and optionally `B2_S3_ENDPOINT`
 when the bucket is not on `s3.us-east-005`); the installer copies each host's
-own key into its `.env`. restic deletes every version of a file it removes, so the bucket's lifecycle rule (hidden
-versions deleted after 30 days) only covers files hidden in the B2 web UI: a host whose key is stolen can still delete
-its own backups (not the other host's). A second copy elsewhere (for example `restic copy` to Google Drive) is the
-answer to that.
+own key into its `.env`. Since the switch to B2's S3 API (2026-11-09), restic's deletes hide files instead of removing
+them, and the bucket's lifecycle rule deletes hidden files 30 days later. A host key may only carry file capabilities
+(`listFiles`, `readFiles`, `writeFiles`, `deleteFiles`) and read-only bucket ones such as `listBuckets`: lifecycle and
+other bucket settings apply to the whole bucket, so a key with any `write*Bucket*` capability could reach every host's
+backups. Keys made in the web UI with "Read and Write" carry those, so make them with the B2 CLI (`b2 key create`).
+The bucket has Object Lock on (since 2026-11-11) with a default retention of 30 days in governance mode: every file
+version is locked for 30 days after upload, and no host key has `bypassGovernance`, so a stolen host key can hide its
+own files but cannot destroy any version younger than 30 days. The lock never keeps data past the 6-month limit above:
+a file is hidden only after it was uploaded, and the lifecycle rule waits 30 days from hiding. Versions older than 30
+days are not locked, so a stolen host key can still delete those (its own, not the other hosts'). A second copy
+elsewhere (for example `restic copy` to Google Drive) is the answer to that.
 
 To add a host: create a B2 key limited to `<host>/`, add `<HOST>_B2_KEY_ID` and `<HOST>_B2_KEY` to the key file, copy
 `hosts/atlas` to `hosts/<host>` and adjust its `job.env`, give the host a `backup_job` and its `backups` their `paths` in the manifest and

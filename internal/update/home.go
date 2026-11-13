@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 )
 
@@ -138,12 +139,12 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		return
 	}
 	lock := h.Locked(u.Service)
+	pinned := imageref.Digest(u.Ref) // a compose file that pins a digest (name:tag@sha256:...) starts that image, whatever the tag points at
 	switch {
 	case strings.Contains(lock, "@"):
 		// a lock on a digest is the target itself: the home converges on it, whatever the tag points at
-		at := strings.Index(lock, "@")
-		it.From = repo(standby.Normalize(lock[:at])) + lock[at:]
-		if repo(standby.Normalize(lock[:at])) != repo(u.Ref) {
+		it.From = imageref.Name(lock) + "@" + imageref.Digest(lock)
+		if imageref.Name(lock) != imageref.Name(u.Ref) || (pinned != "" && pinned != imageref.Digest(lock)) {
 			it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
 			return
 		}
@@ -153,28 +154,43 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		}
 		h.ready(u, run, it, "version_lock pins "+lock+": the home converges on it")
 		return
-	case lock != "" && standby.Normalize(lock) != u.Ref:
+	case lock != "" && standby.Normalize(lock) != standby.Normalize(withoutDigest(u.Ref)):
 		it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
 		return
 	}
-	from, err := h.Remote(ctx, u.Ref)
-	switch {
-	case err != nil && !strings.Contains(repo(u.Ref), "/"):
-		// a bare name is an official Docker Hub image or one loaded here (rootiest-hub:latest, shipped by ship.sh, names no build): the registry
-		// not having it says which
-		it.Action, it.Detail = HomeBuilt, "no registry has it (built or loaded here): ship it with its own script (rootiest-hub deploy/ship.sh)"
-		return
-	case err != nil:
-		it.Action, it.Detail = HomeUnknown, "the registry: "+oneLine(err)
-		return
+	var from string
+	if pinned != "" {
+		// the registry is not asked: what the tag points at now is not what compose starts
+		from = imageref.Name(u.Ref) + "@" + pinned
+	} else {
+		var err error
+		from, err = h.Remote(ctx, u.Ref)
+		switch {
+		case err != nil && !strings.Contains(imageref.Repo(u.Ref), "/"):
+			// a bare name is an official Docker Hub image or one loaded here (rootiest-hub:latest, shipped by ship.sh, names no build): the
+			// registry not having it says which
+			it.Action, it.Detail = HomeBuilt, "no registry has it (built or loaded here): ship it with its own script (rootiest-hub deploy/ship.sh)"
+			return
+		case err != nil:
+			it.Action, it.Detail = HomeUnknown, "the registry: "+oneLine(err)
+			return
+		}
 	}
 	it.From = from
 	if sameDigest(from, run.Digests) {
-		it.Action, it.Detail = HomeCurrent, "the tag points at the image that runs"
+		if pinned != "" {
+			it.Action, it.Detail = HomeCurrent, "the compose file pins the image that runs"
+		} else {
+			it.Action, it.Detail = HomeCurrent, "the tag points at the image that runs"
+		}
 		return
 	}
 	if lock != "" && !named {
 		it.Action, it.Detail = HomeLocked, fmt.Sprintf("held by version_lock %s: name it with --service %s to update it within the tag", lock, u.Service)
+		return
+	}
+	if pinned != "" {
+		h.ready(u, run, it, "the compose file pins "+u.Ref+", not the image that runs")
 		return
 	}
 	h.ready(u, run, it, "the registry has a newer image for "+u.Ref)
@@ -200,12 +216,24 @@ func (h *HomePlanner) ready(u standby.Use, run Running, it *HomeItem, why string
 
 // sameDigest says whether the registry's repository@sha256 is one the image was pulled as (the sha256 part, the repository as Docker lists it).
 func sameDigest(from string, digests []string) bool {
-	i := strings.Index(from, "@")
-	if i < 0 {
+	want := imageref.Digest(from)
+	if want == "" {
 		return false
 	}
-	d := digestFor(standby.Normalize(from[:i]), digests)
-	return d != "" && strings.HasSuffix(d, from[i:])
+	for _, d := range digests {
+		if imageref.Digest(d) == want && imageref.Name(d) == imageref.Name(from) {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutDigest is a reference without its @sha256:..., as a tag lock names it.
+func withoutDigest(ref string) string {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		return ref[:i]
+	}
+	return ref
 }
 
 func orNone(s string) string {
@@ -241,11 +269,7 @@ func (u Updater) Archive(planID string) string {
 // maintenance page down. Once the new version is healthy (the commit) nothing is undone.
 func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 	s := u.Steps
-	repo := it.Ref
-	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
-		repo = repo[:i]
-	}
-	prev := repo + ":hermes-prev"
+	prev := imageref.Repo(it.Ref) + ":hermes-prev"
 	archive := u.Archive(id)
 	stamp := strings.TrimPrefix(id, "update-")
 	steps := []executor.Step{
@@ -264,11 +288,14 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 		backup.Undo = s.RestoreData(it.Paths, archive, stamp).Do
 		steps = append(steps, backup)
 	}
-	steps = append(steps,
-		executor.Step{Name: "point " + it.Ref + " at " + it.From,
-			Do:   func(ctx context.Context) error { return u.Tag(ctx, it.From, it.Ref) },
-			Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, it.Ref) }},
-		s.Start(it.Dir, it.Compose))
+	if as := tagAs(it.Ref); as != "" {
+		// for a compose file that pins a digest this is its repository:tag: compose starts the pinned image whatever the tag names, so there a
+		// rollback restores the data but not the old version (the compose file must name it again)
+		steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From,
+			Do:   func(ctx context.Context) error { return u.Tag(ctx, it.From, as) },
+			Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, as) }})
+	}
+	steps = append(steps, s.Start(it.Dir, it.Compose))
 	if u.Pages != "" {
 		// down before the health wait: a health.http goes through Caddy, which would answer with the page
 		page := filepath.Join(u.Pages, it.Service)

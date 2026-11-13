@@ -274,3 +274,116 @@ func TestAVersionLockOnADigestIsWhereTheHomeConverges(t *testing.T) {
 		t.Errorf("a lock on another tag is reported, not acted on, named or not: %+v", it)
 	}
 }
+
+// A compose file that pins name:tag@sha256:... starts that image, whatever the tag points at: the registry is not asked, the pinned digest is
+// compared with the image that runs, and a digest lock is compared with the pinned digest (hermes #256).
+func TestADigestPinnedComposeRefIsJudgedByItsDigest(t *testing.T) {
+	const (
+		vw    = "sha256:efb3cde962015fcc036b2ea625242248611943b27212ebf4392841fb30fad055"
+		gitea = "sha256:30777c91aa"
+	)
+	uses := []standby.Use{
+		{Service: "vaultwarden", Compose: "vaultwarden", Ref: "vaultwarden/server:1.37.4@" + vw},
+		{Service: "portainer", Compose: "portainer", Ref: "docker.io/portainer/portainer-ce:2.45.3@sha256:x1"},
+		{Service: "registry", Compose: "registry", Ref: "localhost:5000/team/app:v1@sha256:l1"},
+		{Service: "memos", Compose: "memos", Ref: "neosmemo/memos:0.32.0@sha256:m2"},
+		{Service: "gitea", Compose: "gitea", Ref: "gitea/gitea:28.2.0@" + gitea},
+		{Service: "pocket-id", Compose: "pocket-id", Ref: "ghcr.io/pocket-id/pocket-id:v2.19.1@sha256:p2"},
+		{Service: "tinyauth", Compose: "tinyauth", Ref: "ghcr.io/tinyauthapp/tinyauth:v5.2.0@sha256:t2"},
+		{Service: "opengist", Compose: "opengist", Ref: "thomiceli/opengist:1.15.3@sha256:o2"},
+	}
+	running := map[string]Running{
+		"vaultwarden": {ImageID: vw, Digests: []string{"vaultwarden/server@" + vw}, Healthy: true, State: "running"},
+		"portainer":   {ImageID: "sha256:x1", Digests: []string{"portainer/portainer-ce@sha256:x1"}, Healthy: true, State: "running"},
+		"registry":    {ImageID: "sha256:l1", Digests: []string{"localhost:5000/team/app@sha256:l1"}, Healthy: true, State: "running"},
+		"memos":       {ImageID: "sha256:m1", Digests: []string{"neosmemo/memos@sha256:m1"}, Healthy: true, State: "running"},
+		"gitea":       {ImageID: gitea, Digests: []string{"gitea/gitea@" + gitea}, Healthy: true, State: "running"},
+		"pocket-id":   {ImageID: "sha256:p1", Digests: []string{"ghcr.io/pocket-id/pocket-id@sha256:p1"}, Healthy: true, State: "running"},
+		"tinyauth":    {ImageID: "sha256:t1", Digests: []string{"ghcr.io/tinyauthapp/tinyauth@sha256:t1"}, Healthy: true, State: "running"},
+		"opengist":    {ImageID: "sha256:o1", Digests: []string{"thomiceli/opengist@sha256:o1"}, Healthy: true, State: "running"},
+	}
+	locks := map[string]string{
+		"gitea":     "gitea/gitea:28.2.0@" + gitea,                   // the compose ref itself, and what runs
+		"pocket-id": "ghcr.io/pocket-id/pocket-id:v2.19.1@sha256:p2", // the compose ref itself, not what runs
+		"tinyauth":  "ghcr.io/tinyauthapp/tinyauth@sha256:t1",        // another digest than the compose file pins
+		"opengist":  "thomiceli/opengist:1.15.3",                     // the compose ref's tag
+	}
+	h := &HomePlanner{Group: "a", Self: "atlas",
+		Uses:    func(context.Context) ([]standby.Use, []standby.Result, error) { return uses, nil, nil },
+		Running: func(_ context.Context, _, c string) (Running, error) { return running[c], nil },
+		Remote: func(_ context.Context, ref string) (string, error) {
+			t.Errorf("a pinned digest does not ask the registry (%s)", ref)
+			return "", errors.New("no")
+		},
+		Locked:     func(s string) string { return locks[s] },
+		HealthHTTP: func(string) string { return "" },
+		Paths:      func(string) []string { return nil },
+	}
+	p, err := h.Plan(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HomeItem{}
+	for _, it := range p.Items {
+		got[it.Service] = it
+	}
+	for _, c := range []struct{ service, action, detail, from string }{
+		{"vaultwarden", HomeCurrent, "the compose file pins the image that runs", "vaultwarden/server@" + vw},
+		{"portainer", HomeCurrent, "the compose file pins the image that runs", "portainer/portainer-ce@sha256:x1"},
+		{"registry", HomeCurrent, "the compose file pins the image that runs", "localhost:5000/team/app@sha256:l1"},
+		{"memos", HomeUpdate, "the compose file pins neosmemo/memos:0.32.0@sha256:m2, not the image that runs", "neosmemo/memos@sha256:m2"},
+		{"gitea", HomeCurrent, "at its version_lock", "gitea/gitea@" + gitea},
+		{"pocket-id", HomeUpdate, "version_lock pins ghcr.io/pocket-id/pocket-id:v2.19.1@sha256:p2: the home converges on it", "ghcr.io/pocket-id/pocket-id@sha256:p2"},
+		{"tinyauth", HomeLocked, "the compose file names ghcr.io/tinyauthapp/tinyauth:v5.2.0@sha256:t2 but version_lock pins ghcr.io/tinyauthapp/tinyauth@sha256:t1: change one of them (not updated)", ""},
+		{"opengist", HomeLocked, "held by version_lock thomiceli/opengist:1.15.3: name it with --service opengist to update it within the tag", ""},
+	} {
+		it := got[c.service]
+		if it.Action != c.action || it.Detail != c.detail || (c.from != "" && it.From != c.from) {
+			t.Errorf("%s: %s %q from %q\nwant %s %q from %q", c.service, it.Action, it.Detail, it.From, c.action, c.detail, c.from)
+		}
+	}
+	// named, a service held by a tag lock that matches the compose file's tag goes to the digest the compose file pins
+	p, err = h.Plan(context.Background(), []string{"opengist"})
+	if err != nil || len(p.Items) != 1 || p.Items[0].Action != HomeUpdate || p.Items[0].From != "thomiceli/opengist@sha256:o2" {
+		t.Errorf("opengist named: %v %+v", err, p.Items)
+	}
+}
+
+// An update of a service whose compose file pins a digest keeps the old image under the bare repository and points the tag, not the digest.
+func TestAnUpdateOfADigestPinnedServiceTagsWithoutTheDigest(t *testing.T) {
+	f := &fakeDocker{tags: map[string]string{}, running: "sha256:old"}
+	u, _ := updaterFor(t, f, "")
+	it := giteaItem
+	it.Ref = "gitea/gitea:28.2.0@sha256:new"
+	names := strings.Join(u.PlanFor("update-a-gitea-3", it).Names(), " | ")
+	for _, want := range []string{"as gitea/gitea:hermes-prev", "point gitea/gitea:28.2.0 at gitea/gitea@sha256:new"} {
+		if !strings.Contains(names, want) {
+			t.Errorf("want %q in %s", want, names)
+		}
+	}
+	it.Ref = "gitea/gitea@sha256:new"
+	names = strings.Join(u.PlanFor("update-a-gitea-4", it).Names(), " | ")
+	if strings.Contains(names, "point ") || !strings.Contains(names, "as gitea/gitea:hermes-prev") {
+		t.Errorf("a ref with a digest and no tag has no tag to point: %s", names)
+	}
+}
+
+func TestSameDigestComparesTheRepositoryAndTheDigest(t *testing.T) {
+	digests := []string{"other/repo@sha256:a", "docker.io/gitea/gitea@sha256:g", "localhost:5000/app@sha256:l"}
+	for _, c := range []struct {
+		from string
+		want bool
+	}{
+		{"gitea/gitea@sha256:g", true},
+		{"gitea/gitea:28.2.0@sha256:g", true},
+		{"docker.io/gitea/gitea:28.2.0@sha256:g", true},
+		{"gitea/gitea@sha256:a", false},
+		{"other/repo@sha256:g", false},
+		{"localhost:5000/app:v1@sha256:l", true},
+		{"gitea/gitea:28.2.0", false},
+	} {
+		if got := sameDigest(c.from, digests); got != c.want {
+			t.Errorf("sameDigest(%q) = %v, want %v", c.from, got, c.want)
+		}
+	}
+}

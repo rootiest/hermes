@@ -152,9 +152,50 @@ func TestDigestForMatchesTheRepository(t *testing.T) {
 		{"gitea/gitea:28", "docker.io/gitea/gitea@sha256:g"},
 		{"localhost:5000/app:v1", "localhost:5000/app@sha256:l"},
 		{"ghcr.io/x/y:v2", ""},
+		{"gitea/gitea:28.2.0@sha256:g", "docker.io/gitea/gitea@sha256:g"},
+		{"localhost:5000/app:v1@sha256:l", "localhost:5000/app@sha256:l"},
+		{"docker.io/library/postgres:16@sha256:pg", "postgres@sha256:pg"},
 	} {
 		if got := digestFor(c.ref, []string{"postgres@sha256:pg", "docker.io/gitea/gitea@sha256:g", "localhost:5000/app@sha256:l", "ghcr.io/x/z@sha256:z"}); got != c.want {
 			t.Errorf("%s: %q, want %q", c.ref, got, c.want)
 		}
+	}
+}
+
+func TestTagAsDropsTheDigest(t *testing.T) {
+	for ref, want := range map[string]string{
+		"gitea/gitea:28":                      "gitea/gitea:28",
+		"gitea/gitea:28.2.0@sha256:g":         "gitea/gitea:28.2.0",
+		"localhost:5000/team/app:v1@sha256:l": "localhost:5000/team/app:v1",
+		"gitea/gitea@sha256:g":                "",
+		"localhost:5000/app":                  "localhost:5000/app",
+	} {
+		if got := tagAs(ref); got != want {
+			t.Errorf("tagAs(%q) = %q, want %q", ref, got, want)
+		}
+	}
+}
+
+// A standby syncs a compose ref that pins a digest by pulling the home's digest and tagging it as repository:tag: Docker refuses a tag with a
+// digest, and lists the image under the pinned ref once it carries the tag (hermes #256).
+func TestADigestPinnedRefIsPulledAndTaggedWithoutItsDigest(t *testing.T) {
+	const ref = "vaultwarden/server:1.37.4@sha256:efb"
+	f := &fake{local: map[string]string{}, registry: map[string]string{"vaultwarden/server@sha256:efb": "sha256:vw"}}
+	s := f.syncer([]standby.Use{{Label: "vaultwarden", Ref: ref}},
+		map[string]HomeImage{ref: {ID: "sha256:vw", Digests: []string{"vaultwarden/server@sha256:efb"}}})
+	var tagged []string
+	s.Tag = func(_ context.Context, from, as string) error {
+		tagged = append(tagged, as)
+		f.local[as] = f.registry[from]
+		f.local[as+"@sha256:efb"] = f.registry[from] // as the real Local lists a tagged image under its pinned ref
+		return nil
+	}
+	p, err := s.Plan(context.Background())
+	if err != nil || len(p.Items) != 1 || p.Items[0].Action != Pull || p.Items[0].From != "vaultwarden/server@sha256:efb" {
+		t.Fatalf("%v %+v", err, p.Items)
+	}
+	p, err = s.Apply(context.Background(), p, nil)
+	if err != nil || p.Items[0].Action != Synced || strings.Join(tagged, ",") != "vaultwarden/server:1.37.4" {
+		t.Errorf("%v %+v tagged %v", err, p.Items, tagged)
 	}
 }

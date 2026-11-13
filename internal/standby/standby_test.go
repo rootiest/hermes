@@ -6,6 +6,7 @@ package standby
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"strings"
@@ -482,5 +483,20 @@ func TestDigestRef(t *testing.T) {
 		if got := digestRef(in); got != want {
 			t.Errorf("digestRef(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// The prune check matches ci_image_tags against an image's repository, also when the compose file pins name:tag@sha256:... (hermes #256).
+func TestThePruneCheckMatchesADigestPinnedRepository(t *testing.T) {
+	c := readyHost(t)
+	var got []string
+	add := func(label, check string, st Status, format string, a ...any) {
+		if st == Fail {
+			got = append(got, label+": "+fmt.Sprintf(format, a...))
+		}
+	}
+	c.checkPrune(map[string]string{"git.rootiest.dev/rootiest/build-ci:1.2@sha256:abc": "runner"}, add)
+	if len(got) != 1 || !strings.Contains(got[0], "runner: ") || !strings.Contains(got[0], "*-ci") {
+		t.Errorf("a pinned CI image the prune task would remove: %v", got)
 	}
 }

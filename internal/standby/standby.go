@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
@@ -459,10 +460,7 @@ func (c *Checker) checkPrune(used map[string]string, add func(string, string, St
 	danger := false
 	if t := c.M.Hosts[c.Self].Maintenance; t != nil && t.Prune != nil && t.Prune.Mode != manifest.ModeOff {
 		for _, ref := range refs {
-			repo := ref
-			if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-				repo = ref[:i]
-			}
+			repo := imageref.Repo(ref) // name:tag@sha256:... too
 			for _, pat := range t.Prune.CIImageTags {
 				if ok, _ := path.Match(pat, repo); ok {
 					add(used[ref], "prune", Fail, "%s matches the prune task's ci_image_tags %q: it would be removed when no container uses it", ref, pat)
@@ -604,13 +602,9 @@ func (c *Checker) checkDrift(ctx context.Context, id string, cfg Compose, names 
 
 // digestRef turns repo:tag@sha256:... into repo@sha256:..., the form Docker lists an image's digests in. Any other reference is returned as it is.
 func digestRef(ref string) string {
-	i := strings.Index(ref, "@")
-	if i < 0 {
+	repo, _, digest := imageref.Split(ref)
+	if digest == "" {
 		return ref
 	}
-	name := ref[:i]
-	if j := strings.LastIndex(name, ":"); j > strings.LastIndex(name, "/") {
-		name = name[:j]
-	}
-	return name + ref[i:]
+	return repo + "@" + digest
 }

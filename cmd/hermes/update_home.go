@@ -25,6 +25,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
@@ -347,11 +348,7 @@ func remoteDigest(ctx context.Context, ref string) (string, error) {
 	if err := json.Unmarshal(out.Bytes(), &man); err != nil || !strings.HasPrefix(man.Digest, "sha256:") {
 		return "", fmt.Errorf("imagetools inspect %s: no digest in %q", ref, strings.TrimSpace(out.String()))
 	}
-	repo := ref
-	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
-		repo = repo[:i]
-	}
-	return repo + "@" + man.Digest, nil
+	return imageref.Repo(ref) + "@" + man.Digest, nil
 }
 
 func printHomePlan(w io.Writer, p update.HomePlan) {

@@ -8,8 +8,8 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
-	"strings"
 
+	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
@@ -206,12 +206,12 @@ func lockHolds(c Container, lock string) bool {
 	if c.Image == lock {
 		return true
 	}
-	i := strings.Index(lock, "@")
-	if i < 0 {
+	digest := imageref.Digest(lock) // repository@sha256:..., or repository:tag@sha256:...
+	if digest == "" {
 		return false
 	}
 	for _, d := range c.ImageDigests {
-		if j := strings.Index(d, "@"); j >= 0 && d[j:] == lock[i:] && strings.TrimPrefix(d[:j], "docker.io/") == strings.TrimPrefix(strings.TrimPrefix(lock[:i], "docker.io/"), "library/") {
+		if imageref.Digest(d) == digest && imageref.Name(d) == imageref.Name(lock) {
 			return true
 		}
 	}

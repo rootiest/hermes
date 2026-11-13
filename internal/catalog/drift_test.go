@@ -158,12 +158,15 @@ func TestNonlocalBindIgnoresStoppedContainers(t *testing.T) {
 func TestALockOnADigestHoldsForTheImagePulledAsIt(t *testing.T) {
 	c := Container{Image: "gitea/gitea:28", ImageDigests: []string{"gitea/gitea@sha256:abc"}}
 	for lock, want := range map[string]bool{
-		"gitea/gitea:28":                   true,
-		"gitea/gitea@sha256:abc":           true,
-		"docker.io/gitea/gitea@sha256:abc": true,
-		"gitea/gitea@sha256:other":         false,
-		"other/gitea@sha256:abc":           false,
-		"gitea/gitea:29":                   false,
+		"gitea/gitea:28":                      true,
+		"gitea/gitea@sha256:abc":              true,
+		"docker.io/gitea/gitea@sha256:abc":    true,
+		"gitea/gitea@sha256:other":            false,
+		"other/gitea@sha256:abc":              false,
+		"gitea/gitea:29":                      false,
+		"gitea/gitea:28@sha256:abc":           true, // a lock that names the tag and the digest (hermes #256)
+		"docker.io/gitea/gitea:28@sha256:abc": true,
+		"gitea/gitea:28@sha256:other":         false,
 	} {
 		if got := lockHolds(c, lock); got != want {
 			t.Errorf("%s: %v, want %v", lock, got, want)

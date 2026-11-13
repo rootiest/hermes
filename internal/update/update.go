@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"strings"
 
+	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 )
 
@@ -135,8 +136,10 @@ func (s *Syncer) Apply(ctx context.Context, p Plan, record func(Item)) (Plan, er
 			// Docker's containerd image store gives a built or loaded image a name@sha256 digest too, so a digest does not prove a registry has it
 			// (rootiest-hub:latest). A pull by digest is content-addressed: it fails, it never fetches another image.
 			it.Action, it.Detail = Failed, fmt.Sprintf("pulling %s: %s (if %s built or loaded this image itself, ship it instead: docker save | docker load)", it.From, oneLine(err), s.Home)
-		} else if err := s.Tag(ctx, it.From, it.Ref); err != nil {
-			it.Action, it.Detail = Failed, "tagging "+it.From+" as "+it.Ref+": "+oneLine(err)
+		} else if as := tagAs(it.Ref); as == "" {
+			pulled = true // the ref pins a digest and names no tag: the pull is all compose needs
+		} else if err := s.Tag(ctx, it.From, as); err != nil {
+			it.Action, it.Detail = Failed, "tagging "+it.From+" as "+as+": "+oneLine(err)
 		} else {
 			pulled = true
 		}
@@ -188,25 +191,26 @@ func (s *Syncer) report(p Plan, record func(Item)) {
 
 // digestFor is the home's repository@sha256 reference of ref's repository ("" when it has none: the image was built or loaded, not pulled).
 func digestFor(ref string, digests []string) string {
-	want := repo(ref)
+	want := imageref.Name(ref)
 	for _, d := range digests {
-		i := strings.Index(d, "@")
-		if i < 0 {
-			continue
-		}
-		if repo(standby.Normalize(d[:i])) == want {
+		if imageref.Digest(d) != "" && imageref.Name(d) == want {
 			return d
 		}
 	}
 	return ""
 }
 
-// repo is a reference without its tag.
-func repo(ref string) string {
-	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
-		return ref[:i]
+// tagAs is what a pulled image is tagged as for the compose file's ref: ref itself, or for a ref that pins a digest its repository:tag (Docker
+// refuses a tag with a digest, and compose finds a pinned image by its digest alone); "" for a ref that pins a digest and names no tag.
+func tagAs(ref string) string {
+	repo, tag, digest := imageref.Split(ref)
+	switch {
+	case digest == "":
+		return ref
+	case tag == "":
+		return ""
 	}
-	return ref
+	return repo + ":" + tag
 }
 
 // Short is an image ID as Docker prints it.

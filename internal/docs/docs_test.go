@@ -62,6 +62,11 @@ services:
     compose: docker/proxy
     live: [alpha, beta]
     public_ports: [80, 443]
+  cache:
+    compose: docker/cache
+    home: alpha
+    fallbacks: [beta]
+    failover: a
   tool:
     compose: docker/tool
     home: gamma
@@ -106,6 +111,12 @@ func ctr(name, image string, ports ...catalog.Port) catalog.Container {
 	return catalog.Container{Name: name, Image: image, State: "running", Restart: "unless-stopped", StartedAt: &now, MemBytes: 123456, Ports: ports}
 }
 
+// standby is a failover copy as a backup host keeps it: created, never started.
+func standby(c catalog.Container) catalog.Container {
+	c.State, c.StartedAt = "created", nil
+	return c
+}
+
 func testFleet() []api.HostEntry {
 	return []api.HostEntry{
 		host("alpha", 3, 3400,
@@ -113,8 +124,12 @@ func testFleet() []api.HostEntry {
 				catalog.Port{HostIP: "0.0.0.0", HostPort: 443, ContainerPort: 443, Proto: "tcp", Public: true},
 				catalog.Port{HostIP: "::", HostPort: 443, ContainerPort: 443, Proto: "tcp", Public: true})),
 			svc("web", true, ctr("web", "web:1.2", catalog.Port{HostIP: "100.64.0.1", HostPort: 8080, ContainerPort: 80, Proto: "tcp"})),
+			svc("cache", true, ctr("cache", "valkey:8")),
 			catalog.Service{ID: "GITEA-ACTIONS-TASK-1", Containers: []catalog.Container{{Name: "GITEA-ACTIONS-TASK-1", Image: "ci", Ephemeral: true}}}),
-		host("beta", 2, 1950, svc("proxy", true, ctr("caddy", "caddy:2"))),
+		host("beta", 2, 1950,
+			svc("proxy", true, ctr("caddy", "caddy:2")),
+			svc("cache", true, standby(ctr("cache", "valkey:8"))),
+			svc("tool", true, ctr("tool-copy", "tool:latest"))),
 		host("gamma", 4, 16000,
 			svc("tool", true, ctr("tool", "tool:latest")),
 			svc("stray", false, ctr("stray-1", "stray:3")),

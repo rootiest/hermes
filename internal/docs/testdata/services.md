@@ -9,7 +9,16 @@ Who serves a group now is not here: ask the API (`/v1/placement`).
 
 | Group | Home | Backups | Decider | Services |
 |---|---|---|---|---|
-| a | Alpha | Beta | Beta | `web` |
+| a | Alpha | Beta | Beta | `cache`, `web` |
+
+## cache (`cache`)
+
+- Failover: group a
+
+| Host | Role | Compose dir | Container | Image | Restart | Ports |
+|---|---|---|---|---|---|---|
+| Alpha | owner | `docker/cache` | `cache` | `valkey:8` | unless-stopped |  |
+| Beta | standby | `docker/cache` | `cache` | `valkey:8` | unless-stopped |  |
 
 ## Proxy (`proxy`)
 
@@ -26,6 +35,7 @@ Who serves a group now is not here: ask the API (`/v1/placement`).
 
 | Host | Role | Compose dir | Container | Image | Restart | Ports |
 |---|---|---|---|---|---|---|
+| Beta | unexpected | `docker/tool` | `tool-copy` | `tool:latest` | unless-stopped |  |
 | Gamma | owner | `docker/tool` | `tool` | `tool:latest` | unless-stopped |  |
 
 ## Web \| site (`web`)

@@ -460,29 +460,32 @@ func allEphemeral(s catalog.Service) bool {
 	return true
 }
 
-// containers.md: every container, per host, and its service.
+// containers.md: every container, per host, its service and the host's role for that service.
 func (e *estate) containers() []byte {
 	var b strings.Builder
 	e.header(&b, "Containers")
-	b.WriteString("\nEvery container on each host, CI job containers and `job-*` helpers aside, and the service it belongs to.\n")
+	b.WriteString("\nEvery container on each host, CI job containers and `job-*` helpers aside, the service it belongs to, and the host's role for that service " +
+		"(owner, standby, live or unexpected, as in services.md). A standby copy is kept stopped until a failover promotes that host.\n")
 	for _, h := range sortedKeys(e.snaps) {
-		type row struct{ name, service, image string }
+		type row struct{ name, service, role, image string }
 		var rows []row
 		for _, svc := range e.snaps[h].Services {
-			sid := "`" + svc.ID + "`"
+			sid, role := "`"+svc.ID+"`", "-"
 			if !svc.Declared {
 				sid += " (not in the manifest)"
+			} else if s, ok := e.m.Services[svc.ID]; ok {
+				role = catalog.RoleOn(s, h)
 			}
 			for _, c := range svc.Containers {
 				if !c.Ephemeral {
-					rows = append(rows, row{c.Name, sid, c.Image})
+					rows = append(rows, row{c.Name, sid, role, c.Image})
 				}
 			}
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
-		fmt.Fprintf(&b, "\n## %s (`%s`)\n\n| Container | Service | Image |\n|---|---|---|\n", cell(e.name(h)), h)
+		fmt.Fprintf(&b, "\n## %s (`%s`)\n\n| Container | Service | Role | Image |\n|---|---|---|---|\n", cell(e.name(h)), h)
 		for _, r := range rows {
-			fmt.Fprintf(&b, "| `%s` | %s | `%s` |\n", r.name, r.service, cell(r.image))
+			fmt.Fprintf(&b, "| `%s` | %s | %s | `%s` |\n", r.name, r.service, r.role, cell(r.image))
 		}
 	}
 	return []byte(b.String())

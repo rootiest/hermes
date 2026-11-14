@@ -18,7 +18,7 @@ const revLog = `2026-10-10T16:05:01+00:00 Atlas down by all 3 checks; asking aft
 2026-10-10T17:01:01+00:00 Atlas answers again; asking about failback after 5 min
 2026-10-10T17:06:01+00:00 asked the owner (failback request b61f16aa); automatic in 30 min without an answer
 2026-10-10T17:20:01+00:00 healthy 19 min: failing back (you allowed it)
-2026-10-10T17:29:24+00:00 failback A: done; services are on racknerd again
+2026-10-10T17:29:24+00:00 failback A: done; services are on atlas again
 not a log line
 `
 

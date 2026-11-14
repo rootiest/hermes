@@ -410,10 +410,10 @@ func TestNtfyRequestMatchesWhatTheBashAlertsSend(t *testing.T) {
 	defer srv.Close()
 	a := &NtfyAdapter{Topic: "rootiest-alerts"}
 	// alert.sh: curl -H "Authorization: Bearer $token" -H "Title: $2" -H "Priority: high" -H "Tags: warning" -d "$3" $url/$topic
-	if err := a.Send(context.Background(), srv.URL+"/", "tk_secret_value", Message{Severity: "warn", Title: "racknerd-2: support snapshot failed", Body: "snapshot-rev.sh failed", Tags: []string{"warning"}}); err != nil {
+	if err := a.Send(context.Background(), srv.URL+"/", "tk_secret_value", Message{Severity: "warn", Title: "heracles: support snapshot failed", Body: "snapshot-rev.sh failed", Tags: []string{"warning"}}); err != nil {
 		t.Fatal(err)
 	}
-	want := req{"POST", "/rootiest-alerts", "Bearer tk_secret_value", "racknerd-2: support snapshot failed", "4", "warning", "snapshot-rev.sh failed"}
+	want := req{"POST", "/rootiest-alerts", "Bearer tk_secret_value", "heracles: support snapshot failed", "4", "warning", "snapshot-rev.sh failed"}
 	if got != want { // ntfy takes the number 4 and the word high alike
 		t.Errorf("got  %+v\nwant %+v", got, want)
 	}

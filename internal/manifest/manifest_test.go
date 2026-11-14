@@ -192,7 +192,7 @@ func TestAccess(t *testing.T) {
 		t.Fatalf("valid access: %v", err)
 	}
 	for name, y := range map[string]string{
-		"tag without the prefix":          base + "access:\n  tag: rootiest-server\n  owner: me@example.com\n",
+		"tag without the prefix":          base + "access:\n  tag: hestia\n  owner: me@example.com\n",
 		"uppercase tag":                   base + "access:\n  tag: tag:Servers\n  owner: me@example.com\n",
 		"owner is not a login":            base + "access:\n  tag: tag:s\n  owner: me\n",
 		"empty access":                    base + "access: {}\n",

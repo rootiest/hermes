@@ -54,7 +54,7 @@ func runner(t *testing.T) (*Runner, *state.DB) {
 // promote is group A's promotion as the scripts do it: pin, marker, stop the runner, start the services.
 func promote(w *world) Plan {
 	return Plan{Group: "a", Kind: "promote", Steps: []Step{
-		w.step("pin the racknerd pool", true), w.step("set the promoted marker", true), w.step("stop the CI runner", true),
+		w.step("pin the atlas pool", true), w.step("set the promoted marker", true), w.step("stop the CI runner", true),
 		w.step("start pocket-id", true), w.step("start gitea", true),
 	}}
 }
@@ -66,7 +66,7 @@ func TestAPlanRunsInOrderAndIsRecorded(t *testing.T) {
 	if err != nil || res.Status != state.PlanDone || res.Err != nil {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if strings.Join(w.did, ",") != "pin the racknerd pool,set the promoted marker,stop the CI runner,start pocket-id,start gitea" {
+	if strings.Join(w.did, ",") != "pin the atlas pool,set the promoted marker,stop the CI runner,start pocket-id,start gitea" {
 		t.Errorf("order: %v", w.did)
 	}
 	p, _ := db.GetPlan(context.Background(), res.ID)
@@ -82,8 +82,8 @@ func TestAFailedStepUndoesTheOnesBefore(t *testing.T) {
 	if err != nil || res.Status != state.PlanUndone || res.Err == nil || !strings.Contains(res.Err.Error(), "step 5 (start gitea): compose up failed") {
 		t.Fatalf("%+v %v", res, err)
 	}
-	want := "pin the racknerd pool,set the promoted marker,stop the CI runner,start pocket-id," +
-		"undo start pocket-id,undo stop the CI runner,undo set the promoted marker,undo pin the racknerd pool"
+	want := "pin the atlas pool,set the promoted marker,stop the CI runner,start pocket-id," +
+		"undo start pocket-id,undo stop the CI runner,undo set the promoted marker,undo pin the atlas pool"
 	if strings.Join(w.did, ",") != want {
 		t.Errorf("undone newest first, the failed step not undone:\n got %v\nwant %s", w.did, want)
 	}
@@ -118,11 +118,11 @@ func TestAFailedUndoNeedsAPerson(t *testing.T) {
 
 func TestPastThePointOfNoReturnNothingIsUndone(t *testing.T) {
 	r, _ := runner(t)
-	w := &world{fail: map[string]error{"unpin the racknerd pool": errors.New("cloudflare 500")}}
+	w := &world{fail: map[string]error{"unpin the atlas pool": errors.New("cloudflare 500")}}
 	fb := Plan{Group: "a", Kind: "failback", Steps: []Step{
 		w.step("stop the services here", true), w.step("move the data home", false), w.step("start them at home", true),
 		{Name: "check the home answers", Do: func(context.Context) error { w.did = append(w.did, "check"); return nil }, Commit: true},
-		w.step("unpin the racknerd pool", true), w.step("clear the marker", true),
+		w.step("unpin the atlas pool", true), w.step("clear the marker", true),
 	}}
 	res, _ := r.Run(context.Background(), fb)
 	if res.Status != state.PlanFailed || !strings.Contains(res.Err.Error(), "past the point of no return") {
@@ -182,7 +182,7 @@ func TestAResumedPlanThatFailsUndoesFromTheStart(t *testing.T) {
 	db.UpdatePlan(ctx, p.ID, 3, state.PlanRunning, "", time.Now())
 	res, _ := r.Run(ctx, p)
 	// the steps done before the crash are undone too: the record, not this run, says what was done
-	want := "start pocket-id,undo start pocket-id,undo stop the CI runner,undo set the promoted marker,undo pin the racknerd pool"
+	want := "start pocket-id,undo start pocket-id,undo stop the CI runner,undo set the promoted marker,undo pin the atlas pool"
 	if res.Status != state.PlanUndone || strings.Join(w.did, ",") != want {
 		t.Errorf("%+v\n got %v\nwant %s", res, w.did, want)
 	}
@@ -423,7 +423,7 @@ func TestANamedPlanAskedAgainCarriesOnPastItsPointOfNoReturn(t *testing.T) {
 func tail(w *world) Plan {
 	commit := w.step("wait for pocket-id to be healthy", false)
 	commit.Commit = true
-	steps := []Step{w.step("pin the racknerd pool", true), w.step("start pocket-id", true), commit}
+	steps := []Step{w.step("pin the atlas pool", true), w.step("start pocket-id", true), commit}
 	for _, svc := range []string{"gitea", "kutt", "memos", "vaultwarden"} {
 		st := w.step("start "+svc, false)
 		st.Optional = true
@@ -439,7 +439,7 @@ func TestAnOptionalStepThatFailsAfterThePointOfNoReturnDoesNotStopTheRest(t *tes
 	if err != nil || res.Status != state.PlanDone || res.Err != nil {
 		t.Fatalf("a degraded plan is done: %+v %v", res, err)
 	}
-	if strings.Join(w.did, ",") != "pin the racknerd pool,start pocket-id,wait for pocket-id to be healthy,start gitea,start memos,start vaultwarden" {
+	if strings.Join(w.did, ",") != "pin the atlas pool,start pocket-id,wait for pocket-id to be healthy,start gitea,start memos,start vaultwarden" {
 		t.Errorf("the services after kutt still started: %v", w.did)
 	}
 	if len(res.Degraded) != 1 || res.Degraded[0].Step != "start kutt" || !strings.Contains(res.Degraded[0].Err, "dockerfile") {
@@ -460,7 +460,7 @@ func TestOptionalChangesNothingBeforeThePointOfNoReturn(t *testing.T) {
 	if err != nil || res.Status != state.PlanUndone || len(res.Degraded) != 0 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if strings.Join(w.did, ",") != "pin the racknerd pool,undo pin the racknerd pool" {
+	if strings.Join(w.did, ",") != "pin the atlas pool,undo pin the atlas pool" {
 		t.Errorf("undone as always: %v", w.did)
 	}
 }

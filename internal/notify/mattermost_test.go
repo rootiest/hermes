@@ -27,14 +27,14 @@ func TestMattermostPostsAColouredAttachmentToTheWebhook(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := &MattermostAdapter{}
-	if err := a.Send(context.Background(), srv.URL+"/", "hookid1234567890", Message{Severity: "warn", Source: "racknerd-2/failover", Title: "snapshot failed", Body: "snapshot-rev.sh failed at line 12"}); err != nil {
+	if err := a.Send(context.Background(), srv.URL+"/", "hookid1234567890", Message{Severity: "warn", Source: "heracles/failover", Title: "snapshot failed", Body: "snapshot-rev.sh failed at line 12"}); err != nil {
 		t.Fatal(err)
 	}
 	if path != "/hooks/hookid1234567890" || ctype != "application/json" || len(body.Attachments) != 1 {
 		t.Fatalf("%s %s %+v", path, ctype, body)
 	}
 	at := body.Attachments[0]
-	if at.Color != "#f59e0b" || at.Title != "snapshot failed" || at.Text != "snapshot-rev.sh failed at line 12" || at.Footer != "racknerd-2/failover · warn" ||
+	if at.Color != "#f59e0b" || at.Title != "snapshot failed" || at.Text != "snapshot-rev.sh failed at line 12" || at.Footer != "heracles/failover · warn" ||
 		at.Fallback != "snapshot failed: snapshot-rev.sh failed at line 12" {
 		t.Errorf("%+v", at)
 	}

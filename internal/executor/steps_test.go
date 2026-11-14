@@ -51,8 +51,8 @@ func steps(t *testing.T) (*Steps, *fakeCompose, *fakePools, *[]time.Duration) {
 func TestPinUnpinAndTheirUndo(t *testing.T) {
 	s, _, p, slept := steps(t)
 	ctx := context.Background()
-	pin, unpin := s.Pin("f15a", "racknerd"), s.Unpin("f15a", "racknerd")
-	if pin.Name != "pin the racknerd pool" || unpin.Name != "unpin the racknerd pool" {
+	pin, unpin := s.Pin("f15a", "atlas"), s.Unpin("f15a", "atlas")
+	if pin.Name != "pin the atlas pool" || unpin.Name != "unpin the atlas pool" {
 		t.Errorf("names: %q %q", pin.Name, unpin.Name)
 	}
 	pin.Do(ctx)

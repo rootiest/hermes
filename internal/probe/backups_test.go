@@ -73,9 +73,9 @@ func TestBackupRoutesAreMountedOnTheServer(t *testing.T) {
 }
 
 func TestProblemsListsOfflineRunners(t *testing.T) {
-	snap := &catalog.Snapshot{Runners: []catalog.Runner{{Name: "racknerd-2", LastOnline: "2026-10-16 11:50"}}}
+	snap := &catalog.Snapshot{Runners: []catalog.Runner{{Name: "heracles", LastOnline: "2026-10-16 11:50"}}}
 	got := Problems(snap, Rules{})
-	if len(got) != 1 || got[0] != "runner racknerd-2 offline in Gitea since 2026-10-16 11:50 UTC" {
+	if len(got) != 1 || got[0] != "runner heracles offline in Gitea since 2026-10-16 11:50 UTC" {
 		t.Errorf("got %q", got)
 	}
 }

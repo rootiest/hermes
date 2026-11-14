@@ -21,7 +21,7 @@ func TestEdgeIsAWitnessViewOfTheManifestsOwnURL(t *testing.T) {
 	b.Public = "192.0.2.2"
 	s.Manifest.Hosts["beta"] = b
 	s.Manifest.DNS = &manifest.DNS{Targets: []manifest.DNSTarget{
-		{Name: "racknerd.example.dev", Group: "a"},
+		{Name: "edge1.example.dev", Group: "a"},
 		{Name: "live.example.dev", Hosts: []string{"beta"}, Decider: "alpha", Check: "https://pages.example.dev/"},
 	}}
 	var fetched []string
@@ -36,7 +36,7 @@ func TestEdgeIsAWitnessViewOfTheManifestsOwnURL(t *testing.T) {
 	if get(t, s, "/v1/edge?target=live.example.dev&host=beta"); len(fetched) != 1 {
 		t.Errorf("a result is reused for a while: %v", fetched)
 	}
-	for _, q := range []string{"target=live.example.dev&host=alpha", "target=racknerd.example.dev&host=beta", "target=nope.example.dev&host=beta", ""} {
+	for _, q := range []string{"target=live.example.dev&host=alpha", "target=edge1.example.dev&host=beta", "target=nope.example.dev&host=beta", ""} {
 		if rec := get(t, s, "/v1/edge?"+q); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d, want 400", q, rec.Code)
 		}

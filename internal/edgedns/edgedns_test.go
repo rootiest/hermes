@@ -29,13 +29,13 @@ func fakeCloudflare(t *testing.T) *httptest.Server {
 			reply(w, []map[string]string{{"id": "z1", "name": "example.dev"}, {"id": "z2", "name": "example.link"}})
 		case "/zones/z1/dns_records":
 			reply(w, []Record{
-				{Type: "A", Name: "racknerd.example.dev", Content: "192.0.2.1"},
-				{Type: "CNAME", Name: "git.example.dev", Content: "racknerd.example.dev"},
-				{Type: "CNAME", Name: "pages.example.dev", Content: "racknerd.example.dev"},
+				{Type: "A", Name: "edge1.example.dev", Content: "192.0.2.1"},
+				{Type: "CNAME", Name: "git.example.dev", Content: "edge1.example.dev"},
+				{Type: "CNAME", Name: "pages.example.dev", Content: "edge1.example.dev"},
 				{Type: "CNAME", Name: "status.example.dev", Content: "edge2.example.dev"},
 			})
 		case "/zones/z1/load_balancers":
-			reply(w, []map[string]string{{"id": "lb1", "name": "racknerd.example.dev"}, {"id": "lb2", "name": "edge2.example.dev"}})
+			reply(w, []map[string]string{{"id": "lb1", "name": "edge1.example.dev"}, {"id": "lb2", "name": "edge2.example.dev"}})
 		case "/zones/z2/dns_records":
 			reply(w, []Record{{Type: "A", Name: "example.link", Content: "192.0.2.1"}})
 		case "/zones/z2/load_balancers":
@@ -54,15 +54,15 @@ func TestThePlanSaysWhatEachNameNeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(zones) != 2 || zones[0].LoadBalancers["racknerd.example.dev"] != "lb1" || len(zones[1].LoadBalancers) != 0 {
+	if len(zones) != 2 || zones[0].LoadBalancers["edge1.example.dev"] != "lb1" || len(zones[1].LoadBalancers) != 0 {
 		t.Fatalf("zones, with the load balancers it can read: %+v", zones)
 	}
 	wants := []Want{
-		{Name: "racknerd.example.dev", Type: "A", Content: []string{"192.0.2.1"}},
+		{Name: "edge1.example.dev", Type: "A", Content: []string{"192.0.2.1"}},
 		{Name: "live.example.dev", Type: "A", Content: []string{"192.0.2.1", "192.0.2.2"}},
-		{Name: "git.example.dev", Type: "CNAME", Content: []string{"racknerd.example.dev"}},
+		{Name: "git.example.dev", Type: "CNAME", Content: []string{"edge1.example.dev"}},
 		{Name: "pages.example.dev", Type: "CNAME", Content: []string{"live.example.dev"}},
-		{Name: "example.link", Type: "CNAME", Content: []string{"racknerd.example.dev"}},
+		{Name: "example.link", Type: "CNAME", Content: []string{"edge1.example.dev"}},
 		{Name: "other.example.org", Type: "CNAME", Content: []string{"live.example.dev"}},
 	}
 	got := map[string]Item{}
@@ -70,19 +70,19 @@ func TestThePlanSaysWhatEachNameNeeds(t *testing.T) {
 		got[it.Name] = it
 	}
 	for name, want := range map[string]string{
-		"racknerd.example.dev": Balanced, // a load balancer answers; the A under it is right
-		"live.example.dev":     Create,
-		"git.example.dev":      OK,
-		"pages.example.dev":    Repoint, // to the live target
-		"example.link":         Repoint, // an A record becomes a CNAME
-		"other.example.org":    NoZone,
+		"edge1.example.dev": Balanced, // a load balancer answers; the A under it is right
+		"live.example.dev":  Create,
+		"git.example.dev":   OK,
+		"pages.example.dev": Repoint, // to the live target
+		"example.link":      Repoint, // an A record becomes a CNAME
+		"other.example.org": NoZone,
 	} {
 		if got[name].Action != want {
 			t.Errorf("%s: %+v, want %s", name, got[name], want)
 		}
 	}
-	if !strings.Contains(got["racknerd.example.dev"].Now, "A 192.0.2.1 under it") || !got["live.example.dev"].Target {
-		t.Errorf("details: %+v %+v", got["racknerd.example.dev"], got["live.example.dev"])
+	if !strings.Contains(got["edge1.example.dev"].Now, "A 192.0.2.1 under it") || !got["live.example.dev"].Target {
+		t.Errorf("details: %+v %+v", got["edge1.example.dev"], got["live.example.dev"])
 	}
 	if _, err := (&Client{Token: "nope", Base: srv.URL}).Zones(context.Background()); err == nil || !strings.Contains(err.Error(), "bad token") {
 		t.Errorf("a refused token says why: %v", err)
@@ -141,16 +141,16 @@ func TestATargetsRecordIsReadAndPointed(t *testing.T) {
 }
 
 func TestResolveFollowsCNAMEsWildcardsAndLoadBalancers(t *testing.T) {
-	zones := []Zone{{ID: "z1", Name: "example.dev", LoadBalancers: map[string]string{"racknerd.example.dev": "lb1"}, Records: []Record{
-		{Type: "A", Name: "racknerd.example.dev", Content: "192.0.2.1"},
+	zones := []Zone{{ID: "z1", Name: "example.dev", LoadBalancers: map[string]string{"edge1.example.dev": "lb1"}, Records: []Record{
+		{Type: "A", Name: "edge1.example.dev", Content: "192.0.2.1"},
 		{Type: "A", Name: "live.example.dev", Content: "192.0.2.1"},
-		{Type: "CNAME", Name: "git.example.dev", Content: "racknerd.example.dev"},
-		{Type: "CNAME", Name: "*.example.dev", Content: "racknerd.example.dev"},
+		{Type: "CNAME", Name: "git.example.dev", Content: "edge1.example.dev"},
+		{Type: "CNAME", Name: "*.example.dev", Content: "edge1.example.dev"},
 		{Type: "CNAME", Name: "loop.example.dev", Content: "loop.example.dev"},
 	}}}
 	for name, want := range map[string]string{
-		"git.example.dev":  "192.0.2.1 git.example.dev > racknerd.example.dev (load balancer)",
-		"new.example.dev":  "192.0.2.1 new.example.dev (by *.example.dev) > *.example.dev > racknerd.example.dev (load balancer)",
+		"git.example.dev":  "192.0.2.1 git.example.dev > edge1.example.dev (load balancer)",
+		"new.example.dev":  "192.0.2.1 new.example.dev (by *.example.dev) > *.example.dev > edge1.example.dev (load balancer)",
 		"live.example.dev": "192.0.2.1 live.example.dev",
 		"x.other.dev":      " x.other.dev (outside the zones)",
 	} {
@@ -166,14 +166,14 @@ func TestResolveFollowsCNAMEsWildcardsAndLoadBalancers(t *testing.T) {
 
 func TestStepsMakeTargetsFirstAndSayWhatMoves(t *testing.T) {
 	zones := []Zone{{ID: "z1", Name: "example.dev", LoadBalancers: map[string]string{"edge2.example.dev": "lb2"}, Records: []Record{
-		{ID: "r1", Type: "A", Name: "racknerd.example.dev", Content: "192.0.2.1", TTL: 300},
+		{ID: "r1", Type: "A", Name: "edge1.example.dev", Content: "192.0.2.1", TTL: 300},
 		{ID: "r2", Type: "A", Name: "edge2.example.dev", Content: "192.0.2.2"},
-		{ID: "r3", Type: "CNAME", Name: "git.example.dev", Content: "racknerd.example.dev", TTL: 1},
-		{ID: "r4", Type: "CNAME", Name: "ntfy.example.dev", Content: "racknerd.example.dev", TTL: 1},
+		{ID: "r3", Type: "CNAME", Name: "git.example.dev", Content: "edge1.example.dev", TTL: 1},
+		{ID: "r4", Type: "CNAME", Name: "ntfy.example.dev", Content: "edge1.example.dev", TTL: 1},
 		{ID: "r5", Type: "A", Name: "odd.example.dev", Content: "192.0.2.9"},
 	}}}
 	wants := []Want{
-		{Name: "racknerd.example.dev", Type: "A", Content: []string{"192.0.2.1"}},
+		{Name: "edge1.example.dev", Type: "A", Content: []string{"192.0.2.1"}},
 		{Name: "edge2.example.dev", Type: "A", Content: []string{"192.0.2.2"}},
 		{Name: "live.example.dev", Type: "A", Content: []string{"192.0.2.1", "192.0.2.2"}},
 		{Name: "live2.example.dev", Type: "A", Content: []string{"192.0.2.2", "192.0.2.1"}},
@@ -207,7 +207,7 @@ func TestStepsMakeTargetsFirstAndSayWhatMoves(t *testing.T) {
 	if s := steps[1]; s.After.TTL != 60 || s.After.Type != "A" {
 		t.Errorf("a target is made with the targets' TTL: %+v", s.After)
 	}
-	if s := steps[3]; s.Before == nil || s.Before.Content != "racknerd.example.dev" || s.After.ID != "r3" || s.After.TTL != 1 {
+	if s := steps[3]; s.Before == nil || s.Before.Content != "edge1.example.dev" || s.After.ID != "r3" || s.After.TTL != 1 {
 		t.Errorf("a repoint keeps the record and its TTL, and what it was: %+v %+v", s.Before, s.After)
 	}
 	if s := steps[6]; !strings.Contains(s.Why, "A 192.0.2.9") {

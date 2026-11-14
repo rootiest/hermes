@@ -14,7 +14,7 @@ service changes how it moves by repointing its CNAME once.
 
 | Target | Points at | Moved by | Behind it |
 |---|---|---|---|
-| `racknerd.rootiest.dev` | group A's owner | group A's decider (Heracles), in its promotion and failback | Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist, Memos, Kutt (`rootiest.link`), Portainer |
+| `edge1.rootiest.dev` (`racknerd.rootiest.dev` until 2026-11-13) | group A's owner | group A's decider (Heracles), in its promotion and failback | Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist, Memos, Kutt (`rootiest.link`), Portainer |
 | `edge2.rootiest.dev` | group B's owner | group B's decider (Atlas) | the support desk |
 | `live.rootiest.dev` | the first healthy of Atlas, Heracles | Prometheus, with no one asked | everything else: pages, the Home Assistant routes, LiveSync, Mattermost, Immich, files, Joplin, WakaTime, the PDS, the wildcard |
 | `live2.rootiest.dev` | the first healthy of Heracles, Atlas | Prometheus, with no one asked | ntfy and the status page (their primary is Heracles, as `edge2` had it; their two instances share no messages or history). MollySocket, at ntfy's other name, runs only on Atlas and follows `live` |

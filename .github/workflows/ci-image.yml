@@ -1,6 +1,6 @@
 # Builds the CI image (ci/Dockerfile) and pushes it to the Gitea container registry; ci.yml runs in it once this exists.
 # Runs on the `docker` label, the only runner label whose job containers get the host's docker socket
-# (racknerd-dock on Atlas); runners serving `ubuntu-latest` set docker_host: "-" so PR code there cannot reach it.
+# (atlas-dock on Atlas); runners serving `ubuntu-latest` set docker_host: "-" so PR code there cannot reach it.
 # Needs the repository secret REGISTRY_TOKEN (a Gitea token that can write packages) to push; pull requests build and test only.
 # GitHub sees this file through the mirror; the guard skips it there.
 name: CI image

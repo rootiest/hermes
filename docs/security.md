@@ -67,7 +67,7 @@ mode-0600 files that never enter git or the deploy.
 
 1. Hermes: remove its `keys` from the manifest and deploy. From then on every other host refuses what it signs, requests and buttons alike. (Removing the host from the manifest also
    removes it from the Tailscale allowlist.)
-2. ntfy: `docker exec ntfy ntfy token list racknerd-monitor`, then `docker exec ntfy ntfy token remove racknerd-monitor <token>` for `hermes-<host>` (and
+2. ntfy: `docker exec ntfy ntfy token list hermes`, then `docker exec ntfy ntfy token remove hermes <token>` for `hermes-<host>` (and
    `scripts-<host>` if it has one). Runs on Heracles; Atlas's copy follows with the user.db sync.
 3. MQTT: on Hestia remove the `hermes-<host>` line from `/etc/mosquitto/passwd` and its two lines from `/etc/mosquitto/acl.failover`, then
    `sudo systemctl reload mosquitto`.
@@ -97,7 +97,7 @@ replacement token's line the same way.
 
 **Rotate a host's service credentials**
 
-- ntfy: make a new token (`ntfy token add --label hermes-<host> racknerd-monitor`), put it in the host's `notify-secrets.yaml` (`ntfy-token`), reload
+- ntfy: make a new token (`ntfy token add --label hermes-<host> hermes`, on Heracles: Atlas's ntfy gets its `user.db` from there), put it in the host's `notify-secrets.yaml` (`ntfy-token`), reload
   Hermes, check with `hermes notify check --send`, then remove the old token.
 - MQTT: `deploy/mqtt/mqtt-users.py` for that host, remove the old user's lines on Hestia, `sudo bash mqtt-apply.sh`, put the password in the host's file,
   reload Hermes, check.

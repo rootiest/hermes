@@ -22,7 +22,7 @@ services:
   ntfy: {compose: docker/ntfy, live: [atlas, heracles], failover: none, edge: {hostnames: [ntfy.example.dev]}}
 dns:
   targets:
-    - {name: racknerd.example.dev, group: a}
+    - {name: edge1.example.dev, group: a}
     - {name: edge2.example.dev, group: b}
     - {name: live.example.dev, hosts: [atlas, heracles], decider: prometheus, check: "https://pages.example.dev/"}
   default: live.example.dev
@@ -40,10 +40,10 @@ func TestEveryPublicNameHasItsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"git.example.dev":     "racknerd.example.dev", // group A's service follows group A
-		"support.example.dev": "edge2.example.dev",    // the hub is group B's
-		"status.example.dev":  "live.example.dev",     // ... but its status page is overridden to live
-		"ntfy.example.dev":    "live.example.dev",     // in no group: the default
+		"git.example.dev":     "edge1.example.dev", // group A's service follows group A
+		"support.example.dev": "edge2.example.dev", // the hub is group B's
+		"status.example.dev":  "live.example.dev",  // ... but its status page is overridden to live
+		"ntfy.example.dev":    "live.example.dev",  // in no group: the default
 		"example.dev":         "live.example.dev",
 		"*.example.dev":       "live.example.dev",
 		"pages.example.dev":   "live.example.dev",
@@ -63,7 +63,7 @@ func TestEveryPublicNameHasItsTarget(t *testing.T) {
 
 func TestTheDNSSectionIsChecked(t *testing.T) {
 	for name, c := range map[string]struct{ from, to, want string }{
-		"a group and hosts":           {"{name: racknerd.example.dev, group: a}", "{name: racknerd.example.dev, group: a, hosts: [atlas]}", "exactly one of group and hosts"},
+		"a group and hosts":           {"{name: edge1.example.dev, group: a}", "{name: edge1.example.dev, group: a, hosts: [atlas]}", "exactly one of group and hosts"},
 		"an unknown group":            {"group: a}", "group: z}", `no failover group "z"`},
 		"a decider among its hosts":   {"decider: prometheus,", "decider: atlas,", "must see them from outside"},
 		"a non-edge host":             {"hosts: [atlas, heracles]", "hosts: [atlas, prometheus]", "not an edge host"},
@@ -72,7 +72,7 @@ func TestTheDNSSectionIsChecked(t *testing.T) {
 		"an override of nothing":      {"overrides: {status.example.dev:", "overrides: {nothing.example.dev:", "no service or dns.names has that name"},
 		"a bad ttl":                   {"default: live.example.dev", "default: live.example.dev\n  ttl: 5", "dns.ttl"},
 		"a live target with no check": {`, check: "https://pages.example.dev/"}`, "}", "an https:// URL"},
-		"a check on a group's target": {"{name: racknerd.example.dev, group: a}", "{name: racknerd.example.dev, group: a, check: \"https://x.example.dev/\"}", "takes no decider, check or mode"},
+		"a check on a group's target": {"{name: edge1.example.dev, group: a}", "{name: edge1.example.dev, group: a, check: \"https://x.example.dev/\"}", "takes no decider, check or mode"},
 		"an unknown mode":             {`check: "https://pages.example.dev/"}`, `check: "https://pages.example.dev/", mode: maybe}`, "dns.targets[2].mode"},
 		"a target as a name":          {"names: [example.dev,", "names: [live.example.dev, example.dev,", "a target is not also a name"},
 	} {

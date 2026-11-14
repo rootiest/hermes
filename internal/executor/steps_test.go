@@ -256,33 +256,33 @@ func (f *fakeDNS) Point(_ context.Context, name, addr string) error {
 // the plan gives (not one remembered), and fails rather than panics with no DNS access.
 func TestPointTargetReadsBackAndUndoesToTheHome(t *testing.T) {
 	ctx := context.Background()
-	d := &fakeDNS{addr: map[string]string{"racknerd.example.dev": "192.0.2.1"}}
+	d := &fakeDNS{addr: map[string]string{"edge1.example.dev": "192.0.2.1"}}
 	s := &Steps{DNS: d}
-	st := s.PointTarget("racknerd.example.dev", "192.0.2.2", "heracles", "192.0.2.1")
-	if st.Name != "point racknerd.example.dev at heracles" {
+	st := s.PointTarget("edge1.example.dev", "192.0.2.2", "heracles", "192.0.2.1")
+	if st.Name != "point edge1.example.dev at heracles" {
 		t.Errorf("name %q", st.Name)
 	}
-	if err := st.Do(ctx); err != nil || d.addr["racknerd.example.dev"] != "192.0.2.2" {
+	if err := st.Do(ctx); err != nil || d.addr["edge1.example.dev"] != "192.0.2.2" {
 		t.Fatalf("do: %v %v", err, d.addr)
 	}
 	if err := st.Do(ctx); err != nil || len(d.points) != 1 {
 		t.Errorf("again: nothing to do: %v %v", err, d.points)
 	}
-	if err := st.Undo(ctx); err != nil || d.addr["racknerd.example.dev"] != "192.0.2.1" {
+	if err := st.Undo(ctx); err != nil || d.addr["edge1.example.dev"] != "192.0.2.1" {
 		t.Errorf("undo: %v %v", err, d.addr)
 	}
 	if s.PointTarget("x", "192.0.2.2", "heracles", "").Undo != nil {
 		t.Error("with nothing to go back to there is no undo")
 	}
-	w := &fakeDNS{addr: map[string]string{"racknerd.example.dev": "192.0.2.1"}, wrong: true}
-	if err := (&Steps{DNS: w}).PointTarget("racknerd.example.dev", "192.0.2.2", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "after the change") ||
-		strings.Join(w.points, ",") != "racknerd.example.dev 192.0.2.2,racknerd.example.dev 192.0.2.1" {
+	w := &fakeDNS{addr: map[string]string{"edge1.example.dev": "192.0.2.1"}, wrong: true}
+	if err := (&Steps{DNS: w}).PointTarget("edge1.example.dev", "192.0.2.2", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "after the change") ||
+		strings.Join(w.points, ",") != "edge1.example.dev 192.0.2.2,edge1.example.dev 192.0.2.1" {
 		t.Errorf("a read-back that disagrees fails, and the step puts back what was there (its own Undo is never run): %v %v", err, w.points)
 	}
-	if err := s.PointTarget("racknerd.example.dev", "", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "no address") {
+	if err := s.PointTarget("edge1.example.dev", "", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "no address") {
 		t.Errorf("an empty address is refused: %v", err)
 	}
-	if err := (&Steps{}).PointTarget("racknerd.example.dev", "192.0.2.2", "heracles", "").Do(ctx); !errors.Is(err, ErrNoDNS) {
+	if err := (&Steps{}).PointTarget("edge1.example.dev", "192.0.2.2", "heracles", "").Do(ctx); !errors.Is(err, ErrNoDNS) {
 		t.Errorf("no DNS: %v", err)
 	}
 }

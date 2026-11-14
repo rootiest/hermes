@@ -604,7 +604,7 @@ func TestThePromotionStartsByCheckingTheStandbyAndNeverStopsOnIt(t *testing.T) {
 // last and optional, so a DNS failure never undoes a promotion. With no pool the target is what routes: pointed where the pin was, undone by
 // pointing it home, and required in the failback.
 func TestThePlansPointTheGroupsTarget(t *testing.T) {
-	dns := "dns:\n  targets: [{name: racknerd.example.dev, group: a}, {name: edge2.example.dev, group: b}]\n  default: racknerd.example.dev\n"
+	dns := "dns:\n  targets: [{name: edge1.example.dev, group: a}, {name: edge2.example.dev, group: b}]\n  default: edge1.example.dev\n"
 	m := load(t, plansFleet+dns)
 	b := Backup{M: m, Group: "a", Self: "heracles", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}}
 	p, err := PromotePlan(b)
@@ -612,14 +612,14 @@ func TestThePlansPointTheGroupsTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := p.Steps[len(p.Steps)-1]
-	if !strings.HasPrefix(names(p), "pin the atlas pool\n") || last.Name != "point racknerd.example.dev at heracles" || !last.Optional || last.Undo != nil {
+	if !strings.HasPrefix(names(p), "pin the atlas pool\n") || last.Name != "point edge1.example.dev at heracles" || !last.Optional || last.Undo != nil {
 		t.Errorf("with a pool the record follows, last and optional:\n%s", names(p))
 	}
 	f, err := FailbackPlan(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := names(f); !strings.Contains(got, "unpin the atlas pool\npoint racknerd.example.dev at atlas\nclear the promoted marker") {
+	if got := names(f); !strings.Contains(got, "unpin the atlas pool\npoint edge1.example.dev at atlas\nclear the promoted marker") {
 		t.Errorf("failback with a pool:\n%s", got)
 	}
 
@@ -633,12 +633,12 @@ func TestThePlansPointTheGroupsTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := names(p); !strings.HasPrefix(got, "point racknerd.example.dev at heracles\nset the promoted marker") || p.Steps[0].Undo == nil {
+	if got := names(p); !strings.HasPrefix(got, "point edge1.example.dev at heracles\nset the promoted marker") || p.Steps[0].Undo == nil {
 		t.Errorf("with no pool the target routes, first and undoable:\n%s", got)
 	}
 	f, _ = FailbackPlan(b)
 	for _, s := range f.Steps {
-		if s.Name == "point racknerd.example.dev at atlas" && s.Optional {
+		if s.Name == "point edge1.example.dev at atlas" && s.Optional {
 			t.Error("with no pool, pointing the target home is required")
 		}
 	}

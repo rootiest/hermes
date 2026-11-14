@@ -191,7 +191,7 @@ func TestStepsMakeTargetsFirstAndSayWhatMoves(t *testing.T) {
 		}
 		got = append(got, line)
 	}
-	// racknerd is already right: no step at all
+	// atlas is already right: no step at all
 	exp := strings.Join([]string{
 		"edge2.example.dev skip 192.0.2.2",
 		"live.example.dev create 192.0.2.1",

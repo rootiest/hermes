@@ -169,7 +169,7 @@ func TestGroupChecks(t *testing.T) {
 	for name, c := range map[string]struct{ old, new, want string }{
 		"http":             {"url: https://git.example.dev/", "url: http://git.example.dev/", "check.url: must be an https:// URL"},
 		"a port":           {"url: https://git.example.dev/", "url: https://git.example.dev:8443/", "check.url: must be an https:// URL"},
-		"a pool name":      {"pool: " + pool, "pool: racknerd", "check.pool: must be a Cloudflare pool id"},
+		"a pool name":      {"pool: " + pool, "pool: atlas", "check.pool: must be a Cloudflare pool id"},
 		"no public":        {"public: 192.0.2.1, ", "", `the home "atlas" has no public address`},
 		"no account":       {"cloudflare: {account: eb787f141a97e19e9c8c8ac51f5a6814}\n", "", "needs the top-level cloudflare block"},
 		"a bad account":    {"account: eb787f141a97e19e9c8c8ac51f5a6814", "account: rootiest", "cloudflare.account: must be a Cloudflare account id"},

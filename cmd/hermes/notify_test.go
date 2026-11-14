@@ -85,12 +85,12 @@ func (r *notifyRig) run(stdin string, args ...string) (int, string, string) {
 
 func TestNotifySendDeliversThroughTheManifestsNtfy(t *testing.T) {
 	r := newNotifyRig(t)
-	code, out, errb := r.run("", "--severity", "warn", "--title", "snapshot failed", "--tags", "warning, disk", "--key", "snap", "racknerd-2 snapshot-rev failed")
+	code, out, errb := r.run("", "--severity", "warn", "--title", "snapshot failed", "--tags", "warning, disk", "--key", "snap", "heracles snapshot-rev failed")
 	if code != 0 || !strings.Contains(out, "delivered") || errb != "" {
 		t.Fatalf("code %d out %q err %q", code, out, errb)
 	}
 	h := r.got[0]
-	if h.Get("Authorization") != "Bearer tk_the_token_value" || h.Get("Title") != "snapshot failed" || h.Get("Priority") != "4" || h.Get("Tags") != "warning,disk" || r.bodies[0] != "racknerd-2 snapshot-rev failed" {
+	if h.Get("Authorization") != "Bearer tk_the_token_value" || h.Get("Title") != "snapshot failed" || h.Get("Priority") != "4" || h.Get("Tags") != "warning,disk" || r.bodies[0] != "heracles snapshot-rev failed" {
 		t.Errorf("request %v body %q", h, r.bodies[0])
 	}
 	// the same key and severity again is a duplicate: no request, exit 0

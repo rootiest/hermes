@@ -24,7 +24,7 @@ const (
 	maxActionsTTL = 168 * time.Hour
 )
 
-// sourceHost is the host in a source ("racknerd-2" or "racknerd-2/failover"): the host a button's operation runs on unless the action names another.
+// sourceHost is the host in a source ("heracles" or "heracles/failover"): the host a button's operation runs on unless the action names another.
 func sourceHost(source string) string {
 	h, _, _ := strings.Cut(source, "/")
 	return h

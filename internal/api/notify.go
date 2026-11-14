@@ -128,7 +128,7 @@ func (s *Server) notifyPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // pinSource makes a message's source start with the host that posted it, so no host can speak as another. A component after a slash is kept
-// ("failover" or "racknerd/failover" from racknerd become "racknerd/failover").
+// ("failover" or "atlas/failover" from atlas become "atlas/failover").
 func pinSource(host, claimed string) string {
 	claimed = strings.TrimSpace(claimed)
 	if claimed == "" || claimed == host {

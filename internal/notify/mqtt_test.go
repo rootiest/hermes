@@ -157,7 +157,7 @@ func (b *fakeBroker) serve(c net.Conn) {
 
 func TestMQTTPublishesAtQoS1WithTheBrokerUser(t *testing.T) {
 	b := newBroker(t)
-	a := &MQTTAdapter{Topic: "rootiest/failover/alert", User: "alerts", Self: "racknerd-2"}
+	a := &MQTTAdapter{Topic: "rootiest/failover/alert", User: "alerts", Self: "heracles"}
 	err := a.Send(context.Background(), b.endpoint(), "s3cret-pass", Message{Severity: "warn", Title: "livesync", Body: "the sync is behind"})
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestMQTTPublishesAtQoS1WithTheBrokerUser(t *testing.T) {
 		t.Fatalf("connects %d publishes %d", len(b.connects), len(b.pubs))
 	}
 	c, p := b.connects[0], b.pubs[0]
-	if c.proto != "MQTT" || c.level != 4 || c.flags != 0xC2 || c.clientID != "hermes-racknerd-2" || c.user != "alerts" || c.pass != "s3cret-pass" {
+	if c.proto != "MQTT" || c.level != 4 || c.flags != 0xC2 || c.clientID != "hermes-heracles" || c.user != "alerts" || c.pass != "s3cret-pass" {
 		t.Errorf("CONNECT: %+v (clean session, user and password flags, MQTT 3.1.1)", c)
 	}
 	if p.first != 0x32 || p.topic != "rootiest/failover/alert" || p.id != 1 || string(p.payload) != "livesync: the sync is behind" {

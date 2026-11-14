@@ -13,7 +13,8 @@ name; anything left out uses that step's defaults.
   a line there for a new one.
 - Milestone work is recorded in its milestone document (`m1.md` to `m6.md`, `m4e-retirement.md`,
   `m4f.md`, `m4g.md`) and in `design.md` section 12. Update the one the change belongs to.
-- Hosts are named by nickname in prose (Atlas, Heracles, Hestia, Iolaus, Talos, Prometheus).
+- Servers have one name each, Greek (Atlas, Heracles, Hestia, Iolaus, Prometheus, Talos): in prose, config,
+  commands and tests alike. The old provider-style names are retired.
 - `hermes docs` writes the generated infra reference in `rootiest-ai-private`. When a change
   alters what it writes, regenerate there in a PR of that repo; don't edit those files by hand.
 

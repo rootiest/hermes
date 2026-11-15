@@ -68,7 +68,9 @@ their docs. When one changed, say so and ask before doing anything with it.
    key when it asks: it signs once, before any host changes. Run it in the background and follow
    its output. It goes canary first and retries unreachable or failed hosts with growing waits
    (up to 15 minutes) until every host has the release. To stop early, interrupt it; running the
-   same command again is safe and finishes the rest.
+   same command again is safe and finishes the rest. When the user runs it themselves (the key
+   may want a PIN), give it as one line chained with `&&`, which fish, zsh and bash all accept:
+   `cd ~/projects/hermes && make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<key>`.
 4. **Verify:** each host prints `install: <version> is running` and
    `install: manifest <hash> is in place`, all with the same version and hash. Report hosts by
    nickname.

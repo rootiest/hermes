@@ -23,15 +23,16 @@ import (
 )
 
 const statusUsage = `usage:
-  hermes status post --to AUDIENCE [--severity LEVEL] [--notify yes] TEXT   post on the status page's Recent events list, and send a notification
-  hermes status list [--json]                                               the messages, newest first, and what any page disagrees about
-  hermes status delete ID                                                   withdraw a message
-  hermes status sync                                                        bring the pages level after one missed something
+  hermes status post --to AUDIENCE [--severity LEVEL] [--until WHEN] [--notify yes] TEXT   post on the status page's Recent events list, and send a notification
+  hermes status list [--json]                                                              the messages, newest first, and what any page disagrees about
+  hermes status delete ID                                                                  withdraw a message
+  hermes status sync                                                                       bring the pages level after one missed something
 
 --to is required: public, signed-in, a comma-separated list of groups, or none. A group must be one the status page's catalog names; the page lists them when refused.
 --to none puts it on no page, so it needs --notify yes: the notification is all there is.
 --notify is yes or no (true/false, on/off, 1/0), default no. It goes to the owner's notifiers whoever --to names.
 --severity is info (the default), notice, warn or critical. Flags come before the text.
+--until withdraws it by itself then, on every page, even if no Hermes host is up: a duration from now (90m, 3h, 2d) or an RFC 3339 time, at most 90 days on.
 
 common flags: --manifest FILE, --secrets FILE, --timeout D (default 30s)
 exit status: 0 when every page did it; 1 when any did not (the message says which, and sync catches it up); 2 for a usage error. docs/status-messages.md

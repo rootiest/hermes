@@ -502,3 +502,73 @@ func TestPostThatNotifiesWakesTheAppsAndNothingElseDoes(t *testing.T) {
 		t.Errorf("the copy made by sync woke the apps: %d", b.woken)
 	}
 }
+
+func TestParseUntil(t *testing.T) {
+	for in, want := range map[string]time.Time{
+		"3h":                        t0.Add(3 * time.Hour),
+		"90m":                       t0.Add(90 * time.Minute),
+		"2d":                        t0.Add(48 * time.Hour),
+		"90d":                       t0.Add(MaxUntil),
+		"2026-11-09T22:00:00Z":      time.Date(2026, 11, 9, 22, 0, 0, 0, time.UTC),
+		"2026-11-09T17:00:00-05:00": time.Date(2026, 11, 9, 22, 0, 0, 0, time.UTC),
+	} {
+		if got, err := ParseUntil(in, t0); err != nil || !got.Equal(want) || got.Location() != time.UTC {
+			t.Errorf("%s: %v %v, want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "soon", "0s", "-1h", "91d", "xd", "2026-11-09T11:00:00Z", "2026-11-09 22:00"} {
+		if got, err := ParseUntil(in, t0); err == nil {
+			t.Errorf("%q: accepted %v", in, got)
+		}
+	}
+}
+
+func TestPostUntil(t *testing.T) {
+	m, err := parsePost(t, "--to", "public", "--until", "3h", "Rebooting", "Atlas")
+	if err != nil || !m.Until.Equal(t0.Add(3*time.Hour)) || m.Text != "Rebooting Atlas" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if m, err = parsePost(t, "--to", "public", "hello"); err != nil || !m.Until.IsZero() {
+		t.Fatalf("no --until: %+v %v", m, err)
+	}
+	b, _ := json.Marshal(m)
+	if strings.Contains(string(b), "until") {
+		t.Errorf("a message with no until sends one, which a page from before until refuses: %s", b)
+	}
+	for name, args := range map[string][]string{
+		"until after text":  {"--to", "public", "hello", "--until", "3h"},
+		"until for none":    {"--to", "none", "--notify", "yes", "--until", "3h", "hello"},
+		"until in the past": {"--to", "public", "--until", "2026-11-09T11:00:00Z", "hello"},
+		"until too far":     {"--to", "public", "--until", "100d", "hello"},
+	} {
+		if m, err := parsePost(t, args...); err == nil {
+			t.Errorf("%s: accepted %+v", name, m)
+		}
+	}
+}
+
+// The pages get the until, a post and the list say it, and a page that missed the message gets it with its until from sync.
+func TestUntilReachesThePagesAndIsShown(t *testing.T) {
+	c, a, b := rig(t)
+	ctx := context.Background()
+	b.down = true
+	m := message("m1")
+	m.Until = t0.Add(3 * time.Hour)
+	text, _ := ReportPost(m, c.Post(ctx, m))
+	if !a.msgs["m1"].Until.Equal(m.Until) || !strings.Contains(text, "until 2026-11-09 15:00 UTC") {
+		t.Fatalf("%q %+v", text, a.msgs["m1"])
+	}
+	b.down = false
+	if _, err := c.Sync(ctx); err != nil || !b.msgs["m1"].Until.Equal(m.Until) {
+		t.Fatalf("sync: %v %+v", err, b.msgs["m1"])
+	}
+	entries, results := c.List(ctx)
+	text, ok := ReportList(entries, results, 0)
+	if !ok || !strings.Contains(text, "[until 2026-11-09 15:00]") {
+		t.Errorf("%v %q", ok, text)
+	}
+	out := c.Command(ctx, "post --to public --until 2h Back soon", "rootiest")
+	if !strings.Contains(out, "until 2026-11-09 14:00 UTC") {
+		t.Errorf("the command: %q", out)
+	}
+}

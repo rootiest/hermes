@@ -6,6 +6,7 @@
 hermes status post --to public --severity critical "Photos is down, we are on it"
 hermes status post --to signed-in "Maintenance tonight at 22:00"
 hermes status post --to vip,family --severity notice "Back in an hour"
+hermes status post --to public --severity notice --until 3h "Servers restarting one at a time tonight"
 hermes status post --to public --severity warn --notify yes "Photos is slow tonight"
 hermes status post --to none --notify yes "Only for my phone"
 hermes status list [--json]
@@ -15,6 +16,7 @@ hermes status sync
 
 - **`--to` is required**, so nothing is ever public by accident: `public`, `signed-in`, groups separated by commas, or `none` (also `nobody`) for no page at all. A group must be one the page's catalog names; a page that refuses one lists the ones it knows. Staff see every message.
 - **`--severity`** is `info` (the default), `notice`, `warn` or `critical`, the same ladder as [notifications](notify.md). On the page it changes how the line looks; with `--notify yes` it also picks the route and the priority.
+- **`--until`** makes the message withdraw itself: a duration from now (`90m`, `3h`, `2d`) or an RFC 3339 time (`2026-11-18T22:00:00Z`), after now and at most 90 days on. See [Messages that withdraw themselves](#messages-that-withdraw-themselves). Not with `--to none`, which leaves nothing to withdraw.
 - **`--notify`** is `yes` or `no` (also `true`/`false`, `on`/`off`, `1`/`0`), `no` by default. It is always given a value, and it stands apart from `--to`, as the table shows.
 - **Flags come before the text.** A flag after it is refused, so it cannot be published as part of the message.
 
@@ -47,12 +49,25 @@ A message's id and time are made once, by the command, so both pages hold the sa
 
 `delete` withdraws a message: it leaves every list and its text is erased, and posting the same id again does not bring it back.
 
+## Messages that withdraw themselves
+
+A message posted with `--until` is sent to the pages with that time, and **the pages withdraw it themselves**: at its `until` it leaves the page, `/api/status` and the
+feed, and at the page's next check (a minute at most) it is withdrawn exactly as `delete` does it, text erased and the apps woken to drop it. Each page holds the same
+time and acts on its own, so this happens on time even if the host that posted it, or every Hermes host, is down then. Nothing else needs to run.
+
+`list` shows `[until ...]` (UTC) on such a message and `--json` has `until`. A message can still be withdrawn early with `delete`. `sync` copies the `until` with the
+message; a copy that reaches a page after its `until` is stored already withdrawn there, as on the other pages.
+
+The pages must be a version that takes `until` (rootiest-hub, after #263 of Hermes) before this version of Hermes posts with `--until`: an older page refuses the post
+with `unknown field "until"`. A post without `--until` sends no `until`, and works with either.
+
 ## The Mattermost command
 
 The same four, typed in Mattermost, for when a terminal is not at hand. The answer is seen only by who typed it.
 
 ```
 /statuspage post --to public --severity warn Photos is slow tonight
+/statuspage post --to public --until 2h Photos is back in two hours
 /statuspage post --to none --notify yes Only for my phone
 /statuspage list
 /statuspage delete <id>

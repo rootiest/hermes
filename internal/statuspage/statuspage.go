@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +45,8 @@ type Message struct {
 	Deleted  bool      `json:"deleted,omitempty"`
 	// Wake asks a page to wake the Android apps when it first takes the message. A page never lists it, so a copy made by Sync wakes no one.
 	Wake bool `json:"wake,omitempty"`
+	// Until, when set, is when the pages withdraw the message by themselves, each on its own, so it goes on time even if no Hermes host is up then.
+	Until time.Time `json:"until,omitzero"`
 }
 
 // Page is one running copy of the status page.
@@ -385,8 +388,8 @@ func NewID() string {
 
 // PostFlags are the flags that say what a message is, shared by `hermes status post` and the Mattermost command.
 type PostFlags struct {
-	to, severity *string
-	notify       *toggle
+	to, severity, until *string
+	notify              *toggle
 }
 
 // toggle is a yes-or-no flag that takes its value as the next word (--notify yes). A flag.Bool would not: it would leave the "yes" to be published as the first word of the
@@ -417,6 +420,7 @@ func AddPostFlags(fs *flag.FlagSet) PostFlags {
 	f := PostFlags{
 		to:       fs.String("to", "", "who may read it, required: public, signed-in, a comma-separated list of groups, or none to put it on no page"),
 		severity: fs.String("severity", manifest.SeverityInfo, "info, notice, warn or critical"),
+		until:    fs.String("until", "", "withdraw it by itself then: a duration from now (90m, 3h, 2d) or a time (2026-11-18T22:00:00Z), at most 90 days on"),
 		notify:   &toggle{},
 	}
 	fs.Var(f.notify, "notify", "also send it as a notification: yes or no (default no)")
@@ -426,7 +430,37 @@ func AddPostFlags(fs *flag.FlagSet) PostFlags {
 // Notify says whether the post asks for a notification.
 func (f PostFlags) Notify() bool { return f.notify.on }
 
-var strayFlagRE = regexp.MustCompile(`^--?(to|severity|notify|manifest|secrets|timeout)(=|$)`)
+var strayFlagRE = regexp.MustCompile(`^--?(to|severity|until|notify|manifest|secrets|timeout)(=|$)`)
+
+// MaxUntil is the furthest ahead a message may be set to withdraw itself; the pages refuse more.
+const MaxUntil = 90 * 24 * time.Hour
+
+// ParseUntil reads when a message withdraws itself: a duration from now (a Go duration, or whole days such as 2d) or an RFC 3339 time. It must be after now and at most
+// MaxUntil on, and is kept to the second, as the pages store it.
+func ParseUntil(s string, now time.Time) (time.Time, error) {
+	var until time.Time
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		until = t
+	} else if n, ok := strings.CutSuffix(s, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("--until %q is not a duration or a time (try 3h, 2d or 2026-11-18T22:00:00Z)", s)
+		}
+		until = now.Add(time.Duration(days) * 24 * time.Hour)
+	} else if d, err := time.ParseDuration(s); err == nil {
+		until = now.Add(d)
+	} else {
+		return time.Time{}, fmt.Errorf("--until %q is not a duration or a time (try 3h, 2d or 2026-11-18T22:00:00Z)", s)
+	}
+	until = until.UTC().Truncate(time.Second)
+	switch {
+	case !until.After(now):
+		return time.Time{}, fmt.Errorf("--until %s is not in the future", s)
+	case until.Sub(now) > MaxUntil:
+		return time.Time{}, fmt.Errorf("--until %s is more than %d days away", s, MaxUntil/(24*time.Hour))
+	}
+	return until, nil
+}
 
 // isNone says whether an audience is the one that puts a message on no page.
 func isNone(to string) bool {
@@ -458,7 +492,18 @@ func (f PostFlags) Message(words []string, by string, now time.Time) (Message, e
 		if !f.Notify() {
 			return Message{}, errors.New("--to none puts it on no page, so with no notification it goes nowhere: add --notify yes")
 		}
+		if *f.until != "" {
+			return Message{}, errors.New("--to none puts it on no page, so there is nothing for --until to withdraw")
+		}
 		to = nil
+	}
+	now = now.UTC().Truncate(time.Second)
+	var until time.Time
+	if *f.until != "" {
+		var err error
+		if until, err = ParseUntil(*f.until, now); err != nil {
+			return Message{}, err
+		}
 	}
 	if _, ok := manifest.SeverityByName(*f.severity); !ok {
 		return Message{}, fmt.Errorf("--severity must be one of %s, not %q", strings.Join(manifest.SeverityNames(), ", "), *f.severity)
@@ -467,7 +512,7 @@ func (f PostFlags) Message(words []string, by string, now time.Time) (Message, e
 	if text == "" {
 		return Message{}, errors.New("there is no text to post")
 	}
-	return Message{ID: NewID(), At: now.UTC().Truncate(time.Second), To: to, Severity: *f.severity, Text: text, By: by}, nil
+	return Message{ID: NewID(), At: now, To: to, Severity: *f.severity, Text: text, By: by, Until: until}, nil
 }
 
 // split sorts results into the pages that did it and the ones that failed.
@@ -501,7 +546,7 @@ const retry = "When it is back, run sync."
 // ReportPost says how a post went, and whether every page has it.
 func ReportPost(m Message, results []Result) (string, bool) {
 	done, failed, _ := split(results)
-	about := fmt.Sprintf("%s (%s, for %s)", m.ID, m.Severity, strings.Join(m.To, ","))
+	about := fmt.Sprintf("%s (%s, for %s%s)", m.ID, m.Severity, strings.Join(m.To, ","), untilText(m.Until))
 	switch {
 	case len(failed) == 0:
 		return fmt.Sprintf("Posted %s on %s.", about, strings.Join(done, ", ")), true
@@ -509,6 +554,14 @@ func ReportPost(m Message, results []Result) (string, bool) {
 		return "Not posted: " + allFailed(results, failed), false
 	}
 	return fmt.Sprintf("Posted %s on %s only. Missed by %s. %s", about, strings.Join(done, ", "), strings.Join(failed, "; "), retry), false
+}
+
+// untilText says when a message withdraws itself, for a report: nothing when it does not.
+func untilText(until time.Time) string {
+	if until.IsZero() {
+		return ""
+	}
+	return ", until " + until.UTC().Format("2006-01-02 15:04") + " UTC"
 }
 
 // ReportDelete says how a withdrawal went, and whether it is done everywhere it could be.
@@ -551,6 +604,9 @@ func ReportList(entries []Entry, results []Result, limit int) (string, bool) {
 		case len(e.Missing) > 0:
 			note = " [missing on " + strings.Join(e.Missing, ", ") + ": run sync]"
 		}
+		if !e.Deleted && !e.Until.IsZero() {
+			note += " [until " + e.Until.UTC().Format("2006-01-02 15:04") + "]"
+		}
 		fmt.Fprintf(&b, "%s  %s  %s  for %s  %s%s\n", e.ID, e.At.UTC().Format("2006-01-02 15:04"), e.Severity, strings.Join(e.To, ","), e.Text, note)
 	}
 	if shown == 0 && ok {
@@ -575,7 +631,7 @@ func ReportSync(r SyncReport, err error) (string, bool) {
 }
 
 // CommandHelp is what the Mattermost command answers to help.
-const CommandHelp = "`post --to AUDIENCE [--severity LEVEL] [--notify yes] TEXT` posts on the status page. AUDIENCE: `public`, `signed-in`, groups separated by commas, or `none` for no page. LEVEL: `info` (default), `notice`, `warn`, `critical`. `--notify yes` also sends it as a notification; with `--to none` that is all it does.\n" +
+const CommandHelp = "`post --to AUDIENCE [--severity LEVEL] [--until WHEN] [--notify yes] TEXT` posts on the status page. AUDIENCE: `public`, `signed-in`, groups separated by commas, or `none` for no page. LEVEL: `info` (default), `notice`, `warn`, `critical`. `--until 3h` (or `2d`, or a time such as `2026-11-18T22:00:00Z`) withdraws it by itself then. `--notify yes` also sends it as a notification; with `--to none` that is all it does.\n" +
 	"`list` shows the newest messages and their ids. `delete ID` withdraws one. `sync` brings the pages level after one missed something."
 
 // commandList is how many messages the Mattermost command lists: a chat answer, not a report.

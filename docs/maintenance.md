@@ -121,9 +121,12 @@ sudo systemctl reboot
 The work of 2026-11-18, five hosts one at a time, as one line per host and nothing to clean up afterwards:
 
 ```sh
-ssh atlas 'hermes maintenance on 30m --until-reboot --notice "Atlas is restarting for updates; some services may be slow" --to public --complete "Atlas is back" --for 3h kernel update && sudo systemctl reboot'
-ssh atlas 'hermes maintenance status'   # once it answers: wait for "maintenance: off" before the next host
+ssh atlas '~/.local/share/hermes/current/hermes maintenance on 30m --until-reboot --notice "Atlas is restarting for updates; some services may be slow" --to public --complete "Atlas is back" --for 3h kernel update && sudo systemctl reboot'
+ssh atlas '~/.local/share/hermes/current/hermes maintenance status'   # once it answers: wait for "maintenance: off" before the next host
 ```
+
+`hermes` is not on the hosts' `PATH`, interactive or not, so a command run over ssh names the installed release, `~/.local/share/hermes/current/hermes`, as the
+bash jobs do.
 
 1. `on` opens the window (this host's alerts below `critical` are held) and posts the notice on both pages, ending with the window.
 2. The host reboots. Hermes starts with it (a user unit with linger), sees the new boot, waits for its checks, and closes the window: the notice is withdrawn and "Atlas is
@@ -212,7 +215,7 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
 | # | Question | Decision |
 |---|---|---|
 | 7 | Who posts for a host without the status page token | A host running the page, asked with a signed request (`POST /v1/status/relay`), rather than the token on every host. It takes only the caller's own ids, with an `until` within 7 days |
-| 8 | How "the work is done" names the work | It is the host's window: one per host, so `done` needs no name, job or token. From elsewhere, `ssh host hermes maintenance done` |
+| 8 | How "the work is done" names the work | It is the host's window: one per host, so `done` needs no name, job or token. From elsewhere, `ssh host '~/.local/share/hermes/current/hermes maintenance done'` |
 | 9 | Who clears a message | The pages, at its `until` ([status-messages.md](status-messages.md#messages-that-withdraw-themselves)): every notice ends with its window, so it goes even if the host never comes back |
 | 10 | What "back and healthy" means | The host's own `/problems` empty on two checks in a row, after 2 minutes: what the status page itself reads. Unhealthy until the window's end means no completion is posted |
 

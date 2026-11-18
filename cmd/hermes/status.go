@@ -283,3 +283,21 @@ func (c *statusCommander) Run(ctx context.Context, line, by string) string {
 	}
 	return client.Command(ctx, line, by)
 }
+
+// statusRelayer posts and withdraws other hosts' maintenance notices on the pages, with this host's token, read at each use so that adding it needs no restart.
+type statusRelayer struct {
+	m          *manifest.Manifest
+	self, home string
+}
+
+func (r statusRelayer) Noticer() (statuspage.Noticer, error) {
+	s, err := loadHostSecrets("", r.m.Hosts[r.self], r.home)
+	if err != nil {
+		return nil, err
+	}
+	token, err := statusSecret(s, r.m.StatusPage.Secret)
+	if err != nil {
+		return nil, err
+	}
+	return &statuspage.Client{Pages: statusPagesOf(r.m), Token: token}, nil
+}

@@ -140,19 +140,24 @@ func (s *Server) fresh() bool {
 }
 
 // withExtra adds the task lines to /problems lines and sorts the result.
-func (s *Server) withExtra(r *http.Request, lines []string) []string {
+func (s *Server) withExtra(ctx context.Context, lines []string) []string {
 	if s.Extra == nil {
 		return lines
 	}
-	lines = append(lines, s.Extra(r.Context())...)
+	lines = append(lines, s.Extra(ctx)...)
 	sort.Strings(lines)
 	return lines
 }
 
 func (s *Server) problems(w http.ResponseWriter, r *http.Request) {
+	text(w, s.Problems(r.Context()))
+}
+
+// Problems is what /problems says now: nothing when the host is healthy. A host whose window closes itself after a reboot waits for it to be empty
+// (docs/maintenance.md, "Closing after a reboot").
+func (s *Server) Problems(ctx context.Context) []string {
 	if !s.fresh() {
-		text(w, s.withExtra(r, []string{"report heartbeat stale (hermes has not completed a scan for 5 minutes)"}))
-		return
+		return s.withExtra(ctx, []string{"report heartbeat stale (hermes has not completed a scan for 5 minutes)"})
 	}
 	v := s.Source.Latest()
 	_, _, err := s.Source.ScanStatus()
@@ -162,10 +167,9 @@ func (s *Server) problems(w http.ResponseWriter, r *http.Request) {
 		for _, l := range Problems(&catalog.Snapshot{Units: v.Snapshot.Units}, Rules{}) {
 			lines = append(lines, l)
 		}
-		text(w, s.withExtra(r, lines))
-		return
+		return s.withExtra(ctx, lines)
 	}
-	text(w, s.withExtra(r, Problems(v.Snapshot, s.rules())))
+	return s.withExtra(ctx, Problems(v.Snapshot, s.rules()))
 }
 
 func (s *Server) vitals(w http.ResponseWriter, r *http.Request) {

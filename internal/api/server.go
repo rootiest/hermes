@@ -15,6 +15,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/statuspage"
 )
 
 // Server is the read-only API (docs/design.md, section 5.3).
@@ -61,6 +62,8 @@ type Server struct {
 	StatusCommand StatusCommander
 	// StatusToken says whether a token is the status page's, which a device needs for POST /v1/status/notify; nil: this host does not take it.
 	StatusToken func(token string) bool
+	// StatusRelay posts and withdraws another host's maintenance notices (POST /v1/status/relay); nil: this host runs no status page.
+	StatusRelay StatusRelay
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
@@ -104,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}/file", s.replicaTreeFile(lent))
 	mux.HandleFunc("POST /v1/notify", s.notifyPost)
 	mux.HandleFunc("POST /v1/status/notify", s.statusNotify)
+	mux.HandleFunc("POST "+statuspage.RelayPath, s.statusRelay)
 	mux.HandleFunc("POST /v1/failover/receive", s.receivePost)
 	mux.HandleFunc("POST /v1/failover/quiesce", s.quiescePost)
 	mux.HandleFunc("GET /v1/failover/quiesce/{group}/{ref}", s.quiesceGet)

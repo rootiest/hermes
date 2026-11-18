@@ -113,3 +113,74 @@ func TestParseDuration(t *testing.T) {
 		t.Errorf("Open beyond Max: %v", err)
 	}
 }
+
+func TestNoticeIsKeptBesideTheWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance")
+	if n, err := ReadNotice(path); n != nil || err != nil {
+		t.Fatalf("no file: %v %v", n, err)
+	}
+	want := Notice{ID: "atlas-0123456789ab", To: []string{"public"}, Severity: "notice", Text: "Rebooting"}
+	if err := WriteNotice(path, want); err != nil {
+		t.Fatal(err)
+	}
+	if NoticePath(path) != path+".notice" {
+		t.Errorf("%s", NoticePath(path))
+	}
+	n, err := ReadNotice(path)
+	if err != nil || n == nil || n.ID != want.ID || n.Text != want.Text || n.To[0] != "public" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("a notice made a window file")
+	}
+	os.WriteFile(NoticePath(path), []byte("{"), 0o644)
+	if _, err := ReadNotice(path); err == nil {
+		t.Error("a broken notice file reads")
+	}
+	if err := ClearNotice(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearNotice(path); err != nil {
+		t.Errorf("clearing twice: %v", err)
+	}
+	if n, _ := ReadNotice(path); n != nil {
+		t.Error("still there")
+	}
+}
+
+func TestRebootRecordAndBootID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance")
+	if r, err := ReadReboot(path); r != nil || err != nil {
+		t.Fatalf("no file: %v %v", r, err)
+	}
+	want := Reboot{BootID: "b1", Complete: "Back", For: 3 * time.Hour, To: []string{"public"}}
+	if err := WriteReboot(path, want); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ReadReboot(path)
+	if err != nil || r == nil || r.BootID != "b1" || r.For != 3*time.Hour || r.Complete != "Back" || RebootPath(path) != path+".reboot" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	os.WriteFile(RebootPath(path), []byte(`{"complete":"x"}`), 0o644)
+	if _, err := ReadReboot(path); err == nil {
+		t.Error("a record with no boot id reads")
+	}
+	if err := ClearReboot(path); err != nil || ClearReboot(path) != nil {
+		t.Errorf("clear: %v", err)
+	}
+
+	old := BootIDFile
+	t.Cleanup(func() { BootIDFile = old })
+	BootIDFile = filepath.Join(t.TempDir(), "boot_id")
+	if _, err := BootID(); err == nil {
+		t.Error("a missing boot id reads")
+	}
+	os.WriteFile(BootIDFile, []byte("  \n"), 0o644)
+	if _, err := BootID(); err == nil {
+		t.Error("an empty boot id reads")
+	}
+	os.WriteFile(BootIDFile, []byte("1b2c-3d\n"), 0o644)
+	if id, err := BootID(); err != nil || id != "1b2c-3d" {
+		t.Errorf("%q %v", id, err)
+	}
+}

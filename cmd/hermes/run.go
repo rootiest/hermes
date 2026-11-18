@@ -252,6 +252,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if ready != nil {
 		ready <- ln.Addr().String()
 	}
+	var hostProblems func(context.Context) []string // what /problems says, for a window that closes itself after a reboot
 	if port := m.Hosts[self].HeartbeatPort; port > 0 {
 		// The heartbeat pages the status page reads (docs/m1.md): unauthenticated and tailnet-only, like the heartbeat they replace.
 		hln, err := listenRetry(ctx, net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(port)))
@@ -298,11 +299,13 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
 			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Owners: owners}
+		hostProblems = pages.Problems
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()
 		log.Printf("hermes: heartbeat pages on %s", hln.Addr())
 	}
+	go newRebootWatch(o.manifest, hostProblems).run(ctx) // a window opened with --until-reboot closes once the host is back and healthy
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()

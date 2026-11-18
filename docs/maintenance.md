@@ -52,6 +52,8 @@ until=; { read -r until _ < ~/.config/hermes/maintenance; } 2>/dev/null
 
 ```sh
 hermes maintenance on 30m restarting docker   # hold this host's notifications below critical for 30 minutes (1m to 24h; 30m, 2h, 1d)
+hermes maintenance on 30m --notice TEXT --to public [--until-reboot --complete TEXT] reason   # and say so on the status page; see below
+hermes maintenance done [--complete TEXT]     # end it now: off, plus withdrawing its notice and posting that the work is done
 hermes maintenance status [--json]            # is a window open, until when, since when, why, and how many messages it has held
 hermes maintenance off                        # end it now, and print what it held
 hermes maintenance active                     # exit 0 in a window, 1 outside one (for scripts)
@@ -92,18 +94,44 @@ itself. A host without it asks a host running the page, `POST /v1/status/relay` 
 (`atlas-1f2e...`), every relayed notice must withdraw itself within 7 days, and it is recorded as by that host and wakes no app. So the token stays on the hosts running the
 page. A host running the page takes these only if it is a version that has the endpoint, and a host asks only those of `status_page.hosts`.
 
-### A rolling reboot
+## Closing after a reboot
 
-Each host, one at a time, from a script or by hand, with nothing to clean up afterwards:
+A reboot does not need anyone to come back and say it is over:
 
 ```sh
-ssh atlas 'hermes maintenance on 30m --notice "Atlas is restarting for updates; some services may be slow" --to public kernel update && sudo systemctl reboot'
-# when it is back and checked:
-ssh atlas 'hermes maintenance done --complete "Atlas is back" --for 3h'
+hermes maintenance on 30m --until-reboot --notice "Atlas is restarting for updates" --to public --complete "Atlas is back" --for 3h kernel update
+sudo systemctl reboot
 ```
 
-If the host never comes back, the notice still leaves the page when the window ends, and the window's own end stops holding alerts. Closing the window by itself when the
-host is back and healthy (`--until-reboot`) is the next slice.
+- **`--until-reboot`** records this boot's id (`/proc/sys/kernel/random/boot_id`) in `~/.config/hermes/maintenance.reboot`, beside the window. `--complete` and `--for` given
+  to `on` are kept there too, for when it closes; with `--until-reboot` they need `--to` (the notice's audience, when there is one).
+- **When the daemon starts** on a different boot with the window still open, it waits **2 minutes** (for Docker to start what it restarts, which `/problems` does not yet
+  miss), then checks the host's own **`/problems`** every 30 seconds ([heartbeat.md](heartbeat.md)): the same page the status page reads, so "healthy" means what the
+  witness would see. Once it is empty on **two checks in a row**, the daemon does what `hermes maintenance done` does: closes the window, says in its log what it held,
+  withdraws the notice and posts the completion. A host with no heartbeat pages waits the 2 minutes alone.
+- **A host that is not healthy** keeps its window until the window's own end, and then alerts as usual about whatever is still wrong. Its notice leaves the page at that
+  end too, and no completion is posted: "back" would not be true.
+- **A daemon that restarts on the same boot** (a deploy, `systemctl --user restart hermes`) does nothing: the host was not rebooted.
+- **By hand** it still works as before: `done` closes the window early (and the daemon stops waiting), `on` again extends it and keeps `--until-reboot`, and `on` with no
+  window open starts a new one without it. `status` says whether it closes itself and whether the host has rebooted since (`--json`: `until_reboot`).
+- The daemon needs the boot id to be readable; `on --until-reboot` on a machine where it is not exits 1 and opens nothing.
+
+### A rolling reboot
+
+The work of 2026-11-18, five hosts one at a time, as one line per host and nothing to clean up afterwards:
+
+```sh
+ssh atlas 'hermes maintenance on 30m --until-reboot --notice "Atlas is restarting for updates; some services may be slow" --to public --complete "Atlas is back" --for 3h kernel update && sudo systemctl reboot'
+ssh atlas 'hermes maintenance status'   # once it answers: wait for "maintenance: off" before the next host
+```
+
+1. `on` opens the window (this host's alerts below `critical` are held) and posts the notice on both pages, ending with the window.
+2. The host reboots. Hermes starts with it (a user unit with linger), sees the new boot, waits for its checks, and closes the window: the notice is withdrawn and "Atlas is
+   back" is posted for 3 hours, after which the pages withdraw it by themselves.
+3. If it does not come back healthy within the 30 minutes, the window ends, the notice leaves the page, and the alerts about what is still wrong go out as for any fault.
+
+Each host does this for itself, so the next host's line can follow as soon as `status` says `off`. A host without the status page's token has Heracles or Atlas post for it
+(see above), so the same line works on every host.
 
 ## What a held message looks like
 
@@ -137,7 +165,7 @@ Built one pull request at a time, each useful alone.
 | **Me** | The other bash alert paths use the same gate until they move to `hermes notify` ([notify.md](notify.md), Slices) | planned |
 | **Mf** | `make deploy` opens a short window on the host it is installing on | planned; to be decided, because a deploy that fails inside its own window hides that failure |
 | **Mg** | A notice on the status page that ends with the window, `done` with a completion that withdraws itself, and `POST /v1/status/relay` for hosts without the token (#263) | built (2026-11-18) |
-| **Mh** | `on --until-reboot`: the daemon closes the window by itself once the host has rebooted and its checks pass (#263) | planned |
+| **Mh** | `on --until-reboot`: the daemon closes the window by itself once the host has rebooted and its checks pass (#263) | built (2026-11-18) |
 
 ### Ma: what to know
 
@@ -179,6 +207,15 @@ Made when it was built, on 2026-10-21, after the false alert above; they follow 
 | 5 | What still goes through | `critical`, messages with buttons, relayed messages |
 | 6 | An unreadable file | No window |
 
+Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts that needed a person at every step:
+
+| # | Question | Decision |
+|---|---|---|
+| 7 | Who posts for a host without the status page token | A host running the page, asked with a signed request (`POST /v1/status/relay`), rather than the token on every host. It takes only the caller's own ids, with an `until` within 7 days |
+| 8 | How "the work is done" names the work | It is the host's window: one per host, so `done` needs no name, job or token. From elsewhere, `ssh host hermes maintenance done` |
+| 9 | Who clears a message | The pages, at its `until` ([status-messages.md](status-messages.md#messages-that-withdraw-themselves)): every notice ends with its window, so it goes even if the host never comes back |
+| 10 | What "back and healthy" means | The host's own `/problems` empty on two checks in a row, after 2 minutes: what the status page itself reads. Unhealthy until the window's end means no completion is posted |
+
 ## Tests
 
 - `internal/maintenance`: no file is no window; open, read and close (and the exact line a bash monitor reads); an expired window is inactive but reported; replacing a window and
@@ -189,6 +226,9 @@ Made when it was built, on 2026-10-21, after the false alert above; they follow 
   each (`internal/statuspage`); `POST /v1/status/relay` signed, a device, another host's id, no or far `until`, a host with no token or no page (`internal/api`); in
   `cmd/hermes`, a notice through `on`, `status`, an extension and `done --complete`, a window with none touching no page, failures (window still opened and closed, a notice
   not withdrawn kept for the next `done`), the refusals, and the token or the host key choosing who posts.
+- Mh: `on --until-reboot` writes the record (boot id, completion), `status` says it and whether the host has rebooted, `on` again keeps it and a new window drops it, `done`
+  forgets it, the refusals and an unreadable boot id; the watch: nothing on the same boot, the settle time, closing after two clean `/problems` in a row, giving up at the
+  window's end, stopping when done by hand, and closing as `done` does (window, notice, completion).
 - `cmd/hermes`: `on`, `status` (text and JSON), `active` and `off` through a window; refusals (no duration, seconds, over a day, not a duration, no command); `on` again extends;
   `off` reports only what this window held, grouped; an expired file is off; `hermes notify` end to end: held in a window and not sent, `critical` delivered, delivered after `off`.
 - obsidian-livesync `tests/test-monitor-maintenance.sh`: see Mb.
@@ -202,6 +242,10 @@ Made when it was built, on 2026-10-21, after the false alert above; they follow 
 - **Two readers, one format.** A change to the file's format has to change Hermes and every monitor that reads it together. The format is one line on purpose.
 - **Clocks.** A monitor compares the epoch in the file with its own `date +%s`, Hermes with its own clock; hosts are kept in time by NTP, and a skew of seconds moves the end of a window by seconds.
 - **A deploy that fails inside its own window** would be held (Mf is not built for this reason).
+- **A host can write on the public page.** Through the relay, any host of the manifest with its key can post a notice for any audience. It cannot touch another host's
+  messages, wakes no app, and its notice withdraws itself within 7 days; the page logs who posted it (`by`). The same host can already page the owner with `POST /v1/notify`.
+- **A window that closes itself too soon.** `/problems` empty is the bar: a fault it does not report (an application that answers wrongly) is not waited for. The
+  2-minute settle covers containers Docker has not restarted yet; a host whose services take longer to come up should not use `--until-reboot`, or should check by hand.
 
 ## Not in this slice
 

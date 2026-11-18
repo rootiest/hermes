@@ -53,7 +53,7 @@ func useMaintenance(e *notify.Engine) {
 	}
 }
 
-const maintenanceUsage = `usage: hermes maintenance on <duration> [--notice TEXT --to AUDIENCE [--severity LEVEL]] [reason...]
+const maintenanceUsage = `usage: hermes maintenance on <duration> [--notice TEXT --to AUDIENCE [--severity LEVEL]] [--until-reboot [--complete TEXT [--for D]]] [reason...]
                                                   hold this host's notifications below critical for 1m to 24h (30m, 2h, 1d), and say so on the status page
        hermes maintenance done [--complete TEXT [--for D] [--to AUDIENCE]]
                                                   end the window now, say what it held, withdraw its notice, and post that the work is done
@@ -64,7 +64,8 @@ const maintenanceUsage = `usage: hermes maintenance on <duration> [--notice TEXT
 A window is per host and ends by itself. Messages of severity critical, messages with buttons and messages another host relayed here are sent as usual.
 --notice posts TEXT on the status page for AUDIENCE (public, signed-in, groups) until the window ends; on again moves it to the new end. --severity: info, notice (the
 default), warn, critical. --complete posts TEXT for --for (default 3h, at most 7d), to the notice's audience unless --to says otherwise. A host without the status page's
-token has a host running the page do it. Flags come before the reason.
+token has a host running the page do it. --until-reboot: once this host has rebooted and its /problems is empty, the daemon closes the window as done does, posting
+--complete given to on. Flags come before the reason.
 Flags: --state <file>  the state database (default ~/.local/share/hermes/state.db); --manifest, --secrets for the status page; docs/maintenance.md
 `
 
@@ -73,17 +74,19 @@ type noticeFlags struct {
 	notice, to, severity, complete *string
 	forD                           *time.Duration
 	manifest, secrets              *string
+	untilReboot                    *bool
 }
 
 func addNoticeFlags(fs *flag.FlagSet) noticeFlags {
 	return noticeFlags{
-		notice:   fs.String("notice", "", "on: post this on the status page until the window ends"),
-		to:       fs.String("to", "", "who may read the notice or the completion: public, signed-in, or groups separated by commas"),
-		severity: fs.String("severity", manifest.SeverityNotice, "the notice's severity: info, notice, warn or critical"),
-		complete: fs.String("complete", "", "done: post this on the status page once the window is closed"),
-		forD:     fs.Duration("for", defaultCompleteFor, "done: how long the completion stays up (at most 7d)"),
-		manifest: fs.String("manifest", "", "manifest file, for the status page (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)"),
-		secrets:  fs.String("secrets", "", "secrets file, for the status page's token"),
+		notice:      fs.String("notice", "", "on: post this on the status page until the window ends"),
+		to:          fs.String("to", "", "who may read the notice or the completion: public, signed-in, or groups separated by commas"),
+		severity:    fs.String("severity", manifest.SeverityNotice, "the notice's severity: info, notice, warn or critical"),
+		complete:    fs.String("complete", "", "done: post this on the status page once the window is closed"),
+		forD:        fs.Duration("for", defaultCompleteFor, "done: how long the completion stays up (at most 7d)"),
+		manifest:    fs.String("manifest", "", "manifest file, for the status page (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)"),
+		secrets:     fs.String("secrets", "", "secrets file, for the status page's token"),
+		untilReboot: fs.Bool("until-reboot", false, "on: close the window by itself once this host has rebooted and its checks pass"),
 	}
 }
 
@@ -199,19 +202,21 @@ func runMaintenance(args []string, stdout, stderr io.Writer) int {
 
 // misplacedNoticeFlag refuses a status page flag given to a command that does not use it, so that a typo is not silently a window with no notice.
 func misplacedNoticeFlag(sub string, set map[string]bool) string {
-	allowed := map[string][]string{"on": {"notice", "to", "severity", "manifest", "secrets"}, "off": {"complete", "for", "to", "manifest", "secrets"}}
+	allowed := map[string][]string{"on": {"notice", "to", "severity", "manifest", "secrets", "until-reboot", "complete", "for"}, "off": {"complete", "for", "to", "manifest", "secrets"}}
 	allowed["done"] = allowed["off"]
-	for _, name := range []string{"notice", "to", "severity", "complete", "for", "manifest", "secrets"} {
+	for _, name := range []string{"notice", "to", "severity", "complete", "for", "manifest", "secrets", "until-reboot"} {
 		if set[name] && !slices.Contains(allowed[sub], name) {
 			return fmt.Sprintf("--%s is not a flag of maintenance %s", name, sub)
 		}
 	}
 	switch {
-	case sub == "on" && set["to"] && !set["notice"]:
+	case sub == "on" && set["complete"] && !set["until-reboot"]:
+		return "--complete on on is posted when the window closes itself after a reboot: add --until-reboot, or give --complete to done"
+	case sub == "on" && set["to"] && !set["notice"] && !set["complete"]:
 		return "--to says who reads the notice: add --notice TEXT"
-	case sub == "on" && set["notice"] && !set["to"]:
-		return "--notice needs --to (public, signed-in, or groups), so nothing is public by accident"
-	case sub != "on" && set["for"] && !set["complete"]:
+	case sub == "on" && (set["notice"] || set["complete"]) && !set["to"]:
+		return "--notice and --complete need --to (public, signed-in, or groups), so nothing is public by accident"
+	case set["for"] && !set["complete"]:
 		return "--for is how long --complete stays up: add --complete TEXT"
 	}
 	return ""
@@ -234,6 +239,17 @@ func maintenanceOn(path string, now time.Time, rest []string, nf noticeFlags, st
 			return 2
 		}
 	}
+	var reboot *maintenance.Reboot
+	if *nf.untilReboot {
+		if reboot, err = newReboot(nf); err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 2
+		}
+		if reboot.BootID, err = maintenance.BootID(); err != nil {
+			fmt.Fprintf(stderr, "hermes: --until-reboot cannot tell one boot from the next, so nothing was opened: %v\n", err)
+			return 1
+		}
+	}
 	prev, _ := maintenance.Read(path, now)
 	st, err := maintenance.Open(path, now, d, strings.Join(rest[1:], " "))
 	if err != nil {
@@ -245,7 +261,39 @@ func maintenanceOn(path string, now time.Time, rest []string, nf noticeFlags, st
 		verb = "extended (it was open until " + clock(prev.Until) + ")"
 	}
 	fmt.Fprintf(stdout, "maintenance %s until %s (%s)%s\n", verb, clock(st.Until), d, reasonSuffix(st.Reason))
-	return noticeOn(path, prev.Active, st, notice, nf, stdout, stderr)
+	code := 0
+	switch {
+	case reboot != nil:
+		if err := maintenance.WriteReboot(path, *reboot); err != nil {
+			fmt.Fprintf(stderr, "hermes: the window is on, but it will not close itself after a reboot: %v\n", err)
+			code = 1
+		} else {
+			fmt.Fprintln(stdout, "it closes itself once this host has rebooted and its checks pass")
+		}
+	case !prev.Active: // a new window keeps nothing of an earlier one's; an extended one keeps what it had
+		maintenance.ClearReboot(path)
+	}
+	if c := noticeOn(path, prev.Active, st, notice, nf, stdout, stderr); c > code {
+		code = c
+	}
+	return code
+}
+
+// newReboot checks what --until-reboot is given with: the completion it posts, if any, to whom and for how long.
+func newReboot(nf noticeFlags) (*maintenance.Reboot, error) {
+	r := &maintenance.Reboot{}
+	if *nf.complete == "" {
+		return r, nil
+	}
+	if *nf.forD <= 0 || *nf.forD > statuspage.MaxRelayUntil {
+		return nil, fmt.Errorf("--for is between a second and %s, not %s", statuspage.MaxRelayUntil, *nf.forD)
+	}
+	n, err := newNotice(noticeFlags{notice: nf.complete, to: nf.to, severity: ptr(manifest.SeverityInfo)})
+	if err != nil {
+		return nil, err
+	}
+	r.Complete, r.For, r.To = n.Text, *nf.forD, n.To
+	return r, nil
 }
 
 // newNotice checks what --notice, --to and --severity say, before anything is opened or posted.
@@ -349,6 +397,9 @@ func maintenanceOff(path string, now time.Time, statePath string, nf noticeFlags
 		}
 	}
 	code := closeWindow(path, now, statePath, stdout, stderr)
+	if err := maintenance.ClearReboot(path); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+	}
 	if c := noticeOff(path, now, old, to, nf, stdout, stderr); c > code {
 		code = c
 	}
@@ -426,17 +477,35 @@ func maintenanceStatus(path string, now time.Time, statePath string, asJSON bool
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 	}
+	reboot, err := maintenance.ReadReboot(path)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+	}
+	if !st.Active {
+		reboot = nil // a record a closed window left behind means nothing
+	}
 	if asJSON {
 		return printJSON(stdout, stderr, struct {
 			maintenance.State
 			File   string              `json:"file"`
 			Held   int                 `json:"held"`
 			Notice *maintenance.Notice `json:"notice,omitempty"`
-		}{st, path, held, notice})
+			Reboot *maintenance.Reboot `json:"until_reboot,omitempty"`
+		}{st, path, held, notice, reboot})
 	}
 	defer func() {
 		if notice != nil {
 			fmt.Fprintf(stdout, "notice: %s for %s: %s\n", notice.ID, strings.Join(notice.To, ","), notice.Text)
+		}
+		if reboot != nil {
+			line := "closes itself once this host has rebooted and its checks pass"
+			if id, err := maintenance.BootID(); err == nil && id != reboot.BootID {
+				line = "this host has rebooted: it closes once its checks pass"
+			}
+			if reboot.Complete != "" {
+				line += fmt.Sprintf(", then posts %q for %s", reboot.Complete, reboot.For)
+			}
+			fmt.Fprintln(stdout, line)
 		}
 	}()
 	switch {

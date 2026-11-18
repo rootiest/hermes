@@ -62,7 +62,8 @@ The pages must be a version that takes `until` (rootiest-hub, after #263 of Herm
 with `unknown field "until"`. A post without `--until` sends no `until`, and works with either.
 
 A [maintenance window](maintenance.md#a-notice-on-the-status-page) can post its own notice, ending with the window, and replace it with a "done" message when the work is
-over (`hermes maintenance on 30m --notice ... --to public`, then `hermes maintenance done --complete ...`). A host without the token has a host running the page do it.
+over (`hermes maintenance on 30m --notice ... --to public`, then `hermes maintenance done --complete ...`), or once the host has rebooted and is healthy again
+(`--until-reboot`, [the rolling reboot](maintenance.md#a-rolling-reboot)). A host without the token has a host running the page do it.
 
 ## The Mattermost command
 

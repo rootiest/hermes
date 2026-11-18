@@ -180,15 +180,18 @@ func ReadNotice(path string) (*Notice, error) {
 }
 
 // WriteNotice records the notice of the window at path, replacing any.
-func WriteNotice(path string, n Notice) error {
-	if path == "" {
-		return errors.New("no home directory to keep the maintenance notice in")
+func WriteNotice(path string, n Notice) error { return writeJSON(NoticePath(path), n) }
+
+// writeJSON writes v to file beside it and renames it into place.
+func writeJSON(file string, v any) error {
+	if file == "" {
+		return errors.New("no home directory to keep the maintenance files in")
 	}
-	b, err := json.Marshal(n)
+	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".maintenance-notice-*")
+	tmp, err := os.CreateTemp(filepath.Dir(file), ".maintenance-*")
 	if err != nil {
 		return err
 	}
@@ -200,7 +203,7 @@ func WriteNotice(path string, n Notice) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), NoticePath(path))
+	return os.Rename(tmp.Name(), file)
 }
 
 // ClearNotice forgets the notice of the window at path. It is not an error that there was none.
@@ -209,6 +212,72 @@ func ClearNotice(path string) error {
 		return nil
 	}
 	if err := os.Remove(NoticePath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Reboot says the window at path closes itself once the host has rebooted and is healthy again (`hermes maintenance on --until-reboot`): the daemon, starting
+// on a boot other than BootID, waits for its checks to pass and then does what `hermes maintenance done` does, posting Complete for For to To when Complete is set.
+type Reboot struct {
+	BootID   string        `json:"boot_id"`
+	Complete string        `json:"complete,omitempty"`
+	For      time.Duration `json:"for,omitempty"`
+	To       []string      `json:"to,omitempty"`
+}
+
+// BootIDFile is where the kernel says which boot this is (a variable for the tests).
+var BootIDFile = "/proc/sys/kernel/random/boot_id"
+
+// BootID reads which boot this is.
+func BootID() (string, error) {
+	b, err := os.ReadFile(BootIDFile)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(b))
+	if id == "" {
+		return "", fmt.Errorf("%s is empty", BootIDFile)
+	}
+	return id, nil
+}
+
+// RebootPath is where the reboot record of the window at path is kept.
+func RebootPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	return path + ".reboot"
+}
+
+// ReadReboot reads the reboot record of the window at path; nil when there is none.
+func ReadReboot(path string) (*Reboot, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(RebootPath(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r Reboot
+	if err := json.Unmarshal(b, &r); err != nil || r.BootID == "" {
+		return nil, fmt.Errorf("%s: not a reboot record", RebootPath(path))
+	}
+	return &r, nil
+}
+
+// WriteReboot records that the window at path closes itself after a reboot, replacing any record.
+func WriteReboot(path string, r Reboot) error { return writeJSON(RebootPath(path), r) }
+
+// ClearReboot forgets the reboot record of the window at path. It is not an error that there was none.
+func ClearReboot(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(RebootPath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

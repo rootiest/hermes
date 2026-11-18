@@ -113,3 +113,37 @@ func TestParseDuration(t *testing.T) {
 		t.Errorf("Open beyond Max: %v", err)
 	}
 }
+
+func TestNoticeIsKeptBesideTheWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance")
+	if n, err := ReadNotice(path); n != nil || err != nil {
+		t.Fatalf("no file: %v %v", n, err)
+	}
+	want := Notice{ID: "atlas-0123456789ab", To: []string{"public"}, Severity: "notice", Text: "Rebooting"}
+	if err := WriteNotice(path, want); err != nil {
+		t.Fatal(err)
+	}
+	if NoticePath(path) != path+".notice" {
+		t.Errorf("%s", NoticePath(path))
+	}
+	n, err := ReadNotice(path)
+	if err != nil || n == nil || n.ID != want.ID || n.Text != want.Text || n.To[0] != "public" {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("a notice made a window file")
+	}
+	os.WriteFile(NoticePath(path), []byte("{"), 0o644)
+	if _, err := ReadNotice(path); err == nil {
+		t.Error("a broken notice file reads")
+	}
+	if err := ClearNotice(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearNotice(path); err != nil {
+		t.Errorf("clearing twice: %v", err)
+	}
+	if n, _ := ReadNotice(path); n != nil {
+		t.Error("still there")
+	}
+}

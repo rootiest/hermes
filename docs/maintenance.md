@@ -57,11 +57,53 @@ hermes maintenance off                        # end it now, and print what it he
 hermes maintenance active                     # exit 0 in a window, 1 outside one (for scripts)
 ```
 
-`off` is where the owner learns what they missed: it prints the number of messages held and one line per kind (severity, source, title, and `xN` for repeats), newest
+`done` is the same command as `off`; it also takes the status page flags below. `off` is where the owner learns what they missed: it prints the number of messages held and one line per kind (severity, source, title, and `xN` for repeats), newest
 first, at most ten kinds; `hermes notify log` has every one. A window that ran out by itself is reported by `status` ("the window ended at ..., it held N") until the
 next `on` or `off`. All times are UTC, like the notification log. `--state FILE` points at another state database (the default is the daemon's).
 
 The daemon needs no restart: the engine reads the file at each send, so a window opened or closed with the CLI applies to a daemon that is already running.
+
+## A notice on the status page
+
+A window can tell the people who read the [status page](status-messages.md), and say when the work is over, with no one at a terminal to clean up after it:
+
+```sh
+hermes maintenance on 30m --notice "Atlas is restarting for updates" --to public kernel update
+hermes maintenance done --complete "Atlas is back" --for 3h
+```
+
+- **`on --notice TEXT --to AUDIENCE`** posts TEXT on the Recent events list (both pages), for AUDIENCE (`public`, `signed-in` or groups, as `hermes status post`), at `--severity`
+  `notice` unless told otherwise, with no phone notification. It is posted with the window's end as its `until`, so **the pages withdraw it by themselves when the window
+  ends**, even if this host never comes back. The window is opened first: a notice that fails leaves the window on and exits 1.
+- **`on` again** (extending or shortening an open window) moves the notice to the new end: a message's `until` cannot change, so the same words are posted again as a new
+  message and the old one withdrawn. `on` with a new `--notice` replaces the old notice. `on` with no `--notice` when no window is open posts nothing.
+- **`done`** (or `off`) closes the window, then withdraws the notice. A notice that could not be withdrawn stays recorded, so `done` again tries again (and it still goes at
+  the window's end). **`--complete TEXT`** then posts that the work is done, as `info`, to the notice's audience (or `--to`), for `--for` (default 3h, at most 7 days),
+  after which it too withdraws itself. A window with no notice touches no page.
+- **`status`** names the notice (`--json`: `notice`). It is kept in `~/.config/hermes/maintenance.notice`, a small JSON file beside the window; the window file itself is
+  unchanged, so the bash monitors read it as before.
+- **Exit status** of `on` and `done` is 1 when a page missed something (`hermes status sync` catches it up) or nothing could be posted; the window itself is always opened or
+  closed first. A flag that the command does not take (`--complete` on `on`), `--notice` without `--to` or the other way round, and `--for` without `--complete` exit 2 and
+  do nothing.
+
+**Who posts it.** A machine with the status page's token in its notify secrets (`status-messages`, [status-messages.md](status-messages.md#setting-it-up)) writes on the pages
+itself. A host without it asks a host running the page, `POST /v1/status/relay` ([api.md](api.md)), signed with its [host key](security.md), the first of
+`status_page.hosts` that answers. That host posts with its own token, and lets a host post or withdraw only **its own** notices: the id starts with the host's name
+(`atlas-1f2e...`), every relayed notice must withdraw itself within 7 days, and it is recorded as by that host and wakes no app. So the token stays on the hosts running the
+page. A host running the page takes these only if it is a version that has the endpoint, and a host asks only those of `status_page.hosts`.
+
+### A rolling reboot
+
+Each host, one at a time, from a script or by hand, with nothing to clean up afterwards:
+
+```sh
+ssh atlas 'hermes maintenance on 30m --notice "Atlas is restarting for updates; some services may be slow" --to public kernel update && sudo systemctl reboot'
+# when it is back and checked:
+ssh atlas 'hermes maintenance done --complete "Atlas is back" --for 3h'
+```
+
+If the host never comes back, the notice still leaves the page when the window ends, and the window's own end stops holding alerts. Closing the window by itself when the
+host is back and healthy (`--until-reboot`) is the next slice.
 
 ## What a held message looks like
 
@@ -94,6 +136,8 @@ Built one pull request at a time, each useful alone.
 | **Md** | A heartbeat page, `/maintenance`, so the status page on the witness can show a host as in maintenance and hold its own alerts about it (rootiest-hub). It also lists the drills a host decides and the plans they run ([heartbeat.md](heartbeat.md#what-maintenance-reports)) | built (2026-10-23); the status page reads it since rootiest-hub #101 |
 | **Me** | The other bash alert paths use the same gate until they move to `hermes notify` ([notify.md](notify.md), Slices) | planned |
 | **Mf** | `make deploy` opens a short window on the host it is installing on | planned; to be decided, because a deploy that fails inside its own window hides that failure |
+| **Mg** | A notice on the status page that ends with the window, `done` with a completion that withdraws itself, and `POST /v1/status/relay` for hosts without the token (#263) | built (2026-11-18) |
+| **Mh** | `on --until-reboot`: the daemon closes the window by itself once the host has rebooted and its checks pass (#263) | planned |
 
 ### Ma: what to know
 
@@ -141,6 +185,10 @@ Made when it was built, on 2026-10-21, after the false alert above; they follow 
   leaving no temporary file; empty, malformed and negative files fail open; duration parsing (accepted forms, limits).
 - `internal/notify`: held below critical (all three steps) and logged; critical goes through; a relayed message and a message with actions go through; the window ends by itself
   and the dedupe is not used up by held messages; no hook or a closed window sends as before; a held message is not queued.
+- Mg: the notice file (`internal/maintenance`); the relay's id ownership and limits, the direct client's results, the relay client asking the next host and signing for
+  each (`internal/statuspage`); `POST /v1/status/relay` signed, a device, another host's id, no or far `until`, a host with no token or no page (`internal/api`); in
+  `cmd/hermes`, a notice through `on`, `status`, an extension and `done --complete`, a window with none touching no page, failures (window still opened and closed, a notice
+  not withdrawn kept for the next `done`), the refusals, and the token or the host key choosing who posts.
 - `cmd/hermes`: `on`, `status` (text and JSON), `active` and `off` through a window; refusals (no duration, seconds, over a day, not a duration, no command); `on` again extends;
   `off` reports only what this window held, grouped; an expired file is off; `hermes notify` end to end: held in a window and not sent, `critical` delivered, delivered after `off`.
 - obsidian-livesync `tests/test-monitor-maintenance.sh`: see Mb.

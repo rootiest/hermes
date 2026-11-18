@@ -61,6 +61,9 @@ message; a copy that reaches a page after its `until` is stored already withdraw
 The pages must be a version that takes `until` (rootiest-hub, after #263 of Hermes) before this version of Hermes posts with `--until`: an older page refuses the post
 with `unknown field "until"`. A post without `--until` sends no `until`, and works with either.
 
+A [maintenance window](maintenance.md#a-notice-on-the-status-page) can post its own notice, ending with the window, and replace it with a "done" message when the work is
+over (`hermes maintenance on 30m --notice ... --to public`, then `hermes maintenance done --complete ...`). A host without the token has a host running the page do it.
+
 ## The Mattermost command
 
 The same four, typed in Mattermost, for when a terminal is not at hand. The answer is seen only by who typed it.

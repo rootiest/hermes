@@ -7,6 +7,7 @@
 package maintenance
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -140,6 +141,74 @@ func Close(path string) error {
 		return nil
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Notice is the status page message a window posted (`hermes maintenance on --notice`), kept beside the window file so that `done` can withdraw it and an extended
+// window can post it again with its new end. The window file stays one line for the bash monitors; this file is Hermes's alone.
+type Notice struct {
+	ID       string   `json:"id"`
+	To       []string `json:"to"`
+	Severity string   `json:"severity"`
+	Text     string   `json:"text"`
+}
+
+// NoticePath is where the notice of the window at path is kept.
+func NoticePath(path string) string {
+	if path == "" {
+		return ""
+	}
+	return path + ".notice"
+}
+
+// ReadNotice reads the notice of the window at path; nil when there is none.
+func ReadNotice(path string) (*Notice, error) {
+	b, err := os.ReadFile(NoticePath(path))
+	if errors.Is(err, os.ErrNotExist) || path == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var n Notice
+	if err := json.Unmarshal(b, &n); err != nil || n.ID == "" {
+		return nil, fmt.Errorf("%s: not a notice", NoticePath(path))
+	}
+	return &n, nil
+}
+
+// WriteNotice records the notice of the window at path, replacing any.
+func WriteNotice(path string, n Notice) error {
+	if path == "" {
+		return errors.New("no home directory to keep the maintenance notice in")
+	}
+	b, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".maintenance-notice-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), NoticePath(path))
+}
+
+// ClearNotice forgets the notice of the window at path. It is not an error that there was none.
+func ClearNotice(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(NoticePath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

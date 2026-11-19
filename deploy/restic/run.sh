@@ -28,22 +28,29 @@ add_mounts() {
 # docs/m5.md, M5d): `add <id> <dir>...` for a group this host serves away from its home (mounted here, backed up and reported), `skip <id>`
 # for a group of this host served elsewhere (its stopped copy is still backed up, but a fresh report of it would hide where the writes are).
 # With Hermes missing or failing, the run uses the lists of the last answer, and adds and skips nothing; with no answer ever, it fails.
+# Either way the log says why: the binary's path when it is missing, else what Hermes wrote to stderr, else its exit status (hermes #222).
 h=${HERMES_BIN:-$HOME/.local/share/hermes/current/hermes}
 ask() {
-  rm -rf stage/job.new stage/move.paths stage/move.services stage/move.skip
-  if [ -x "$h" ] && "$h" backup job --files stage/job.new > stage/move.out 2> stage/move.err; then
-    rm -rf stage/job
+  local rc why
+  rm -rf stage/job.new stage/move.paths stage/move.services stage/move.skip stage/move.err
+  if [ ! -x "$h" ]; then
+    why="no executable hermes at $h"
+  elif "$h" backup job --files stage/job.new > stage/move.out 2> stage/move.err; then
+    rm -rf stage/job stage/move.err
     mv stage/job.new stage/job
+    return 0
   else
-    rm -rf stage/job.new
-    : > stage/move.out
-    if [ ! -f stage/job/mounts ]; then
-      echo "$(date -Iseconds) hermes backup job did not answer ($(head -c 200 stage/move.err 2>/dev/null)), and there are no job files from an earlier run"
-      exit 1
-    fi
-    echo "move: hermes backup job did not answer ($(head -c 200 stage/move.err 2>/dev/null)); the run uses the job files of $(date -r stage/job/mounts -Iseconds)"
+    rc=$?
+    why=$(head -c 200 stage/move.err 2>/dev/null) || true
+    [ -n "$why" ] || why="exit $rc, nothing on stderr"
   fi
-  rm -f stage/move.err
+  rm -rf stage/job.new stage/move.err
+  : > stage/move.out
+  if [ ! -f stage/job/mounts ]; then
+    echo "$(date -Iseconds) hermes backup job did not answer ($why), and there are no job files from an earlier run"
+    exit 1
+  fi
+  echo "move: hermes backup job did not answer ($why); the run uses the job files of $(date -r stage/job/mounts -Iseconds)"
 }
 # `run.sh verify [--dry-run]` (weekly from cron, hermes docs/m5.md, M5b): verify.sh reads part of the repository back and restores a piece of
 # each service. It waits up to an hour for a backup still going, so restic's locks never meet.

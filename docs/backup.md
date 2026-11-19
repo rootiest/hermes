@@ -107,8 +107,9 @@ into a directory, and copy it over `state.db` with Hermes stopped.
 - **What is backed up is the manifest's** ([manifest.md](manifest.md), `backup_job` and each backup's `paths` and `dumps`; [m5.md](m5.md),
   M5e): the directories (also the container's mounts, `ro: true` for read-only), the excludes, and per report its paths and dumps. At the
   start of every run (and of `run.sh verify`) `hermes backup job --files` writes them into `stage/job/` (`paths`, `mounts`, `excludes`,
-  `services`), with a header saying so. If Hermes does not answer, the run uses the files of the last answer and says so in its log; with no
-  answer ever (a new host whose Hermes is not deployed yet) the run fails. A change of what is backed up is a manifest change and a deploy;
+  `services`), with a header saying so. If Hermes does not answer, the run uses the files of the last answer and says so in its log, with
+  the reason: the binary's path when it is missing, else what Hermes wrote to stderr, else its exit status (hermes #222). With no answer
+  ever (a new host whose Hermes is not deployed yet) the run fails. A change of what is backed up is a manifest change and a deploy;
   nothing on the host is edited.
 - On the host, `~/docker/restic`: `job.env`, the scripts, `.env`
   (`RESTIC_REPOSITORY`, `RESTIC_PASSWORD`, the host's B2 key as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`; mode 0600), `backup.log`, and a crontab entry wrapped in

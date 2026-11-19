@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests deploy/restic/run.sh with stub docker and hermes. Its question to Hermes (hermes docs/m5.md, M5d): an added directory is mounted (unless
 # a mount already covers it) and written to stage/move.*; a skipped report is written to move.skip; a Hermes that fails or is missing leaves the
-# run on the last answer's lists, with no move files, and with no answer ever it fails. The lists come from `hermes backup job --files` (M5e).
+# run on the last answer's lists, with no move files, and with no answer ever it fails; the log says why (#222). The lists come from
+# `hermes backup job --files` (M5e).
 # `run.sh verify` (M5b). A run that meets a running one, and a dump that hangs (M5c).
 set -u
 cd "$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -30,6 +31,7 @@ S
 cat > "$T/bin/hermes" <<'S'
 #!/bin/sh
 # stub: `backup job --files <dir>` writes the manifest's lists (M5e), then says what the placement adds and skips (M5d)
+[ "${HERMES_FAIL:-}" = quiet ] && exit 3
 [ -n "${HERMES_FAIL:-}" ] && { echo "no state database" >&2; exit 1; }
 if [ "$3" = --files ]; then
   mkdir -p "$4"
@@ -50,6 +52,7 @@ run() { (cd "$T/job" && ./run.sh) > "$T/out" 2>&1; echo $?; }
 [ "$(HERMES_FAIL=1 run)" = 1 ] && ok || bad "a first run with no answer did not fail: $(cat "$T/out")"
 grep -q "there are no job files from an earlier run" "$T/out" && ok || bad "the first run without an answer is not logged: $(cat "$T/out")"
 [ -e "$T/args" ] && bad "a run with no job files started its container" || ok
+[ -e "$T/job/stage/move.err" ] && bad "a failed first run left its error for a later run to report" || ok
 
 [ "$(run)" = 0 ] && ok || bad "run fails: $(cat "$T/out")"
 grep -q -- "-v /srv/docker:/srv/docker -v /srv/caddy:/srv/caddy:ro -v /srv/hermes:/srv/hermes" "$T/args" && ok || bad "the manifest's mounts are not mounted: $(cat "$T/args")"
@@ -69,6 +72,9 @@ grep -q -- "--name job-restic-backup" "$T/args" && ok || bad "the backup did not
 
 HERMES_BIN=/nonexistent run > /dev/null
 grep -q "the run uses the job files of" "$T/out" && grep -q -- "--name job-restic-backup" "$T/args" && ok || bad "a missing Hermes stopped the run"
+grep -q "did not answer (no executable hermes at /nonexistent)" "$T/out" && ok || bad "a missing Hermes is not named in the log: $(cat "$T/out")"
+HERMES_FAIL=quiet run > /dev/null
+grep -q "did not answer (exit 3, nothing on stderr)" "$T/out" && ok || bad "a Hermes that fails without a word is not logged with its status: $(cat "$T/out")"
 
 # `run.sh verify`: verify.sh in the image, its arguments passed on, the lists asked for, no move files; it waits for a backup holding run.lock, then gives up
 rm -f "$T/args" "$T/job/stage/move.paths"

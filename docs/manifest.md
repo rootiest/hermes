@@ -265,13 +265,15 @@ A service lists the places it shows an icon. Each target names the upstream file
 
 | Field | |
 |---|---|
-| `source` | Required: a clean path under `icons/` of rootiest-icons, any format (`color/raster/rootiest-notes/apple-touch-icon.png`, `color/rootiest-gists.svg`). `hermes icons check` fails if the file is not in the checkout |
+| `source` | Required: a clean path under `icons/` of rootiest-icons: an image (`svg`, `png`, `webp`, `ico`, `jpg`; `color/raster/rootiest-notes/apple-touch-icon.png`, `color/rootiest-gists.svg`), or a service theme's file under `themes/` (`css`, `json`, `woff2`, `woff`; `themes/memos.css`). `hermes icons check` fails if the file is not in the checkout |
 | `host` | The host that carries the deployment. Default: the service's `home` (else its first `live` host). It must be a host that carries the service |
 | `verify` | Exactly one way to read the deployed bytes: `file: PATH` (on the host; relative to the home directory, or absolute), `container: NAME` with `path: /ABS/PATH` (inside a running container), or `url: https://...` (what the service serves; no credentials) |
 | `record: true` | Instead of `verify`, for what cannot be read back: Hermes keeps a deployment record that a person makes with `hermes icons mark` |
 | `note` | Free text |
 
 A target has `verify` or `record: true`, not both and not neither. The same source may appear more than once (it is often deployed in several places); an exact repeat is an error.
+
+Theme targets (a `source` under `themes/`) are judged, reported and deployed exactly like icons, but they do not track the service's logo: a service whose only targets are theme files is still `icon-untracked` without an `icons_untracked` reason, and that reason may stand beside theme targets (it contradicts icon targets only).
 
 ```yaml
 services:

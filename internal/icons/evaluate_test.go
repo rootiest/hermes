@@ -359,3 +359,35 @@ func TestReadFileMissingURLStatus(t *testing.T) {
 		t.Error("nothing to read")
 	}
 }
+
+func TestThemeTargetsAreJudgedButDoNotTrackTheLogo(t *testing.T) {
+	y := evalYAML + `  themed:
+    compose: docker/themed
+    home: a
+    logo: rootiest-themed
+    icon_targets:
+      - {source: themes/themed.css, verify: {file: docker/caddy/static/theme/themed.css}}
+  styled:
+    compose: docker/styled
+    home: a
+    logo: rootiest-styled
+    icons_untracked: set from the UI, nothing serves it
+    icon_targets:
+      - {source: themes/styled.css, verify: {file: docker/caddy/static/theme/styled.css}}
+`
+	e, env := newEval(t, y)
+	env.put(t, "docker/caddy/static/theme/themed.css", ":root{}")
+	rep, err := e.Evaluate(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rep.Untracked, ",") != "gists,themed" {
+		t.Errorf("a theme target does not track a service's logo: %v", rep.Untracked)
+	}
+	if st, ok := byService(rep)["themed"]; !ok || st.Deployed != Sum([]byte(":root{}")) {
+		t.Errorf("the theme target is judged like an icon: %+v", st)
+	}
+	if _, ok := byService(rep)["styled"]; !ok {
+		t.Error("a service with icons_untracked still has its theme targets judged")
+	}
+}

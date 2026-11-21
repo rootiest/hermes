@@ -169,12 +169,9 @@ func (e *Evaluator) Evaluate(ctx context.Context) (*Report, error) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		s := e.M.Services[id]
-		if len(s.IconTargets) == 0 {
-			if s.Logo != "" && s.Logo != manifest.NoLogo && s.IconsUntracked == "" && s.IconHost(manifest.IconTarget{}) == e.Self {
-				rep.Untracked = append(rep.Untracked, id)
-				add("info", CodeUntracked, id, "%s has the logo %s but lists no icon_targets (and no icons_untracked reason)", id, s.Logo)
-			}
-			continue
+		if !s.HasIconTargets() && s.Logo != "" && s.Logo != manifest.NoLogo && s.IconsUntracked == "" && s.IconHost(manifest.IconTarget{}) == e.Self {
+			rep.Untracked = append(rep.Untracked, id)
+			add("info", CodeUntracked, id, "%s has the logo %s but lists no icon_targets (and no icons_untracked reason)", id, s.Logo)
 		}
 		for _, t := range s.IconTargets {
 			if s.IconHost(t) != e.Self {

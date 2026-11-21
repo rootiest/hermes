@@ -60,6 +60,7 @@ install_release() {
   cp "$REPO/deploy/hermes.service" "$REPO/deploy/hermes-job" "$REPO/deploy/install-on-host.sh" "$stage/"
   [ -n "$mf" ] && cp "$mf" "$stage/manifest.yaml"
   HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
+    HERMES_BINDIR="$T/localbin" \
     VERSION=$v SHA256=${sha:-$(sha256sum "$T/hermes-$v" | cut -d' ' -f1)} TAILNET=100.64.0.1 HEALTH_WAIT=2 HEARTBEAT_PORT=${HB:-} \
     bash "$stage/install-on-host.sh" 2>&1
 }
@@ -77,6 +78,8 @@ check "the manifest is installed" cmp -s "$T/good.yaml" "$T/config/manifest.yaml
 check "the unit is installed" cmp -s "$REPO/deploy/hermes.service" "$T/units/hermes.service"
 check "the service is enabled and restarted" grep -q -e '--user enable hermes' -e '--user restart hermes' "$T/systemctl.log"
 check "no linger warning when lingering is on" test -z "$(printf '%s' "$out" | grep ACTION || true)"
+check "hermes is linked onto PATH through current" test "$(readlink "$T/localbin/hermes")" = "$T/root/current/hermes"
+check "and the link runs the release" test "$("$T/localbin/hermes" version)" = "hermes t1"
 
 # 2. upgrade keeps the previous release
 echo t2 > "$T/health"
@@ -84,6 +87,7 @@ install_release t2 >/dev/null && r=0 || r=$?
 check "upgrade succeeds" test "$r" = 0
 check "current moved to t2" test "$(cur)" = releases/t2
 check "previous points at t1" test "$(readlink "$T/root/previous")" = releases/t1
+check "the PATH link follows the upgrade" test "$("$T/localbin/hermes" version)" = "hermes t2"
 
 # 3. an unhealthy release is rolled back
 echo t2 > "$T/health"   # the service keeps reporting the old version, so t3 never looks healthy
@@ -91,6 +95,7 @@ out=$(install_release t3) && r=0 || r=$?
 check "an unhealthy upgrade fails" test "$r" = 1
 check "and rolls back to the previous release" test "$(cur)" = releases/t2
 check "and says so" grep -q 'rolling back' <<<"$out"
+check "the PATH link follows the roll-back" test "$("$T/localbin/hermes" version)" = "hermes t2"
 
 # 4. a manifest change that then fails is rolled back too
 printf 'version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\n  b: {tailnet: 100.64.0.2, role: worker}\n' > "$T/two.yaml"
@@ -156,6 +161,17 @@ check "and are reported" grep -q 'heartbeat pages answer on :8098' <<<"$out"
 echo down > "$T/pages"; echo t6 > "$T/health"
 install_release t6 >/dev/null && r=0 || r=$?
 check "with no heartbeat port the pages are not checked" test "$r" = 0
+
+# 10b. a real file where the PATH link would go is someone else's: left alone, and said so
+rm -f "$T/localbin/hermes"; printf '#!/bin/sh\necho mine\n' > "$T/localbin/hermes"; chmod +x "$T/localbin/hermes"
+echo t6 > "$T/health"
+out=$(install_release t6) && r=0 || r=$?
+check "a real file on the PATH does not fail the install" test "$r" = 0
+check "and is left as it was" test "$("$T/localbin/hermes")" = mine
+check "and the install says so" grep -q 'is not a link, so it was left alone' <<<"$out"
+rm -f "$T/localbin/hermes"
+install_release t6 >/dev/null && r=0 || r=$?
+check "once it is gone the next install links it again" test "$(readlink "$T/localbin/hermes")" = "$T/root/current/hermes"
 
 # 11. hermes-job: installed beside the releases, and the crontab wrapper never stops a job from running
 check "hermes-job is installed next to the releases" test -x "$T/root/hermes-job"

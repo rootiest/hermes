@@ -102,7 +102,11 @@ down, or cut off from every peer, raises none (its other alerts do). A peer that
 ```
 ~/.local/share/hermes/releases/<version>/hermes   current -> releases/<version>   previous -> releases/<older>
 ~/.config/hermes/manifest.yaml                    ~/.config/systemd/user/hermes.service
+~/.local/bin/hermes -> ~/.local/share/hermes/current/hermes
 ```
+
+The link in `~/.local/bin` (on the hosts' `PATH`, over ssh too) puts `hermes` on the command line. It goes through `current`, so it follows every upgrade and
+roll-back without being rewritten. The install makes it when it is missing or points elsewhere; a real file at that path is left alone and the install says so.
 
 ## Operating it
 

@@ -124,9 +124,15 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 	})
 
+	hubDrift := startCatalogWatch(ctx, m, self, home, func(title, body string) {
+		if f := notifyNotice.Load(); f != nil {
+			(*f)("catalog", title, body)
+		}
+	})
+
 	docker := catalog.NewDocker(o.docker)
 	w := &catalog.Watcher{
-		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift, updateDrift, composeDrift),
+		Manifest: m, Self: self, Interval: o.interval, Events: docker.Events, ExtraDrift: joinDrift(iconsDrift, replicaDrift, standbyDrift, updateDrift, composeDrift, hubDrift),
 		Scan: func(ctx context.Context) (*catalog.Snapshot, error) {
 			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 			defer cancel()

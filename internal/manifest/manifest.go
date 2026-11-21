@@ -65,7 +65,7 @@ type Manifest struct {
 // addresses of the hosts and devices in this manifest. With it, the caller's identity comes from tailscaled's whois and the check fails
 // closed: a host is a node carrying Tag whose address is a manifest host's, a device is any untagged node owned by Owner.
 type Access struct {
-	Tag   string `yaml:"tag"`   // the ACL tag every host carries (tag:rootiest-server)
+	Tag   string `yaml:"tag"`   // the ACL tag every host carries (tag:hermes)
 	Owner string `yaml:"owner"` // the login that owns the devices allowed to read the API
 	// DeviceTags are ACL tags whose nodes may read the API as devices, like the owner's own: a machine of the owner's that is tagged (Talos, under
 	// tag:server) belongs to the tag and not to the owner any more.

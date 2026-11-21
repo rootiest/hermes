@@ -45,6 +45,7 @@ Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `priv
 | `image-lock` | warn | The running image differs from the manifest's `version_lock` |
 | `public-bind` | warn (info for lone containers) | A port is published on every interface and is not in the service's `public_ports` |
 | `compose:<rule>` | warn (an error of the standard), info (a warning) | A Compose project breaks a rule of the compose standard: `hermes compose check`, run by the daemon every 10 minutes ([compose.md](compose.md)) |
+| `catalog:<id>` | warn (an entry is off), info (a service no entry checks) | The status page's catalog (rootiest-hub `config/catalog.json`) does not match the manifest: see [The status page's catalog](#the-status-pages-catalog) |
 | `nonlocal-bind-off` | warn | A container binds a tailnet address but `net.ipv4.ip_nonlocal_bind` is 0, so it can fail to start at boot before Tailscale is up |
 | `unmanaged-container` | info | A running container that is not part of a Compose project |
 | `docker-socket` | info | The host's Docker socket is mounted into the container (root-equivalent on that host) |
@@ -59,6 +60,24 @@ Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `priv
 | `replica-stale` | warn | No comparison at all for three intervals and ten minutes (at least half an hour): the shadow has stopped |
 
 Codes are stable; match on them, not on the message text.
+
+## The status page's catalog
+
+The status page lists what it checks in rootiest-hub's `config/catalog.json`, and each entry names the manifest service it checks in
+`service` (rootiest-hub#138; entries marked `"hermes": false`, such as Home Assistant, are not Hermes services and are left out). The hub's
+CI compares the two, but only on hub pull requests: a manifest change, such as a renamed service or a moved hostname, never runs it. So
+`hermes run`, on the hosts the manifest's `status_page` lists, reads the deployed catalog (`catalog.json` in the compose directory of a
+service the host runs: `~/docker/hub/catalog.json`) a minute after it starts and then every 10 minutes, and reports:
+
+- `catalog:<id>` at **warn** when entry `<id>` names no manifest service, names one the manifest does not have, or checks a hostname that is
+  not one of its service's `edge.hostnames` (an entry checked by TCP or a heartbeat has no edge hostname to compare);
+- `catalog:<service>` at **info** when a manifest service with edge hostnames has no entry, since not every service needs to be on the page
+  (the drill's, for one).
+
+Warnings that were not there before send one `notice` (`<host>: N new status page catalog mismatch(es)`), at most one a day per host, as the
+compose watch does ([compose.md](compose.md), "In the daemon"). What has been told is kept in `~/.local/share/hermes/catalog-check.json`; the
+first run on a host takes the warnings already there as known. A catalog that cannot be read keeps the findings last made. Fix the entry in
+the hub's catalog (then redeploy the hub's config) or the service in the manifest.
 
 ## Not yet
 

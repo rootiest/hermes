@@ -12,6 +12,7 @@
 # Layout (no root needed):
 #   ~/.local/share/hermes/releases/<version>/hermes   ~/.local/share/hermes/current -> releases/<version>   .../previous -> the one before
 #   ~/.config/hermes/manifest.yaml and .sig (previous kept as manifest.yaml.bak, manifest.yaml.sig.bak)    ~/.config/systemd/user/hermes.service
+#   ~/.local/bin/hermes -> ~/.local/share/hermes/current/hermes (so `hermes` is on PATH; through current, it follows every swap and roll-back)
 set -euo pipefail
 
 # With CDPATH set (Atlas exports one) a bare `cd` prints the directory too, and STAGE would be two lines.
@@ -25,6 +26,7 @@ HEARTBEAT_PORT=${HEARTBEAT_PORT:-}
 ROOT=${HERMES_ROOT:-$HOME/.local/share/hermes}
 CONFIG=${HERMES_CONFIG:-$HOME/.config/hermes}
 UNITDIR=${SYSTEMD_DIR:-$HOME/.config/systemd/user}
+BINDIR=${HERMES_BINDIR:-$HOME/.local/bin}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
 CURL=${CURL:-curl}
 LOGINCTL=${LOGINCTL:-loginctl}
@@ -175,6 +177,17 @@ if [ -n "$TAILNET" ] && [ -n "$HEARTBEAT_PORT" ]; then
     exit 1
   fi
   say "install: the heartbeat pages answer on :$HEARTBEAT_PORT"
+fi
+
+# ---- the command on PATH -------------------------------------------------------------------------------------------------------
+# A link through current, made once: it needs no change on an upgrade or a roll-back. A real file there is someone else's and is left alone.
+if [ -L "$BINDIR/hermes" ] || [ ! -e "$BINDIR/hermes" ]; then
+  if [ "$(readlink "$BINDIR/hermes" 2>/dev/null)" != "$ROOT/current/hermes" ]; then
+    mkdir -p "$BINDIR" && ln -sfn "$ROOT/current/hermes" "$BINDIR/hermes.new" && mv -T "$BINDIR/hermes.new" "$BINDIR/hermes"
+    say "install: linked $BINDIR/hermes to the current release"
+  fi
+else
+  say "install: $BINDIR/hermes is not a link, so it was left alone (hermes is $ROOT/current/hermes)"
 fi
 
 # ---- tidy ---------------------------------------------------------------------------------------------------------------------

@@ -187,7 +187,7 @@ func TestLogoAndLint(t *testing.T) {
 }
 
 func TestAccess(t *testing.T) {
-	ok := parse(t, base+"access:\n  tag: tag:rootiest-server\n  owner: me@example.com\n  device_tags: [tag:server]\n")
+	ok := parse(t, base+"access:\n  tag: tag:hermes\n  owner: me@example.com\n  device_tags: [tag:server]\n")
 	if err := ok.Validate(); err != nil {
 		t.Fatalf("valid access: %v", err)
 	}

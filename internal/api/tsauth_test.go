@@ -22,7 +22,7 @@ version: 1
 hosts:
   alpha: {tailnet: 100.64.0.1, role: worker}
   beta:  {tailnet: 100.64.0.2, role: witness}
-access: {tag: tag:rootiest-server, owner: Me@Example.com, device_tags: [tag:server]}
+access: {tag: tag:hermes, owner: Me@Example.com, device_tags: [tag:server]}
 services:
   svc: {compose: docker/svc, home: alpha}
 `
@@ -58,7 +58,7 @@ func identify(t *testing.T, w *WhoIs, err error) (Identity, bool) {
 }
 
 func TestTailscaleAuth(t *testing.T) {
-	const tag = "tag:rootiest-server"
+	const tag = "tag:hermes"
 	cases := []struct {
 		name string
 		w    *WhoIs
@@ -118,7 +118,7 @@ func TestLocalClientWhoIs(t *testing.T) {
 			http.Error(w, "no match for IP:port", http.StatusNotFound)
 			return
 		}
-		w.Write([]byte(`{"Node":{"Name":"atlas.t.ts.net.","ComputedName":"atlas","Tags":["tag:rootiest-server"],"Addresses":["100.64.0.1/32"],"Extra":1},"UserProfile":{"LoginName":"tagged-devices"}}`))
+		w.Write([]byte(`{"Node":{"Name":"atlas.t.ts.net.","ComputedName":"atlas","Tags":["tag:hermes"],"Addresses":["100.64.0.1/32"],"Extra":1},"UserProfile":{"LoginName":"tagged-devices"}}`))
 	}))
 	srv.Listener = l
 	srv.Start()

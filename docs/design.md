@@ -151,7 +151,7 @@ The listener binds only the host's tailnet address (never `0.0.0.0`). Each reque
 (`whois` on the peer address), giving the node name and its ACL tags. Policy per endpoint is "reads: any tagged Rootiest node or the
 owner's own devices; actions: witness tag or the owner's devices, and per-action scopes". No tokens or certificates to rotate. This
 Decided 2026-10-16: **start with a node-name allowlist** from the manifest so M0 was not blocked, then **move to Tailscale tags**. Done the same day: every host
-carries `tag:rootiest-server`, and the manifest's `access` block (tag and owner) switches the API to checking Tailscale's own answer: a host is a tagged node
+carries `tag:hermes` (`tag:rootiest-server` until 2026-11-21), and the manifest's `access` block (tag and owner) switches the API to checking Tailscale's own answer: a host is a tagged node
 whose address is a manifest host's, a device is an untagged node owned by the owner, and everything else, including tailscaled being unavailable, is refused
 (fails closed). The tailnet policy itself stays allow-all, so this check is the access control. It must be on before any `POST` action (M4) ships, and removing
 the block is the way back to the allowlist.
@@ -394,7 +394,7 @@ Decided on 2026-10-16:
 Still open (reviewed 2026-10-28, after M6):
 
 1. **The API port and the access names.** In use since M0 and relied on by its clients (`fleet.sh`, `hermes docs`, the Home Assistant relay, the hosts themselves):
-   port `8421`, tag `tag:rootiest-server` for hosts and `device_tags: [tag:server]` in the manifest's `access` block. Settled in practice;
+   port `8421`, tag `tag:hermes` for hosts and `device_tags: [tag:server]` in the manifest's `access` block. Settled in practice;
    [api.md](api.md) still calls the port a placeholder, so changing it is a decision of its own.
 2. **Witness adoption by button**, with the witness-silence time and the approval wording per host in the manifest. Not built
    ([m4.md](m4.md), "Not in M4").

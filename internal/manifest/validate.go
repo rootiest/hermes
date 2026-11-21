@@ -540,8 +540,26 @@ func (m *Manifest) validateDiskGuard(where, host string, c *DiskGuardConfig, add
 
 var (
 	iconSourceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*\.(svg|png|webp|ico|jpg|jpeg)$`)
-	containerRE  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+	// themeSourceRE: a service theme's files under icons/themes/ (the generated stylesheets, an app's theme JSON, the fonts they load).
+	themeSourceRE = regexp.MustCompile(`^themes/[A-Za-z0-9][A-Za-z0-9._/-]*\.(css|json|woff2|woff)$`)
+	containerRE   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 )
+
+// IsTheme says whether a target is a file of a service theme (under icons/themes/) rather than an icon.
+func (t IconTarget) IsTheme() bool {
+	return strings.HasPrefix(t.Source, "themes/")
+}
+
+// HasIconTargets says whether a service lists any target that is an icon, not a theme file: what icons_untracked and
+// icon-untracked are about.
+func (s Service) HasIconTargets() bool {
+	for _, t := range s.IconTargets {
+		if !t.IsTheme() {
+			return true
+		}
+	}
+	return false
+}
 
 // IconHost is the host that carries a target's deployment: the one it names, else the service's home (else its first live host).
 func (s Service) IconHost(t IconTarget) string {
@@ -557,14 +575,14 @@ func (s Service) IconHost(t IconTarget) string {
 }
 
 func (m *Manifest) validateIconTargets(where string, s Service, add func(string, string, ...any)) {
-	if len(s.IconTargets) > 0 && s.IconsUntracked != "" {
-		add(where+".icons_untracked", "contradicts icon_targets: a service either lists its targets or says why it has none")
+	if s.HasIconTargets() && s.IconsUntracked != "" {
+		add(where+".icons_untracked", "contradicts icon_targets: a service either lists its icon targets or says why it has none (theme targets do not count)")
 	}
 	seen := map[string]bool{}
 	for i, t := range s.IconTargets {
 		w := fmt.Sprintf("%s.icon_targets[%d]", where, i)
-		if !iconSourceRE.MatchString(t.Source) || checkRelPath(t.Source) != nil {
-			add(w+".source", "must be a clean path under icons/ of rootiest-icons with an image extension (svg, png, webp, ico, jpg), got %q", t.Source)
+		if !(iconSourceRE.MatchString(t.Source) || themeSourceRE.MatchString(t.Source)) || checkRelPath(t.Source) != nil {
+			add(w+".source", "must be a clean path under icons/ of rootiest-icons with an image extension (svg, png, webp, ico, jpg), or a theme file under themes/ (css, json, woff2, woff), got %q", t.Source)
 		}
 		host := s.IconHost(t)
 		switch {

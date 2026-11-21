@@ -563,6 +563,9 @@ func TestIconTargets(t *testing.T) {
 		"on another host":          "    icon_targets:\n      - {source: color/rootiest-svc.svg, host: b, record: true}\n",
 		"two targets, one source":  "    icon_targets:\n      - {source: color/rootiest-svc.svg, verify: {file: a/logo.svg}}\n      - {source: color/rootiest-svc.svg, verify: {file: b/logo.svg}}\n",
 		"untracked, with a reason": "    icons_untracked: set from the UI and nothing serves it\n",
+		"a theme stylesheet":       "    icon_targets:\n      - {source: themes/svc.css, verify: {file: docker/caddy/static/theme/svc.css}}\n",
+		"a theme json and font":    "    icon_targets:\n      - {source: themes/svc-mocha.json, record: true}\n      - {source: themes/fonts/x.woff2, verify: {file: a/x.woff2}}\n",
+		"theme and untracked":      "    icons_untracked: set from the UI\n    icon_targets:\n      - {source: themes/svc.css, verify: {file: a/svc.css}}\n",
 	}
 	for name, block := range ok {
 		if err := parse(t, with(block)).Validate(); err != nil {
@@ -585,6 +588,9 @@ func TestIconTargets(t *testing.T) {
 		"source escapes":         {"    icon_targets:\n      - {source: ../secrets/key.svg, record: true}\n", "source"},
 		"source absolute":        {"    icon_targets:\n      - {source: /etc/passwd.png, record: true}\n", "source"},
 		"source not an image":    {"    icon_targets:\n      - {source: color/rootiest-svc.txt, record: true}\n", "source"},
+		"css outside themes":     {"    icon_targets:\n      - {source: color/rootiest-svc.css, record: true}\n", "source"},
+		"theme not a theme file": {"    icon_targets:\n      - {source: themes/svc.txt, record: true}\n", "source"},
+		"theme escapes":          {"    icon_targets:\n      - {source: themes/../../x.css, record: true}\n", "source"},
 		"source unclean":         {"    icon_targets:\n      - {source: color//rootiest-svc.svg, record: true}\n", "source"},
 		"unknown host":           {"    icon_targets:\n      - {source: color/rootiest-svc.svg, host: nowhere, record: true}\n", "host"},
 		"host without it":        {"    icon_targets:\n      - {source: color/rootiest-svc.svg, host: h, record: true}\n", "does not carry"},

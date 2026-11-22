@@ -82,6 +82,8 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 		f.setWaiting(s.Name, "promoted", "not installing: this host is promoted, its standby copies serve")
 		return
 	}
+	f.removeShadowCopies(s) // under the lock, so a sync by hand is not copying meanwhile
+
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
 		byName[sn.Name] = sn

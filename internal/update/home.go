@@ -30,6 +30,8 @@ const (
 	HomeNoHealth = "nohealth" // no way to tell it is healthy after the update: it needs a healthcheck or the manifest's health.http
 	HomeUnknown  = "unknown"  // the registry or Docker could not be asked
 	HomeNoBackup = "nobackup" // a database of its compose project keeps its data where an update cannot archive it: a rollback could not restore it
+	HomeBusy     = "busy"     // a CI runner while a CI job runs on the host: updated only when none runs
+	HomePaired   = "paired"   // it runs on other hosts at once on shared data: one copy alone is not updated
 )
 
 // Running is what the home runs for one compose service.
@@ -58,9 +60,11 @@ type HomeItem struct {
 	// database sidecar among them): the archive is a copy of data nothing writes. Only when the update archives data.
 	With []string `json:"with,omitempty"`
 	// Wait are the containers of With that have a Docker healthcheck: each must be healthy again before the update is committed.
-	Wait   []string `json:"wait,omitempty"`
-	Action string   `json:"action"`
-	Detail string   `json:"detail"`
+	Wait []string `json:"wait,omitempty"`
+	// Runner is a CI runner: its update checks again, right before it stops it, that no CI job runs on the host.
+	Runner bool   `json:"runner,omitempty"`
+	Action string `json:"action"`
+	Detail string `json:"detail"`
 }
 
 // HomePlan is the home's plan.
@@ -99,6 +103,13 @@ type HomePlanner struct {
 	// update stops the project's other running services too, and archives its databases' data folders (HomeDir is what the paths are relative to).
 	Compose func(ctx context.Context, dir string) (standby.Compose, error)
 	HomeDir string
+	// Jobs are the CI job containers running on this host (nil: not asked). A runner is updated only when there are none.
+	Jobs func(ctx context.Context) ([]string, error)
+	// Live is the other hosts a service runs on at the same time (nil, or none, for a service that runs here alone); Shares says whether its
+	// copies share data (the manifest gives it data or a replica; a database in its compose project counts too). Such a pair is not updated one copy
+	// at a time.
+	Live   func(service string) []string
+	Shares func(service string) bool
 }
 
 // Plan compares each image the home runs with what its tag points at in the registry now. It pulls nothing and changes nothing. only, when not
@@ -128,6 +139,9 @@ func (h *HomePlanner) Plan(ctx context.Context, only []string) (HomePlan, error)
 		found := false
 		for _, it := range p.Items {
 			found = found || it.Service == s
+		}
+		if !found && h.Group == "" {
+			return p, fmt.Errorf("%s has no service %q with an image to update", h.Self, s)
 		}
 		if !found {
 			return p, fmt.Errorf("group %s has no service %q with an image here", h.Group, s)
@@ -224,22 +238,55 @@ func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it 
 		return
 	}
 	it.Paths = h.Paths(u.Service)
-	if h.Compose != nil && !h.project(ctx, u, it) {
-		return
+	hasDB := IsDatabase(u.Ref)
+	if h.Compose != nil {
+		ok, db := h.project(ctx, u, it)
+		if !ok {
+			return
+		}
+		hasDB = hasDB || db
+	}
+	if h.Live != nil {
+		if others := h.Live(u.Service); len(others) > 0 && (hasDB || (h.Shares != nil && h.Shares(u.Service))) {
+			// hermes #276: updating the copies together needs the hosts to coordinate, which nothing does yet; one copy alone would run two
+			// versions on one data set (a CouchDB replicating to an older one, an ntfy replica fed by a newer schema)
+			it.Action, it.Detail = HomePaired, fmt.Sprintf("it runs on %s at the same time, on shared data: one copy is not updated alone; update every copy by hand, together (not updated)", strings.Join(others, " and "))
+			return
+		}
+	}
+	if IsRunner(u.Ref) {
+		it.Runner = true
+		if h.Jobs != nil {
+			jobs, err := h.Jobs(ctx)
+			switch {
+			case err != nil:
+				it.Action, it.Detail = HomeUnknown, "the CI jobs running here: "+oneLine(err)
+				return
+			case len(jobs) > 0:
+				it.Action, it.Detail = HomeBusy, fmt.Sprintf("%d CI jobs run here (%s): a runner is updated only when none runs; try again later", len(jobs), strings.Join(jobs, ", "))
+				return
+			}
+		}
 	}
 	it.Action, it.Detail = HomeUpdate, why
+}
+
+// IsRunner says whether an image is a Gitea Actions runner (gitea/runner, gitea/act_runner).
+func IsRunner(ref string) bool {
+	repo := imageref.Repo(ref)
+	return strings.HasSuffix(repo, "gitea/runner") || strings.HasSuffix(repo, "/act_runner") || repo == "act_runner"
 }
 
 // project adds what the rest of the service's compose project means for its update (hermes #276): each database in it (a sidecar, or the
 // service itself) has its data folder archived with the service's data, and when the update archives anything every other compose service of the
 // project that runs is stopped with it, so that the archive is a copy of data nothing writes (a Postgres sidecar left running would be archived
 // live, and its copy could not be restored). A database whose data an update cannot archive (a Docker volume, a folder outside the home directory)
-// makes the item NOBACKUP; false then, or when the project cannot be read.
-func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) bool {
+// makes the item NOBACKUP; ok is false then, or when the project cannot be read. hasDB says whether the project has a database.
+func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) (ok, hasDB bool) {
 	cfg, err := h.Compose(ctx, u.Dir)
 	if err != nil {
 		it.Action, it.Detail = HomeUnknown, "its compose project: "+oneLine(err)
-		return false
+		return false, false
 	}
 	names := make([]string, 0, len(cfg.Services))
 	for n := range cfg.Services {
@@ -250,10 +297,11 @@ func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) 
 	for _, n := range names {
 		s := cfg.Services[n]
 		if IsDatabase(s.Image) {
+			hasDB = true
 			dirs, why := DatabaseData(s, h.HomeDir)
 			if why != "" {
 				it.Action, it.Detail = HomeNoBackup, fmt.Sprintf("its database %s keeps its data %s: an update cannot archive it, so a rollback could not restore it (not updated)", n, why)
-				return false
+				return false, hasDB
 			}
 			for _, d := range dirs {
 				it.Paths = addPath(it.Paths, d)
@@ -265,7 +313,7 @@ func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) 
 		run, err := h.Running(ctx, u.Dir, n)
 		if err != nil {
 			it.Action, it.Detail = HomeUnknown, n+"'s container: "+oneLine(err)
-			return false
+			return false, hasDB
 		}
 		if run.State == "running" {
 			with = append(with, n)
@@ -277,7 +325,7 @@ func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) 
 	if len(it.Paths) > 0 {
 		it.With, it.Wait = with, wait
 	}
-	return true
+	return true, hasDB
 }
 
 // IsDatabase says whether an image is a database server whose data folder must be archived with the service it serves: Postgres (and its
@@ -395,12 +443,36 @@ type Updater struct {
 	Public      string
 	HealthTries int
 	HealthEvery time.Duration
+	// Jobs are the CI job containers running on this host: a runner's update stops before the runner when one has started since the plan.
+	Jobs func(ctx context.Context) ([]string, error)
 }
+
+// LocalDir is the archive folder of the updates of services outside the failover groups (an Updater with no Group: hermes #276).
+const LocalDir = "services"
 
 // Archive is where an update of a service keeps its data from before (under the home directory, beside the receive's archives).
 func (u Updater) Archive(planID string) string {
-	return filepath.Join(u.HomeDir, ".hermes-update", u.Group, planID+".tgz")
+	dir := u.Group
+	if dir == "" {
+		dir = LocalDir
+	}
+	return filepath.Join(u.HomeDir, ".hermes-update", dir, planID+".tgz")
 }
+
+// PlanGroup is the key a service's update plan is recorded under: its failover group, or for a service outside the groups "service:<id>", so
+// that one update of it runs at a time and its last plan's end is its own.
+func (u Updater) PlanGroup(service string) string {
+	if u.Group != "" {
+		return u.Group
+	}
+	return LocalGroup(service)
+}
+
+// LocalGroup is the plan and event key of a service outside the failover groups.
+func LocalGroup(service string) string { return LocalPrefix + service }
+
+// LocalPrefix starts the plan and event key of every service outside the failover groups: `hermes failover status` lists no group for it.
+const LocalPrefix = "service:"
 
 // PlanFor is the plan of one service's update. Its undo is the rollback: a failure before the new version is healthy stops it, points the tag at
 // the old image again, restores the data archived before it (the new version may have migrated it), starts the old version and takes the
@@ -421,6 +493,19 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 			Undo: func(context.Context) error { return removePage(page) }})
 	}
 	project := append([]string{it.Compose}, it.With...)
+	if it.Runner && u.Jobs != nil {
+		// the plan found no job; one may have started since (a runner stopped under it fails the job)
+		steps = append(steps, executor.Step{Name: "check that no CI job runs here", Do: func(ctx context.Context) error {
+			jobs, err := u.Jobs(ctx)
+			switch {
+			case err != nil:
+				return fmt.Errorf("the CI jobs running here: %w", err)
+			case len(jobs) > 0:
+				return fmt.Errorf("%d CI jobs run here (%s): the runner is updated only when none runs", len(jobs), strings.Join(jobs, ", "))
+			}
+			return nil
+		}})
+	}
 	steps = append(steps, s.Stop(it.Dir, project...)) // its undo starts the old version, on the restored data
 	if len(it.Paths) > 0 {
 		backup := s.BackupData(it.Paths, archive)
@@ -446,7 +531,7 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 		steps = append(steps, u.Steps.WaitHealthy(c, tries, every))
 	}
 	steps[len(steps)-1].Commit = true
-	return executor.Plan{ID: id, Named: true, Group: u.Group, Kind: "update", Steps: steps}
+	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(it.Service), Kind: "update", Steps: steps}
 }
 
 func (u Updater) waitHealthy(it HomeItem) executor.Step {

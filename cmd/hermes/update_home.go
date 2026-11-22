@@ -149,33 +149,7 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 // runUpdate1 updates one service and, when it is healthy, has the standby follow it. A non-zero code stops the run.
 func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), p pendingUpdate, stdout, stderr io.Writer) int {
 	it := p.Item
-	b, _ := json.Marshal(p)
-	if err := os.WriteFile(pendingPath(group), b, 0o600); err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "updating %s: %s -> %s\n", it.Service, update.Short(it.OldID), it.From)
-	res, err := runner.Run(ctx, u.PlanFor(p.ID, it))
-	if err != nil {
-		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
-			_ = os.Remove(pendingPath(group)) // refused before it started (the kill switch, a receive running): nothing to carry on
-		}
-		fmt.Fprintf(stderr, "hermes: %s: %v\n", it.Service, err)
-		return 1
-	}
-	_ = os.Remove(pendingPath(group))
-	switch res.Status {
-	case state.PlanDone:
-		record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", it.Service, it.From, update.Short(it.OldID), u.Archive(p.ID)))
-		fmt.Fprintf(stdout, "%s is healthy on %s\n", it.Service, it.From)
-	case state.PlanUndone:
-		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", it.Service, it.From, res.Err))
-		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
-			it.Service, res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
-		return 1
-	default:
-		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", it.Service, it.From, res.Err))
-		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", it.Service, res.Err, it.Service, p.ID)
+	if !applyOne(ctx, u, runner, record, pendingPath(group), p, stdout, stderr) {
 		return 1
 	}
 	img, err := updatedImage(ctx, it)
@@ -187,6 +161,53 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 		return askBackupToSync(ctx, m, self, backup, group, img)
 	}
 	return followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
+}
+
+// applyOne runs the update of one service as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and says how
+// it ended: true when the new version is healthy (the commit), false after a rollback, a failure or a refusal, each said on stderr.
+func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) bool {
+	it := p.Item
+	b, _ := json.Marshal(p)
+	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return false
+	}
+	if err := os.WriteFile(pending, b, 0o600); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return false
+	}
+	fmt.Fprintf(stdout, "updating %s: %s -> %s\n", itemLabel(it), update.Short(it.OldID), it.From)
+	res, err := runner.Run(ctx, u.PlanFor(p.ID, it))
+	if err != nil {
+		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
+			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
+		}
+		fmt.Fprintf(stderr, "hermes: %s: %v\n", itemLabel(it), err)
+		return false
+	}
+	_ = os.Remove(pending)
+	switch res.Status {
+	case state.PlanDone:
+		record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", itemLabel(it), it.From, update.Short(it.OldID), u.Archive(p.ID)))
+		fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
+		return true
+	case state.PlanUndone:
+		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
+		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
+			itemLabel(it), res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
+	default:
+		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
+		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", itemLabel(it), res.Err, it.Service, p.ID)
+	}
+	return false
+}
+
+// itemLabel names an item as the plan prints it: the service, or service/compose service when they differ.
+func itemLabel(it update.HomeItem) string {
+	if it.Compose == "" || it.Compose == it.Service {
+		return it.Service
+	}
+	return it.Service + "/" + it.Compose
 }
 
 // updatedImage is the image a service runs right after its update (its container, as Docker has it now), for the backups' follow request.
@@ -447,7 +468,11 @@ func remoteDigest(ctx context.Context, ref string) (string, error) {
 }
 
 func printHomePlan(w io.Writer, p update.HomePlan) {
-	fmt.Fprintf(w, "group %s: the home %s against the registry\n", p.Group, p.Home)
+	if p.Group == "" {
+		fmt.Fprintf(w, "%s: its services outside the failover groups against the registry\n", p.Home)
+	} else {
+		fmt.Fprintf(w, "group %s: the home %s against the registry\n", p.Group, p.Home)
+	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "SERVICE\tIMAGE\tRUNS\tVERSION\tACTION\tDETAIL")
 	for _, it := range p.Items {
@@ -455,15 +480,21 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 		if v == "" {
 			v = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", it.Service, it.Ref, update.Short(it.OldID), v, strings.ToUpper(it.Action), it.Detail)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", itemLabel(it), it.Ref, update.Short(it.OldID), v, strings.ToUpper(it.Action), it.Detail)
 	}
 	tw.Flush()
 	for _, u := range p.Unread {
 		fmt.Fprintf(w, "not read: %s\n", u)
 	}
-	fmt.Fprintf(w, "\n%d services: %d to update, %d current, %d held, %d built here, %d stopped, %d without a health check, %d without a backup, %d unknown.\n", len(p.Items),
-		p.Count(update.HomeUpdate), p.Count(update.HomeCurrent), p.Count(update.HomeLocked), p.Count(update.HomeBuilt), p.Count(update.HomeStopped),
-		p.Count(update.HomeNoHealth), p.Count(update.HomeNoBackup), p.Count(update.HomeUnknown))
+	parts := []string{fmt.Sprintf("%d to update", p.Count(update.HomeUpdate)), fmt.Sprintf("%d current", p.Count(update.HomeCurrent))}
+	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
+		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
+		{update.HomePaired, "paired"}, {update.HomeUnknown, "unknown"}} {
+		if n := p.Count(c.action); n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
+		}
+	}
+	fmt.Fprintf(w, "\n%d services: %s.\n", len(p.Items), strings.Join(parts, ", "))
 }
 
 // updateWatch is the standing report-only run of the home's plan (docs/m4.md, "Updating the home"): each real group's home asks the registry once a

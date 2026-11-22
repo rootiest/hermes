@@ -1,0 +1,335 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/standby"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
+)
+
+const updateLocalUsage = `usage: hermes update [--dry-run] [--json] [--manifest FILE] [--host H] [--state FILE] all | <service>   (on the host that runs it)`
+
+// localPendingPrefix starts the file that holds the update of a service outside the groups while its plan runs (beside update-<group>.json).
+const localPendingPrefix = "update-service-"
+
+func localPendingPath(service string) string {
+	return filepath.Join(dataDir(), localPendingPrefix+service+".json")
+}
+
+// localUpdate is what `hermes update` reads and does, injected so that the tests run it on fakes.
+type localUpdate struct {
+	m         *manifest.Manifest
+	self      string
+	home      string
+	db        *state.DB
+	planner   func(ids []string) *update.HomePlanner
+	updater   update.Updater
+	killed    func() bool
+	maintPath string
+	// home runs the update of a failover group's services this host is the home of (updateHome): their standby follows them.
+	homeRun func(group string, only []string, apply bool, stdout, stderr io.Writer) int
+}
+
+// updateLocal is `hermes update [--dry-run] all | <service>` (hermes #276; docs/m4.md, "Updating every service"): every service on this host within
+// the tag its compose file names, one at a time, with the same plan, archive, health check and rollback as the home of a failover group, without
+// the standby step. A failover group's service goes through its home's update, so that the standby still follows.
+func updateLocal(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	mp := fs.String("manifest", "", "the manifest (default: this host's)")
+	host := fs.String("host", "", "this host's name in the manifest (default: found by its tailnet address)")
+	statePath := fs.String("state", defaultStatePath(), "state database")
+	dry := fs.Bool("dry-run", false, "print the plan of each service and change nothing")
+	asJSON := fs.Bool("json", false, "with --dry-run: print the plans as JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 || (*asJSON && !*dry) {
+		fmt.Fprintln(stderr, updateLocalUsage)
+		return 2
+	}
+	m, self, code := loadManifestAndSelf(*mp, *host, stderr)
+	if code != 0 {
+		return code
+	}
+	home, _ := os.UserHomeDir()
+	db, err := state.Open(*statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	l := &localUpdate{m: m, self: self, home: home, db: db, updater: localUpdater(m, self, home), maintPath: defaultMaintenancePath(),
+		killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
+		planner: func(ids []string) *update.HomePlanner {
+			return localPlanner(m, self, home, ids)
+		},
+		homeRun: func(group string, only []string, apply bool, stdout, stderr io.Writer) int {
+			return updateHome(m, group, self, *statePath, only, apply, false, stdout, stderr) // its own handle on the state database, as the daemon has
+		}}
+	return l.run(context.Background(), fs.Arg(0), !*dry, *asJSON, stdout, stderr)
+}
+
+// allPlans is `hermes update --dry-run --json all`: every plan of the host.
+type allPlans struct {
+	Groups    []update.HomePlan `json:"groups,omitempty"`
+	Local     update.HomePlan   `json:"local"`
+	Elsewhere map[string]string `json:"elsewhere,omitempty"`
+}
+
+func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool, stdout, stderr io.Writer) int {
+	sc := update.ScopeOf(l.m, l.self)
+	ids := sc.Local
+	var groups []string
+	if target == "all" {
+		groups = sc.GroupNames()
+	} else {
+		_, known := l.m.Services[target]
+		switch g := sc.GroupOf(target); {
+		case !known:
+			fmt.Fprintf(stderr, "hermes: the manifest has no service %q\n", target)
+			return 1
+		case g != "":
+			return l.homeRun(g, []string{target}, apply, stdout, stderr)
+		case sc.Elsewhere[target] != "":
+			fmt.Fprintf(stderr, "hermes: %s is not updated on %s: %s\n", target, l.self, sc.Elsewhere[target])
+			return 1
+		case !slices.Contains(sc.Local, target):
+			fmt.Fprintf(stderr, "hermes: %s does not run on %s\n", target, l.self)
+			return 1
+		}
+		ids = []string{target}
+	}
+	if asJSON {
+		var out allPlans
+		for _, g := range groups {
+			p, err := homePlanner(l.m, g, l.self, l.home).Plan(ctx, nil)
+			if err != nil {
+				fmt.Fprintf(stderr, "hermes: group %s: %v\n", g, err)
+				return 1
+			}
+			out.Groups = append(out.Groups, p)
+		}
+		var only []string
+		if target != "all" {
+			only = ids
+		}
+		p, err := l.planner(ids).Plan(ctx, only)
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		}
+		out.Local = p
+		if target == "all" {
+			out.Elsewhere = sc.Elsewhere
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return 0
+	}
+	// the groups first, each through its home's update (its standby follows); the run stops at the first that does not end well
+	for _, g := range groups {
+		if code := l.homeRun(g, nil, apply, stdout, stderr); code != 0 {
+			return code
+		}
+		fmt.Fprintln(stdout)
+	}
+	code := l.local(ctx, ids, target != "all", apply, stdout, stderr)
+	if target == "all" && len(sc.Elsewhere) > 0 {
+		fmt.Fprintf(stdout, "\nnot updated here:\n")
+		var names []string
+		for id := range sc.Elsewhere {
+			names = append(names, id)
+		}
+		sort.Strings(names)
+		for _, id := range names {
+			fmt.Fprintf(stdout, "  %s: %s\n", id, sc.Elsewhere[id])
+		}
+	}
+	return code
+}
+
+// local plans the services outside the groups and, with apply, updates each UPDATE item in turn. named means the service was named: a service
+// version_lock holds is then updated within its tag, as `--service` does for a group's.
+func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool, stdout, stderr io.Writer) int {
+	runner := &executor.Runner{DB: l.db, KillSwitch: l.killed}
+	record := func(service string) func(string) {
+		return func(detail string) {
+			_ = l.db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
+		}
+	}
+	if apply {
+		if l.killed() {
+			fmt.Fprintln(stderr, "hermes: not now: the kill switch is set")
+			return 1
+		}
+		// an update a crash interrupted is carried on first, as it was planned
+		if code := l.resume(ctx, runner, record, stdout, stderr); code != 0 {
+			return code
+		}
+	}
+	var only []string
+	if named {
+		only = ids
+	}
+	plan, err := l.planner(ids).Plan(ctx, only)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	printHomePlan(stdout, plan)
+	n := plan.Count(update.HomeUpdate)
+	if !apply {
+		if n > 0 {
+			fmt.Fprintf(stdout, "Nothing was changed: `hermes update %s` updates %d, one at a time.\n", map[bool]string{true: ids[0], false: "all"}[named], n)
+		} else {
+			fmt.Fprintln(stdout, "Nothing was changed.")
+		}
+		return 0
+	}
+	if n == 0 {
+		fmt.Fprintln(stdout, "Nothing to update.")
+		return 0
+	}
+	win := &updateWindow{path: l.maintPath, reason: "updating " + l.self + "'s services"}
+	defer win.close()
+	for _, it := range plan.Items {
+		if it.Action != update.HomeUpdate {
+			continue
+		}
+		if problems := l.problems(ctx, it.Service); len(problems) > 0 {
+			for _, p := range problems {
+				fmt.Fprintf(stderr, "hermes: %s: not now: %s\n", it.Service, p)
+			}
+			return 1
+		}
+		win.cover(l.updater.Budget(it, false))
+		id := "update-" + strings.ReplaceAll(itemLabel(it), "/", "-") + "-" + time.Now().UTC().Format("20060102T150405")
+		if !applyOne(ctx, l.updater, runner, record(it.Service), localPendingPath(it.Service), pendingUpdate{ID: id, Item: it}, stdout, stderr) {
+			return 1
+		}
+	}
+	fmt.Fprintf(stdout, "%s: every update is done.\n", l.self)
+	return 0
+}
+
+// problems are the reasons a service outside the groups must not be updated now: a plan of it running, or its last one failed and needs a person.
+func (l *localUpdate) problems(ctx context.Context, service string) []string {
+	var p []string
+	key := update.LocalGroup(service)
+	if run, err := l.db.RunningPlan(ctx, key); err != nil {
+		p = append(p, err.Error())
+	} else if run != nil {
+		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
+	}
+	if plans, err := l.db.Plans(ctx, key, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
+		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
+	}
+	return p
+}
+
+// resume carries on every update of a service outside the groups that a crash interrupted (its record says running), and forgets the ones that
+// never started.
+func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, record func(string) func(string), stdout, stderr io.Writer) int {
+	files, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		var p pendingUpdate
+		if err == nil {
+			err = json.Unmarshal(b, &p)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: %s cannot be read (%v): look at it, and remove it once nothing is half-updated\n", f, err)
+			return 1
+		}
+		rec, err := runner.DB.GetPlan(ctx, p.ID)
+		switch {
+		case err != nil:
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		case rec == nil:
+			_ = os.Remove(f) // its plan never started: it is planned afresh
+			continue
+		}
+		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", itemLabel(p.Item), p.ID)
+		if !applyOne(ctx, l.updater, runner, record(p.Item.Service), f, p, stdout, stderr) {
+			return 1
+		}
+	}
+	return 0
+}
+
+// localPlanner is the plan of the services outside the groups over the real compose, Docker and registry: the home's planner without a group,
+// with the CI jobs (a runner waits for none to run) and the live hosts (a pair on shared data is not updated one copy at a time).
+func localPlanner(m *manifest.Manifest, self, home string, ids []string) *update.HomePlanner {
+	d := dockeract.New(dockeract.DefaultSocket)
+	return &update.HomePlanner{Self: self, Uses: update.LocalUses(m, self, home, ids, standby.ComposeCLI),
+		Running: func(ctx context.Context, dir, compose string) (update.Running, error) {
+			return runningOf(ctx, d, dir, compose)
+		},
+		Remote: remoteDigest,
+		Locked: func(s string) string {
+			if l := m.Services[s].VersionLock; l != nil {
+				return l.Image
+			}
+			return ""
+		},
+		HealthHTTP: func(s string) string { return m.Services[s].Health.HTTP },
+		Paths: func(s string) []string {
+			var out []string
+			for _, d := range m.Services[s].Data {
+				if d.Path != "" && d.Volume == "" {
+					out = append(out, filepath.Clean(d.Path))
+				}
+			}
+			return out
+		},
+		Compose: standby.ComposeCLI, HomeDir: home,
+		Jobs:   func(ctx context.Context) ([]string, error) { return ciJobs(ctx, d) },
+		Live:   func(s string) []string { return update.LiveElsewhere(m, self, s) },
+		Shares: func(s string) bool { return len(m.Services[s].Data) > 0 || m.Services[s].Replica != nil },
+	}
+}
+
+// localUpdater is the home's updater without a group: the plans are keyed by service and the archives kept in ~/.hermes-update/services.
+func localUpdater(m *manifest.Manifest, self, home string) update.Updater {
+	u := homeUpdater(m, "", self, home)
+	d := dockeract.New(dockeract.DefaultSocket)
+	u.Jobs = func(ctx context.Context) ([]string, error) { return ciJobs(ctx, d) }
+	return u
+}
+
+// ciJobs are the CI job containers running on this host: Gitea's runner names each job's container GITEA-ACTIONS-TASK-... (the ci-volumes task's
+// prefix). A job of a host-mode label runs inside the runner and has none; no runner here has one.
+func ciJobs(ctx context.Context, d *dockeract.Client) ([]string, error) {
+	cs, err := d.Containers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range cs {
+		if c.State == "running" && strings.HasPrefix(c.Name, "GITEA-ACTIONS-") {
+			out = append(out, c.Name)
+		}
+	}
+	return out, nil
+}

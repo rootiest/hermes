@@ -352,7 +352,8 @@ EOF
 printf '#!/bin/sh\necho yes\n' > "$D/bin/loginctl"
 chmod +x "$D/bin/"*
 deploy() {
-  DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY='' \
+  DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY=${SK:-} \
+    HERMES_YK_KEY=${YK-} HERMES_SIGN_KEY_DIR=${SKD:-$D/nokeys} \
     timeout 120 bash deploy/deploy.sh -w -m "$D/fleet.yaml" "$@" 2>&1 # a deploy that never ends fails the test instead of hanging it
 }
 hv() { "$D/hosts/$1/.local/share/hermes/current/hermes" version 2>/dev/null | cut -d' ' -f2; }
@@ -397,6 +398,43 @@ touch "$D/hosts/a1/masks" "$D/hosts/a2/masks"; echo 1 > "$D/hosts/a2/refuse"
 out=$(deploy) && r=0 || r=$?
 check "deploy: a host whose shell loses exit statuses is deployed all the same" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
 check "deploy: and its failed install is seen as one, and tried again" test "$(rounds_of h2 "$out")" = "== h2 (round 1) == h2 (round 2) "
+
+# ---- deploy.sh finds the signing key: the inserted YubiKey (HERMES_YK_KEY), else the first pinned key file that signs ---------------------
+K=$D/keys; mkdir -p "$K" "$D/nokeys"
+ssh-keygen -q -t ed25519 -N '' -C owner -f "$K/owner"
+ssh-keygen -q -t ed25519 -N '' -C other -f "$K/other"
+cp "$K/owner.pub" "$K/a-unplugged.pub"; echo 'not a key' > "$K/a-unplugged"   # pinned, but it cannot sign: a FIDO2 key that is not plugged in
+pin_canary() { rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1/.config/hermes"; cp "$K/owner.pub" "$D/hosts/a1/.config/hermes/owner.keys"; }
+
+pin_canary
+out=$(YK="echo $K/owner" deploy) && r=0 || r=$?
+check "sign key: the inserted YubiKey's key, pinned by the canary, signs and every host installs" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
+check "sign key: and says it used the inserted key" grep -q "inserted YubiKey's SSH key is $K/owner" <<<"$out"
+check "sign key: the canary checked the signature" grep -q 'manifest ok: signed by' <<<"$out"
+
+pin_canary
+out=$(YK="echo $K/other" deploy) && r=0 || r=$?
+check "sign key: an inserted key the canary does not pin stops the deploy" test "$r" = 1
+check "sign key: and says so" grep -q 'is not one h1 pins' <<<"$out"
+check "sign key: before any host is touched" test ! -e "$D/hosts/a1/.local" -a ! -e "$D/hosts/a2"
+
+pin_canary
+out=$(YK='' SKD=$K deploy) && r=0 || r=$?
+check "sign key: without a YubiKey answer, pinned key files are tried in order until one signs" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
+check "sign key: the one that could not sign is reported and skipped" grep -q "$K/a-unplugged did not sign" <<<"$out"
+check "sign key: the key that is not pinned is never tried" test "$(grep -c "signing the manifest with $K/other" <<<"$out")" = 0
+
+pin_canary
+out=$(YK='' SKD=$D/nokeys deploy) && r=0 || r=$?
+check "sign key: no pinned key file stops the deploy, nothing changed" test "$r $(grep -c 'matches the owner keys h1 pins' <<<"$out")" = "1 1"
+
+pin_canary
+out=$(YK="echo $K/owner" deploy -n) && r=0 || r=$?
+check "sign key: a dry run names the key and signs nothing" test "$r $(grep -c "would sign with the first of: $K/owner" <<<"$out") $(grep -c 'signing the manifest' <<<"$out")" = "0 1 0"
+
+rm -rf "$D/hosts"
+out=$(YK="echo $K/other" deploy) && r=0 || r=$?
+check "sign key: a canary that pins no keys still takes an unsigned manifest" test "$r $(all_have a1 a2 a3 && echo yes) $(grep -c 'pins no owner keys' <<<"$out")" = "0 yes 1"
 
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

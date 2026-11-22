@@ -87,6 +87,7 @@ func TestSignAndVerifyAManifest(t *testing.T) {
 	if code, _, errb := r.run("manifest", "verify", "--owner-keys", filepath.Join(r.home, "nope"), r.manifest); code != 1 || !strings.Contains(errb, "owner keys") {
 		t.Errorf("%d %q", code, errb)
 	}
+	t.Setenv("HERMES_SIGN_KEY", "") // the owner's shell may set it
 	if code, _, _ := r.run("manifest", "sign", r.manifest); code != 2 {
 		t.Error("sign needs a key")
 	}

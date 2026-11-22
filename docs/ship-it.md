@@ -75,14 +75,15 @@ their docs. When one changed, say so and ask before doing anything with it.
    and never touches either checkout, so the branch you are on does not matter. Don't use
    `LOCAL=1` or `MANIFEST=` unless the user asks for them.
 2. **Plan:** `make deploy DRY=1`. Show the two commits it would ship and the host order.
-3. **Deploy:** `make deploy SIGN_KEY=<key>`, with the key the user names (their FIDO2 key under
-   `~/.ssh/`), or with no `SIGN_KEY` when `HERMES_SIGN_KEY` is set. Tell the user to touch the
+3. **Deploy:** `make deploy`: it finds the signing key itself (the inserted YubiKey, else the
+   first pinned key file that signs; [deploy.md](deploy.md)). Add `SIGN_KEY=<key>` only for a key
+   the user names, and expect `HERMES_SIGN_KEY`, when set, to win. Tell the user to touch the
    key when it asks: it signs once, before any host changes. Run it in the background and follow
    its output. It goes canary first and retries unreachable or failed hosts with growing waits
    (up to 15 minutes) until every host has the release. To stop early, interrupt it; running the
    same command again is safe and finishes the rest. When the user runs it themselves (the key
    may want a PIN), give it as one line chained with `&&`, which fish, zsh and bash all accept:
-   `cd ~/projects/hermes && make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<key>`.
+   `cd ~/projects/hermes && make deploy`.
 4. **Verify:** each host prints `install: <version> is running` and
    `install: manifest <hash> is in place`, all with the same version and hash. Report hosts by
    nickname.

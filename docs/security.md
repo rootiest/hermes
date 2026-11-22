@@ -36,8 +36,8 @@ mode-0600 files that never enter git or the deploy.
 
 ## The signed manifest
 
-- **Signing.** `make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>` (or `$HERMES_SIGN_KEY`) signs the manifest once per deploy with `hermes manifest sign`,
-  which runs `ssh-keygen -Y sign -n hermes-manifest`: a FIDO2 key asks for one touch and its private key never leaves the token. The signature file is
+- **Signing.** `make deploy` signs the manifest once per deploy, with `SIGN_KEY=~/.ssh/id_ed25519_sk_<token>`, `$HERMES_SIGN_KEY`, or else a key it
+  finds among the ones the canary pins ([deploy.md](deploy.md)). It uses `hermes manifest sign`, which runs `ssh-keygen -Y sign -n hermes-manifest`: a FIDO2 key asks for one touch and its private key never leaves the token. The signature file is
   `manifest.yaml.sig` beside the manifest on each host:
 
   ```

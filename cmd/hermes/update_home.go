@@ -379,6 +379,7 @@ func withVersions(h *update.HomePlanner, m *manifest.Manifest) {
 	h.Tags = c.Tags
 	h.TagDigest = c.Digest
 	h.Range = func(s string) string { return m.Services[s].Update }
+	h.Changelog = func(s string) string { return m.Services[s].Changelog }
 }
 
 // updateWindow is the maintenance window an update run keeps open on this host (hermes #276): before each service it is opened, or extended, for
@@ -472,8 +473,9 @@ func runningOf(ctx context.Context, d *dockeract.Client, dir, compose string) (u
 			r.Digests = im.Digests
 		}
 	}
-	if v, err := exec.CommandContext(ctx, "docker", "image", "inspect", "-f", `{{index .Config.Labels "org.opencontainers.image.version"}}`, r.ImageID).Output(); err == nil {
-		r.Version = strings.TrimSpace(string(v))
+	if v, err := exec.CommandContext(ctx, "docker", "image", "inspect", "-f",
+		`{{index .Config.Labels "org.opencontainers.image.version"}}|{{index .Config.Labels "org.opencontainers.image.source"}}`, r.ImageID).Output(); err == nil {
+		r.Version, r.Source, _ = strings.Cut(strings.TrimSpace(string(v)), "|")
 	}
 	return r, nil
 }
@@ -520,7 +522,7 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	var newer, notes []string
 	for _, it := range p.Items {
 		for _, n := range it.Newer {
-			newer = append(newer, fmt.Sprintf("  %s\t%s\t%s\t%s", itemLabel(it), n.Version, n.Level, n.Why))
+			newer = append(newer, fmt.Sprintf("  %s\t%s\t%s\t%s\t%s", itemLabel(it), n.Version, n.Level, n.Why, n.Notes))
 		}
 		if it.Note != "" {
 			notes = append(notes, fmt.Sprintf("  %s: %s", itemLabel(it), it.Note))
@@ -530,6 +532,20 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 		fmt.Fprintf(w, "\nnewer versions not taken:\n")
 		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 		for _, l := range newer {
+			fmt.Fprintln(tw, l)
+		}
+		tw.Flush()
+	}
+	var takes []string
+	for _, it := range p.Items {
+		if it.Action == update.HomeUpdate && it.Candidate != "" && it.ReleaseNotes != "" {
+			takes = append(takes, fmt.Sprintf("  %s\t%s\t%s", itemLabel(it), it.Candidate, it.ReleaseNotes))
+		}
+	}
+	if len(takes) > 0 {
+		fmt.Fprintf(w, "\nrelease notes of the versions to take:\n")
+		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		for _, l := range takes {
 			fmt.Fprintln(tw, l)
 		}
 		tw.Flush()

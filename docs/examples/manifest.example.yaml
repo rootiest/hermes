@@ -76,6 +76,7 @@ services:
     edge:
       hostnames: [chat.example.com]
     update: patch                 # hermes update moves its pinned tag to the newest patch release (docs/manifest.md, Updates)
+    changelog: "https://chat.example.com/releases#{version}"   # where newer versions' release notes are, when the image does not say
 
   notes-sync:
     logo: none

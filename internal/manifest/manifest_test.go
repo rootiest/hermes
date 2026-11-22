@@ -86,6 +86,7 @@ func TestValidateProblems(t *testing.T) {
 		{"bad hostname", func(s string) string { return s + "    edge: {hostnames: [Not_A_Name]}\n" }, "not a lowercase DNS name"},
 		{"empty edge hostnames", func(s string) string { return s + "    edge: {hostnames: []}\n" }, "at least one hostname"},
 		{"empty version lock", func(s string) string { return s + "    version_lock: {image: \"\"}\n" }, "version_lock.image"},
+		{"changelog not a url", func(s string) string { return s + "    changelog: \"docs/{version}\"\n" }, "changelog: must be an http(s) URL"},
 		{"bad update range", func(s string) string { return s + "    update: major\n" }, "must be patch, minor or none"},
 		{"update range with a lock", func(s string) string { return s + "    update: minor\n    version_lock: {image: \"x:1\"}\n" }, "would move the version that version_lock pins"},
 	}

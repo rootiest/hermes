@@ -323,6 +323,9 @@ type Service struct {
 	// nothing is applied, newer versions are reported). Unset, the tag the compose file names is kept (its image is refreshed within it, as before)
 	// and newer versions are reported. Not with a version_lock other than none: the lock names the version.
 	Update string `yaml:"update,omitempty"`
+	// Changelog is where the service's release notes are, for the update's report of newer versions, when its image does not say (its
+	// org.opencontainers.image.source label) or says wrong: an http(s) URL, where {version} is replaced with the version's tag.
+	Changelog string `yaml:"changelog,omitempty"`
 	// Heartbeat behavior (docs/m1.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists

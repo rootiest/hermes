@@ -282,7 +282,7 @@ func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, recor
 // with the CI jobs (a runner waits for none to run) and the live hosts (a pair on shared data is not updated one copy at a time).
 func localPlanner(m *manifest.Manifest, self, home string, ids []string) *update.HomePlanner {
 	d := dockeract.New(dockeract.DefaultSocket)
-	return &update.HomePlanner{Self: self, Uses: update.LocalUses(m, self, home, ids, standby.ComposeCLI),
+	h := &update.HomePlanner{Self: self, Uses: update.LocalUses(m, self, home, ids, standby.ComposeCLI),
 		Running: func(ctx context.Context, dir, compose string) (update.Running, error) {
 			return runningOf(ctx, d, dir, compose)
 		},
@@ -308,6 +308,8 @@ func localPlanner(m *manifest.Manifest, self, home string, ids []string) *update
 		Live:   func(s string) []string { return update.LiveElsewhere(m, self, s) },
 		Shares: func(s string) bool { return len(m.Services[s].Data) > 0 || m.Services[s].Replica != nil },
 	}
+	withVersions(h, m)
+	return h
 }
 
 // localUpdater is the home's updater without a group: the plans are keyed by service and the archives kept in ~/.hermes-update/services.

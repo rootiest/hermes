@@ -359,6 +359,15 @@ func (m *Manifest) Validate() error {
 		if s.VersionLock != nil && s.VersionLock.Image == "" {
 			add(where+".version_lock.image", "must not be empty")
 		}
+		switch s.Update {
+		case "", UpdateNone:
+		case UpdatePatch, UpdateMinor:
+			if s.VersionLock != nil {
+				add(where+".update", "%s would move the version that version_lock pins: keep one of them (update: none is allowed with a lock)", s.Update)
+			}
+		default:
+			add(where+".update", "must be patch, minor or none, got %q", s.Update)
+		}
 	}
 	// one copier per old pull: the services it fills are installed by Hermes all together, or none
 	for _, stamp := range sortedKeys(byPull) {

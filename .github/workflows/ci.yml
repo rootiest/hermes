@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   pull_request:
+# One run per branch or PR at a time: a newer push cancels the run it supersedes, whose result no longer matters. A PR's next commit cancels the
+# run of its last one, and when PRs are merged back to back only the last merge commit's run finishes (docs/ship-it.md, merge-it).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   test:
     if: github.server_url != 'https://github.com'

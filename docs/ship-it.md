@@ -38,11 +38,23 @@ name; anything left out uses that step's defaults.
 - `CI image` runs only when `go.mod`, `go.sum`, `ci/` or its own workflow changes. It builds on
   the `docker` runner.
 - Both are skipped on the GitHub mirror.
+- `CI` runs one at a time per branch or PR: a newer push cancels the run it supersedes. A
+  cancelled run of a superseded commit is not a failure. Judge the newest commit.
 
 ## merge-it
 - Merge method: merge commit.
-- Always ask before merging, one PR at a time. An approval covers the head commit CI checked; a
-  new push needs a new approval.
+- Always ask before merging. An approval covers the head commit CI checked; a new push needs a
+  new approval.
+- **Batch independent PRs.** When none of the PRs is stacked on another, and each is mergeable
+  with CI green on its current head, merge them back to back without watching CI on each merge
+  commit: `main` does not require a PR to be up to date, and each PR has already passed on its
+  own head. Watch CI once, on the last merge commit. `CI` cancels the runs of the earlier merge
+  commits (`concurrency` in `ci.yml`), so those show as cancelled, not failed.
+- **If that last run fails**, find the merge that broke it: check out each earlier merge commit,
+  oldest first, and run `make test` (faster than waiting on CI for each). The first that fails
+  is the culprit. Fix it forward on a new branch, and deploy nothing until `main` is green.
+- Stacked PRs still merge bottom-up, each retargeted onto `main` once its parent merges. With
+  merge commits nothing needs rebasing, and the wait between them can be skipped in the same way.
 - After the merge, label each issue the PR closed `Reviewed/Fixed`.
 
 ## sync-it

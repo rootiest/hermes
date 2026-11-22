@@ -31,13 +31,17 @@ import (
 const updateUsage = `usage: hermes update services [--sync-standby] [--json] [--manifest FILE] [--host H] [--state FILE] <group>   (on the group's first backup)
        hermes update services --home [--apply] [--service S,...] [--json] [--manifest FILE] [--host H] [--state FILE] <group>   (on the group's home)`
 
-// runUpdate is `hermes update ...`.
+// runUpdate is `hermes update ...`: `services` for a failover group's standby and home, else every service on this host (updateLocal).
 func runUpdate(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "services" {
-		fmt.Fprintln(stderr, updateUsage)
+	switch {
+	case len(args) == 0 || isHelp(args[0]):
+		fmt.Fprintln(stderr, updateLocalUsage)
+		fmt.Fprintln(stderr, strings.Replace(updateUsage, "usage: ", "       ", 1))
 		return 2
+	case args[0] == "services":
+		return updateServices(args[1:], stdout, stderr)
 	}
-	return updateServices(args[1:], stdout, stderr)
+	return updateLocal(args, stdout, stderr)
 }
 
 // updateServices is `hermes update services <group>`: whether the standby holds the images its home runs, and with --sync-standby, pull the

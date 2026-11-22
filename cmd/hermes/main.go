@@ -97,6 +97,7 @@ Commands:
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
   dns plan                   the public names' DNS records against the manifest's dns section, read-only (docs/flip.md)
   update services <group>    whether the standby holds its home's images; --sync-standby pulls them; --home [--apply] updates the home (docs/m4.md)
+  update [--dry-run] all|<service>   update every service on this host within its tag, one at a time, rolled back on failure (docs/m4.md)
   notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)
   maintenance on|off|status  hold this host's notifications below critical during planned work; ends by itself (docs/maintenance.md)
   status post|list|delete|sync   write on the status page's Recent events list, for an audience you name (docs/status-messages.md)

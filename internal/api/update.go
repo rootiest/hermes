@@ -10,13 +10,34 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 )
 
 // StandbySyncer is a first backup's side of a home's update (docs/m4.md, "Updating the home"): it pulls the images the home of group runs now, as
 // `hermes update services --sync-standby` does, and answers with what it did. ErrNotAllowed when caller is not the group's home or this host not its
 // first backup; another error when the sync must not run now (the group is not idle, the kill switch) or could not.
+//
+// updated is the image the home has just updated a service to, when the request names it (nil from a home whose Hermes predates it): the backup
+// takes it as the home's image for that reference whatever the home's catalog lists, since the catalog is refreshed by the home's scans, not by
+// the update, and can still list the old container when the request arrives (hermes #259).
 type StandbySyncer interface {
-	SyncStandby(ctx context.Context, group, caller string) (json.RawMessage, error)
+	SyncStandby(ctx context.Context, group, caller string, updated *SyncImage) (json.RawMessage, error)
+}
+
+// SyncImage is the image the home runs a service on right after updating it: the compose file's reference (normalized), the image ID and the
+// repository@sha256 references it was pulled as.
+type SyncImage struct {
+	Service string   `json:"service"`
+	Ref     string   `json:"ref"`
+	ID      string   `json:"id"`
+	Digests []string `json:"digests,omitempty"`
+}
+
+// SyncRequest is the body of POST /v1/update/sync. Updated is optional: a backup whose Hermes predates it refuses the field (400, an unknown
+// field), and the home then asks again without it.
+type SyncRequest struct {
+	Group   string     `json:"group"`
+	Updated *SyncImage `json:"updated,omitempty"`
 }
 
 // syncPost handles POST /v1/update/sync: the home of a group, having updated a service, asks the group's first backup to follow it. Signed, as a
@@ -26,16 +47,18 @@ func (s *Server) syncPost(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Group string `json:"group"`
-	}
+	var req SyncRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil || req.Group == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a sync request is {\"group\": ...}"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a sync request is {\"group\": ..., \"updated\": {...}}"})
 		return
 	}
-	out, err := s.Sync.SyncStandby(r.Context(), req.Group, id.Name)
+	if u := req.Updated; u != nil && (u.Service == "" || u.Ref == "" || !strings.HasPrefix(u.ID, "sha256:")) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "updated needs a service, a ref and an image id (sha256:...)"})
+		return
+	}
+	out, err := s.Sync.SyncStandby(r.Context(), req.Group, id.Name, req.Updated)
 	switch {
 	case errors.Is(err, ErrNotAllowed):
 		log.Printf("api: refused %s from %s: %v", r.URL.Path, id.Name, err)

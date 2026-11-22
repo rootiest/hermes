@@ -129,11 +129,11 @@ func TestTheDaemonSyncsOnlyForTheGroupsHome(t *testing.T) {
 	}
 	d := daemonSyncer{m: m, self: "heracles", home: t.TempDir()}
 	for _, c := range [][2]string{{"a", "heracles"}, {"zz", "atlas"}} {
-		if _, err := d.SyncStandby(context.Background(), c[0], c[1]); !errors.Is(err, api.ErrNotAllowed) {
+		if _, err := d.SyncStandby(context.Background(), c[0], c[1], nil); !errors.Is(err, api.ErrNotAllowed) {
 			t.Errorf("group %s from %s: %v", c[0], c[1], err)
 		}
 	}
-	if _, err := (daemonSyncer{m: m, self: "atlas"}).SyncStandby(context.Background(), "a", "atlas"); !errors.Is(err, api.ErrNotAllowed) {
+	if _, err := (daemonSyncer{m: m, self: "atlas"}).SyncStandby(context.Background(), "a", "atlas", nil); !errors.Is(err, api.ErrNotAllowed) {
 		t.Errorf("the home is not its own backup: %v", err)
 	}
 	if !backupOfAny(m, "heracles") || backupOfAny(m, "atlas") {

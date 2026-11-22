@@ -91,7 +91,7 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	var plan update.Plan
 	if *sync {
 		var problems []string
-		plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db)
+		plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db, nil)
 		if len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
@@ -119,12 +119,17 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 }
 
 // syncStandbyNow is the sync of a group's standby here, as `--sync-standby` and the home's update (POST /v1/update/sync) ask for: nothing when the
-// group is not idle (the problems say why), else the pulls, each recorded as a failover event.
-func syncStandbyNow(ctx context.Context, m *manifest.Manifest, group, self, home string, db *state.DB) (update.Plan, []string, error) {
+// group is not idle (the problems say why), else the pulls, each recorded as a failover event. updated, when the home's request names it, is the
+// image the home has just updated a service to: it is taken as the home's image for its reference whatever the home's catalog still lists
+// (hermes #259).
+func syncStandbyNow(ctx context.Context, m *manifest.Manifest, group, self, home string, db *state.DB, updated *api.SyncImage) (update.Plan, []string, error) {
 	if problems := syncProblems(ctx, m, group, home, db); len(problems) > 0 {
 		return update.Plan{}, problems, nil
 	}
 	s := standbySyncer(m, group, self, home)
+	if updated != nil {
+		s.HomeImages = update.WithUpdated(s.HomeImages, updated.Ref, update.HomeImage{ID: updated.ID, Digests: updated.Digests})
+	}
 	plan, err := s.Plan(ctx)
 	if err != nil {
 		return plan, nil, err
@@ -143,7 +148,7 @@ type daemonSyncer struct {
 	self, home string
 }
 
-func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string) (json.RawMessage, error) {
+func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string, updated *api.SyncImage) (json.RawMessage, error) {
 	g, ok := d.m.FailoverGroups[group]
 	if !ok || g.Drill || g.Home != caller || !slices.Contains(g.Backups, d.self) {
 		return nil, api.ErrNotAllowed
@@ -153,14 +158,18 @@ func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string) (js
 		return nil, err
 	}
 	defer db.Close()
-	plan, problems, err := syncStandbyNow(ctx, d.m, group, d.self, d.home, db)
+	plan, problems, err := syncStandbyNow(ctx, d.m, group, d.self, d.home, db, updated)
 	switch {
 	case len(problems) > 0:
 		return nil, fmt.Errorf("group %s: not now: %s", group, strings.Join(problems, "; "))
 	case err != nil:
 		return nil, err
 	}
-	log.Printf("update: group %s's standby follows %s: %d synced, %d failed, %d match", group, caller, plan.Count(update.Synced), plan.Count(update.Failed), plan.Count(update.Match))
+	if updated != nil {
+		log.Printf("update: group %s's standby follows %s's update of %s to %s (%s): %s", group, caller, updated.Service, updated.Ref, update.Short(updated.ID), plan.Summary())
+	} else {
+		log.Printf("update: group %s's standby follows %s: %s", group, caller, plan.Summary())
+	}
 	return json.Marshal(plan)
 }
 

@@ -218,3 +218,28 @@ func TestTheUpdateWindowIsSizedToEachService(t *testing.T) {
 		t.Errorf("the owner's window is left as it is: %+v", st)
 	}
 }
+
+// The plan prints each service's version as the tag list tells it, the version it would take, its range, and the newer versions it does not take
+// with why (hermes #277).
+func TestThePlanPrintsVersionsAndWhatWasLeftOut(t *testing.T) {
+	p := update.HomePlan{Home: "prometheus", Items: []update.HomeItem{
+		{Service: "mattermost", Compose: "mattermost", Ref: "mattermost/mattermost-team-edition:12.1.0@sha256:aaa", Range: "patch", Current: "12.1.0",
+			Candidate: "12.1.2", InRange: true, Action: update.HomeUpdate, Detail: "update: patch takes 12.1.2",
+			Newer: []update.Newer{{Version: "13.0.1", Level: "major", Why: "a major: outside update: patch"}}},
+		{Service: "librechat", Compose: "mongodb", Ref: "mongo:latest", Current: "8.0.20", Candidate: "9.0.1", Action: update.HomeOutside, Detail: "latest points at 9.0.1"},
+		{Service: "pds", Compose: "pds", Ref: "ghcr.io/bluesky-social/pds:0.4.5051", Action: update.HomeCurrent, Note: "the registry's tags: no"},
+	}}
+	var b bytes.Buffer
+	printHomePlan(&b, p)
+	s := b.String()
+	for _, want := range []string{"SERVICE", "VERSION", "UPDATE", "mattermost/mattermost-team-edition:12.1.0 ", "12.1.0 -> 12.1.2", "patch", "8.0.20 -> 9.0.1",
+		"newer versions not taken:", "13.0.1", "a major: outside update: patch", "versions not read:", "pds: the registry's tags: no",
+		"3 services: 1 to update, 1 current, 1 outside their range."} {
+		if !strings.Contains(s, want) {
+			t.Errorf("want %q in:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "sha256:aaa") {
+		t.Errorf("the digest pin is left to the JSON:\n%s", s)
+	}
+}

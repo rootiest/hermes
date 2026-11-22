@@ -17,6 +17,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/imageref"
+	"git.rootiest.dev/rootiest/hermes/internal/imagever"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 )
 
@@ -32,6 +33,8 @@ const (
 	HomeNoBackup = "nobackup" // a database of its compose project keeps its data where an update cannot archive it: a rollback could not restore it
 	HomeBusy     = "busy"     // a CI runner while a CI job runs on the host: updated only when none runs
 	HomePaired   = "paired"   // it runs on other hosts at once on shared data: one copy alone is not updated
+	HomeOutside  = "outside"  // its moving tag points at a version outside the range now (a major, a pre-release): reported, not applied
+	HomeManual   = "manual"   // update: none: it is updated by hand, so an update it could take is reported, not applied
 )
 
 // Running is what the home runs for one compose service.
@@ -62,9 +65,20 @@ type HomeItem struct {
 	// Wait are the containers of With that have a Docker healthcheck: each must be healthy again before the update is committed.
 	Wait []string `json:"wait,omitempty"`
 	// Runner is a CI runner: its update checks again, right before it stops it, that no CI job runs on the host.
-	Runner bool   `json:"runner,omitempty"`
-	Action string `json:"action"`
-	Detail string `json:"detail"`
+	Runner bool `json:"runner,omitempty"`
+	// The versions (hermes #277), from the registry's tag list: Range is the manifest's update (patch, minor, none; "" unset), Current the version
+	// that runs, Candidate the version the update takes or the moving tag points at now, InRange whether the range allows it. To is the compose
+	// file's image after the update when it moves the tag ("" when it keeps it). Newer are the newer versions it does not take, with why; Note
+	// says why the versions could not be read.
+	Range     string  `json:"range,omitempty"`
+	Current   string  `json:"current,omitempty"`
+	Candidate string  `json:"candidate,omitempty"`
+	InRange   bool    `json:"in_range,omitempty"`
+	To        string  `json:"to,omitempty"`
+	Newer     []Newer `json:"newer,omitempty"`
+	Note      string  `json:"note,omitempty"`
+	Action    string  `json:"action"`
+	Detail    string  `json:"detail"`
 }
 
 // HomePlan is the home's plan.
@@ -110,6 +124,14 @@ type HomePlanner struct {
 	// at a time.
 	Live   func(service string) []string
 	Shares func(service string) bool
+	// Tags are the tags of an image's repository, and TagDigest what one of them points at (sha256:...), from the registry without pulling (nil: no
+	// versions are looked at, as before hermes #277). Range is a service's update (patch, minor, none; "" unset).
+	Tags      func(ctx context.Context, ref string) ([]string, error)
+	TagDigest func(ctx context.Context, ref, tag string) (string, error)
+	Range     func(service string) string
+	// MoveTags lets an update move a compose file's tag to a newer version inside the range. Off for a failover group's home: the backups' compose
+	// files would still name the old tag.
+	MoveTags bool
 }
 
 // Plan compares each image the home runs with what its tag points at in the registry now. It pulls nothing and changes nothing. only, when not
@@ -165,7 +187,18 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		it.Action, it.Detail = HomeStopped, fmt.Sprintf("%s is %s here: an update starts nothing", run.Container, orNone(run.State))
 		return
 	}
+	if h.Range != nil {
+		it.Range = h.Range(u.Service)
+	}
 	lock := h.Locked(u.Service)
+	vi := h.versions(ctx, u.Ref, run)
+	it.Current = vi.shown()
+	blocked := h.judgeImage(ctx, u, run, named, lock, vi, it)
+	h.report(vi, it, lock, it.Range, blocked)
+}
+
+// judgeImage sets the item's action. It returns why a newer version inside the range is not taken ("" when it is, or there is none).
+func (h *HomePlanner) judgeImage(ctx context.Context, u standby.Use, run Running, named bool, lock string, vi *versionInfo, it *HomeItem) (blocked string) {
 	pinned := imageref.Digest(u.Ref) // a compose file that pins a digest (name:tag@sha256:...) starts that image, whatever the tag points at
 	switch {
 	case strings.Contains(lock, "@"):
@@ -173,17 +206,35 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		it.From = imageref.Name(lock) + "@" + imageref.Digest(lock)
 		if imageref.Name(lock) != imageref.Name(u.Ref) || (pinned != "" && pinned != imageref.Digest(lock)) {
 			it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
-			return
+			return ""
 		}
 		if sameDigest(it.From, run.Digests) {
 			it.Action, it.Detail = HomeCurrent, "at its version_lock"
-			return
+			return ""
 		}
-		h.ready(ctx, u, run, it, "version_lock pins "+lock+": the home converges on it")
-		return
+		h.take(ctx, u, run, it, "version_lock pins "+lock+": the home converges on it")
+		return ""
 	case lock != "" && standby.Normalize(lock) != standby.Normalize(withoutDigest(u.Ref)):
 		it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
-		return
+		return ""
+	}
+	// a pinned version with a newer one inside the range: the update moves the compose file's tag (hermes #277)
+	if vi != nil && vi.err == nil && !vi.moving && vi.curOK && lock == "" {
+		if best, ok := imagever.Best(vi.cur, vi.newer, effectiveRange(it.Range, false)); ok {
+			it.Candidate, it.InRange = best.Tag, true
+			switch {
+			case !h.MoveTags && h.Group != "":
+				blocked = "a failover group's service: moving its tag would leave the backups' compose files on the old one; edit every copy's compose file by hand"
+			case !h.MoveTags:
+				blocked = "this Hermes reports a newer tag but does not move the compose file to it yet"
+			default:
+				h.move(ctx, u, run, best, pinned, it)
+				if it.Action != HomeUpdate {
+					blocked = it.Detail
+				}
+				return blocked
+			}
+		}
 	}
 	var from string
 	if pinned != "" {
@@ -193,14 +244,17 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		var err error
 		from, err = h.Remote(ctx, u.Ref)
 		switch {
+		case errors.Is(err, ErrCannotAsk):
+			it.Action, it.Detail = HomeUnknown, oneLine(err)
+			return blocked
 		case err != nil && !strings.Contains(imageref.Repo(u.Ref), "/"):
 			// a bare name is an official Docker Hub image or one loaded here (rootiest-hub:latest, shipped by ship.sh, names no build): the
 			// registry not having it says which
 			it.Action, it.Detail = HomeBuilt, "no registry has it (built or loaded here): ship it with its own script (rootiest-hub deploy/ship.sh)"
-			return
+			return blocked
 		case err != nil:
 			it.Action, it.Detail = HomeUnknown, "the registry: "+oneLine(err)
-			return
+			return blocked
 		}
 	}
 	it.From = from
@@ -210,17 +264,47 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		} else {
 			it.Action, it.Detail = HomeCurrent, "the tag points at the image that runs"
 		}
-		return
+		return blocked
 	}
 	if lock != "" && !named {
 		it.Action, it.Detail = HomeLocked, fmt.Sprintf("held by version_lock %s: name it with --service %s to update it within the tag", lock, u.Service)
-		return
+		return blocked
 	}
 	if pinned != "" {
-		h.ready(ctx, u, run, it, "the compose file pins "+u.Ref+", not the image that runs")
+		h.take(ctx, u, run, it, "the compose file pins "+u.Ref+", not the image that runs")
+		return blocked
+	}
+	if vi != nil && (vi.moving || vi.err != nil) && !h.guard(ctx, u.Ref, vi, from, it.Range, it) {
+		return blocked
+	}
+	h.take(ctx, u, run, it, "the registry has a newer image for "+u.Ref)
+	return blocked
+}
+
+// take makes the item an update when it may be one: never for a service the manifest says is updated by hand (update: none).
+func (h *HomePlanner) take(ctx context.Context, u standby.Use, run Running, it *HomeItem, why string) {
+	if it.Range == imagever.None {
+		it.Action, it.Detail = HomeManual, "update: none, it is updated by hand: "+why+" (not applied)"
 		return
 	}
-	h.ready(ctx, u, run, it, "the registry has a newer image for "+u.Ref)
+	h.ready(ctx, u, run, it, why)
+}
+
+// move makes the item the move of the compose file's tag to the newer version best (and its digest pin, when the compose file pins one, to what
+// best points at now). The checks of any update run for it: a pinned service that could not move skipped them before hermes #277.
+func (h *HomePlanner) move(ctx context.Context, u standby.Use, run Running, best imagever.V, pinned string, it *HomeItem) {
+	d, err := h.TagDigest(ctx, u.Ref, best.Tag)
+	if err != nil {
+		it.Action, it.Detail = HomeUnknown, "the registry, for "+best.Tag+": "+oneLine(err)
+		return
+	}
+	repo := imageref.Repo(u.Ref)
+	it.From = repo + "@" + d
+	it.To = repo + ":" + best.Tag
+	if pinned != "" {
+		it.To += "@" + d
+	}
+	h.take(ctx, u, run, it, fmt.Sprintf("update: %s takes %s (it runs %s): the compose file is moved to it", it.Range, best.Tag, it.Current))
 }
 
 // ready makes an item an update when the new version can be told to be healthy, and says why not otherwise.

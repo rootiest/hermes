@@ -255,6 +255,26 @@ before it cannot act ([m4g.md](m4g.md); built in steps, not yet live).
 
 `hermes placement` (and `GET /v1/placement`, [api.md](api.md)) shows who serves each group now, its decider and members.
 
+## Updates
+
+A service's `update` is the range `hermes update` may move its image in (design: [m4.md](m4.md), "Newer versions"). The versions come from the
+registry's tag list, never from the image's version label.
+
+| Value | |
+|---|---|
+| unset | The compose file's tag is kept: its image is refreshed within the tag, as before. A moving tag (`latest`, `v3`) is taken only when the version it points at now has the same major as the one that runs. Newer versions are reported |
+| `patch` | Newer releases with the same major and minor (`12.1.0` to `12.1.2`). The compose file's tag is moved to the newest |
+| `minor` | Newer releases with the same major (`12.1.0` to `12.3.0`). A two-number version (`postgres:16.16`) moves to `16.17` |
+| `none` | Updated by hand (LibreChat, PDS, Home Assistant): nothing is applied, not even a new image for the same tag. Newer versions are reported |
+
+Pre-releases are never taken, and majors never. Not with `version_lock` (the lock names the version), except `none`.
+
+```yaml
+services:
+  mattermost:
+    update: patch
+```
+
 ## Icons
 
 `logo` and `icons` name files in `icons/color/` of the rootiest-icons repository. `hermes icons check [--manifest FILE] [--json] <checkout>`

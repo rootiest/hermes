@@ -75,6 +75,7 @@ services:
       - {path: docker/chat/data, kind: postgres, interval: 5m}
     edge:
       hostnames: [chat.example.com]
+    update: patch                 # hermes update moves its pinned tag to the newest patch release (docs/manifest.md, Updates)
 
   notes-sync:
     logo: none
@@ -88,4 +89,5 @@ services:
     logo: example-photos
     compose: docks/photos
     home: home                    # standalone host: no fallbacks
+    update: none                  # updated by hand: newer versions are reported, never applied
     criticality: low

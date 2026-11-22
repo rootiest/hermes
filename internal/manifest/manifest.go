@@ -27,6 +27,13 @@ const (
 	RoleStandalone = "standalone" // observed and monitored, never failed over
 )
 
+// Ranges of a service's update field (imagever's, which the planner reads).
+const (
+	UpdatePatch = "patch"
+	UpdateMinor = "minor"
+	UpdateNone  = "none"
+)
+
 // Kinds of data, and how a standby copy of each is kept (docs/design.md, section 7.2).
 const (
 	KindSQLite   = "sqlite"
@@ -312,6 +319,10 @@ type Service struct {
 	PublicPorts    []int    `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
 	Edge           *Edge    `yaml:"edge,omitempty"`
 	VersionLock    *Lock    `yaml:"version_lock,omitempty"`
+	// Update is the range an update may move the service's image tag in (docs/m4.md, "Newer versions"): patch, minor, or none (updated by hand:
+	// nothing is applied, newer versions are reported). Unset, the tag the compose file names is kept (its image is refreshed within it, as before)
+	// and newer versions are reported. Not with a version_lock other than none: the lock names the version.
+	Update string `yaml:"update,omitempty"`
 	// Heartbeat behavior (docs/m1.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists

@@ -30,6 +30,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/registry"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/update"
@@ -340,7 +341,7 @@ func homeProblems(ctx context.Context, group, self string, db *state.DB) []strin
 func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePlanner {
 	c := &standby.Checker{M: m, Group: group, Self: self, Home: home, Compose: standby.ComposeCLI}
 	d := dockeract.New(dockeract.DefaultSocket)
-	return &update.HomePlanner{Group: group, Self: self, Uses: c.Uses,
+	h := &update.HomePlanner{Group: group, Self: self, Uses: c.Uses,
 		Running: func(ctx context.Context, dir, compose string) (update.Running, error) {
 			return runningOf(ctx, d, dir, compose)
 		},
@@ -355,6 +356,17 @@ func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePla
 		Paths:      func(s string) []string { return failback.ServiceArchivePaths(m, group, s) },
 		Compose:    standby.ComposeCLI, HomeDir: home,
 	}
+	withVersions(h, m)
+	return h
+}
+
+// withVersions has the planner read versions from the registry's tag lists (hermes #277), with one client for the plan so that each repository is
+// asked once, and the manifest's update range of each service.
+func withVersions(h *update.HomePlanner, m *manifest.Manifest) {
+	c := registry.New()
+	h.Tags = c.Tags
+	h.TagDigest = c.Digest
+	h.Range = func(s string) string { return m.Services[s].Update }
 }
 
 // updateWindow is the maintenance window an update run keeps open on this host (hermes #276): before each service it is opened, or extended, for
@@ -456,7 +468,12 @@ func remoteDigest(ctx context.Context, ref string) (string, error) {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(errb.String()))
+		msg := strings.TrimSpace(errb.String())
+		if strings.Contains(msg, "unknown flag") || strings.Contains(msg, "unknown command") || strings.Contains(msg, "is not a docker command") {
+			// an old Docker (Iolaus's): its error must not read as "no registry has it", which says the image was built here
+			return "", fmt.Errorf("%w: %s", update.ErrCannotAsk, firstLine(msg))
+		}
+		return "", fmt.Errorf("%v: %s", err, msg)
 	}
 	var man struct {
 		Digest string `json:"digest"`
@@ -474,27 +491,69 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 		fmt.Fprintf(w, "group %s: the home %s against the registry\n", p.Group, p.Home)
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "SERVICE\tIMAGE\tRUNS\tVERSION\tACTION\tDETAIL")
+	fmt.Fprintln(tw, "SERVICE\tIMAGE\tVERSION\tUPDATE\tACTION\tDETAIL")
 	for _, it := range p.Items {
-		v := it.Version
-		if v == "" {
-			v = "-"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", itemLabel(it), it.Ref, update.Short(it.OldID), v, strings.ToUpper(it.Action), it.Detail)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", itemLabel(it), shortRef(it.Ref), versionShown(it), orDash(it.Range), strings.ToUpper(it.Action), it.Detail)
 	}
 	tw.Flush()
 	for _, u := range p.Unread {
 		fmt.Fprintf(w, "not read: %s\n", u)
 	}
+	var newer, notes []string
+	for _, it := range p.Items {
+		for _, n := range it.Newer {
+			newer = append(newer, fmt.Sprintf("  %s\t%s\t%s\t%s", itemLabel(it), n.Version, n.Level, n.Why))
+		}
+		if it.Note != "" {
+			notes = append(notes, fmt.Sprintf("  %s: %s", itemLabel(it), it.Note))
+		}
+	}
+	if len(newer) > 0 {
+		fmt.Fprintf(w, "\nnewer versions not taken:\n")
+		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		for _, l := range newer {
+			fmt.Fprintln(tw, l)
+		}
+		tw.Flush()
+	}
+	if len(notes) > 0 {
+		fmt.Fprintf(w, "\nversions not read:\n%s\n", strings.Join(notes, "\n"))
+	}
 	parts := []string{fmt.Sprintf("%d to update", p.Count(update.HomeUpdate)), fmt.Sprintf("%d current", p.Count(update.HomeCurrent))}
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
-		{update.HomePaired, "paired"}, {update.HomeUnknown, "unknown"}} {
+		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"}, {update.HomeUnknown, "unknown"}} {
 		if n := p.Count(c.action); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}
 	}
 	fmt.Fprintf(w, "\n%d services: %s.\n", len(p.Items), strings.Join(parts, ", "))
+}
+
+// versionShown is an item's version as the plan prints it: the version that runs (from the tag list, else "-"), and the version it would take or
+// its moving tag points at: "12.1.0 -> 12.1.2".
+func versionShown(it update.HomeItem) string {
+	v := orDash(it.Current)
+	if it.Candidate != "" && it.Candidate != it.Current {
+		v += " -> " + it.Candidate
+	}
+	return v
+}
+
+// shortRef is an image reference without its digest pin, which the plan's JSON keeps.
+func shortRef(ref string) string {
+	repo, tag, _ := imageref.Split(ref)
+	if tag == "" {
+		return repo
+	}
+	return repo + ":" + tag
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // updateWatch is the standing report-only run of the home's plan (docs/m4.md, "Updating the home"): each real group's home asks the registry once a

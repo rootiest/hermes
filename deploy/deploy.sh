@@ -5,8 +5,8 @@
 #
 #   -m MANIFEST   ship this manifest file as it is (default: $HERMES_MANIFEST, else manifest/manifest.yaml of rootiest-infra's origin/main)
 #   -w            build Hermes from this working tree (default: from origin/main, whatever is checked out here)
-#   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY). A host that pins owner
-#                 keys installs only a manifest one of them signed; without a key the manifest goes unsigned.
+#   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
+#                 A host that pins owner keys installs only a manifest one of them signed.
 #   -n            dry run: build and check, print the plan, change nothing
 #   host ...      manifest host names; default is every host, in that order. The first one named (else the first by name) is the canary.
 #
@@ -24,6 +24,13 @@
 # done, when it is interrupted (it says which hosts were left), or when a host refuses the release (rolled back, or its manifest refused)
 # before any host has taken it: that is a bad build or manifest, and trying again would only restart Hermes everywhere each round. Signing
 # happens once, before any host: a signing that fails stops the deploy with nothing changed.
+#
+# Without -k or $HERMES_SIGN_KEY, deploy.sh finds the key. It reads the owner keys the canary pins (~/.config/hermes/owner.keys), then signs with
+#   1. the inserted YubiKey's SSH key, as $HERMES_YK_KEY prints it (default: the owner's fish function `yk-key current --ssh-key --silent`,
+#      when fish has it; empty turns this off), if that key is pinned; an inserted key that is not pinned stops the deploy, naming the pinned ones;
+#   2. else each pinned key with a private key file in $HERMES_SIGN_KEY_DIR (default ~/.ssh), in name order, until one signs. A FIDO2 key that is
+#      not plugged in fails at once, without asking for a touch, so only the one that is plugged in asks.
+# A canary that pins no keys takes an unsigned manifest, as before. When the canary cannot be read, every key file there is tried.
 set -euo pipefail
 unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
 cd -- "$(dirname -- "$0")/.." || exit 1
@@ -31,6 +38,7 @@ cd -- "$(dirname -- "$0")/.." || exit 1
 MANIFEST=${HERMES_MANIFEST:-}
 INFRA=${HERMES_INFRA:-../rootiest-infra}
 SIGN_KEY=${HERMES_SIGN_KEY:-}
+SIGN_KEY_DIR=${HERMES_SIGN_KEY_DIR:-$HOME/.ssh}
 DRY=0
 LOCAL=0
 while getopts "m:wk:nh" opt; do
@@ -106,26 +114,98 @@ for h in "${want[@]}"; do
 done
 
 echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary: ${want[0]})"
-[ "$DRY" = 1 ] && { echo "deploy: dry run, nothing changed"; exit 0; }
+
+SSH=${DEPLOY_SSH:-ssh}
+SCP=${DEPLOY_SCP:-scp}
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+
+# fingerprint FILE: the SHA256 fingerprint of a public key file, empty if it is not one.
+fingerprint() { ssh-keygen -lf "$1" 2>/dev/null | awk '{print $2}' | head -1; }
+
+# pinned_keys: the owner keys the canary pins, one fingerprint per line; prints "unknown" when the canary cannot be read.
+pinned_keys() {
+  local alias keys
+  alias=$(printf '%s\n' "$table" | awk -F'\t' -v h="${want[0]}" '$1 == h { print $2 }')
+  if ! keys=$("$SSH" "${SSH_OPTS[@]}" "$alias" cat .config/hermes/owner.keys 2>/dev/null </dev/null) && ! "$SSH" "${SSH_OPTS[@]}" "$alias" true </dev/null 2>/dev/null; then
+    echo unknown; return
+  fi
+  [ -n "$keys" ] || return 0
+  printf '%s\n' "$keys" >"$tmp/owner.keys"
+  ssh-keygen -lf "$tmp/owner.keys" 2>/dev/null | awk '{print $2}'
+}
+
+# inserted_key: the SSH key file of the inserted YubiKey, from $HERMES_YK_KEY or the owner's yk-key; empty when there is none or no way to tell.
+inserted_key() {
+  if [ -n "${HERMES_YK_KEY+set}" ]; then
+    [ -n "$HERMES_YK_KEY" ] || return 0
+    bash -c "$HERMES_YK_KEY" 2>/dev/null | head -1 || true
+  elif command -v fish >/dev/null && fish -c 'functions -q yk-key' 2>/dev/null; then
+    fish -c 'yk-key current --ssh-key --silent' 2>/dev/null | head -1 || true
+  fi
+}
+
+if [ -z "$SIGN_KEY" ]; then
+  pins=$(pinned_keys)
+  if [ -z "$pins" ]; then
+    echo "deploy: warning: the manifest is not signed: ${want[0]} pins no owner keys (no -k or \$HERMES_SIGN_KEY given)" >&2
+  else
+    [ "$pins" = unknown ] && echo "deploy: warning: could not read the owner keys ${want[0]} pins; trying every key in $SIGN_KEY_DIR" >&2
+    pinned() { [ "$pins" = unknown ] || grep -qxF -- "$1" <<<"$pins"; }
+    candidates=()
+    yk=$(inserted_key)
+    if [ -n "$yk" ]; then
+      yk=${yk/#\~/$HOME}
+      if [ -f "$yk" ] && pinned "$(fingerprint "$yk.pub")"; then
+        candidates=("$yk")
+        echo "deploy: the inserted YubiKey's SSH key is $yk, and ${want[0]} pins it"
+      else
+        echo "deploy: the inserted YubiKey's SSH key, $yk, is not one ${want[0]} pins: plug in one that is, or name it with -k" >&2
+        names=()
+        for pub in "$SIGN_KEY_DIR"/*.pub; do [ -f "$pub" ] && pinned "$(fingerprint "$pub")" && names+=("${pub%.pub}"); done
+        echo "deploy: pinned keys with a key file here: ${names[*]:-none}; pinned fingerprints: $(tr '\n' ' ' <<<"$pins")" >&2
+        exit 1
+      fi
+    else
+      for pub in "$SIGN_KEY_DIR"/*.pub; do
+        [ -f "$pub" ] && [ -f "${pub%.pub}" ] && pinned "$(fingerprint "$pub")" && candidates+=("${pub%.pub}")
+      done
+    fi
+    [ ${#candidates[@]} -gt 0 ] || { echo "deploy: no key file in $SIGN_KEY_DIR matches the owner keys ${want[0]} pins; name one with -k" >&2; exit 1; }
+    SIGN_KEY=auto
+  fi
+fi
+
+if [ "$DRY" = 1 ]; then
+  case "$SIGN_KEY" in
+    "") ;;
+    auto) echo "deploy: would sign with the first of: ${candidates[*]}" ;;
+    *) echo "deploy: would sign with $SIGN_KEY" ;;
+  esac
+  echo "deploy: dry run, nothing changed"; exit 0
+fi
 
 # One signature for the whole deploy (one touch of a FIDO2 key), made fresh, so it is never older than what the hosts run.
 SIG=""
 if [ -n "$SIGN_KEY" ]; then
   mkdir "$tmp/sig"
   SIG="$tmp/sig/manifest.yaml.sig"
-  echo "deploy: signing the manifest with $SIGN_KEY (touch the key if it asks)"
-  "$BIN" manifest sign --key "$SIGN_KEY" --out "$SIG" "$MANIFEST" | sed 's/^/deploy: /'
-else
-  echo "deploy: warning: the manifest is not signed (no -k or \$HERMES_SIGN_KEY): hosts that pin owner keys will refuse it" >&2
+  if [ "$SIGN_KEY" != auto ]; then candidates=("$SIGN_KEY"); fi
+  signed=""
+  for key in "${candidates[@]}"; do
+    echo "deploy: signing the manifest with $key (touch the key if it asks)"
+    if "$BIN" manifest sign --key "$key" --out "$SIG" "$MANIFEST" 2>"$tmp/sign.err" | sed 's/^/deploy: /' && [ -s "$SIG" ]; then
+      signed=$key; break
+    fi
+    sed 's/^/deploy:   /' "$tmp/sign.err" >&2
+    [ ${#candidates[@]} -gt 1 ] && echo "deploy: $key did not sign (not plugged in?); trying the next" >&2
+  done
+  [ -n "$signed" ] || { echo "deploy: no key signed the manifest; nothing was deployed" >&2; exit 1; }
 fi
 
-SSH=${DEPLOY_SSH:-ssh}
-SCP=${DEPLOY_SCP:-scp}
 WAIT=${DEPLOY_WAIT:-60}
 WAIT_MAX=${DEPLOY_WAIT_MAX:-900}
 POLL=${DEPLOY_POLL:-3}
 POLL_MAX=${DEPLOY_POLL_MAX:-300} # how long one round follows an install before it counts as not finished (it goes on; the next round looks again)
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 RUN=$(date -u +%Y%m%dT%H%M%S)-$$
 linger_notes=()
 accepted=0

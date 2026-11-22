@@ -21,11 +21,15 @@ make deploy HOSTS="prometheus"    # just those hosts (the first one named is the
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
 make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead of rootiest-infra's origin/main
 make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
-make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign the manifest for this deploy (one touch); or set $HERMES_SIGN_KEY
+make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
 ```
 
-A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)); without `SIGN_KEY` the deploy warns and ships the
-manifest unsigned, which such a host refuses before it changes anything.
+A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)). Without `SIGN_KEY` or `$HERMES_SIGN_KEY`, the
+deploy finds the key before it touches any host: it reads the owner keys the canary pins, then signs with the inserted YubiKey's SSH key when the
+owner's `yk-key` fish function (or `$HERMES_YK_KEY`, a command that prints a key file) names one the canary pins, and otherwise tries each pinned
+key with a key file in `~/.ssh` (`$HERMES_SIGN_KEY_DIR`) in name order. A FIDO2 key that is not plugged in fails at once without asking for a touch,
+so only the plugged-in one asks. An inserted key that is not pinned, or no pinned key file at all, stops the deploy with nothing changed and names
+the pinned keys. A canary that pins no keys gets the manifest unsigned, with a warning. `DRY=1` says which key it would use.
 
 ### What ships: origin/main
 

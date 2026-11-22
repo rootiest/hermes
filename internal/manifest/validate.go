@@ -359,6 +359,11 @@ func (m *Manifest) Validate() error {
 		if s.VersionLock != nil && s.VersionLock.Image == "" {
 			add(where+".version_lock.image", "must not be empty")
 		}
+		if s.Changelog != "" {
+			if u, err := url.Parse(strings.ReplaceAll(s.Changelog, "{version}", "1.0.0")); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				add(where+".changelog", "must be an http(s) URL ({version} is replaced with the version), got %q", s.Changelog)
+			}
+		}
 		switch s.Update {
 		case "", UpdateNone:
 		case UpdatePatch, UpdateMinor:

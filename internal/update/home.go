@@ -47,6 +47,8 @@ type Running struct {
 	State     string   // running, exited, ...
 	// ComposeFiles are the compose files of its project, as its com.docker.compose.project.config_files label lists them.
 	ComposeFiles []string
+	// Source is its org.opencontainers.image.source label: the repository it is built from, where its release notes are.
+	Source string
 }
 
 // HomeItem is one service of the home's plan, and everything an update of it needs, so that an interrupted update is rebuilt as it was.
@@ -81,9 +83,11 @@ type HomeItem struct {
 	File    string  `json:"file,omitempty"`
 	Written string  `json:"written,omitempty"`
 	Newer   []Newer `json:"newer,omitempty"`
-	Note    string  `json:"note,omitempty"`
-	Action  string  `json:"action"`
-	Detail  string  `json:"detail"`
+	// ReleaseNotes is where to read about the candidate (ReleaseNotes; each Newer has its own).
+	ReleaseNotes string `json:"release_notes,omitempty"`
+	Note         string `json:"note,omitempty"`
+	Action       string `json:"action"`
+	Detail       string `json:"detail"`
 }
 
 // HomePlan is the home's plan.
@@ -138,6 +142,8 @@ type HomePlanner struct {
 	// files would still name the old tag. ImageAt is the compose file that names a compose service's image, and the image as it writes it.
 	MoveTags bool
 	ImageAt  func(dir, service string, files []string) (file, image string, err error)
+	// Changelog is a service's changelog URL in the manifest ("" when it has none): the first source of release notes.
+	Changelog func(service string) string
 	// Copies are the hosts that keep a standby copy of a service, each with a compose file of its own (nil: none). Its tag is not moved here.
 	Copies func(service string) []string
 }
@@ -203,6 +209,18 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 	it.Current = vi.shown()
 	blocked := h.judgeImage(ctx, u, run, named, lock, vi, it)
 	h.report(vi, it, lock, it.Range, blocked)
+	if vi != nil {
+		cl := ""
+		if h.Changelog != nil {
+			cl = h.Changelog(u.Service)
+		}
+		for i := range it.Newer {
+			it.Newer[i].Notes = ReleaseNotes(cl, run.Source, u.Ref, it.Newer[i].Version)
+		}
+		if it.Candidate != "" {
+			it.ReleaseNotes = ReleaseNotes(cl, run.Source, u.Ref, it.Candidate)
+		}
+	}
 }
 
 // judgeImage sets the item's action. It returns why a newer version inside the range is not taken ("" when it is, or there is none).

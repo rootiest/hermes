@@ -269,10 +269,16 @@ registry's tag list, never from the image's version label.
 
 Pre-releases are never taken, and majors never. Not with `version_lock` (the lock names the version), except `none`.
 
+`changelog` is where the service's release notes are, an http(s) URL in which `{version}` is replaced with a version's tag. The plan links each
+newer version to its notes from the first source that has them: `changelog`, else the releases of the repository the image's
+`org.opencontainers.image.source` label names when it is on GitHub, Gitea or Codeberg, else the registry's page of the tag (Docker Hub, ghcr.io).
+Give it where those are wrong or missing (PDS publishes no GitHub releases).
+
 ```yaml
 services:
   mattermost:
     update: patch
+    changelog: "https://example.com/mattermost/releases/{version}"
 ```
 
 ## Icons

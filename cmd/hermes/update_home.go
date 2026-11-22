@@ -177,7 +177,11 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return false
 	}
-	fmt.Fprintf(stdout, "updating %s: %s -> %s\n", itemLabel(it), update.Short(it.OldID), it.From)
+	if it.To != "" {
+		fmt.Fprintf(stdout, "updating %s: %s -> %s (%s moves to %s)\n", itemLabel(it), orDash(it.Current), it.Candidate, it.File, it.To)
+	} else {
+		fmt.Fprintf(stdout, "updating %s: %s -> %s\n", itemLabel(it), update.Short(it.OldID), it.From)
+	}
 	res, err := runner.Run(ctx, u.PlanFor(p.ID, it))
 	if err != nil {
 		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
@@ -189,13 +193,21 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	_ = os.Remove(pending)
 	switch res.Status {
 	case state.PlanDone:
-		record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", itemLabel(it), it.From, update.Short(it.OldID), u.Archive(p.ID)))
+		if it.To != "" {
+			record(fmt.Sprintf("updated %s from %s to %s: %s now names %s (was %s; the file and data from before: %s, %s)", itemLabel(it), orDash(it.Current),
+				it.Candidate, it.File, it.To, update.Short(it.OldID), u.ComposeBackup(p.ID, it.File), u.Archive(p.ID)))
+		} else {
+			record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", itemLabel(it), it.From, update.Short(it.OldID), u.Archive(p.ID)))
+		}
 		fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
 		return true
 	case state.PlanUndone:
 		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
 		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
 			itemLabel(it), res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
+		if it.To != "" {
+			fmt.Fprintf(stderr, "hermes: %s names %s again\n", it.File, it.Written)
+		}
 	default:
 		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", itemLabel(it), res.Err, it.Service, p.ID)
@@ -436,15 +448,21 @@ func runningOf(ctx context.Context, d *dockeract.Client, dir, compose string) (u
 	if id == "" {
 		return r, nil // not created
 	}
-	out, err = exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.Name}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}yes{{end}}", id).Output()
+	out, err = exec.CommandContext(ctx, "docker", "inspect", "-f",
+		`{{.Name}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}yes{{end}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}`, id).Output()
 	if err != nil {
 		return r, fmt.Errorf("docker inspect %s: %w", id, err)
 	}
 	f := strings.Split(strings.TrimSpace(string(out)), "|")
-	if len(f) != 4 {
+	if len(f) != 5 {
 		return r, fmt.Errorf("docker inspect %s: %q", id, out)
 	}
 	r.Container, r.ImageID, r.State, r.Healthy = strings.TrimPrefix(f[0], "/"), f[1], f[2], f[3] == "yes"
+	for _, cf := range strings.Split(f[4], ",") {
+		if cf = strings.TrimSpace(cf); cf != "" {
+			r.ComposeFiles = append(r.ComposeFiles, cf)
+		}
+	}
 	ims, err := d.Images(ctx)
 	if err != nil {
 		return r, err

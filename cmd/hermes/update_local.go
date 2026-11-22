@@ -309,6 +309,8 @@ func localPlanner(m *manifest.Manifest, self, home string, ids []string) *update
 		Shares: func(s string) bool { return len(m.Services[s].Data) > 0 || m.Services[s].Replica != nil },
 	}
 	withVersions(h, m)
+	h.MoveTags, h.ImageAt = true, update.ImageAt // a service outside the groups has one compose file to move: its own
+	h.Copies = func(s string) []string { return m.Services[s].Fallbacks }
 	return h
 }
 

@@ -66,6 +66,9 @@ func versionPlanner(ref, runs, label string, reg *fakeRegistry, rng string) *Hom
 		Paths:      func(string) []string { return nil },
 		Tags:       reg.Tags, TagDigest: reg.Digest,
 		Range: func(string) string { return rng },
+		ImageAt: func(dir, _ string, _ []string) (string, string, error) {
+			return dir + "/compose.yaml", ref, nil
+		},
 	}
 }
 
@@ -274,5 +277,40 @@ func TestATagListTooLongToRead(t *testing.T) {
 	h.Tags = tooMany
 	if it := planOne(t, h); it.Action != HomeUnknown {
 		t.Errorf("latest: %+v", it)
+	}
+}
+
+// A moving tag pinned to a digest (valkey:9@sha256:...) with a range: the pin moves on the same tag when the version it points at now is inside
+// the range; unset, the pin is the owner's and stays.
+func TestAPinnedMovingTagRefreshesItsPin(t *testing.T) {
+	reg := &fakeRegistry{
+		tags: map[string][]string{"docker.io/valkey/valkey": {"9", "9.0", "9.0.1", "9.0.2", "10.0.0"}},
+		digests: map[string]map[string]string{"docker.io/valkey/valkey": {
+			"9": "sha256:v2", "9.0": "sha256:v2", "9.0.1": "sha256:v1", "9.0.2": "sha256:v2", "10.0.0": "sha256:v10"}},
+	}
+	h := versionPlanner("docker.io/valkey/valkey:9@sha256:v1", "sha256:v1", "", reg, "minor")
+	h.MoveTags = true
+	it := planOne(t, h)
+	if it.Action != HomeUpdate || it.Current != "9.0.1" || it.Candidate != "9.0.2" || it.To != "docker.io/valkey/valkey:9@sha256:v2" || it.From != "docker.io/valkey/valkey@sha256:v2" {
+		t.Fatalf("%+v", it)
+	}
+	if got := newerOf(it); got != "10.0.0(major): outside the tag 9 the compose file names" {
+		t.Errorf("newer: %s", got)
+	}
+	h = versionPlanner("docker.io/valkey/valkey:9@sha256:v1", "sha256:v1", "", reg, "")
+	h.MoveTags = true
+	if it := planOne(t, h); it.Action != HomeCurrent || it.To != "" {
+		t.Errorf("unset: %+v", it)
+	}
+}
+
+// A service with standby copies elsewhere keeps its tag: their compose files would still name the old one.
+func TestAServiceWithStandbyCopiesDoesNotMoveItsTag(t *testing.T) {
+	h := versionPlanner(mmRef, "sha256:a", "", mattermost, "patch")
+	h.MoveTags = true
+	h.Copies = func(string) []string { return []string{"heracles"} }
+	it := planOne(t, h)
+	if it.Action != HomeCurrent || it.To != "" || !strings.Contains(newerOf(it), "12.1.2(patch): in range, not taken: its standby copies on heracles") {
+		t.Errorf("%+v %s", it, newerOf(it))
 	}
 }

@@ -314,3 +314,14 @@ func TestAServiceWithStandbyCopiesDoesNotMoveItsTag(t *testing.T) {
 		t.Errorf("%+v %s", it, newerOf(it))
 	}
 }
+
+// An image pinned by its digest alone names no tag to follow: its pin stays.
+func TestADigestWithoutATagIsNotRefreshed(t *testing.T) {
+	reg := &fakeRegistry{tags: map[string][]string{"docker.io/valkey/valkey": {"latest", "9.0.1", "9.0.2"}},
+		digests: map[string]map[string]string{"docker.io/valkey/valkey": {"latest": "sha256:v2", "9.0.1": "sha256:v1", "9.0.2": "sha256:v2"}}}
+	h := versionPlanner("docker.io/valkey/valkey@sha256:v1", "sha256:v1", "", reg, "minor")
+	h.MoveTags = true
+	if it := planOne(t, h); it.Action != HomeCurrent || it.To != "" {
+		t.Errorf("%+v", it)
+	}
+}

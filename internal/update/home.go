@@ -248,8 +248,8 @@ func (h *HomePlanner) judgeImage(ctx context.Context, u standby.Use, run Running
 		}
 	}
 	// a moving tag pinned to a digest (latest@sha256:..., valkey:9@sha256:...) with a range: the pin moves to what the tag points at now, when the
-	// guard allows its version
-	if vi != nil && vi.err == nil && vi.moving && pinned != "" && lock == "" && h.MoveTags && effectiveRange(it.Range, false) != "" {
+	// guard allows its version (an image pinned by digest alone names no tag to follow)
+	if _, named, _ := imageref.Split(u.Ref); named != "" && vi != nil && vi.err == nil && vi.moving && pinned != "" && lock == "" && h.MoveTags && effectiveRange(it.Range, false) != "" {
 		d, err := h.TagDigest(ctx, u.Ref, vi.tag)
 		switch {
 		case err != nil:

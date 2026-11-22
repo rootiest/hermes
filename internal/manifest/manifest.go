@@ -184,6 +184,7 @@ type Maintenance struct {
 // Defaults of the prune and ci-volumes tasks.
 const (
 	DefaultBuildCacheOlderThan = "168h"
+	DefaultSupersededKeep      = 1 // superseded images kept per repository as rollback points
 	DefaultVolumesOlderThan    = "6h"
 )
 
@@ -194,6 +195,10 @@ type PruneConfig struct {
 	CIImageTags         []string `yaml:"ci_image_tags,omitempty"`
 	DanglingImages      *bool    `yaml:"dangling_images,omitempty"`        // untagged images nothing uses (default true)
 	BuildCacheOlderThan string   `yaml:"build_cache_older_than,omitempty"` // unused build cache older than this (default 168h)
+	// SupersededOlderThan turns on the superseded-tags kind (off unless set): tagged images that no container uses, of a repository a container here
+	// runs a newer image of, built longer ago than this. SupersededKeep (default 1) of the newest such images per repository stay as rollback points.
+	SupersededOlderThan string `yaml:"superseded_older_than,omitempty"`
+	SupersededKeep      *int   `yaml:"superseded_keep,omitempty"`
 }
 
 // CIVolumesConfig is the ci-volumes task. Volumes named GITEA-ACTIONS-TASK-* that no container references are removed once older than VolumesOlderThan.

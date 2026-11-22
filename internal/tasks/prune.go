@@ -21,6 +21,10 @@ type PruneSettings struct {
 	CIImageTags         []string
 	Dangling            bool
 	BuildCacheOlderThan time.Duration
+	// SupersededOlderThan turns on the superseded-tags kind (0, the default, leaves it off): tagged images of a repository a container here runs a
+	// newer image of, built longer ago than this. SupersededKeep of them, the newest, stay per repository as rollback points.
+	SupersededOlderThan time.Duration
+	SupersededKeep      int
 }
 
 // PruneSettingsFrom resolves the manifest's settings.
@@ -34,11 +38,20 @@ func PruneSettingsFrom(c manifest.PruneConfig) (PruneSettings, error) {
 	if s.BuildCacheOlderThan, err = time.ParseDuration(age); err != nil {
 		return s, fmt.Errorf("build_cache_older_than: %w", err)
 	}
+	if c.SupersededOlderThan != "" {
+		if s.SupersededOlderThan, err = time.ParseDuration(c.SupersededOlderThan); err != nil {
+			return s, fmt.Errorf("superseded_older_than: %w", err)
+		}
+	}
+	s.SupersededKeep = manifest.DefaultSupersededKeep
+	if c.SupersededKeep != nil {
+		s.SupersededKeep = *c.SupersededKeep
+	}
 	return s, nil
 }
 
-// Prune removes, and only removes: tags of CI image repositories other than :latest that no container uses, untagged images that nothing uses, and
-// unused build cache older than a limit. Every kind is a closed set: there is no "all unused images" mode (docs/m2.md, rule 1). It replaces ci-prune.sh,
+// Prune removes, and only removes: tags of CI image repositories other than :latest that no container uses, untagged images that nothing uses,
+// unused build cache older than a limit, and (when set) old images of a repository that a container here runs a newer image of. Every kind is a closed set: there is no "all unused images" mode (docs/m2.md, rule 1). It replaces ci-prune.sh,
 // the prune part of maintain.sh and Iolaus's `docker image prune -af`.
 type Prune struct {
 	Docker dockeract.API
@@ -94,6 +107,7 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 	var items []Item
 	var skippedInUse int
 	var tags, dangling, cache int
+	planned := map[string]bool{} // images a rule above already planned, so a later rule does not plan them twice
 
 	// 1. Tags of CI image repositories other than :latest.
 	for _, im := range imgs {
@@ -127,6 +141,7 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 			items = append(items, it)
 		}
 		tags += len(cand)
+		planned[im.ID] = true
 	}
 
 	// 2. Untagged images nothing uses. "Untagged" is Docker's own meaning (what `docker images -f dangling=true` lists, what `docker image prune` removes):
@@ -172,6 +187,17 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		}
 	}
 
+	// 4. Superseded tags (off unless set): see planSuperseded.
+	var superseded, rollback int
+	if p.Set.SupersededOlderThan > 0 {
+		var sitems []Item
+		sitems, rollback = planSuperseded(imgs, cts, never, planned, p.now().Add(-p.Set.SupersededOlderThan), p.Set.SupersededKeep, p.Set.SupersededOlderThan)
+		for _, it := range sitems {
+			items = append(items, it)
+			superseded++
+		}
+	}
+
 	// The second guard: a plan that names anything on the never-remove list is a bug or a bad setting, and the whole run stops.
 	byID := map[string]dockeract.Image{}
 	for _, im := range imgs {
@@ -199,6 +225,12 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		return items[i].ID < items[j].ID
 	})
 	note := fmt.Sprintf("%d CI tags, %d untagged images, %d build cache records", tags, dangling, cache)
+	if p.Set.SupersededOlderThan > 0 {
+		note += fmt.Sprintf(", %d superseded tags", superseded)
+		if rollback > 0 {
+			note += fmt.Sprintf(" (%d older images kept as rollback points)", rollback)
+		}
+	}
 	if skippedInUse > 0 {
 		note += fmt.Sprintf("; %d left alone because a container uses them", skippedInUse)
 	}

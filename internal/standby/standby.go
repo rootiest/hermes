@@ -108,8 +108,13 @@ type Compose struct {
 type ComposeService struct {
 	Image    string
 	Build    *ComposeBuild
-	Networks []string // the keys of the networks it joins
+	Networks []string        // the keys of the networks it joins
+	Volumes  []ComposeVolume // what it mounts, as compose resolved it
 }
+
+// ComposeVolume is one mount of a compose service: Type "bind" (Source an absolute host path), "volume" (Source a volume's name, "" for an
+// anonymous one) or another compose type; Target is the path inside the container.
+type ComposeVolume struct{ Type, Source, Target string }
 
 // ComposeBuild is a service's build: the context directory (absolute) and the Dockerfile in it.
 type ComposeBuild struct{ Context, Dockerfile string }

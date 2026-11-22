@@ -105,21 +105,13 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		fmt.Fprintln(stdout, "Nothing to update.")
 		return 0
 	}
-	opened := false
-	if st, _ := maintenance.Read(defaultMaintenancePath(), time.Now()); !st.Active {
-		if _, err := maintenance.Open(defaultMaintenancePath(), time.Now(), 30*time.Minute, "updating group "+group+"'s services"); err == nil {
-			opened = true
-		}
-	}
-	defer func() {
-		if opened {
-			_ = maintenance.Close(defaultMaintenancePath())
-		}
-	}()
+	win := &updateWindow{path: defaultMaintenancePath(), reason: "updating group " + group + "'s services"}
+	defer win.close()
 	for _, it := range plan.Items {
 		if it.Action != update.HomeUpdate {
 			continue
 		}
+		win.cover(u.Budget(it, len(g.Backups) > 0))
 		id := "update-" + group + "-" + it.Service + "-" + time.Now().UTC().Format("20060102T150405")
 		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingUpdate{ID: id, Item: it}, stdout, stderr); code != 0 {
 			return code
@@ -340,6 +332,43 @@ func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePla
 		},
 		HealthHTTP: func(s string) string { return m.Services[s].Health.HTTP },
 		Paths:      func(s string) []string { return failback.ServiceArchivePaths(m, group, s) },
+		Compose:    standby.ComposeCLI, HomeDir: home,
+	}
+}
+
+// updateWindow is the maintenance window an update run keeps open on this host (hermes #276): before each service it is opened, or extended, for
+// that service's budget (update.Updater.Budget), so that a long run never outlives it and a run that dies leaves one that ends within a service's
+// budget. A window someone else opened is left as it is. close ends the run's own window.
+type updateWindow struct {
+	path, reason string
+	owned        bool
+	now          func() time.Time
+}
+
+func (w *updateWindow) cover(d time.Duration) {
+	now := time.Now()
+	if w.now != nil {
+		now = w.now()
+	}
+	st, _ := maintenance.Read(w.path, now)
+	switch {
+	case st.Active && (!w.owned || st.Reason != w.reason):
+		return // the owner's own window (or one opened since): theirs to end
+	case st.Active && st.Remaining(now) >= d:
+		return
+	}
+	d = min(max(d, maintenance.Min), maintenance.Max)
+	if _, err := maintenance.Open(w.path, now, d, w.reason); err == nil {
+		w.owned = true
+	}
+}
+
+func (w *updateWindow) close() {
+	if !w.owned {
+		return
+	}
+	if st, _ := maintenance.Read(w.path, time.Now()); st.Reason == w.reason {
+		_ = maintenance.Close(w.path)
 	}
 }
 
@@ -432,9 +461,9 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	for _, u := range p.Unread {
 		fmt.Fprintf(w, "not read: %s\n", u)
 	}
-	fmt.Fprintf(w, "\n%d services: %d to update, %d current, %d held, %d built here, %d stopped, %d without a health check, %d unknown.\n", len(p.Items),
+	fmt.Fprintf(w, "\n%d services: %d to update, %d current, %d held, %d built here, %d stopped, %d without a health check, %d without a backup, %d unknown.\n", len(p.Items),
 		p.Count(update.HomeUpdate), p.Count(update.HomeCurrent), p.Count(update.HomeLocked), p.Count(update.HomeBuilt), p.Count(update.HomeStopped),
-		p.Count(update.HomeNoHealth), p.Count(update.HomeUnknown))
+		p.Count(update.HomeNoHealth), p.Count(update.HomeNoBackup), p.Count(update.HomeUnknown))
 }
 
 // updateWatch is the standing report-only run of the home's plan (docs/m4.md, "Updating the home"): each real group's home asks the registry once a

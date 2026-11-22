@@ -387,3 +387,146 @@ func TestSameDigestComparesTheRepositoryAndTheDigest(t *testing.T) {
 		}
 	}
 }
+
+// A service's compose project (hermes #276): its database's data folder is archived with its data, and the rest of the project that runs is
+// stopped with it, so that the archive is a copy of data nothing writes; a database the update cannot archive is NOBACKUP.
+func TestAnUpdateStopsTheProjectAndArchivesItsDatabase(t *testing.T) {
+	home := "/home/u"
+	projects := map[string]standby.Compose{
+		home + "/docker/joplin": {Services: map[string]standby.ComposeService{
+			"joplin-app": {Image: "joplin/server:3"},
+			"joplin-db": {Image: "postgres:16.16@sha256:aa", Volumes: []standby.ComposeVolume{
+				{Type: "bind", Source: home + "/docker/joplin/data/postgres", Target: "/var/lib/postgresql/data"}}},
+		}},
+		home + "/docker/immich": {Services: map[string]standby.ComposeService{
+			"immich-server": {Image: "ghcr.io/immich-app/immich-server:v3", Volumes: []standby.ComposeVolume{{Type: "bind", Source: home + "/docker/immich/library", Target: "/usr/src/app/upload"}}},
+			"database": {Image: "ghcr.io/immich-app/postgres:14-vectorchord0.4.3", Volumes: []standby.ComposeVolume{
+				{Type: "bind", Source: home + "/docker/immich/postgres", Target: "/var/lib/postgresql/data"}}},
+			"redis":   {Image: "docker.io/valkey/valkey:9"},
+			"ml":      {Image: "ghcr.io/immich-app/immich-machine-learning:v3"},
+			"stopped": {Image: "busybox"},
+		}},
+		home + "/docker/librechat": {Services: map[string]standby.ComposeService{
+			"api": {Image: "ghcr.io/librechat-ai/librechat:v0.8.8"},
+			"vectordb": {Image: "pgvector/pgvector:0.8.7-pg15", Volumes: []standby.ComposeVolume{
+				{Type: "volume", Source: "pgdata2", Target: "/var/lib/postgresql/data"}}},
+		}},
+		home + "/docker/caddy": {Services: map[string]standby.ComposeService{"caddy": {Image: "caddy:2"}, "helper": {Image: "alpine:3"}}},
+	}
+	uses := []standby.Use{
+		{Service: "joplin", Compose: "joplin-app", Dir: home + "/docker/joplin", Ref: "joplin/server:3"},
+		{Service: "immich", Compose: "immich-server", Dir: home + "/docker/immich", Ref: "ghcr.io/immich-app/immich-server:v3"},
+		{Service: "librechat", Compose: "api", Dir: home + "/docker/librechat", Ref: "ghcr.io/librechat-ai/librechat:v0.8.8"},
+		{Service: "caddy", Compose: "caddy", Dir: home + "/docker/caddy", Ref: "caddy:2"},
+	}
+	run := func(c string) Running {
+		r := Running{Container: c, ImageID: "sha256:old-" + c, Digests: []string{"x/" + c + "@sha256:old"}, Healthy: c != "redis", State: "running"}
+		if c == "stopped" {
+			r.State = "exited"
+		}
+		return r
+	}
+	paths := map[string][]string{"joplin": {"docker/joplin/data/postgres"}}
+	h := &HomePlanner{Self: "atlas", HomeDir: home,
+		Uses:       func(context.Context) ([]standby.Use, []standby.Result, error) { return uses, nil, nil },
+		Running:    func(_ context.Context, _, c string) (Running, error) { return run(c), nil },
+		Remote:     func(_ context.Context, ref string) (string, error) { return imageRepoAt(ref, "new"), nil },
+		Locked:     func(string) string { return "" },
+		HealthHTTP: func(string) string { return "" },
+		Paths:      func(s string) []string { return paths[s] },
+		Compose:    func(_ context.Context, dir string) (standby.Compose, error) { return projects[dir], nil },
+	}
+	p, err := h.Plan(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]HomeItem{}
+	for _, it := range p.Items {
+		got[it.Service] = it
+	}
+	if it := got["joplin"]; it.Action != HomeUpdate || strings.Join(it.Paths, ",") != "docker/joplin/data/postgres" ||
+		strings.Join(it.With, ",") != "joplin-db" || strings.Join(it.Wait, ",") != "joplin-db" {
+		t.Errorf("joplin's database is stopped with it, and archived once: %+v", it)
+	}
+	if it := got["immich"]; it.Action != HomeUpdate || strings.Join(it.Paths, ",") != "docker/immich/postgres" ||
+		strings.Join(it.With, ",") != "database,ml,redis" || strings.Join(it.Wait, ",") != "database,ml" {
+		t.Errorf("a database the manifest does not list is archived too, and the running project is stopped (redis has no healthcheck): %+v", it)
+	}
+	if it := got["librechat"]; it.Action != HomeNoBackup || !strings.Contains(it.Detail, "vectordb keeps its data in the Docker volume pgdata2") {
+		t.Errorf("a database in a volume cannot be archived: %+v", it)
+	}
+	if it := got["caddy"]; it.Action != HomeUpdate || len(it.With) != 0 || len(it.Paths) != 0 {
+		t.Errorf("an update that archives nothing stops its own compose service alone: %+v", it)
+	}
+}
+
+func imageRepoAt(ref, digest string) string {
+	return strings.SplitN(ref, ":", 2)[0] + "@sha256:" + digest
+}
+
+// The project stopped with the service is started with it, each of its health checks is waited for before the commit, and a rollback starts
+// them all on the restored data.
+func TestAnUpdateWithItsProjectStopsStartsAndWaitsForAll(t *testing.T) {
+	f := &fakeDocker{tags: map[string]string{"gitea/gitea:28": "sha256:old"}, healthy: false, running: "sha256:old"}
+	u, r := updaterFor(t, f, "")
+	it := giteaItem
+	it.With, it.Wait = []string{"db", "cache"}, []string{"db"}
+	plan := u.PlanFor("update-a-gitea-5", it)
+	names := strings.Join(plan.Names(), " | ")
+	for _, want := range []string{"stop docker/gitea (gitea, db, cache)", "start docker/gitea (gitea, db, cache)", "wait for gitea to be healthy | wait for db to be healthy"} {
+		if !strings.Contains(names, want) {
+			t.Errorf("want %q in %s", want, names)
+		}
+	}
+	if last := plan.Steps[len(plan.Steps)-1]; !last.Commit || !strings.Contains(last.Name, "db") {
+		t.Errorf("the commit is the last health wait: %+v", last.Name)
+	}
+	res, err := r.Run(context.Background(), plan)
+	if err != nil || res.Status != state.PlanUndone {
+		t.Fatalf("not healthy, it is rolled back: %v %+v", err, res)
+	}
+}
+
+func TestIsDatabaseAndWhereItKeepsItsData(t *testing.T) {
+	for ref, want := range map[string]bool{"postgres:16": true, "ghcr.io/immich-app/postgres:14-vectorchord": true, "pgvector/pgvector:0.8.7": true,
+		"mongo:8.0.20": true, "couchdb:3.5.3": true, "mariadb:11": true, "docker.io/library/mysql:8": true,
+		"valkey/valkey:9": false, "redis:7": false, "joplin/server:3": false, "ghcr.io/mongo-express/x:1": false} {
+		if IsDatabase(ref) != want {
+			t.Errorf("IsDatabase(%q) = %v", ref, !want)
+		}
+	}
+	db := func(v ...standby.ComposeVolume) standby.ComposeService {
+		return standby.ComposeService{Image: "postgres:16", Volumes: v}
+	}
+	for _, c := range []struct {
+		s         standby.ComposeService
+		dirs, why string
+	}{
+		{db(standby.ComposeVolume{Type: "bind", Source: "/h/docker/x/pg", Target: "/var/lib/postgresql/data"}, standby.ComposeVolume{Type: "bind", Source: "/h/docker/x/init", Target: "/docker-entrypoint-initdb.d"}), "docker/x/pg", ""},
+		{db(standby.ComposeVolume{Type: "bind", Source: "/h/docker/x/pgdata", Target: "/pgdata"}), "docker/x/pgdata", ""},
+		{db(standby.ComposeVolume{Type: "bind", Source: "/srv/pg", Target: "/var/lib/postgresql/data"}), "", "in /srv/pg, outside the home directory"},
+		{db(standby.ComposeVolume{Type: "volume", Target: "/data/db"}), "", "in an anonymous volume at /data/db"},
+		{db(), "", "in no folder the compose file mounts from the home directory (inside the container?)"},
+	} {
+		dirs, why := DatabaseData(c.s, "/h")
+		if strings.Join(dirs, ",") != c.dirs || why != c.why {
+			t.Errorf("%+v: %v %q, want %s %q", c.s.Volumes, dirs, why, c.dirs, c.why)
+		}
+	}
+	if got := strings.Join(addPath([]string{"docker/x/data/a.db", "docker/y"}, "docker/x/data"), ","); got != "docker/y,docker/x/data" {
+		t.Errorf("a folder replaces the paths it holds: %s", got)
+	}
+	if got := strings.Join(addPath([]string{"docker/x"}, "docker/x/pg"), ","); got != "docker/x" {
+		t.Errorf("a path already held is not added: %s", got)
+	}
+}
+
+func TestTheBudgetCoversEveryHealthWait(t *testing.T) {
+	u := Updater{}
+	if got := u.Budget(HomeItem{}, false); got != 30*time.Minute {
+		t.Errorf("one service: pull 15m, archive and restore 10m, health 5m: %s", got)
+	}
+	if got := u.Budget(HomeItem{Wait: []string{"db"}}, true); got != 50*time.Minute {
+		t.Errorf("with a sidecar's health wait and the standby's pull: %s", got)
+	}
+}

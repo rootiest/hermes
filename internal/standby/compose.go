@@ -43,6 +43,11 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 				Dockerfile string `json:"dockerfile"`
 			} `json:"build"`
 			Networks map[string]json.RawMessage `json:"networks"`
+			Volumes  []struct {
+				Type   string `json:"type"`
+				Source string `json:"source"`
+				Target string `json:"target"`
+			} `json:"volumes"`
 		} `json:"services"`
 		Networks map[string]struct {
 			Name     string          `json:"name"`
@@ -68,6 +73,9 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 			cs.Networks = append(cs.Networks, key)
 		}
 		sort.Strings(cs.Networks)
+		for _, v := range s.Volumes {
+			cs.Volumes = append(cs.Volumes, ComposeVolume{Type: v.Type, Source: v.Source, Target: v.Target})
+		}
 		c.Services[name] = cs
 	}
 	for key, n := range raw.Networks {

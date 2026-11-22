@@ -45,6 +45,8 @@ type Running struct {
 	Version   string   // its org.opencontainers.image.version label
 	Healthy   bool     // the container has a Docker healthcheck
 	State     string   // running, exited, ...
+	// ComposeFiles are the compose files of its project, as its com.docker.compose.project.config_files label lists them.
+	ComposeFiles []string
 }
 
 // HomeItem is one service of the home's plan, and everything an update of it needs, so that an interrupted update is rebuilt as it was.
@@ -70,15 +72,18 @@ type HomeItem struct {
 	// that runs, Candidate the version the update takes or the moving tag points at now, InRange whether the range allows it. To is the compose
 	// file's image after the update when it moves the tag ("" when it keeps it). Newer are the newer versions it does not take, with why; Note
 	// says why the versions could not be read.
-	Range     string  `json:"range,omitempty"`
-	Current   string  `json:"current,omitempty"`
-	Candidate string  `json:"candidate,omitempty"`
-	InRange   bool    `json:"in_range,omitempty"`
-	To        string  `json:"to,omitempty"`
-	Newer     []Newer `json:"newer,omitempty"`
-	Note      string  `json:"note,omitempty"`
-	Action    string  `json:"action"`
-	Detail    string  `json:"detail"`
+	Range     string `json:"range,omitempty"`
+	Current   string `json:"current,omitempty"`
+	Candidate string `json:"candidate,omitempty"`
+	InRange   bool   `json:"in_range,omitempty"`
+	To        string `json:"to,omitempty"`
+	// File is the compose file the update moves to To, and Written the image as that file writes it before the update.
+	File    string  `json:"file,omitempty"`
+	Written string  `json:"written,omitempty"`
+	Newer   []Newer `json:"newer,omitempty"`
+	Note    string  `json:"note,omitempty"`
+	Action  string  `json:"action"`
+	Detail  string  `json:"detail"`
 }
 
 // HomePlan is the home's plan.
@@ -130,8 +135,11 @@ type HomePlanner struct {
 	TagDigest func(ctx context.Context, ref, tag string) (string, error)
 	Range     func(service string) string
 	// MoveTags lets an update move a compose file's tag to a newer version inside the range. Off for a failover group's home: the backups' compose
-	// files would still name the old tag.
+	// files would still name the old tag. ImageAt is the compose file that names a compose service's image, and the image as it writes it.
 	MoveTags bool
+	ImageAt  func(dir, service string, files []string) (file, image string, err error)
+	// Copies are the hosts that keep a standby copy of a service, each with a compose file of its own (nil: none). Its tag is not moved here.
+	Copies func(service string) []string
 }
 
 // Plan compares each image the home runs with what its tag points at in the registry now. It pulls nothing and changes nothing. only, when not
@@ -226,14 +234,38 @@ func (h *HomePlanner) judgeImage(ctx context.Context, u standby.Use, run Running
 			case !h.MoveTags && h.Group != "":
 				blocked = "a failover group's service: moving its tag would leave the backups' compose files on the old one; edit every copy's compose file by hand"
 			case !h.MoveTags:
-				blocked = "this Hermes reports a newer tag but does not move the compose file to it yet"
+				blocked = "this plan does not move compose files"
 			default:
-				h.move(ctx, u, run, best, pinned, it)
+				if why := h.move(ctx, u, run, best.Tag, it); why != "" {
+					blocked = why // the image stays within its tag
+					break
+				}
 				if it.Action != HomeUpdate {
 					blocked = it.Detail
 				}
 				return blocked
 			}
+		}
+	}
+	// a moving tag pinned to a digest (latest@sha256:..., valkey:9@sha256:...) with a range: the pin moves to what the tag points at now, when the
+	// guard allows its version (an image pinned by digest alone names no tag to follow)
+	if _, named, _ := imageref.Split(u.Ref); named != "" && vi != nil && vi.err == nil && vi.moving && pinned != "" && lock == "" && h.MoveTags && effectiveRange(it.Range, false) != "" {
+		d, err := h.TagDigest(ctx, u.Ref, vi.tag)
+		switch {
+		case err != nil:
+			it.Note = "the registry, for " + vi.tag + ": " + oneLine(err)
+		case d != pinned:
+			if !h.guard(ctx, u.Ref, vi, d, it.Range, it) {
+				return ""
+			}
+			if why := h.move(ctx, u, run, vi.tag, it); why != "" {
+				blocked = why // the pin stays: the image that runs is judged against it, below
+				break
+			}
+			if it.Action != HomeUpdate {
+				return it.Detail
+			}
+			return ""
 		}
 	}
 	var from string
@@ -290,21 +322,42 @@ func (h *HomePlanner) take(ctx context.Context, u standby.Use, run Running, it *
 	h.ready(ctx, u, run, it, why)
 }
 
-// move makes the item the move of the compose file's tag to the newer version best (and its digest pin, when the compose file pins one, to what
-// best points at now). The checks of any update run for it: a pinned service that could not move skipped them before hermes #277.
-func (h *HomePlanner) move(ctx context.Context, u standby.Use, run Running, best imagever.V, pinned string, it *HomeItem) {
-	d, err := h.TagDigest(ctx, u.Ref, best.Tag)
+// move makes the item the move of the compose file's image to tag (and its digest pin, when it pins one, to what tag points at now: a moving
+// tag's pin moves on the same tag). The checks of
+// any update run for it: a pinned service that could not move skipped them before hermes #277. It returns why the compose file cannot be moved
+// ("" when it can: the item's action is then set).
+func (h *HomePlanner) move(ctx context.Context, u standby.Use, run Running, tag string, it *HomeItem) string {
+	if h.ImageAt == nil {
+		return "the compose file cannot be read here"
+	}
+	if h.Copies != nil {
+		if c := h.Copies(u.Service); len(c) > 0 {
+			return "its standby copies on " + strings.Join(c, " and ") + " have compose files of their own: move every copy's tag by hand"
+		}
+	}
+	file, written, err := h.ImageAt(u.Dir, u.Compose, run.ComposeFiles)
 	if err != nil {
-		it.Action, it.Detail = HomeUnknown, "the registry, for "+best.Tag+": "+oneLine(err)
-		return
+		return oneLine(err)
 	}
-	repo := imageref.Repo(u.Ref)
-	it.From = repo + "@" + d
-	it.To = repo + ":" + best.Tag
-	if pinned != "" {
-		it.To += "@" + d
+	d, err := h.TagDigest(ctx, u.Ref, tag)
+	if err != nil {
+		it.Action, it.Detail = HomeUnknown, "the registry, for "+tag+": "+oneLine(err)
+		return ""
 	}
-	h.take(ctx, u, run, it, fmt.Sprintf("update: %s takes %s (it runs %s): the compose file is moved to it", it.Range, best.Tag, it.Current))
+	it.From = imageref.Repo(u.Ref) + "@" + d
+	it.File, it.Written, it.To = file, written, MovedImage(written, tag, d) // the pin moves with the tag when the file pins one
+	if it.Candidate == "" {
+		it.Candidate = tag
+	}
+	h.take(ctx, u, run, it, fmt.Sprintf("update: %s takes %s (it runs %s): %s is moved to %s", it.Range, it.Candidate, orDash(it.Current), filepath.Base(file), it.To))
+	return ""
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
 }
 
 // ready makes an item an update when the new version can be told to be healthy, and says why not otherwise.
@@ -531,6 +584,11 @@ type Updater struct {
 	Jobs func(ctx context.Context) ([]string, error)
 }
 
+// ComposeBackup is where an update that moves a compose file's tag keeps the file from before (beside its data archive).
+func (u Updater) ComposeBackup(planID, file string) string {
+	return strings.TrimSuffix(u.Archive(planID), ".tgz") + "-" + filepath.Base(file)
+}
+
 // LocalDir is the archive folder of the updates of services outside the failover groups (an Updater with no Group: hermes #276).
 const LocalDir = "services"
 
@@ -596,7 +654,19 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 		backup.Undo = s.RestoreData(it.Paths, archive, stamp).Do
 		steps = append(steps, backup)
 	}
-	if as := tagAs(it.Ref); as != "" {
+	switch as := tagAs(it.Ref); {
+	case it.To != "":
+		// the move to a newer tag (hermes #277): the compose file is kept as it was and moved to the new image, and the rollback puts it back,
+		// so compose starts the old version again even where the file pins a digest (the limit of #258)
+		backup := u.ComposeBackup(id, it.File)
+		steps = append(steps, executor.Step{Name: "move " + it.File + " from " + it.Written + " to " + it.To,
+			Do:   func(context.Context) error { return MoveCompose(it.File, backup, it.Compose, it.Written, it.To) },
+			Undo: func(context.Context) error { return RestoreCompose(it.File, backup) }})
+		if as := tagAs(it.To); as != "" {
+			// the new tag names the new image; the old tag still names the old one, so there is nothing to point back
+			steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From, Do: func(ctx context.Context) error { return u.Tag(ctx, it.From, as) }})
+		}
+	case as != "":
 		// for a compose file that pins a digest this is its repository:tag: compose starts the pinned image whatever the tag names, so there a
 		// rollback restores the data but not the old version (the compose file must name it again)
 		steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From,

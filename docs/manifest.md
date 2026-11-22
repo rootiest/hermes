@@ -102,6 +102,8 @@ Removes only these kinds of object, and nothing else (m2.md, rule 1). There is n
 | `ci_image_tags` | Repository patterns, such as `git.rootiest.dev/rootiest/*-ci`: every tag of a matching repository **except `:latest`** is removed when no container uses it. Each pattern must name a registry and an owner literally (`*`, `*-ci` and `*/rootiest/x` are rejected), must match a repository (no tag, digest or colon). Empty (the default) removes none |
 | `dangling_images` | `true` (the default) removes untagged images nothing uses |
 | `build_cache_older_than` | Removes unused build cache not used for this long (`1h` to `8760h`, default `168h`) |
+| `superseded_older_than` | Off unless set (`1h` to `8760h`). Removes tagged images no container uses, of a repository that a container on this host runs a **newer** image of, built longer ago than this. A repository no container runs (a helper image) is never touched, nor a tag on the never-remove list, nor an image whose tags span repositories ([tasks.md](tasks.md#prune)) |
+| `superseded_keep` | With `superseded_older_than`: how many of those images stay per repository, the newest, as rollback points (`0` to `10`, default `1`) |
 
 ### `ci-volumes`
 

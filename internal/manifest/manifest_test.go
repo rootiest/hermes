@@ -419,6 +419,7 @@ func TestPruneAndCIVolumesAndToolingImages(t *testing.T) {
 	valid := map[string]string{
 		"prune defaults":   `prune: {schedule: "sun 04:13"}`,
 		"prune everything": `prune: {mode: on, schedule: "sun 04:13", ci_image_tags: ["git.rootiest.dev/rootiest/*-ci", "git.rootiest.dev/other/ci-*"], dangling_images: false, build_cache_older_than: 72h}`,
+		"prune superseded": `prune: {mode: on, schedule: "daily 04:41", superseded_older_than: 336h, superseded_keep: 2}`,
 		"ci-volumes":       `ci-volumes: {schedule: "every 1h"}`,
 		"ci-volumes all":   `ci-volumes: {schedule: "every 1h", volumes_older_than: 6h, containers_older_than: 24h, anonymous_volumes_older_than: 48h, networks_older_than: 24h}`,
 		"both":             `prune: {schedule: "daily 03:00"}, ci-volumes: {schedule: "every 30m"}`,
@@ -438,6 +439,10 @@ func TestPruneAndCIVolumesAndToolingImages(t *testing.T) {
 		"broken glob":               {`prune: {schedule: "every 1h", ci_image_tags: ["git.rootiest.dev/rootiest/[x"]}`, "ci_image_tags[0]"},
 		"cache age too small":       {`prune: {schedule: "every 1h", build_cache_older_than: 10m}`, "build_cache_older_than"},
 		"cache age not a duration":  {`prune: {schedule: "every 1h", build_cache_older_than: week}`, "build_cache_older_than"},
+		"superseded age too small":  {`prune: {schedule: "every 1h", superseded_older_than: 30m}`, "superseded_older_than"},
+		"superseded keep too many":  {`prune: {schedule: "every 1h", superseded_older_than: 336h, superseded_keep: 11}`, "superseded_keep"},
+		"superseded keep negative":  {`prune: {schedule: "every 1h", superseded_older_than: 336h, superseded_keep: -1}`, "superseded_keep"},
+		"superseded keep alone":     {`prune: {schedule: "every 1h", superseded_keep: 1}`, "superseded_keep"},
 		"volumes age too small":     {`ci-volumes: {schedule: "every 1h", volumes_older_than: 30m}`, "volumes_older_than"},
 		"containers age bad":        {`ci-volumes: {schedule: "every 1h", containers_older_than: soon}`, "containers_older_than"},
 		"networks age bad":          {`ci-volumes: {schedule: "every 1h", networks_older_than: soon}`, "networks_older_than"},

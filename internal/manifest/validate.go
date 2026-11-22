@@ -479,6 +479,13 @@ func validatePrune(where string, c *PruneConfig, add func(string, string, ...any
 		}
 	}
 	validateAge(where+".build_cache_older_than", c.BuildCacheOlderThan, add)
+	validateAge(where+".superseded_older_than", c.SupersededOlderThan, add)
+	if c.SupersededKeep != nil && (*c.SupersededKeep < 0 || *c.SupersededKeep > 10) {
+		add(where+".superseded_keep", "must be between 0 and 10, got %d", *c.SupersededKeep)
+	}
+	if c.SupersededKeep != nil && c.SupersededOlderThan == "" {
+		add(where+".superseded_keep", "has no effect without superseded_older_than")
+	}
 }
 
 // validateJob checks a watched cron job.

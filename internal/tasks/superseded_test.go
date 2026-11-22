@@ -29,15 +29,15 @@ func heraclesImages() *dockeract.Fake {
 			{ID: "sha256:v1", Tags: []string{"vaultwarden/server:1.37.4", "vaultwarden/server:latest"}, Created: daysAgo(42), Size: 402},
 			{ID: "sha256:v0", Tags: []string{"vaultwarden/server:1.37.3"}, Created: daysAgo(70), Size: 400},
 			{ID: "sha256:h9", Tags: []string{"rootiest-hub:latest"}, Created: daysAgo(1), Size: 61},
-			{ID: "sha256:h3", Tags: []string{"rootiest-hub:pre-animated-logo"}, Created: daysAgo(3), Size: 60},   // too young to go
-			{ID: "sha256:h2", Tags: []string{"rootiest-hub:pre-location-tip"}, Created: daysAgo(15), Size: 60},   // the rollback point
-			{ID: "sha256:h1", Tags: []string{"rootiest-hub:pre-guest-api"}, Created: daysAgo(16), Size: 60},      // goes
-			{ID: "sha256:h0", Tags: []string{"rootiest-hub:pre-app-sign-in"}, Created: daysAgo(22), Size: 60},    // goes
-			{ID: "sha256:r0", Tags: []string{"restic-backup:latest"}, Created: daysAgo(60), Size: 70},            // tooling, no container
-			{ID: "sha256:m0", Tags: []string{"eclipse-mosquitto:2.0"}, Created: daysAgo(60), Size: 24},           // no container runs mosquitto
-			{ID: "sha256:g4", Tags: []string{"gitea/gitea:28.4.0"}, Created: daysAgo(10), Size: 263},             // newer than what runs
+			{ID: "sha256:h3", Tags: []string{"rootiest-hub:pre-animated-logo"}, Created: daysAgo(3), Size: 60}, // too young to go
+			{ID: "sha256:h2", Tags: []string{"rootiest-hub:pre-location-tip"}, Created: daysAgo(15), Size: 60}, // the rollback point
+			{ID: "sha256:h1", Tags: []string{"rootiest-hub:pre-guest-api"}, Created: daysAgo(16), Size: 60},    // goes
+			{ID: "sha256:h0", Tags: []string{"rootiest-hub:pre-app-sign-in"}, Created: daysAgo(22), Size: 60},  // goes
+			{ID: "sha256:r0", Tags: []string{"restic-backup:latest"}, Created: daysAgo(60), Size: 70},          // tooling, no container
+			{ID: "sha256:m0", Tags: []string{"eclipse-mosquitto:2.0"}, Created: daysAgo(60), Size: 24},         // no container runs mosquitto
+			{ID: "sha256:g4", Tags: []string{"gitea/gitea:28.4.0"}, Created: daysAgo(10), Size: 263},           // newer than what runs
 			{ID: "sha256:g3", Tags: []string{"gitea/gitea:28.3.0"}, Created: daysAgo(14), Size: 262},
-			{ID: "sha256:g2", Tags: []string{"gitea/gitea:28.2.0"}, Created: daysAgo(28), Size: 261},             // a compose file names it
+			{ID: "sha256:g2", Tags: []string{"gitea/gitea:28.2.0"}, Created: daysAgo(28), Size: 261},              // a compose file names it
 			{ID: "sha256:x0", Tags: []string{"kutt-server:old", "other/kutt:old"}, Created: daysAgo(60), Size: 9}, // two repositories
 			{ID: "sha256:n1", Digests: []string{"binwiederhier/ntfy@sha256:n1"}, Created: daysAgo(10), Size: 124}, // runs, lost its tag
 			{ID: "sha256:n0", Tags: []string{"binwiederhier/ntfy:v2.29.0"}, Created: daysAgo(42), Size: 123},

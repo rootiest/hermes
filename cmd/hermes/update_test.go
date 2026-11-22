@@ -18,6 +18,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
@@ -182,5 +183,38 @@ func TestTheHomesDailyReportIsAnInfoFindingPerUpdate(t *testing.T) {
 	w.mu.Unlock()
 	if d := w.drift(); len(d) != 0 {
 		t.Errorf("updated, the finding goes: %+v", d)
+	}
+}
+
+// The window an update run keeps open is sized to each service in turn, extended before the next, never touches the owner's own window, and is
+// ended with the run (hermes #276).
+func TestTheUpdateWindowIsSizedToEachService(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance")
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	w := &updateWindow{path: path, reason: "updating x", now: func() time.Time { return now }}
+	w.cover(35 * time.Minute)
+	st, _ := maintenance.Read(path, now)
+	if !st.Active || st.Until != now.Add(35*time.Minute) {
+		t.Fatalf("opened for the first service: %+v", st)
+	}
+	now = now.Add(30 * time.Minute)
+	w.cover(50 * time.Minute)
+	if st, _ = maintenance.Read(path, now); st.Until != now.Add(50*time.Minute) {
+		t.Errorf("extended for the next: %+v", st)
+	}
+	w.close()
+	if st, _ = maintenance.Read(path, now); st.Active {
+		t.Errorf("ended with the run: %+v", st)
+	}
+
+	// the owner's own window is theirs
+	if _, err := maintenance.Open(path, now, 10*time.Minute, "owner at work"); err != nil {
+		t.Fatal(err)
+	}
+	w = &updateWindow{path: path, reason: "updating x", now: func() time.Time { return now }}
+	w.cover(35 * time.Minute)
+	w.close()
+	if st, _ = maintenance.Read(path, now); !st.Active || st.Reason != "owner at work" || st.Until != now.Add(10*time.Minute) {
+		t.Errorf("the owner's window is left as it is: %+v", st)
 	}
 }

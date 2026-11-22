@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +29,7 @@ const (
 	HomeStopped  = "stopped"  // not running here: an update starts nothing
 	HomeNoHealth = "nohealth" // no way to tell it is healthy after the update: it needs a healthcheck or the manifest's health.http
 	HomeUnknown  = "unknown"  // the registry or Docker could not be asked
+	HomeNoBackup = "nobackup" // a database of its compose project keeps its data where an update cannot archive it: a rollback could not restore it
 )
 
 // Running is what the home runs for one compose service.
@@ -50,8 +54,13 @@ type HomeItem struct {
 	From      string   `json:"from,omitempty"`   // the registry's repository@sha256 for the tag now
 	Health    string   `json:"health,omitempty"` // "docker", or the URL of the manifest's health.http
 	Paths     []string `json:"paths,omitempty"`  // the data archived before the update (relative to the home directory)
-	Action    string   `json:"action"`
-	Detail    string   `json:"detail"`
+	// With are the other compose services of its project that run, stopped with it while its data is archived and started again after (its
+	// database sidecar among them): the archive is a copy of data nothing writes. Only when the update archives data.
+	With []string `json:"with,omitempty"`
+	// Wait are the containers of With that have a Docker healthcheck: each must be healthy again before the update is committed.
+	Wait   []string `json:"wait,omitempty"`
+	Action string   `json:"action"`
+	Detail string   `json:"detail"`
 }
 
 // HomePlan is the home's plan.
@@ -86,6 +95,10 @@ type HomePlanner struct {
 	Locked     func(service string) string
 	HealthHTTP func(service string) string
 	Paths      func(service string) []string
+	// Compose is the compose project in a directory (nil: an update stops and archives its compose service alone, as before #276). With it the
+	// update stops the project's other running services too, and archives its databases' data folders (HomeDir is what the paths are relative to).
+	Compose func(ctx context.Context, dir string) (standby.Compose, error)
+	HomeDir string
 }
 
 // Plan compares each image the home runs with what its tag points at in the registry now. It pulls nothing and changes nothing. only, when not
@@ -152,7 +165,7 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 			it.Action, it.Detail = HomeCurrent, "at its version_lock"
 			return
 		}
-		h.ready(u, run, it, "version_lock pins "+lock+": the home converges on it")
+		h.ready(ctx, u, run, it, "version_lock pins "+lock+": the home converges on it")
 		return
 	case lock != "" && standby.Normalize(lock) != standby.Normalize(withoutDigest(u.Ref)):
 		it.Action, it.Detail = HomeLocked, fmt.Sprintf("the compose file names %s but version_lock pins %s: change one of them (not updated)", u.Ref, lock)
@@ -190,14 +203,14 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		return
 	}
 	if pinned != "" {
-		h.ready(u, run, it, "the compose file pins "+u.Ref+", not the image that runs")
+		h.ready(ctx, u, run, it, "the compose file pins "+u.Ref+", not the image that runs")
 		return
 	}
-	h.ready(u, run, it, "the registry has a newer image for "+u.Ref)
+	h.ready(ctx, u, run, it, "the registry has a newer image for "+u.Ref)
 }
 
 // ready makes an item an update when the new version can be told to be healthy, and says why not otherwise.
-func (h *HomePlanner) ready(u standby.Use, run Running, it *HomeItem, why string) {
+func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it *HomeItem, why string) {
 	switch url := h.HealthHTTP(u.Service); {
 	case run.Healthy:
 		it.Health = "docker"
@@ -211,7 +224,132 @@ func (h *HomePlanner) ready(u standby.Use, run Running, it *HomeItem, why string
 		return
 	}
 	it.Paths = h.Paths(u.Service)
+	if h.Compose != nil && !h.project(ctx, u, it) {
+		return
+	}
 	it.Action, it.Detail = HomeUpdate, why
+}
+
+// project adds what the rest of the service's compose project means for its update (hermes #276): each database in it (a sidecar, or the
+// service itself) has its data folder archived with the service's data, and when the update archives anything every other compose service of the
+// project that runs is stopped with it, so that the archive is a copy of data nothing writes (a Postgres sidecar left running would be archived
+// live, and its copy could not be restored). A database whose data an update cannot archive (a Docker volume, a folder outside the home directory)
+// makes the item NOBACKUP; false then, or when the project cannot be read.
+func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) bool {
+	cfg, err := h.Compose(ctx, u.Dir)
+	if err != nil {
+		it.Action, it.Detail = HomeUnknown, "its compose project: "+oneLine(err)
+		return false
+	}
+	names := make([]string, 0, len(cfg.Services))
+	for n := range cfg.Services {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var with, wait []string
+	for _, n := range names {
+		s := cfg.Services[n]
+		if IsDatabase(s.Image) {
+			dirs, why := DatabaseData(s, h.HomeDir)
+			if why != "" {
+				it.Action, it.Detail = HomeNoBackup, fmt.Sprintf("its database %s keeps its data %s: an update cannot archive it, so a rollback could not restore it (not updated)", n, why)
+				return false
+			}
+			for _, d := range dirs {
+				it.Paths = addPath(it.Paths, d)
+			}
+		}
+		if n == u.Compose {
+			continue
+		}
+		run, err := h.Running(ctx, u.Dir, n)
+		if err != nil {
+			it.Action, it.Detail = HomeUnknown, n+"'s container: "+oneLine(err)
+			return false
+		}
+		if run.State == "running" {
+			with = append(with, n)
+			if run.Healthy {
+				wait = append(wait, run.Container)
+			}
+		}
+	}
+	if len(it.Paths) > 0 {
+		it.With, it.Wait = with, wait
+	}
+	return true
+}
+
+// IsDatabase says whether an image is a database server whose data folder must be archived with the service it serves: Postgres (and its
+// variants, pgvector, Immich's), MongoDB, MariaDB, MySQL, CouchDB. A cache (Redis, Valkey) is not one.
+func IsDatabase(ref string) bool {
+	repo := imageref.Repo(ref)
+	base := repo[strings.LastIndex(repo, "/")+1:]
+	switch {
+	case strings.Contains(base, "postgres"), strings.Contains(base, "pgvector"):
+		return true
+	}
+	switch base {
+	case "mongo", "mariadb", "mysql", "couchdb":
+		return true
+	}
+	return false
+}
+
+// dataTargets are where the database images keep their data inside the container.
+var dataTargets = []string{"/var/lib/postgresql/data", "/var/lib/postgresql", "/data/db", "/var/lib/mysql", "/opt/couchdb/data"}
+
+// DatabaseData is a database compose service's data folders, relative to home: the bind mounts of its data folder (dataTargets), else every bind
+// mount it has under home. why says where the data is when an update cannot archive it ("" when it can).
+func DatabaseData(s standby.ComposeService, home string) (dirs []string, why string) {
+	rel := func(src string) (string, bool) {
+		r, err := filepath.Rel(home, filepath.Clean(src))
+		return r, err == nil && r != "." && !strings.HasPrefix(r, "../") && r != ".." && !filepath.IsAbs(r)
+	}
+	for _, v := range s.Volumes {
+		if !slices.Contains(dataTargets, path.Clean(v.Target)) {
+			continue
+		}
+		switch r, ok := rel(v.Source); {
+		case v.Type == "volume" && v.Source == "":
+			return nil, "in an anonymous volume at " + v.Target
+		case v.Type == "volume":
+			return nil, "in the Docker volume " + v.Source
+		case v.Type != "bind":
+			return nil, "in a " + v.Type + " mount at " + v.Target
+		case !ok:
+			return nil, "in " + v.Source + ", outside the home directory"
+		default:
+			dirs = append(dirs, r)
+		}
+	}
+	if len(dirs) > 0 {
+		return dirs, ""
+	}
+	for _, v := range s.Volumes {
+		if r, ok := rel(v.Source); v.Type == "bind" && ok {
+			dirs = append(dirs, r)
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, "in no folder the compose file mounts from the home directory (inside the container?)"
+	}
+	return dirs, ""
+}
+
+// addPath adds p to paths unless one of them holds it already; the paths p holds are dropped (p's archive has them).
+func addPath(paths []string, p string) []string {
+	var out []string
+	for _, q := range paths {
+		switch {
+		case q == p || strings.HasPrefix(p, q+"/"):
+			return paths
+		case strings.HasPrefix(q, p+"/"):
+			continue
+		}
+		out = append(out, q)
+	}
+	return append(out, p)
 }
 
 // sameDigest says whether the registry's repository@sha256 is one the image was pulled as (the sha256 part, the repository as Docker lists it).
@@ -282,7 +420,8 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 			Do:   func(context.Context) error { return writePage(page, "Updating "+it.Service+"… back in a minute") },
 			Undo: func(context.Context) error { return removePage(page) }})
 	}
-	steps = append(steps, s.Stop(it.Dir, it.Compose)) // its undo starts the old version, on the restored data
+	project := append([]string{it.Compose}, it.With...)
+	steps = append(steps, s.Stop(it.Dir, project...)) // its undo starts the old version, on the restored data
 	if len(it.Paths) > 0 {
 		backup := s.BackupData(it.Paths, archive)
 		backup.Undo = s.RestoreData(it.Paths, archive, stamp).Do
@@ -295,27 +434,47 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 			Do:   func(ctx context.Context) error { return u.Tag(ctx, it.From, as) },
 			Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, as) }})
 	}
-	steps = append(steps, s.Start(it.Dir, it.Compose))
+	steps = append(steps, s.Start(it.Dir, project...))
 	if u.Pages != "" {
 		// down before the health wait: a health.http goes through Caddy, which would answer with the page
 		page := filepath.Join(u.Pages, it.Service)
 		steps = append(steps, executor.Step{Name: "take down " + it.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
-	wait := u.waitHealthy(it)
-	wait.Commit = true
-	steps = append(steps, wait)
+	steps = append(steps, u.waitHealthy(it))
+	tries, every := u.tries()
+	for _, c := range it.Wait {
+		steps = append(steps, u.Steps.WaitHealthy(c, tries, every))
+	}
+	steps[len(steps)-1].Commit = true
 	return executor.Plan{ID: id, Named: true, Group: u.Group, Kind: "update", Steps: steps}
 }
 
 func (u Updater) waitHealthy(it HomeItem) executor.Step {
-	tries, every := u.HealthTries, u.HealthEvery
-	if tries == 0 {
-		tries, every = 60, 5*time.Second
-	}
+	tries, every := u.tries()
 	if it.Health == "docker" {
 		return u.Steps.WaitHealthy(it.Container, tries, every)
 	}
 	return u.Steps.WaitHTTP(it.Health, u.Public, executor.Is200, tries, every)
+}
+
+// tries is how many times, how far apart, a health check is asked before the new version counts as not healthy (5 minutes by default).
+func (u Updater) tries() (int, time.Duration) {
+	if u.HealthTries == 0 {
+		return 60, 5 * time.Second
+	}
+	return u.HealthTries, u.HealthEvery
+}
+
+// Budget is how long the update of it may take, for the maintenance window that covers it (hermes #276; the window was a fixed 30 minutes for a
+// whole run): the pull (its 15 minute limit), the archive and a rollback's restore, and every health wait. follow adds the standby's pull of the
+// new image, which the home waits for.
+func (u Updater) Budget(it HomeItem, follow bool) time.Duration {
+	tries, every := u.tries()
+	d := 15*time.Minute + 10*time.Minute + time.Duration(1+len(it.Wait))*time.Duration(tries)*every
+	if follow {
+		d += 15 * time.Minute
+	}
+	return d.Round(time.Minute)
 }
 
 func writePage(p, text string) error {

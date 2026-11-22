@@ -67,6 +67,75 @@ func (p Plan) Count(action string) int {
 	return n
 }
 
+// Actions lists every action an item of a plan can have, in the order a summary prints them.
+var Actions = []string{Synced, Match, Pull, Ship, Unknown, Failed}
+
+// Summary counts the items of every action, Unknown and Ship included: "1 synced, 6 already matched, 1 unknown". An action no item has is left out
+// (synced and already matched are always said).
+func (p Plan) Summary() string {
+	var parts []string
+	for _, a := range Actions {
+		n := p.Count(a)
+		switch {
+		case a == Synced:
+			parts = append(parts, fmt.Sprintf("%d synced", n))
+		case a == Match:
+			parts = append(parts, fmt.Sprintf("%d already matched", n))
+		case n > 0 && a == Pull:
+			parts = append(parts, fmt.Sprintf("%d to pull", n))
+		case n > 0 && a == Ship:
+			parts = append(parts, fmt.Sprintf("%d to ship", n))
+		case n > 0:
+			parts = append(parts, fmt.Sprintf("%d %s", n, a))
+		}
+	}
+	if len(p.Unread) > 0 {
+		parts = append(parts, fmt.Sprintf("%d not read", len(p.Unread)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// NotFollowed says why a standby's plan, the answer to the home's follow request, does not hold the image the home has just updated to (ref, as
+// the compose file names it): an item of ref that did not end Synced or Match, or no item of ref at all. "" when it holds it.
+func (p Plan) NotFollowed(ref string) string {
+	ref = standby.Normalize(ref)
+	var why []string
+	seen := false
+	for _, it := range p.Items {
+		if standby.Normalize(it.Ref) != ref {
+			continue
+		}
+		seen = true
+		if it.Action != Synced && it.Action != Match {
+			why = append(why, fmt.Sprintf("%s %s: %s", strings.ToUpper(it.Action), it.Ref, it.Detail))
+		}
+	}
+	if !seen {
+		return p.Self + " has no image " + ref + " to start (its compose file names another, or could not be read)"
+	}
+	return strings.Join(why, "; ")
+}
+
+// WithUpdated is home, with ref (as the compose file names it) taken to be im whatever home lists for it: the image the home has just updated
+// ref's service to, which the home's catalog may not list yet (it is refreshed by the home's scans, not by the update: hermes #259). An empty ref
+// or image ID leaves home as it is.
+func WithUpdated(home func(ctx context.Context) (map[string]HomeImage, error), ref string, im HomeImage) func(ctx context.Context) (map[string]HomeImage, error) {
+	if ref == "" || im.ID == "" {
+		return home
+	}
+	return func(ctx context.Context) (map[string]HomeImage, error) {
+		out, err := home(ctx)
+		if err != nil {
+			return out, err
+		}
+		if out == nil {
+			out = map[string]HomeImage{}
+		}
+		out[standby.Normalize(ref)] = im
+		return out, nil
+	}
+}
+
 // Syncer holds what a sync reads and does. Every source is injected: the real ones are in cmd/hermes, the tests use fakes.
 type Syncer struct {
 	Group, Home, Self string

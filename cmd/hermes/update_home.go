@@ -15,12 +15,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
@@ -184,54 +186,118 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", it.Service, res.Err, it.Service, p.ID)
 		return 1
 	}
-	// every backup follows, each asked even when one before it did not (docs/m4g.md): a later backup left behind would promote an old image
+	img, err := updatedImage(ctx, it)
+	if err != nil {
+		// the backups then follow the home's catalog alone, which may still list the old image: the check of each answer below says so
+		fmt.Fprintf(stderr, "hermes: %s: the image it runs now could not be read (%v): the backups follow what %s's catalog lists\n", it.Service, err, self)
+	}
+	ask := func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error) {
+		return askBackupToSync(ctx, m, self, backup, group, img)
+	}
+	return followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
+}
+
+// updatedImage is the image a service runs right after its update (its container, as Docker has it now), for the backups' follow request.
+var updatedImage = func(ctx context.Context, it update.HomeItem) (*api.SyncImage, error) {
+	r, err := runningOf(ctx, dockeract.New(dockeract.DefaultSocket), it.Dir, it.Compose)
+	if err != nil {
+		return nil, err
+	}
+	if r.ImageID == "" {
+		return nil, fmt.Errorf("%s has no container", it.Compose)
+	}
+	digests := r.Digests
+	if it.From != "" && !slices.Contains(digests, it.From) {
+		digests = append(slices.Clone(digests), it.From) // the digest the update pulled: the backup pulls it, then checks the ID
+	}
+	return &api.SyncImage{Service: it.Service, Ref: it.Ref, ID: r.ImageID, Digests: digests}, nil
+}
+
+// followUpdate asks every backup of the group to follow the update of it (img is the image it runs now; nil when it could not be read), and
+// judges each answer: the backup must hold the new image afterwards. An image of it that the backup left UNKNOWN (it took the home to run no
+// container of it: the home's catalog still listed the old one, hermes #259), SHIP, or did not plan at all is a failure, as a failed pull is.
+// Each backup is asked even when one before it did not follow (docs/m4g.md): a later backup left behind would promote an old image. Non-zero when
+// one did not follow.
+func followUpdate(ctx context.Context, backups []string, group, self string, it update.HomeItem, img *api.SyncImage,
+	ask func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error), record func(string), stdout, stderr io.Writer) int {
 	code := 0
-	for _, backup := range m.FailoverGroups[group].Backups {
+	for _, backup := range backups {
 		fmt.Fprintf(stdout, "asking %s to follow...\n", backup)
-		sp, err := askBackupToSync(ctx, m, self, backup, group)
+		sp, older, err := ask(ctx, backup, img)
 		if err != nil {
 			record(fmt.Sprintf("%s did not follow the update of %s: %v", backup, it.Service, err))
 			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s did not follow (%v): run `hermes update services --sync-standby %s` there before anything else\n", it.Service, backup, err, group)
 			code = 1
 			continue
 		}
+		if older && img != nil {
+			fmt.Fprintf(stdout, "%s runs a Hermes that takes no image in the request: it follows %s's catalog\n", backup, self)
+		}
 		if sp.Count(update.Failed) > 0 {
-			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s could not pull every image:\n", it.Service, backup)
+			record(fmt.Sprintf("%s did not follow the update of %s: %s", backup, it.Service, sp.Summary()))
+			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s could not pull every image (%s):\n", it.Service, backup, sp.Summary())
 			printUpdatePlan(stderr, sp, true)
+			fmt.Fprintf(stderr, "run `hermes update services --sync-standby %s` there before anything else\n", group)
 			code = 1
 			continue
 		}
-		fmt.Fprintf(stdout, "%s follows: %d synced, %d already matched\n", backup, sp.Count(update.Synced), sp.Count(update.Match))
+		if why := sp.NotFollowed(it.Ref); why != "" {
+			record(fmt.Sprintf("%s did not follow the update of %s: %s", backup, it.Service, why))
+			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s does not hold its new image (%s; %s):\n", it.Service, backup, why, sp.Summary())
+			printUpdatePlan(stderr, sp, true)
+			fmt.Fprintf(stderr, "run `hermes update services --sync-standby %s` there before anything else\n", group)
+			code = 1
+			continue
+		}
+		fmt.Fprintf(stdout, "%s follows: %s\n", backup, sp.Summary())
 	}
 	return code
 }
 
-// askBackupToSync is the signed POST /v1/update/sync to the group's first backup; it answers once its pulls are done.
-func askBackupToSync(ctx context.Context, m *manifest.Manifest, self, backup, group string) (update.Plan, error) {
-	var sp update.Plan
+// askBackupToSync is the signed POST /v1/update/sync to a backup of the group; it answers once its pulls are done. img, when not nil, is the image
+// the home has just updated a service to; older is true when the backup's Hermes refused it (an unknown field) and was asked again without it.
+func askBackupToSync(ctx context.Context, m *manifest.Manifest, self, backup, group string, img *api.SyncImage) (sp update.Plan, older bool, err error) {
 	k := loadHostKey(m, self, defaultHostKey())
 	if k == nil {
-		return sp, errors.New("this host has no host key to ask with")
+		return sp, false, errors.New("this host has no host key to ask with")
 	}
-	body, _ := json.Marshal(map[string]string{"group": group})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peerBase(m.Hosts[backup])+"/v1/update/sync", bytes.NewReader(body))
+	sign := func(req *http.Request, body []byte) error { return hostSigner(k, self)(req, body, backup) }
+	return requestSync(ctx, peerBase(m.Hosts[backup])+"/v1/update/sync", backup, sign, api.SyncRequest{Group: group, Updated: img})
+}
+
+// requestSync posts the sync request, and when the backup answers 400 to one that names the updated image (a Hermes from before the field, which
+// refuses an unknown field) asks again with the group alone: that backup follows the home's catalog, as before.
+func requestSync(ctx context.Context, url, backup string, sign func(*http.Request, []byte) error, req api.SyncRequest) (update.Plan, bool, error) {
+	sp, status, err := postSync(ctx, url, backup, sign, req)
+	if status == http.StatusBadRequest && req.Updated != nil {
+		req.Updated = nil
+		sp, _, err = postSync(ctx, url, backup, sign, req)
+		return sp, true, err
+	}
+	return sp, false, err
+}
+
+func postSync(ctx context.Context, url, backup string, sign func(*http.Request, []byte) error, sr api.SyncRequest) (update.Plan, int, error) {
+	var sp update.Plan
+	body, _ := json.Marshal(sr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
-		return sp, err
+		return sp, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if err := hostSigner(k, self)(req, body, backup); err != nil {
-		return sp, err
+	if err := sign(req, body); err != nil {
+		return sp, 0, err
 	}
 	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
 	if err != nil {
-		return sp, err
+		return sp, 0, err
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return sp, fmt.Errorf("%s answered %s: %s", backup, resp.Status, strings.TrimSpace(string(b)))
+		return sp, resp.StatusCode, fmt.Errorf("%s answered %s: %s", backup, resp.Status, strings.TrimSpace(string(b)))
 	}
-	return sp, json.Unmarshal(b, &sp)
+	return sp, resp.StatusCode, json.Unmarshal(b, &sp)
 }
 
 // homeProblems are the reasons the home must not update now: the kill switch, a group that is promoted (the backup serves: the home's copies are

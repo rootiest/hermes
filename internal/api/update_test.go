@@ -16,12 +16,14 @@ import (
 )
 
 type fakeSyncer struct {
-	asked []string
-	err   error
+	asked   []string
+	updated []*SyncImage
+	err     error
 }
 
-func (f *fakeSyncer) SyncStandby(_ context.Context, group, caller string) (json.RawMessage, error) {
+func (f *fakeSyncer) SyncStandby(_ context.Context, group, caller string, updated *SyncImage) (json.RawMessage, error) {
 	f.asked = append(f.asked, group+" "+caller)
+	f.updated = append(f.updated, updated)
 	if caller != "alpha" {
 		return nil, ErrNotAllowed
 	}
@@ -52,6 +54,19 @@ func TestTheSyncRequestIsSignedByTheHome(t *testing.T) {
 		t.Errorf("unsigned: %d", rec.Code)
 	}
 	for _, b := range []string{`{}`, `{"group":"a","x":1}`, `not json`} {
+		if rec := post(s, b, true); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", b, rec.Code)
+		}
+	}
+	if f.updated[0] != nil {
+		t.Errorf("a request without the updated image passes none: %+v", f.updated[0])
+	}
+	if rec := post(s, `{"group":"a","updated":{"service":"memos","ref":"neosmemo/memos:26.11.0","id":"sha256:new","digests":["neosmemo/memos@sha256:087e"]}}`, true); rec.Code != http.StatusOK || len(f.updated) != 2 ||
+		f.updated[1] == nil || f.updated[1].ID != "sha256:new" || f.updated[1].Ref != "neosmemo/memos:26.11.0" || len(f.updated[1].Digests) != 1 {
+		t.Fatalf("the updated image reaches the syncer: %d %s %+v", rec.Code, rec.Body, f.updated)
+	}
+	for _, b := range []string{`{"group":"a","updated":{"service":"memos","ref":"m:1"}}`, `{"group":"a","updated":{"ref":"m:1","id":"sha256:x"}}`,
+		`{"group":"a","updated":{"service":"memos","ref":"m:1","id":"sha256:x","x":1}}`} {
 		if rec := post(s, b, true); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", b, rec.Code)
 		}

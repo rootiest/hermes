@@ -199,3 +199,92 @@ func TestADigestPinnedRefIsPulledAndTaggedWithoutItsDigest(t *testing.T) {
 		t.Errorf("%v %+v tagged %v", err, p.Items, tagged)
 	}
 }
+
+// hermes #259: the home's catalog is refreshed by its scans, so a follow asked right after an update can find it still listing the old container.
+// The compose file names the new image; the catalog has only the old one: by the catalog alone the plan is UNKNOWN and pulls
+// nothing. With the image the home's request names, the backup pulls and holds it.
+func TestAFollowDoesNotDependOnAStaleCatalog(t *testing.T) {
+	const oldRef, newRef = "neosmemo/memos:0.31.0", "neosmemo/memos:26.11.0"
+	stale := map[string]HomeImage{oldRef: {ID: "sha256:memos-old", Digests: []string{"neosmemo/memos@sha256:old"}}}
+	u := []standby.Use{{Label: "memos", Ref: newRef}}
+	f := &fake{local: map[string]string{oldRef: "sha256:memos-old"}, registry: map[string]string{"neosmemo/memos@sha256:087e": "sha256:memos-new"}}
+
+	s := f.syncer(u, stale)
+	p, err := s.Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Items) != 1 || p.Items[0].Action != Unknown {
+		t.Fatalf("by the stale catalog alone the new image is unknown: %+v", p.Items)
+	}
+	if why := p.NotFollowed(newRef); !strings.Contains(why, "UNKNOWN") {
+		t.Errorf("an unknown for the updated image is not a follow: %q", why)
+	}
+	if sum := p.Summary(); !strings.Contains(sum, "1 unknown") {
+		t.Errorf("the summary hides the unknown: %q", sum)
+	}
+
+	s.HomeImages = WithUpdated(s.HomeImages, newRef, HomeImage{ID: "sha256:memos-new", Digests: []string{"neosmemo/memos@sha256:087e"}})
+	p, err = s.Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Items[0].Action != Pull || p.Items[0].From != "neosmemo/memos@sha256:087e" {
+		t.Fatalf("with the updated image the backup pulls it: %+v", p.Items[0])
+	}
+	p, err = s.Apply(context.Background(), p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Items[0].Action != Synced || f.local["neosmemo/memos:26.11.0"] != "sha256:memos-new" {
+		t.Fatalf("pulled and tagged: %+v %v", p.Items[0], f.local)
+	}
+	if why := p.NotFollowed(newRef); why != "" {
+		t.Errorf("synced is a follow: %q", why)
+	}
+	if sum := p.Summary(); sum != "1 synced, 0 already matched, 1 not read" {
+		t.Errorf("summary: %q", sum)
+	}
+}
+
+func TestWithUpdatedReplacesOnlyItsReference(t *testing.T) {
+	base := func(context.Context) (map[string]HomeImage, error) {
+		return map[string]HomeImage{"gitea/gitea:28": {ID: "sha256:g"}, "memos:stable": {ID: "sha256:old"}}, nil
+	}
+	got, err := WithUpdated(base, "memos:stable", HomeImage{ID: "sha256:new"})(context.Background())
+	if err != nil || got["memos:stable"].ID != "sha256:new" || got["gitea/gitea:28"].ID != "sha256:g" {
+		t.Errorf("%v %v", got, err)
+	}
+	got, _ = WithUpdated(base, "neosmemo/memos", HomeImage{ID: "sha256:new"})(context.Background())
+	if got["neosmemo/memos:latest"].ID != "sha256:new" {
+		t.Errorf("the reference is normalized as the plan's are: %v", got)
+	}
+	got, _ = WithUpdated(base, "memos:stable", HomeImage{})(context.Background())
+	if got["memos:stable"].ID != "sha256:old" {
+		t.Errorf("no image ID changes nothing: %v", got)
+	}
+	failing := func(context.Context) (map[string]HomeImage, error) { return nil, errors.New("atlas answered 503") }
+	if _, err := WithUpdated(failing, "memos:stable", HomeImage{ID: "sha256:new"})(context.Background()); err == nil {
+		t.Error("a home that cannot be asked is still an error")
+	}
+}
+
+func TestNotFollowedNamesWhatTheBackupLacks(t *testing.T) {
+	p := Plan{Self: "heracles", Items: []Item{
+		{Ref: "gitea/gitea:28", Action: Match},
+		{Ref: "memos:stable", Action: Ship, Detail: "ship it"},
+		{Ref: "vaultwarden/server:latest", Action: Failed, Detail: "pulling: denied"},
+	}}
+	if why := p.NotFollowed("gitea/gitea:28"); why != "" {
+		t.Errorf("match: %q", why)
+	}
+	if why := p.NotFollowed("memos:stable"); !strings.Contains(why, "SHIP") {
+		t.Errorf("ship: %q", why)
+	}
+	if why := p.NotFollowed("kutt:latest"); !strings.Contains(why, "no image kutt:latest") {
+		t.Errorf("no item of the reference: %q", why)
+	}
+	if sum := p.Summary(); sum != "0 synced, 1 already matched, 1 to ship, 1 failed" {
+		t.Errorf("summary: %q", sum)
+	}
+}

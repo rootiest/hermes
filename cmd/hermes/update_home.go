@@ -211,6 +211,7 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		}
 		fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
 		reportOf(ctx).outcome(u.Group, it, updApplied, "")
+		pruneArchives(ctx, u, runner, p.ID, stdout, stderr)
 		return true
 	case state.PlanUndone:
 		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
@@ -226,6 +227,23 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", itemLabel(it), res.Err, it.Service, p.ID)
 	}
 	return false
+}
+
+// pruneArchives removes the files from before of the service's older updates once this one committed, keeping the newest update.ArchivesKept: a
+// nightly update would otherwise fill the disk with archives (Joplin's is 300 MB). An update whose plan failed and needs a person, or still
+// runs, keeps its files. Failing to remove one is said and changes nothing else.
+func pruneArchives(ctx context.Context, u update.Updater, runner *executor.Runner, planID string, stdout, stderr io.Writer) {
+	protect := func(id string) bool {
+		rec, err := runner.DB.GetPlan(ctx, id)
+		return err != nil || (rec != nil && rec.Status != state.PlanDone && rec.Status != state.PlanUndone)
+	}
+	removed, err := update.PruneArchives(filepath.Dir(u.Archive(planID)), update.KeyOf(planID), update.ArchivesKept, protect)
+	if len(removed) > 0 {
+		fmt.Fprintf(stdout, "removed the files of %d older updates (the newest %d are kept): %s\n", len(removed), update.ArchivesKept, strings.Join(removed, ", "))
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: removing older update archives: %v\n", err)
+	}
 }
 
 // itemLabel names an item as the plan prints it: the service, or service/compose service when they differ.

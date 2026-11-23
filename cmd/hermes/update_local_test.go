@@ -276,3 +276,36 @@ func TestTheUpdateReportSaysHowEachServiceEnded(t *testing.T) {
 	nilRep.note("x")
 	nilRep.notFollowed("x", "y")
 }
+
+// Once an update commits, the service's older updates lose their files from before beyond the newest kept; a rollback removes nothing.
+func TestACommittedUpdatePrunesOlderArchives(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	dir := filepath.Dir(l.updater.Archive("update-joplin-joplin-app-x"))
+	os.MkdirAll(dir, 0o700)
+	for _, n := range []string{"update-joplin-joplin-app-20261101T000000.tgz", "update-joplin-joplin-app-20261101T000000-compose.yaml",
+		"update-joplin-joplin-app-20261110T000000.tgz", "update-wakapi-20261101T000000.tgz"} {
+		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600)
+	}
+	c.healthy = false
+	var out, errb bytes.Buffer
+	l.run(context.Background(), "joplin", true, false, &out, &errb)
+	if _, err := os.Stat(filepath.Join(dir, "update-joplin-joplin-app-20261101T000000.tgz")); err != nil {
+		t.Fatalf("a rollback removed an archive: %v", err)
+	}
+	c.healthy = true
+	time.Sleep(1100 * time.Millisecond) // a plan's ID has the second it starts: the next update is another plan
+	out.Reset()
+	errb.Reset()
+	if code := l.run(context.Background(), "joplin", true, false, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errb.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "removed the files of") {
+		t.Errorf("output: %s", out.String())
+	}
+	for n, want := range map[string]bool{"update-joplin-joplin-app-20261101T000000.tgz": false, "update-joplin-joplin-app-20261101T000000-compose.yaml": false,
+		"update-joplin-joplin-app-20261110T000000.tgz": false, "update-wakapi-20261101T000000.tgz": true} {
+		if _, err := os.Stat(filepath.Join(dir, n)); (err == nil) != want {
+			t.Errorf("%s: kept %v, want %v", n, err == nil, want)
+		}
+	}
+}

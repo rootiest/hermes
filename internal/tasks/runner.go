@@ -185,6 +185,11 @@ func (r *Runner) execute(ctx context.Context, e Entry, mode string, apply bool, 
 		}
 		run.ID = id
 		r.logf("task %s", Summary(run))
+		if rp, ok := e.Task.(Reporter); ok {
+			pctx, pcancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer pcancel()
+			rp.Report(pctx, run)
+		}
 		return &run, nil
 	}
 
@@ -235,7 +240,7 @@ func (r *Runner) execute(ctx context.Context, e Entry, mode string, apply bool, 
 		}
 	}
 	if failed > 0 {
-		return finish(state.StatusFailed, fmt.Sprintf("%d of %d objects could not be removed", failed, len(plan.Items)))
+		return finish(state.StatusFailed, fmt.Sprintf("%d of %d objects failed", failed, len(plan.Items)))
 	}
 	return finish(state.StatusOK, "")
 }

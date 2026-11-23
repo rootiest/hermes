@@ -392,3 +392,41 @@ func TestFailedTasksAreReportedUntilARunSucceeds(t *testing.T) {
 		t.Errorf("a long error is cut: %q", lines)
 	}
 }
+
+// reporter is a fake task that says something after each run.
+type reporter struct {
+	fake
+	runs []state.Run
+}
+
+func (r *reporter) Report(_ context.Context, run state.Run) { r.runs = append(r.runs, run) }
+
+// A task that reports is told about every run once it is recorded: a dry run, an applied one with its outcomes, a failed plan.
+func TestAReporterIsToldAboutEveryRun(t *testing.T) {
+	f := &reporter{fake: fake{name: "t", plan: func(context.Context) (Plan, error) { return items(2, 0), nil }}}
+	g := newRig(t, Entry{f, cfg(manifest.ModeOn)})
+	g.kill(t)
+	if _, err := g.r.Run(bg, "t", RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(g.r.KillSwitch)
+	if _, err := g.r.Run(bg, "t", RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.plan = func(context.Context) (Plan, error) { return Plan{}, errors.New("the registry is down") }
+	if _, err := g.r.Run(bg, "t", RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.runs) != 3 {
+		t.Fatalf("runs: %+v", f.runs)
+	}
+	if r := f.runs[0]; r.Applied || r.Mode != manifest.ModeDryRun || r.ID == 0 || len(r.Items) != 2 || r.Items[0].Outcome != state.ItemPlanned {
+		t.Errorf("dry run (kill switch): %+v", r)
+	}
+	if r := f.runs[1]; !r.Applied || r.Items[1].Outcome != state.ItemDone {
+		t.Errorf("applied: %+v", r)
+	}
+	if r := f.runs[2]; r.Status != state.StatusFailed || !strings.Contains(r.Error, "registry is down") {
+		t.Errorf("failed plan: %+v", r)
+	}
+}

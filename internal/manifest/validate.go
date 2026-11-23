@@ -160,6 +160,7 @@ func (m *Manifest) Validate() error {
 			if c := mt.DiskGuard; c != nil {
 				m.validateDiskGuard(where+".maintenance.disk-guard", name, c, add)
 			}
+			validateTask(where+".maintenance.update", mt.Update, add)
 			if c := mt.IconDigest; c != nil {
 				validateTask(where+".maintenance.icon-digest", c, add)
 				switch {

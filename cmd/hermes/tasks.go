@@ -48,7 +48,8 @@ func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, lo
 		return nil, err
 	}
 	ht := &hostTasks{close: func() { db.Close() }}
-	deps := tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch()}
+	deps := tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch(),
+		Update: func() tasks.Task { return newUpdateTask(m, self, home, db, logf) }}
 	if h.Notify != nil {
 		deps.IconFleet, deps.Notify = fleetIconFindings(m, self, local), ntfyNotifier(home, h.Notify.NtfyEnv)
 	}

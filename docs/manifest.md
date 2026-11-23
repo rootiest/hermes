@@ -74,14 +74,14 @@ hosts:
 
 ## Maintenance
 
-Tasks run inside the daemon on a schedule (design: [m2.md](m2.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune` and `ci-volumes`.
+Tasks run inside the daemon on a schedule (design: [m2.md](m2.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest` and `update`.
 Every task takes:
 
 | Field | |
 |---|---|
 | `mode` | `off` (never runs), `dry-run` (the default: builds and records its plan, changes nothing) or `on` |
 | `schedule` | Required, UTC: `every 90m` (1 minute to 30 days, counted from the last run), `daily 04:13`, or a weekday and a time, `sun 04:13` (`mon` to `sun`). A calendar slot missed while Hermes was down is skipped, not caught up |
-| `timeout` | A Go duration from `1s` to `24h`. Default `10m` |
+| `timeout` | A Go duration from `1s` to `24h`. Default `10m` (`update`: `2h`) |
 | `max_objects`, `max_gb` | The most one run may remove (defaults 200 objects and 20 GB); a larger plan is refused unless a person runs it by hand with `--large` |
 
 ```yaml
@@ -144,6 +144,16 @@ A weekly ntfy message that lists the icons that are stale, unreadable or gone up
       notify: {ntfy_env: docker/ntfy.env}
       maintenance:
         icon-digest: {mode: dry-run, schedule: "mon 08:00"}
+```
+
+### `update`
+
+Applies the in-range updates of the services this host updates, one at a time, and sends one digest per run ([tasks.md](tasks.md#update)). It takes only the settings every task takes; its `timeout` defaults to `2h`. In `dry-run` it changes nothing and still sends the digest of what it would do. A night slot keeps the updates away from use (the services are down while they are recreated); the run stops at the first service that does not end well.
+
+```yaml
+    atlas:
+      maintenance:
+        update: {mode: dry-run, schedule: "daily 03:30"}
 ```
 
 ### `keys`

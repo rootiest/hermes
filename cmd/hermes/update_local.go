@@ -76,15 +76,20 @@ func updateLocal(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer db.Close()
-	l := &localUpdate{m: m, self: self, home: home, db: db, updater: localUpdater(m, self, home), maintPath: defaultMaintenancePath(),
+	return realLocalUpdate(m, self, home, db).run(context.Background(), fs.Arg(0), !*dry, *asJSON, stdout, stderr)
+}
+
+// realLocalUpdate is `hermes update` over the real Docker, compose, registry and state database (db, one handle for the groups' updates too), for
+// the command and the scheduled update task alike.
+func realLocalUpdate(m *manifest.Manifest, self, home string, db *state.DB) *localUpdate {
+	return &localUpdate{m: m, self: self, home: home, db: db, updater: localUpdater(m, self, home), maintPath: defaultMaintenancePath(),
 		killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		planner: func(ids []string) *update.HomePlanner {
 			return localPlanner(m, self, home, ids)
 		},
 		homeRun: func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int {
-			return updateHomeCtx(ctx, m, group, self, *statePath, only, apply, false, stdout, stderr) // its own handle on the state database, as the daemon has
+			return updateHomeDB(ctx, m, group, self, db, only, apply, false, stdout, stderr)
 		}}
-	return l.run(context.Background(), fs.Arg(0), !*dry, *asJSON, stdout, stderr)
 }
 
 // allPlans is `hermes update --dry-run --json all`: every plan of the host.

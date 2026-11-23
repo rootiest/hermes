@@ -35,7 +35,13 @@ type Deps struct {
 	// IconFleet and Notify are what the witness's icon digest needs: every host's icon findings, and a way to send a message.
 	IconFleet func(ctx context.Context) ([]DigestFinding, []string, error)
 	Notify    func(ctx context.Context, title, body string) error
+	// Update builds the update task (cmd/hermes: it runs `hermes update all` in the process, hermes #278).
+	Update func() Task
 }
+
+// DefaultUpdateTimeout is the update task's timeout when the manifest gives none: one run updates its services one after another, each with a
+// pull, an archive and a wait for health.
+const DefaultUpdateTimeout = 2 * time.Hour
 
 // ForHost builds the tasks the host's manifest asks for, with their settings.
 func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
@@ -93,6 +99,19 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 			return nil, err
 		}
 		out = append(out, Entry{Task: &IconDigest{Fleet: d.IconFleet, Send: d.Notify}, Cfg: cfg})
+	}
+	if c := mt.Update; c != nil {
+		if d.Update == nil {
+			return nil, errors.New("the update task needs the update command (cmd/hermes)")
+		}
+		cfg, err := ConfigFrom(*c)
+		if err != nil {
+			return nil, err
+		}
+		if c.Timeout == "" {
+			cfg.Timeout = DefaultUpdateTimeout
+		}
+		out = append(out, Entry{Task: d.Update(), Cfg: cfg})
 	}
 	if c := mt.DiskGuard; c != nil {
 		if d.State == nil {

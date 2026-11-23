@@ -530,3 +530,45 @@ func TestTheBudgetCoversEveryHealthWait(t *testing.T) {
 		t.Errorf("with a sidecar's health wait and the standby's pull: %s", got)
 	}
 }
+
+// hermes #284: the images of one project are updated by one plan: one stop, one archive, one start, each image's health judged once.
+func TestTheImagesOfOneProjectAreUpdatedTogether(t *testing.T) {
+	f := &fakeDocker{tags: map[string]string{}, running: "sha256:old"}
+	u, _ := updaterFor(t, f, t.TempDir())
+	server := HomeItem{Service: "immich", Compose: "immich-server", Dir: "docker/immich", Ref: "ghcr.io/immich-app/immich-server:v3", Container: "immich_server",
+		OldID: "sha256:s", From: "ghcr.io/immich-app/immich-server@sha256:s2", Health: "docker", Paths: []string{"docker/immich/postgres"},
+		With: []string{"database", "immich-machine-learning"}, Wait: []string{"immich_machine_learning", "immich_postgres"}, Action: HomeUpdate}
+	ml := HomeItem{Service: "immich", Compose: "immich-machine-learning", Dir: "docker/immich", Ref: "ghcr.io/immich-app/immich-machine-learning:v3",
+		Container: "immich_machine_learning", OldID: "sha256:m", From: "ghcr.io/immich-app/immich-machine-learning@sha256:m2", Health: "docker",
+		Paths: []string{"docker/immich/postgres"}, With: []string{"database", "immich-server"}, Wait: []string{"immich_postgres", "immich_server"}, Action: HomeUpdate}
+	other := giteaItem
+	held := ml
+	held.Action = HomeNoBackup
+	batches := Batches([]HomeItem{server, other, held, ml})
+	if len(batches) != 2 || len(batches[0]) != 2 || batches[0][1].Compose != "immich-machine-learning" || batches[1][0].Service != "gitea" {
+		t.Fatalf("one batch per project, the updates only: %+v", batches)
+	}
+	names := u.PlanForAll("update-a-immich-1", batches[0]).Names()
+	count := func(prefix string) int {
+		n := 0
+		for _, s := range names {
+			if strings.HasPrefix(s, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	joined := strings.Join(names, " | ")
+	for prefix, want := range map[string]int{"pull ": 2, "keep ": 2, "stop ": 1, "back up ": 1, "start ": 1, "put up ": 1, "point ": 2,
+		"wait for immich_server": 1, "wait for immich_machine_learning": 1, "wait for immich_postgres": 1} {
+		if got := count(prefix); got != want {
+			t.Errorf("%q: %d steps, want %d:\n%s", prefix, got, want, joined)
+		}
+	}
+	if !strings.Contains(joined, "back up docker/immich/postgres to "+u.Archive("update-a-immich-1")) {
+		t.Errorf("the data is archived once: %s", joined)
+	}
+	if u.BudgetAll(batches[0], false) <= u.Budget(server, false) {
+		t.Error("the budget covers every image")
+	}
+}

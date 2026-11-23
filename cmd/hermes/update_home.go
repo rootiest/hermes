@@ -37,6 +37,21 @@ import (
 type pendingUpdate struct {
 	ID   string          `json:"id"`
 	Item update.HomeItem `json:"item"`
+	// Items are every image of the project the plan updates (update.Batches), Item among them; a file written before hermes #284 has Item alone.
+	Items []update.HomeItem `json:"items,omitempty"`
+}
+
+// pendingOf is the pending update of a batch of one project's images.
+func pendingOf(id string, items []update.HomeItem) pendingUpdate {
+	return pendingUpdate{ID: id, Item: items[0], Items: items}
+}
+
+// all are the images the plan updates.
+func (p pendingUpdate) all() []update.HomeItem {
+	if len(p.Items) > 0 {
+		return p.Items
+	}
+	return []update.HomeItem{p.Item}
 }
 
 func pendingPath(group string) string { return filepath.Join(dataDir(), "update-"+group+".json") }
@@ -111,13 +126,10 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	}
 	win := &updateWindow{path: defaultMaintenancePath(), reason: "updating group " + group + "'s services"}
 	defer win.close()
-	for _, it := range plan.Items {
-		if it.Action != update.HomeUpdate {
-			continue
-		}
-		win.cover(u.Budget(it, len(g.Backups) > 0))
-		id := "update-" + group + "-" + it.Service + "-" + time.Now().UTC().Format("20060102T150405")
-		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingUpdate{ID: id, Item: it}, stdout, stderr); code != 0 {
+	for _, items := range update.Batches(plan.Items) {
+		win.cover(u.BudgetAll(items, len(g.Backups) > 0))
+		id := "update-" + group + "-" + items[0].Service + "-" + time.Now().UTC().Format("20060102T150405")
+		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); code != 0 {
 			return code
 		}
 	}
@@ -146,16 +158,26 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 		_ = os.Remove(pendingPath(group)) // its plan never started: it is planned afresh, after the checks
 		return 0
 	}
-	fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", p.Item.Service, p.ID)
+	fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
 	return runUpdate1(ctx, m, group, self, u, runner, record, p, stdout, stderr)
 }
 
-// runUpdate1 updates one service and, when it is healthy, has the standby follow it. A non-zero code stops the run.
+// runUpdate1 updates the images of one service's project and, when they are healthy, has the standby follow each. A non-zero code stops the run.
 func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), p pendingUpdate, stdout, stderr io.Writer) int {
-	it := p.Item
 	if !applyOne(ctx, u, runner, record, pendingPath(group), p, stdout, stderr) {
 		return 1
 	}
+	code := 0
+	for _, it := range p.all() {
+		if c := follow1(ctx, m, group, self, it, record, stdout, stderr); c != 0 {
+			code = c // every image is still followed: a backup left behind on one would promote it old
+		}
+	}
+	return code
+}
+
+// follow1 has the group's backups follow the update of one image.
+func follow1(ctx context.Context, m *manifest.Manifest, group, self string, it update.HomeItem, record func(string), stdout, stderr io.Writer) int {
 	img, err := updatedImage(ctx, it)
 	if err != nil {
 		// the backups then follow the home's catalog alone, which may still list the old image: the check of each answer below says so
@@ -171,10 +193,10 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 	return code
 }
 
-// applyOne runs the update of one service as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and says how
-// it ended: true when the new version is healthy (the commit), false after a rollback, a failure or a refusal, each said on stderr.
+// applyOne runs the update of one service's images as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and
+// says how it ended: true when the new versions are healthy (the commit), false after a rollback, a failure or a refusal, each said on stderr.
 func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) bool {
-	it := p.Item
+	items := p.all()
 	b, _ := json.Marshal(p)
 	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -184,47 +206,85 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return false
 	}
-	if it.To != "" {
-		fmt.Fprintf(stdout, "updating %s: %s -> %s (%s moves to %s)\n", itemLabel(it), orDash(it.Current), it.Candidate, it.File, it.To)
-	} else {
-		fmt.Fprintf(stdout, "updating %s: %s -> %s\n", itemLabel(it), update.Short(it.OldID), it.From)
+	var paths []string
+	for _, it := range items {
+		if it.To != "" {
+			fmt.Fprintf(stdout, "updating %s: %s -> %s (%s moves to %s)\n", itemLabel(it), orDash(it.Current), it.Candidate, it.File, it.To)
+		} else {
+			fmt.Fprintf(stdout, "updating %s: %s -> %s\n", itemLabel(it), update.Short(it.OldID), it.From)
+		}
+		for _, d := range it.Paths {
+			if !slices.Contains(paths, d) {
+				paths = append(paths, d)
+			}
+		}
 	}
-	res, err := runner.Run(ctx, u.PlanFor(p.ID, it))
+	if len(items) > 1 {
+		fmt.Fprintf(stdout, "  together, in one plan: one stop, one archive, one rollback for all %d\n", len(items))
+	}
+	// the data from before, as the events name it: the archive exists only when there was data to archive
+	before := "there was no data to keep"
+	if len(paths) > 0 {
+		before = "its data from before: " + u.Archive(p.ID)
+	}
+	res, err := runner.Run(ctx, u.PlanForAll(p.ID, items))
 	if err != nil {
+		refused := false
 		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
 			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
-			reportOf(ctx).outcome(u.Group, it, updRefused, err.Error())
-		} else {
-			reportOf(ctx).outcome(u.Group, it, updFailed, err.Error())
+			refused = true
 		}
-		fmt.Fprintf(stderr, "hermes: %s: %v\n", itemLabel(it), err)
+		for _, it := range items {
+			if refused {
+				reportOf(ctx).outcome(u.Group, it, updRefused, err.Error())
+			} else {
+				reportOf(ctx).outcome(u.Group, it, updFailed, err.Error())
+			}
+		}
+		fmt.Fprintf(stderr, "hermes: %s: %v\n", labels(items), err)
 		return false
 	}
 	_ = os.Remove(pending)
 	switch res.Status {
 	case state.PlanDone:
-		if it.To != "" {
-			record(fmt.Sprintf("updated %s from %s to %s: %s now names %s (was %s; the file and data from before: %s, %s)", itemLabel(it), orDash(it.Current),
-				it.Candidate, it.File, it.To, update.Short(it.OldID), u.ComposeBackup(p.ID, it.File), u.Archive(p.ID)))
-		} else {
-			record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", itemLabel(it), it.From, update.Short(it.OldID), u.Archive(p.ID)))
+		for _, it := range items {
+			if it.To != "" {
+				record(fmt.Sprintf("updated %s from %s to %s: %s now names %s (was %s; the file from before: %s; %s)", itemLabel(it), orDash(it.Current),
+					it.Candidate, it.File, it.To, update.Short(it.OldID), u.ComposeBackup(p.ID, it.File), before))
+			} else {
+				record(fmt.Sprintf("updated %s to %s (was %s; %s)", itemLabel(it), it.From, update.Short(it.OldID), before))
+			}
+			fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
+			reportOf(ctx).outcome(u.Group, it, updApplied, "")
 		}
-		fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
-		reportOf(ctx).outcome(u.Group, it, updApplied, "")
-		pruneArchives(ctx, u, runner, p.ID, stdout, stderr)
+		pruneArchives(ctx, u, runner, p.ID, items, stdout, stderr)
 		return true
 	case state.PlanUndone:
-		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
-		reportOf(ctx).outcome(u.Group, it, updRolledBack, fmt.Sprint(res.Err))
-		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
-			itemLabel(it), res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
-		if it.To != "" {
-			fmt.Fprintf(stderr, "hermes: %s names %s again\n", it.File, it.Written)
+		for _, it := range items {
+			record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
+			reportOf(ctx).outcome(u.Group, it, updRolledBack, fmt.Sprint(res.Err))
+		}
+		var old []string
+		for _, it := range items {
+			old = append(old, update.Short(it.OldID))
+		}
+		if len(paths) > 0 {
+			fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
+				labels(items), res.Err, strings.Join(old, ", "), strings.Join(paths, ", "))
+		} else {
+			fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again\n", labels(items), res.Err, strings.Join(old, ", "))
+		}
+		for _, it := range items {
+			if it.To != "" {
+				fmt.Fprintf(stderr, "hermes: %s names %s again\n", it.File, it.Written)
+			}
 		}
 	default:
-		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
-		reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("failed and not undone (plan %s): %v", p.ID, res.Err))
-		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", itemLabel(it), res.Err, it.Service, p.ID)
+		for _, it := range items {
+			record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
+			reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("failed and not undone (plan %s): %v", p.ID, res.Err))
+		}
+		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", labels(items), res.Err, items[0].Service, p.ID)
 	}
 	return false
 }
@@ -232,12 +292,18 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 // pruneArchives removes the files from before of the service's older updates once this one committed, keeping the newest update.ArchivesKept: a
 // nightly update would otherwise fill the disk with archives (Joplin's is 300 MB). An update whose plan failed and needs a person, or still
 // runs, keeps its files. Failing to remove one is said and changes nothing else.
-func pruneArchives(ctx context.Context, u update.Updater, runner *executor.Runner, planID string, stdout, stderr io.Writer) {
+func pruneArchives(ctx context.Context, u update.Updater, runner *executor.Runner, planID string, items []update.HomeItem, stdout, stderr io.Writer) {
 	protect := func(id string) bool {
 		rec, err := runner.DB.GetPlan(ctx, id)
 		return err != nil || (rec != nil && rec.Status != state.PlanDone && rec.Status != state.PlanUndone)
 	}
-	removed, err := update.PruneArchives(filepath.Dir(u.Archive(planID)), update.KeyOf(planID), update.ArchivesKept, protect)
+	keys := []string{update.KeyOf(planID)}
+	if u.Group == "" {
+		for _, it := range items { // the keys of a service outside the groups before hermes #284: one per image
+			keys = append(keys, "update-"+strings.ReplaceAll(itemLabel(it), "/", "-"))
+		}
+	}
+	removed, err := update.PruneArchives(filepath.Dir(u.Archive(planID)), keys, update.ArchivesKept, protect)
 	if len(removed) > 0 {
 		fmt.Fprintf(stdout, "removed the files of %d older updates (the newest %d are kept): %s\n", len(removed), update.ArchivesKept, strings.Join(removed, ", "))
 	}
@@ -252,6 +318,15 @@ func itemLabel(it update.HomeItem) string {
 		return it.Service
 	}
 	return it.Service + "/" + it.Compose
+}
+
+// labels names the images of one plan, as itemLabel does each.
+func labels(items []update.HomeItem) string {
+	var out []string
+	for _, it := range items {
+		out = append(out, itemLabel(it))
+	}
+	return strings.Join(out, " and ")
 }
 
 // updatedImage is the image a service runs right after its update (its container, as Docker has it now), for the backups' follow request.

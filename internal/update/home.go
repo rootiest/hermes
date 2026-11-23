@@ -637,22 +637,60 @@ const LocalPrefix = "service:"
 // the old image again, restores the data archived before it (the new version may have migrated it), starts the old version and takes the
 // maintenance page down. Once the new version is healthy (the commit) nothing is undone.
 func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
+	return u.PlanForAll(id, []HomeItem{it})
+}
+
+// Batches puts the updates of one service's compose project together (hermes #284): each is updated by one plan (PlanForAll), which stops the
+// project, archives its data and judges its health once, however many of its images move. The other items are left out; the order is the
+// plan's.
+func Batches(items []HomeItem) [][]HomeItem {
+	var out [][]HomeItem
+	at := map[string]int{}
+	for _, it := range items {
+		if it.Action != HomeUpdate {
+			continue
+		}
+		k := it.Service + "\x00" + it.Dir
+		if i, ok := at[k]; ok {
+			out[i] = append(out[i], it)
+			continue
+		}
+		at[k] = len(out)
+		out = append(out, []HomeItem{it})
+	}
+	return out
+}
+
+// PlanForAll is the plan of the update of one or more images of one service's compose project (Batches), as PlanFor is for one: each old image is
+// kept and each new one pulled, then the project is stopped once, its data archived once, every image moved, the project started once, and each
+// image's health judged before the commit. A failure before the commit rolls every image back together, onto the data from before: the images
+// of one project are released together (Immich's server and machine learning), and the second image's update could not roll back alone onto
+// data the first one's version may have migrated.
+func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	s := u.Steps
-	prev := imageref.Repo(it.Ref) + ":hermes-prev"
+	first := items[0]
 	archive := u.Archive(id)
 	stamp := strings.TrimPrefix(id, "update-")
-	steps := []executor.Step{
-		{Name: "keep " + it.Service + "'s image " + Short(it.OldID) + " as " + prev, Do: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, prev) }},
-		{Name: "pull " + it.From, Do: func(ctx context.Context) error { return u.Pull(ctx, it.From) }},
+	var steps []executor.Step
+	var project, paths []string
+	var waits []string
+	runner := false
+	for _, it := range items {
+		prev := imageref.Repo(it.Ref) + ":hermes-prev"
+		steps = append(steps,
+			executor.Step{Name: "keep " + it.Service + "'s image " + Short(it.OldID) + " as " + prev, Do: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, prev) }},
+			executor.Step{Name: "pull " + it.From, Do: func(ctx context.Context) error { return u.Pull(ctx, it.From) }})
+		project = addAll(project, append([]string{it.Compose}, it.With...))
+		paths = addAll(paths, it.Paths)
+		runner = runner || it.Runner
 	}
 	if u.Pages != "" {
-		page := filepath.Join(u.Pages, it.Service)
-		steps = append(steps, executor.Step{Name: "put up " + it.Service + "'s maintenance page",
-			Do:   func(context.Context) error { return writePage(page, "Updating "+it.Service+"… back in a minute") },
+		page := filepath.Join(u.Pages, first.Service)
+		steps = append(steps, executor.Step{Name: "put up " + first.Service + "'s maintenance page",
+			Do:   func(context.Context) error { return writePage(page, "Updating "+first.Service+"… back in a minute") },
 			Undo: func(context.Context) error { return removePage(page) }})
 	}
-	project := append([]string{it.Compose}, it.With...)
-	if it.Runner && u.Jobs != nil {
+	if runner && u.Jobs != nil {
 		// the plan found no job; one may have started since (a runner stopped under it fails the job)
 		steps = append(steps, executor.Step{Name: "check that no CI job runs here", Do: func(ctx context.Context) error {
 			jobs, err := u.Jobs(ctx)
@@ -665,44 +703,70 @@ func (u Updater) PlanFor(id string, it HomeItem) executor.Plan {
 			return nil
 		}})
 	}
-	steps = append(steps, s.Stop(it.Dir, project...)) // its undo starts the old version, on the restored data
-	if len(it.Paths) > 0 {
-		backup := s.BackupData(it.Paths, archive)
-		backup.Undo = s.RestoreData(it.Paths, archive, stamp).Do
+	steps = append(steps, s.Stop(first.Dir, project...)) // its undo starts the old version, on the restored data
+	if len(paths) > 0 {
+		backup := s.BackupData(paths, archive)
+		backup.Undo = s.RestoreData(paths, archive, stamp).Do
 		steps = append(steps, backup)
 	}
-	switch as := tagAs(it.Ref); {
-	case it.To != "":
-		// the move to a newer tag (hermes #277): the compose file is kept as it was and moved to the new image, and the rollback puts it back,
-		// so compose starts the old version again even where the file pins a digest (the limit of #258)
-		backup := u.ComposeBackup(id, it.File)
-		steps = append(steps, executor.Step{Name: "move " + it.File + " from " + it.Written + " to " + it.To,
-			Do:   func(context.Context) error { return MoveCompose(it.File, backup, it.Compose, it.Written, it.To) },
-			Undo: func(context.Context) error { return RestoreCompose(it.File, backup) }})
-		if as := tagAs(it.To); as != "" {
-			// the new tag names the new image; the old tag still names the old one, so there is nothing to point back
-			steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From, Do: func(ctx context.Context) error { return u.Tag(ctx, it.From, as) }})
+	for _, it := range items {
+		switch as := tagAs(it.Ref); {
+		case it.To != "":
+			// the move to a newer tag (hermes #277): the compose file is kept as it was and moved to the new image, and the rollback puts it
+			// back, so compose starts the old version again even where the file pins a digest (the limit of #258). Two images of one file share
+			// its copy: the first move keeps it, and each rollback puts back the file from before both.
+			backup := u.ComposeBackup(id, it.File)
+			steps = append(steps, executor.Step{Name: "move " + it.File + " from " + it.Written + " to " + it.To,
+				Do:   func(context.Context) error { return MoveCompose(it.File, backup, it.Compose, it.Written, it.To) },
+				Undo: func(context.Context) error { return RestoreCompose(it.File, backup) }})
+			if as := tagAs(it.To); as != "" {
+				// the new tag names the new image; the old tag still names the old one, so there is nothing to point back
+				steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From, Do: func(ctx context.Context) error { return u.Tag(ctx, it.From, as) }})
+			}
+		case as != "":
+			// for a compose file that pins a digest this is its repository:tag: compose starts the pinned image whatever the tag names, so there
+			// a rollback restores the data but not the old version (the compose file must name it again)
+			steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From,
+				Do:   func(ctx context.Context) error { return u.Tag(ctx, it.From, as) },
+				Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, as) }})
 		}
-	case as != "":
-		// for a compose file that pins a digest this is its repository:tag: compose starts the pinned image whatever the tag names, so there a
-		// rollback restores the data but not the old version (the compose file must name it again)
-		steps = append(steps, executor.Step{Name: "point " + as + " at " + it.From,
-			Do:   func(ctx context.Context) error { return u.Tag(ctx, it.From, as) },
-			Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, as) }})
 	}
-	steps = append(steps, s.Start(it.Dir, project...))
+	steps = append(steps, s.Start(first.Dir, project...))
 	if u.Pages != "" {
 		// down before the health wait: a health.http goes through Caddy, which would answer with the page
-		page := filepath.Join(u.Pages, it.Service)
-		steps = append(steps, executor.Step{Name: "take down " + it.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
+		page := filepath.Join(u.Pages, first.Service)
+		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
-	steps = append(steps, u.waitHealthy(it))
 	tries, every := u.tries()
-	for _, c := range it.Wait {
-		steps = append(steps, u.Steps.WaitHealthy(c, tries, every))
+	for _, it := range items {
+		if it.Health == "docker" {
+			if slices.Contains(waits, it.Container) {
+				continue
+			}
+			waits = append(waits, it.Container)
+		}
+		steps = append(steps, u.waitHealthy(it))
+	}
+	for _, it := range items {
+		for _, c := range it.Wait {
+			if !slices.Contains(waits, c) {
+				waits = append(waits, c)
+				steps = append(steps, u.Steps.WaitHealthy(c, tries, every))
+			}
+		}
 	}
 	steps[len(steps)-1].Commit = true
-	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(it.Service), Kind: "update", Steps: steps}
+	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
+}
+
+// addAll adds each of more to list that is not in it yet, in order.
+func addAll(list, more []string) []string {
+	for _, m := range more {
+		if !slices.Contains(list, m) {
+			list = append(list, m)
+		}
+	}
+	return list
 }
 
 func (u Updater) waitHealthy(it HomeItem) executor.Step {
@@ -725,10 +789,18 @@ func (u Updater) tries() (int, time.Duration) {
 // whole run): the pull (its 15 minute limit), the archive and a rollback's restore, and every health wait. follow adds the standby's pull of the
 // new image, which the home waits for.
 func (u Updater) Budget(it HomeItem, follow bool) time.Duration {
+	return u.BudgetAll([]HomeItem{it}, follow)
+}
+
+// BudgetAll is Budget for the images of one project updated together (PlanForAll): a pull and a health wait for each, one archive.
+func (u Updater) BudgetAll(items []HomeItem, follow bool) time.Duration {
 	tries, every := u.tries()
-	d := 15*time.Minute + 10*time.Minute + time.Duration(1+len(it.Wait))*time.Duration(tries)*every
-	if follow {
-		d += 15 * time.Minute
+	d := 10 * time.Minute
+	for _, it := range items {
+		d += 15*time.Minute + time.Duration(1+len(it.Wait))*time.Duration(tries)*every
+		if follow {
+			d += 15 * time.Minute
+		}
 	}
 	return d.Round(time.Minute)
 }

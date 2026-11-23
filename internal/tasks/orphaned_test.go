@@ -141,6 +141,33 @@ func TestOrphanedIsOffUnlessSet(t *testing.T) {
 	}
 }
 
+// An image pulled by digest alone, which the containerd image store lists with its digest reference as a tag, has the repository before the "@":
+// a container running another image of that repository keeps it out of the orphaned plan, and the reason names the repository.
+func TestOrphanedReadsTheRepositoryOfADigestReference(t *testing.T) {
+	f := atlasImages()
+	f.ImageList = append(f.ImageList, dockeract.Image{ID: "sha256:d0", Tags: []string{"joplin/server@sha256:d0d0"}, Digests: []string{"joplin/server@sha256:d0d0"},
+		Created: daysAgo(90), Size: 5}, dockeract.Image{ID: "sha256:d1", Tags: []string{"gitea/runner@sha256:a19f"}, Digests: []string{"gitea/runner@sha256:a19f"},
+		Created: daysAgo(30), Size: 63})
+	plan, err := prune(f, atlasSet(), atlasStatic).Plan(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, it := range plan.Items {
+		if strings.Contains(it.ID, "@sha256:") {
+			got = append(got, it.ID+" | "+it.Reason)
+		}
+	}
+	// joplin/server runs here: superseded's to judge, and with joplin 3.7.3 the newer candidate it is not the rollback point it would be alone.
+	want := []string{
+		"gitea/runner@sha256:a19f | orphaned: no container here runs gitea/runner; pulled, built 2026-09-16, more than 168h0m0s ago",
+		"joplin/server@sha256:d0d0 | superseded: joplin-app runs a newer joplin/server image; this one was built 2026-07-18, more than 336h0m0s ago",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("\n got %q\nwant %q", got, want)
+	}
+}
+
 // A repository added to tooling_images leaves the orphaned plan at the next plan, without a restart: Static is called at every plan.
 func TestOrphanedHonoursToolingImagesAddedLater(t *testing.T) {
 	tooling := []neverEntry{}

@@ -22,6 +22,10 @@ func TestSplitRef(t *testing.T) {
 		"git.rootiest.dev/rootiest/hermes-ci:cb29788": {"git.rootiest.dev/rootiest/hermes-ci", "cb29788"},
 		"registry:5000/team/app":                      {"registry:5000/team/app", ""},
 		"registry:5000/team/app:1.2":                  {"registry:5000/team/app", "1.2"},
+		// A digest is neither (the containerd image store lists an image pulled by digest with this reference among its tags: Heracles, 2026-11-23).
+		"gitea/runner@sha256:a19f8dd10e66":       {"gitea/runner", ""},
+		"gitea/gitea:28.3.0@sha256:8967bf9deaf3": {"gitea/gitea", "28.3.0"},
+		"registry:5000/team/app@sha256:0123":     {"registry:5000/team/app", ""},
 	} {
 		if repo, tag := SplitRef(in); repo != want[0] || tag != want[1] {
 			t.Errorf("SplitRef(%q) = %q, %q; want %q, %q", in, repo, tag, want[0], want[1])

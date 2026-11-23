@@ -159,16 +159,26 @@ func TestAMovingPinnedServiceIsChecked(t *testing.T) {
 	}
 }
 
-// Where tags are not moved (a failover group's home), the candidate in range is reported with the reason.
-func TestAGroupsServiceDoesNotMoveItsTag(t *testing.T) {
+// A failover group's home moves its tag as a service outside the groups does (its backups follow, cmd/hermes); a planner that does not move tags
+// reports the candidate in range with the reason. A move a backup cannot follow is held: NOFOLLOW, with the candidate among the newer versions.
+func TestAGroupsServiceMovesItsTag(t *testing.T) {
 	h := versionPlanner(mmRef, "sha256:a", "", mattermost, "patch")
 	h.Group = "a"
 	it := planOne(t, h)
-	if it.Action != HomeCurrent || it.Candidate != "12.1.2" || it.To != "" {
-		t.Fatalf("%+v", it)
+	if it.Action != HomeCurrent || it.Candidate != "12.1.2" || it.To != "" || !strings.Contains(newerOf(it), "12.1.2(patch): in range, not taken: this plan does not move compose files") {
+		t.Fatalf("without MoveTags: %+v %s", it, newerOf(it))
 	}
-	if !strings.Contains(newerOf(it), "12.1.2(patch): in range, not taken: a failover group's service") {
-		t.Errorf("newer: %s", newerOf(it))
+	h.MoveTags = true
+	it = planOne(t, h)
+	if it.Action != HomeUpdate || it.To == "" {
+		t.Fatalf("with MoveTags: %+v", it)
+	}
+	it.HoldMove("heracles cannot follow the move: it names another image")
+	if it.Action != HomeNoFollow || it.To != "" || it.File != "" || !strings.Contains(it.Detail, "heracles cannot follow") {
+		t.Errorf("held: %+v", it)
+	}
+	if got := newerOf(it); !strings.HasPrefix(got, "12.1.2(patch): in range, not taken: heracles cannot follow the move") {
+		t.Errorf("held newer: %s", got)
 	}
 }
 

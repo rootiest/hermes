@@ -186,3 +186,54 @@ func TestARolledBackMovePutsTheComposeFileBack(t *testing.T) {
 		t.Errorf("the old version runs again: %s (%v)", c.running, c.log)
 	}
 }
+
+// A backup follows the home's move in its own compose file: the same image moves (its repository kept as written), a file already moved is left,
+// any other image is refused, and a check writes nothing.
+func TestABackupFollowsTheHomesMove(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "compose.yaml")
+	backupCompose := strings.Replace(mmCompose, `"mattermost/mattermost-team-edition:12.1.0@sha256:3592"`, `docker.io/mattermost/mattermost-team-edition:12.1.0@sha256:3592`, 1)
+	if err := os.WriteFile(file, []byte(backupCompose), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	from, to := "mattermost/mattermost-team-edition:12.1.0@sha256:3592", "mattermost/mattermost-team-edition:12.1.2@sha256:aa"
+	keep := filepath.Join(t.TempDir(), "keep", "compose.yaml")
+	if f, moved, err := FollowMove(dir, "mattermost", from, to, keep, true); err != nil || moved || f != file {
+		t.Fatalf("check: %q %v %v", f, moved, err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != backupCompose {
+		t.Fatal("a check changed the file")
+	}
+	if _, err := os.Stat(keep); err == nil {
+		t.Fatal("a check kept a copy")
+	}
+	if _, moved, err := FollowMove(dir, "mattermost", from, to, keep, false); err != nil || !moved {
+		t.Fatalf("move: %v %v", moved, err)
+	}
+	want := strings.Replace(backupCompose, "12.1.0@sha256:3592", "12.1.2@sha256:aa", 1)
+	if b, _ := os.ReadFile(file); string(b) != want {
+		t.Errorf("moved:\n%s", b)
+	}
+	if b, _ := os.ReadFile(keep); string(b) != backupCompose {
+		t.Errorf("the copy is not the file from before")
+	}
+	if st, _ := os.Stat(file); st.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", st.Mode().Perm())
+	}
+	// asked again: nothing to move, the first copy stays
+	if _, moved, err := FollowMove(dir, "mattermost", from, to, keep, false); err != nil || moved {
+		t.Errorf("again: %v %v", moved, err)
+	}
+	if _, _, err := FollowMove(dir, "mattermost", from, to, keep, true); err != nil {
+		t.Errorf("check after: %v", err)
+	}
+	// a backup whose file names another image (another digest) is refused, checked or not
+	for _, check := range []bool{true, false} {
+		if _, _, err := FollowMove(dir, "postgres", "postgres:16.16-alpine@sha256:ffff", "postgres:16.17-alpine@sha256:beef", keep, check); err == nil || !strings.Contains(err.Error(), "move it by hand") {
+			t.Errorf("another image (check %v): %v", check, err)
+		}
+	}
+	if _, _, err := FollowMove(dir, "nothing", from, to, keep, true); err == nil {
+		t.Error("a compose service the file does not have")
+	}
+}

@@ -215,3 +215,54 @@ func writeFile(path string, b []byte, mode os.FileMode) error {
 	}
 	return os.Rename(tmp.Name(), path)
 }
+
+// FollowMove is a backup's side of a compose tag the home of its group moved (hermes #277): the backup's own compose file for the compose service,
+// in dir, is moved the same way, after a copy of it is kept in backup. from and to are the image as the home's file wrote it before and after.
+// The backup's file must name the same image as the home's did (the same repository, tag and digest pin, however the repository is spelled): it
+// then moves to to's tag and digest, its repository kept as written. A file that names to's image already has nothing to move (a follow asked
+// twice). Any other image is refused: the backup's compose file differs from the home's, and only a person can say which is right. With check
+// set, nothing is written: the error says whether the move could be made.
+func FollowMove(dir, compose, from, to, backup string, check bool) (file string, moved bool, err error) {
+	file, image, err := ImageAt(dir, compose, nil)
+	if err != nil {
+		return "", false, err
+	}
+	_, toTag, toDigest := imageref.Split(to)
+	switch {
+	case sameImage(image, to):
+		return file, false, nil
+	case !sameImage(image, from):
+		return file, false, fmt.Errorf("%s names %s for %s, not %s as the home's compose file did before the move: move it by hand", file, image, compose, from)
+	case toTag == "":
+		return file, false, fmt.Errorf("the home's new image %s names no tag", to)
+	}
+	target := MovedImage(image, toTag, toDigest)
+	if check {
+		b, err := os.ReadFile(file)
+		if err == nil {
+			_, err = SetImage(b, compose, image, target)
+		}
+		if err != nil {
+			return file, false, fmt.Errorf("%s: %w", file, err)
+		}
+		return file, false, nil
+	}
+	if err := MoveCompose(file, backup, compose, image, target); err != nil {
+		return file, false, err
+	}
+	return file, true, nil
+}
+
+// sameImage says whether two images as compose files write them name the same one: repository (docker.io/ and library/ aside), tag (latest when
+// none) and digest pin.
+func sameImage(a, b string) bool {
+	ra, ta, da := imageref.Split(a)
+	rb, tb, db := imageref.Split(b)
+	if ta == "" {
+		ta = "latest"
+	}
+	if tb == "" {
+		tb = "latest"
+	}
+	return imageref.Name(ra) == imageref.Name(rb) && ta == tb && da == db
+}

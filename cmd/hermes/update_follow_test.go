@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,5 +156,87 @@ func TestEveryBackupIsJudgedOnTheUpdatedImage(t *testing.T) {
 	}
 	if !strings.Contains(errb.String(), "heracles does not hold its new image") || strings.Contains(errb.String(), "prometheus does not") {
 		t.Errorf("stderr: %s", errb.String())
+	}
+}
+
+// A move of a compose tag is checked with every backup before anything moves: one that cannot follow holds it (NOFOLLOW), and an update that
+// moves nothing is not asked about.
+func TestAMoveABackupCannotFollowIsHeld(t *testing.T) {
+	moving := update.HomeItem{Service: "memos", Compose: "memos", Ref: memosOld, Action: update.HomeUpdate, Current: "26.11.0", Candidate: "26.11.2",
+		File: "/srv/memos/compose.yaml", Written: "neosmemo/memos:26.11.0@sha256:aa", To: "neosmemo/memos:26.11.2@sha256:bb"}
+	plan := update.HomePlan{Group: "a", Home: "atlas", Items: []update.HomeItem{moving, memosItem}}
+	var asked []string
+	checkMoves(context.Background(), &plan, []string{"heracles", "prometheus"}, func(_ context.Context, b string, mv *api.SyncMove) error {
+		asked = append(asked, b+" "+mv.From+" -> "+mv.To)
+		if b == "prometheus" {
+			return errors.New("/srv/memos/compose.yaml names neosmemo/memos:26.10.0 for memos,\nnot as the home's: move it by hand")
+		}
+		return nil
+	})
+	if len(asked) != 2 || asked[0] != "heracles neosmemo/memos:26.11.0@sha256:aa -> neosmemo/memos:26.11.2@sha256:bb" {
+		t.Fatalf("asked: %v", asked)
+	}
+	held := plan.Items[0]
+	if held.Action != update.HomeNoFollow || held.To != "" || !strings.Contains(held.Detail, "prometheus cannot follow the move: /srv/memos/compose.yaml names neosmemo/memos:26.10.0 for memos, not") ||
+		strings.Contains(held.Detail, "heracles") {
+		t.Errorf("held: %+v", held)
+	}
+	if len(held.Newer) != 1 || held.Newer[0].Version != "26.11.2" || held.Newer[0].Level != "patch" {
+		t.Errorf("the held candidate is reported: %+v", held.Newer)
+	}
+	if plan.Items[1].Action != update.HomeUpdate {
+		t.Errorf("an update within its tag: %+v", plan.Items[1])
+	}
+	plan = update.HomePlan{Items: []update.HomeItem{moving}}
+	checkMoves(context.Background(), &plan, []string{"heracles"}, func(context.Context, string, *api.SyncMove) error { return nil })
+	if plan.Items[0].Action != update.HomeUpdate || plan.Items[0].To == "" {
+		t.Errorf("every backup can follow: %+v", plan.Items[0])
+	}
+}
+
+// After a move, the follow names the new image and judges the backup by it: the request carries the move, and a backup that still holds only the
+// old reference did not follow.
+func TestTheFollowOfAMoveNamesTheNewImage(t *testing.T) {
+	moved := update.HomeItem{Service: "memos", Compose: "memos", Ref: "neosmemo/memos:26.11.0@sha256:aa", Written: "neosmemo/memos:26.11.0@sha256:aa",
+		To: "neosmemo/memos:26.11.2@sha256:bb", From: "neosmemo/memos@sha256:bb", Action: update.HomeUpdate}
+	if mv := moveOf(moved); mv == nil || mv.From != moved.Written || mv.To != moved.To || mv.Compose != "memos" {
+		t.Fatalf("move: %+v", mv)
+	}
+	if moveOf(memosItem) != nil || followedRef(memosItem) != memosNew {
+		t.Error("an update within its tag moves nothing")
+	}
+	if followedRef(moved) != moved.To {
+		t.Errorf("followed ref: %s", followedRef(moved))
+	}
+	holds := func(ref string) func(context.Context, string, *api.SyncImage) (update.Plan, bool, error) {
+		return func(context.Context, string, *api.SyncImage) (update.Plan, bool, error) {
+			return update.Plan{Self: "heracles", Items: []update.Item{{Ref: ref, Action: update.Synced}}}, false, nil
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := followUpdate(context.Background(), []string{"heracles"}, "a", "atlas", moved, nil, holds(moved.To), func(string) {}, &out, &errb); code != 0 {
+		t.Errorf("a backup that holds the new image follows: %s", errb.String())
+	}
+	errb.Reset()
+	if code := followUpdate(context.Background(), []string{"heracles"}, "a", "atlas", moved, nil, holds(moved.Written), func(string) {}, &out, &errb); code == 0 {
+		t.Error("a backup that holds only the old image did not follow")
+	}
+}
+
+// A backup whose Hermes predates following moves refuses the check (400, an unknown field): it cannot follow one.
+func TestABackupFromBeforeMovesCannotFollowOne(t *testing.T) {
+	var asked []string
+	srv := staleBackup(t, true, &asked)
+	defer srv.Close()
+	noSign := func(*http.Request, []byte) error { return nil }
+	mv := &api.SyncMove{Service: "memos", Compose: "memos", From: "neosmemo/memos:26.11.0", To: "neosmemo/memos:26.11.2"}
+	if err := requestCheck(context.Background(), srv.URL, "heracles", noSign, "a", mv); err == nil || !strings.Contains(err.Error(), "deploy it first") {
+		t.Errorf("old backup: %v", err)
+	}
+	asked = nil
+	srv2 := staleBackup(t, false, &asked)
+	defer srv2.Close()
+	if err := requestCheck(context.Background(), srv2.URL, "heracles", noSign, "a", mv); err != nil {
+		t.Errorf("a backup that answers: %v", err)
 	}
 }

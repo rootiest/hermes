@@ -120,7 +120,7 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 	if asJSON {
 		var out allPlans
 		for _, g := range groups {
-			p, err := homePlanner(l.m, g, l.self, l.home).Plan(ctx, nil)
+			p, err := groupPlan(ctx, l.m, g, l.self, l.home, nil)
 			if err != nil {
 				fmt.Fprintf(stderr, "hermes: group %s: %v\n", g, err)
 				return 1

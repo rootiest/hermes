@@ -82,14 +82,11 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 			return 1
 		}
 	}
-	plan, err := homePlanner(m, group, self, home).Plan(ctx, only)
+	plan, err := groupPlan(ctx, m, group, self, home, only)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
-	checkMoves(ctx, &plan, g.Backups, func(ctx context.Context, backup string, mv *api.SyncMove) error {
-		return askBackupToCheck(ctx, m, self, backup, group, mv)
-	})
 	if asJSON && !apply {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -256,6 +253,18 @@ func moveOf(it update.HomeItem) *api.SyncMove {
 		return nil
 	}
 	return &api.SyncMove{Service: it.Service, Compose: it.Compose, From: it.Written, To: it.To}
+}
+
+// groupPlan is the plan of a group's home with each move of a compose tag checked with the group's backups (checkMoves).
+func groupPlan(ctx context.Context, m *manifest.Manifest, group, self, home string, only []string) (update.HomePlan, error) {
+	plan, err := homePlanner(m, group, self, home).Plan(ctx, only)
+	if err != nil {
+		return plan, err
+	}
+	checkMoves(ctx, &plan, m.FailoverGroups[group].Backups, func(ctx context.Context, backup string, mv *api.SyncMove) error {
+		return askBackupToCheck(ctx, m, self, backup, group, mv)
+	})
+	return plan, nil
 }
 
 // checkMoves asks every backup whether its compose file can follow each move of a compose tag the plan makes, before anything moves: a move that

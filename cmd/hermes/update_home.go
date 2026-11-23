@@ -10,20 +10,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"text/tabwriter"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
-	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
@@ -48,6 +44,18 @@ func pendingPath(group string) string { return filepath.Join(dataDir(), "update-
 // updateHome is `hermes update services --home <group>` on the group's home: what the registry has for its services now, and with --apply the
 // update of each, one at a time (docs/m4.md, "Updating the home").
 func updateHome(m *manifest.Manifest, group, self, statePath string, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
+	db, err := state.Open(statePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	defer db.Close()
+	return updateHomeDB(context.Background(), m, group, self, db, only, apply, asJSON, stdout, stderr)
+}
+
+// updateHomeDB is the home's update on an open state database (`hermes update all`'s, and the update task's in the daemon: no second handle on
+// the file). ctx may carry the report the run fills (withReport).
+func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string, db *state.DB, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
 	g := m.FailoverGroups[group]
 	switch {
 	case g.Drill:
@@ -58,13 +66,6 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		return 1
 	}
 	home, _ := os.UserHomeDir()
-	db, err := state.Open(statePath)
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return 1
-	}
-	defer db.Close()
-	ctx := context.Background()
 	u := homeUpdater(m, group, self, home)
 	runner := &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
 	record := func(detail string) {
@@ -78,6 +79,7 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
+				reportOf(ctx).note(fmt.Sprintf("group %s: not now: %s", group, p))
 			}
 			return 1
 		}
@@ -87,6 +89,7 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	reportOf(ctx).plan(plan)
 	if asJSON && !apply {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -161,7 +164,11 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 	ask := func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error) {
 		return askBackupToSync(ctx, m, self, backup, group, img, moveOf(it))
 	}
-	return followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
+	code := followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
+	if code != 0 {
+		reportOf(ctx).notFollowed(it.Service, "updated on "+self+", but a backup did not follow: `hermes update services --sync-standby "+group+"` there")
+	}
+	return code
 }
 
 // applyOne runs the update of one service as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and says how
@@ -186,6 +193,9 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	if err != nil {
 		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
 			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
+			reportOf(ctx).outcome(u.Group, it, updRefused, err.Error())
+		} else {
+			reportOf(ctx).outcome(u.Group, it, updFailed, err.Error())
 		}
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", itemLabel(it), err)
 		return false
@@ -200,9 +210,11 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 			record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", itemLabel(it), it.From, update.Short(it.OldID), u.Archive(p.ID)))
 		}
 		fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
+		reportOf(ctx).outcome(u.Group, it, updApplied, "")
 		return true
 	case state.PlanUndone:
 		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
+		reportOf(ctx).outcome(u.Group, it, updRolledBack, fmt.Sprint(res.Err))
 		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
 			itemLabel(it), res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
 		if it.To != "" {
@@ -210,6 +222,7 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		}
 	default:
 		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
+		reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("failed and not undone (plan %s): %v", p.ID, res.Err))
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", itemLabel(it), res.Err, it.Service, p.ID)
 	}
 	return false
@@ -699,85 +712,4 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
-}
-
-// updateWatch is the standing report-only run of the home's plan (docs/m4.md, "Updating the home"): each real group's home asks the registry once a
-// day, and a service it could update is an info finding (update-available) until it is updated. It pulls and changes nothing, and tells no one
-// more than the finding: when to update is the owner's decision.
-type updateWatch struct {
-	mu     sync.Mutex
-	latest map[string]update.HomePlan // by group
-	groups []string
-	plan   func(ctx context.Context, group string) (update.HomePlan, error)
-	every  time.Duration
-	first  time.Duration
-	logf   func(string, ...any)
-}
-
-// updateWatchEvery is how often the homes ask the registry.
-const updateWatchEvery = 24 * time.Hour
-
-func (w *updateWatch) drift() []catalog.Drift {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	var out []catalog.Drift
-	for _, g := range w.groups {
-		for _, it := range w.latest[g].Items {
-			if it.Action == update.HomeUpdate {
-				out = append(out, catalog.Drift{Severity: catalog.Info, Code: "update-available", Service: it.Service,
-					Message: fmt.Sprintf("group %s: %s (`hermes update services --home %s` shows the plan)", g, it.Detail, g)})
-			}
-		}
-	}
-	return out
-}
-
-// Run asks after w.first and then every w.every until ctx ends.
-func (w *updateWatch) Run(ctx context.Context) {
-	timer := time.NewTimer(w.first)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-		}
-		for _, g := range w.groups {
-			p, err := w.plan(ctx, g)
-			if err != nil {
-				if w.logf != nil {
-					w.logf("update: group %s: the registry could not be asked: %v", g, err)
-				}
-				continue
-			}
-			w.mu.Lock()
-			w.latest[g] = p
-			w.mu.Unlock()
-			if n := p.Count(update.HomeUpdate); n > 0 && w.logf != nil {
-				w.logf("update: group %s: %d services have a newer image (hermes update services --home %s)", g, n, g)
-			}
-		}
-		timer.Reset(w.every)
-	}
-}
-
-// startUpdateWatch runs the daily report for each real group this host is the home of; the drift it returns is nil on any other host.
-func startUpdateWatch(ctx context.Context, m *manifest.Manifest, self, home string) func() []catalog.Drift {
-	var groups []string
-	for name, g := range m.FailoverGroups {
-		if !g.Drill && g.Home == self {
-			groups = append(groups, name)
-		}
-	}
-	if len(groups) == 0 {
-		return nil
-	}
-	sort.Strings(groups)
-	w := &updateWatch{latest: map[string]update.HomePlan{}, groups: groups, every: updateWatchEvery, first: 10 * time.Minute, logf: log.Printf,
-		plan: func(ctx context.Context, g string) (update.HomePlan, error) {
-			return homePlanner(m, g, self, home).Plan(ctx, nil)
-		}}
-	go w.Run(ctx)
-	log.Printf("update: asking the registry for newer images of groups %v every %s (report only)", groups, updateWatchEvery)
-	return w.drift
 }

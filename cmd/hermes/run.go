@@ -116,7 +116,13 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 	})
 	defer closeStandby()
-	updateDrift := startUpdateWatch(ctx, m, self, home)
+	// the update task's last run, when the host has one (hermes #278): one info finding per service it would update or did not
+	updateDrift := func() []catalog.Drift {
+		if f := updateFindings.Load(); f != nil {
+			return (*f)()
+		}
+		return nil
+	}
 	var notifyNotice atomic.Pointer[func(source, title, body string)]
 	composeDrift := startComposeWatch(ctx, m, self, home, func(title, body string) {
 		if f := notifyNotice.Load(); f != nil {
@@ -157,6 +163,11 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		notifyNotice.Store(&sendNotice)
+		sendTask := func(ctx context.Context, severity, title, body string) error {
+			_, err := notifier.Send(ctx, notify.Message{Source: self + "/update", Severity: severity, Title: title, Body: body})
+			return err
+		}
+		taskNotice.Store(&sendTask)
 	}
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {

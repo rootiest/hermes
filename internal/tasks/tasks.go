@@ -62,6 +62,12 @@ type Task interface {
 	Apply(ctx context.Context, p Plan) ([]Outcome, error)
 }
 
+// Reporter is a task that says something after every run, dry or not, once the run is recorded (the update task's digest, hermes #278: a dry
+// run sends the same digest and changes nothing). It is given the run as recorded, outcomes and all; what it does must not fail the run.
+type Reporter interface {
+	Report(ctx context.Context, run state.Run)
+}
+
 // Config is a task's settings with the defaults filled in.
 type Config struct {
 	Mode       string // manifest.ModeOff, ModeDryRun or ModeOn

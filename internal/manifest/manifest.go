@@ -186,6 +186,9 @@ type Maintenance struct {
 	DiskGuard *DiskGuardConfig `yaml:"disk-guard,omitempty"` // stops the CI runners when free disk gets low
 	// IconDigest sends the weekly ntfy digest of icons that are stale, unreadable or gone upstream, for the whole fleet. Witness only, and the host needs notify.
 	IconDigest *TaskConfig `yaml:"icon-digest,omitempty"`
+	// Update applies the in-range updates of the services this host updates (hermes update all: its own, and the groups it is the home of), one at a
+	// time, and sends one digest per run: applied, rolled back, held, and newer versions outside the range not announced before (hermes #278).
+	Update *TaskConfig `yaml:"update,omitempty"`
 }
 
 // Defaults of the prune and ci-volumes tasks.

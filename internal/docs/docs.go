@@ -311,6 +311,9 @@ func tasks(mt *manifest.Maintenance) []string {
 	if mt.Selftest != nil {
 		add("selftest", mt.Selftest)
 	}
+	if mt.Update != nil {
+		add("update", mt.Update)
+	}
 	return out
 }
 

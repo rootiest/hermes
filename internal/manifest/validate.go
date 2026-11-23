@@ -365,14 +365,20 @@ func (m *Manifest) Validate() error {
 				add(where+".changelog", "must be an http(s) URL ({version} is replaced with the version), got %q", s.Changelog)
 			}
 		}
-		switch s.Update {
-		case "", UpdateNone:
-		case UpdatePatch, UpdateMinor:
-			if s.VersionLock != nil {
-				add(where+".update", "%s would move the version that version_lock pins: keep one of them (update: none is allowed with a lock)", s.Update)
+		for _, r := range s.Update.Ranges() {
+			w := where + ".update"
+			if r.Compose != "" {
+				w += "." + r.Compose
 			}
-		default:
-			add(where+".update", "must be patch, minor or none, got %q", s.Update)
+			switch r.Range {
+			case UpdateNone:
+			case UpdatePatch, UpdateMinor:
+				if s.VersionLock != nil {
+					add(w, "%s would move the version that version_lock pins: keep one of them (update: none is allowed with a lock)", r.Range)
+				}
+			default:
+				add(w, "must be patch, minor or none, got %q", r.Range)
+			}
 		}
 	}
 	// one copier per old pull: the services it fills are installed by Hermes all together, or none

@@ -65,7 +65,7 @@ func versionPlanner(ref, runs, label string, reg *fakeRegistry, rng string) *Hom
 		HealthHTTP: func(string) string { return "" },
 		Paths:      func(string) []string { return nil },
 		Tags:       reg.Tags, TagDigest: reg.Digest,
-		Range: func(string) string { return rng },
+		Range: func(string, string) string { return rng },
 		ImageAt: func(dir, _ string, _ []string) (string, string, error) {
 			return dir + "/compose.yaml", ref, nil
 		},
@@ -338,5 +338,59 @@ func TestADigestWithoutATagIsNotRefreshed(t *testing.T) {
 	h.MoveTags = true
 	if it := planOne(t, h); it.Action != HomeCurrent || it.To != "" {
 		t.Errorf("%+v", it)
+	}
+}
+
+// A range per compose service: the app keeps to patch releases while its Postgres takes its minor ones (fixes only), each item planned by its own.
+func TestEachComposeServiceTakesItsOwnRange(t *testing.T) {
+	pg := &fakeRegistry{
+		tags:    map[string][]string{"postgres": {"16.16-alpine", "16.17-alpine", "17.1-alpine"}},
+		digests: map[string]map[string]string{"postgres": {"16.16-alpine": "sha256:p16", "16.17-alpine": "sha256:p1617", "17.1-alpine": "sha256:p17"}},
+	}
+	reg := &fakeRegistry{tags: map[string][]string{}, digests: map[string]map[string]string{}}
+	for _, r := range []*fakeRegistry{mattermost, pg} {
+		for k, v := range r.tags {
+			reg.tags[k] = v
+		}
+		for k, v := range r.digests {
+			reg.digests[k] = v
+		}
+	}
+	h := versionPlanner(mmRef, "sha256:a", "", reg, "")
+	h.MoveTags = true
+	const pgRef = "postgres:16.16-alpine@sha256:p16"
+	h.Uses = func(context.Context) ([]standby.Use, []standby.Result, error) {
+		return []standby.Use{{Service: "mattermost", Compose: "mattermost", Dir: "/h/docker/mattermost", Ref: mmRef},
+			{Service: "mattermost", Compose: "postgres", Dir: "/h/docker/mattermost", Ref: pgRef}}, nil, nil
+	}
+	h.Running = func(_ context.Context, _, compose string) (Running, error) {
+		ref, d := mmRef, "sha256:a"
+		if compose == "postgres" {
+			ref, d = pgRef, "sha256:p16"
+		}
+		return Running{Container: compose, ImageID: "sha256:" + compose, Digests: []string{repoOf(ref) + "@" + d}, Healthy: true, State: "running"}, nil
+	}
+	h.ImageAt = func(_, compose string, _ []string) (string, string, error) {
+		if compose == "postgres" {
+			return "/h/docker/mattermost/compose.yaml", pgRef, nil
+		}
+		return "/h/docker/mattermost/compose.yaml", mmRef, nil
+	}
+	h.Range = func(s, compose string) string {
+		return map[string]string{"postgres": "minor"}[compose] + map[bool]string{true: "patch"}[compose == "mattermost"]
+	}
+	p, err := h.Plan(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Items) != 2 {
+		t.Fatalf("items: %+v", p.Items)
+	}
+	app, db := p.Items[0], p.Items[1]
+	if app.Range != "patch" || app.Candidate != "12.1.2" {
+		t.Errorf("the app takes patch: %+v", app)
+	}
+	if db.Range != "minor" || db.Candidate != "16.17-alpine" || db.To != "postgres:16.17-alpine@sha256:p1617" {
+		t.Errorf("its Postgres takes its minor release, never the major: %+v", db)
 	}
 }

@@ -135,10 +135,10 @@ type HomePlanner struct {
 	Live   func(service string) []string
 	Shares func(service string) bool
 	// Tags are the tags of an image's repository, and TagDigest what one of them points at (sha256:...), from the registry without pulling (nil: no
-	// versions are looked at, as before hermes #277). Range is a service's update (patch, minor, none; "" unset).
+	// versions are looked at, as before hermes #277). Range is a compose service's update range (patch, minor, none; "" unset).
 	Tags      func(ctx context.Context, ref string) ([]string, error)
 	TagDigest func(ctx context.Context, ref, tag string) (string, error)
-	Range     func(service string) string
+	Range     func(service, compose string) string
 	// MoveTags lets an update move a compose file's tag to a newer version inside the range. A failover group's home moves its own file, and each
 	// backup its own as the home asks it to follow (cmd/hermes: checked with every backup before anything moves, HoldMove when one cannot). ImageAt is the compose file that names a compose service's image, and the image as it writes it.
 	MoveTags bool
@@ -203,7 +203,7 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 		return
 	}
 	if h.Range != nil {
-		it.Range = h.Range(u.Service)
+		it.Range = h.Range(u.Service, u.Compose)
 	}
 	lock := h.Locked(u.Service)
 	vi := h.versions(ctx, u.Ref, run)

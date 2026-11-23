@@ -44,7 +44,7 @@ type localUpdate struct {
 	killed    func() bool
 	maintPath string
 	// home runs the update of a failover group's services this host is the home of (updateHome): their standby follows them.
-	homeRun func(group string, only []string, apply bool, stdout, stderr io.Writer) int
+	homeRun func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int
 }
 
 // updateLocal is `hermes update [--dry-run] all | <service>` (hermes #276; docs/m4.md, "Updating every service"): every service on this host within
@@ -81,8 +81,8 @@ func updateLocal(args []string, stdout, stderr io.Writer) int {
 		planner: func(ids []string) *update.HomePlanner {
 			return localPlanner(m, self, home, ids)
 		},
-		homeRun: func(group string, only []string, apply bool, stdout, stderr io.Writer) int {
-			return updateHome(m, group, self, *statePath, only, apply, false, stdout, stderr) // its own handle on the state database, as the daemon has
+		homeRun: func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int {
+			return updateHomeCtx(ctx, m, group, self, *statePath, only, apply, false, stdout, stderr) // its own handle on the state database, as the daemon has
 		}}
 	return l.run(context.Background(), fs.Arg(0), !*dry, *asJSON, stdout, stderr)
 }
@@ -107,7 +107,7 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 			fmt.Fprintf(stderr, "hermes: the manifest has no service %q\n", target)
 			return 1
 		case g != "":
-			return l.homeRun(g, []string{target}, apply, stdout, stderr)
+			return l.homeRun(ctx, g, []string{target}, apply, stdout, stderr)
 		case sc.Elsewhere[target] != "":
 			fmt.Fprintf(stderr, "hermes: %s is not updated on %s: %s\n", target, l.self, sc.Elsewhere[target])
 			return 1
@@ -147,7 +147,7 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 	}
 	// the groups first, each through its home's update (its standby follows); the run stops at the first that does not end well
 	for _, g := range groups {
-		if code := l.homeRun(g, nil, apply, stdout, stderr); code != 0 {
+		if code := l.homeRun(ctx, g, nil, apply, stdout, stderr); code != 0 {
 			return code
 		}
 		fmt.Fprintln(stdout)
@@ -179,6 +179,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	if apply {
 		if l.killed() {
 			fmt.Fprintln(stderr, "hermes: not now: the kill switch is set")
+			reportOf(ctx).note(l.self + ": not now: the kill switch is set")
 			return 1
 		}
 		// an update a crash interrupted is carried on first, as it was planned
@@ -195,6 +196,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	reportOf(ctx).plan(plan)
 	printHomePlan(stdout, plan)
 	n := plan.Count(update.HomeUpdate)
 	if !apply {
@@ -219,6 +221,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: %s: not now: %s\n", it.Service, p)
 			}
+			reportOf(ctx).outcome("", it, updRefused, strings.Join(problems, "; "))
 			return 1
 		}
 		win.cover(l.updater.Budget(it, false))

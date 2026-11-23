@@ -132,7 +132,7 @@ func newLocalUpdate(t *testing.T) (*localUpdate, *localCompose, *[]string) {
 				},
 			}
 		},
-		homeRun: func(group string, only []string, apply bool, stdout, stderr io.Writer) int {
+		homeRun: func(_ context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int {
 			homeRuns = append(homeRuns, group+" "+strings.Join(only, ",")+map[bool]string{true: " apply", false: " plan"}[apply])
 			return 0
 		}}
@@ -234,4 +234,45 @@ func TestUpdateUsage(t *testing.T) {
 	if code := runUpdate([]string{"--json", "all"}, &out, &errb); code != 2 {
 		t.Errorf("--json goes with --dry-run: %d", code)
 	}
+}
+
+// The report an update run fills says what was planned and how each service ended: applied, rolled back, refused.
+func TestTheUpdateReportSaysHowEachServiceEnded(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	rep := &updateReport{}
+	ctx := withReport(context.Background(), rep)
+	var out, errb bytes.Buffer
+	if code := l.run(ctx, "joplin", true, false, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	if len(rep.Plans) != 1 || rep.Plans[0].Count(update.HomeUpdate) != 1 {
+		t.Errorf("the plan: %+v", rep.Plans)
+	}
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Result != updApplied || rep.Outcomes[0].Item.Service != "joplin" || rep.Outcomes[0].Group != "" {
+		t.Fatalf("applied: %+v", rep.Outcomes)
+	}
+	c.healthy = false
+	rep = &updateReport{}
+	if code := l.run(withReport(context.Background(), rep), "wakapi", true, false, &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Result != updRolledBack || rep.Outcomes[0].Detail == "" {
+		t.Fatalf("rolled back: %+v", rep.Outcomes)
+	}
+	// the rolled-back plan's record holds nothing; a running plan of it refuses the next one
+	if err := l.db.CreatePlan(context.Background(), state.Plan{ID: "update-wakapi-y", Group: "service:wakapi", Kind: "update", Steps: []string{"x"}, Created: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	rep = &updateReport{}
+	if code := l.run(withReport(context.Background(), rep), "wakapi", true, false, &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Result != updRefused || !strings.Contains(rep.Outcomes[0].Detail, "is running here") {
+		t.Errorf("refused: %+v", rep.Outcomes)
+	}
+	var nilRep *updateReport
+	nilRep.plan(update.HomePlan{})
+	nilRep.outcome("", update.HomeItem{}, updApplied, "")
+	nilRep.note("x")
+	nilRep.notFollowed("x", "y")
 }

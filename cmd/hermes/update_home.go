@@ -48,6 +48,11 @@ func pendingPath(group string) string { return filepath.Join(dataDir(), "update-
 // updateHome is `hermes update services --home <group>` on the group's home: what the registry has for its services now, and with --apply the
 // update of each, one at a time (docs/m4.md, "Updating the home").
 func updateHome(m *manifest.Manifest, group, self, statePath string, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
+	return updateHomeCtx(context.Background(), m, group, self, statePath, only, apply, asJSON, stdout, stderr)
+}
+
+// updateHomeCtx is updateHome under ctx, which may carry the report the run fills (withReport).
+func updateHomeCtx(ctx context.Context, m *manifest.Manifest, group, self, statePath string, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
 	g := m.FailoverGroups[group]
 	switch {
 	case g.Drill:
@@ -64,7 +69,6 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		return 1
 	}
 	defer db.Close()
-	ctx := context.Background()
 	u := homeUpdater(m, group, self, home)
 	runner := &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
 	record := func(detail string) {
@@ -78,6 +82,7 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
+				reportOf(ctx).note(fmt.Sprintf("group %s: not now: %s", group, p))
 			}
 			return 1
 		}
@@ -87,6 +92,7 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	reportOf(ctx).plan(plan)
 	if asJSON && !apply {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -161,7 +167,11 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 	ask := func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error) {
 		return askBackupToSync(ctx, m, self, backup, group, img, moveOf(it))
 	}
-	return followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
+	code := followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
+	if code != 0 {
+		reportOf(ctx).notFollowed(it.Service, "updated on "+self+", but a backup did not follow: `hermes update services --sync-standby "+group+"` there")
+	}
+	return code
 }
 
 // applyOne runs the update of one service as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and says how
@@ -186,6 +196,9 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	if err != nil {
 		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
 			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
+			reportOf(ctx).outcome(u.Group, it, updRefused, err.Error())
+		} else {
+			reportOf(ctx).outcome(u.Group, it, updFailed, err.Error())
 		}
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", itemLabel(it), err)
 		return false
@@ -200,9 +213,11 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 			record(fmt.Sprintf("updated %s to %s (was %s; its data from before: %s)", itemLabel(it), it.From, update.Short(it.OldID), u.Archive(p.ID)))
 		}
 		fmt.Fprintf(stdout, "%s is healthy on %s\n", itemLabel(it), it.From)
+		reportOf(ctx).outcome(u.Group, it, updApplied, "")
 		return true
 	case state.PlanUndone:
 		record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
+		reportOf(ctx).outcome(u.Group, it, updRolledBack, fmt.Sprint(res.Err))
 		fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
 			itemLabel(it), res.Err, update.Short(it.OldID), strings.Join(it.Paths, ", "))
 		if it.To != "" {
@@ -210,6 +225,7 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		}
 	default:
 		record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
+		reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("failed and not undone (plan %s): %v", p.ID, res.Err))
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", itemLabel(it), res.Err, it.Service, p.ID)
 	}
 	return false

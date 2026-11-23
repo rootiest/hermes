@@ -18,8 +18,12 @@ import (
 )
 
 // SplitRef splits an image reference "registry/owner/name:tag" into the repository and the tag ("" when there is none). A colon before the last slash
-// belongs to a registry port, not a tag.
+// belongs to a registry port, not a tag. A digest ("name@sha256:...", or "name:tag@sha256:...") is not part of either: Docker's containerd image store
+// lists an image pulled by digest alone with that reference among its tags, and its repository is still "name".
 func SplitRef(ref string) (repo, tag string) {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
 	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
 		return ref[:i], ref[i+1:]
 	}

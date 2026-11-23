@@ -299,8 +299,13 @@ func TestAPinnedMovingTagRefreshesItsPin(t *testing.T) {
 	}
 	h = versionPlanner("docker.io/valkey/valkey:9@sha256:v1", "sha256:v1", "", reg, "")
 	h.MoveTags = true
-	if it := planOne(t, h); it.Action != HomeCurrent || it.To != "" {
+	it = planOne(t, h)
+	if it.Action != HomeCurrent || it.To != "" {
 		t.Errorf("unset: %+v", it)
+	}
+	// with no range the pin is the owner's choice: a newer release inside the tag is not "in range"
+	if got := newerOf(it); !strings.Contains(got, "9.0.2(patch): update: is not set (the compose file's digest pin is kept)") {
+		t.Errorf("unset newer: %s", got)
 	}
 }
 

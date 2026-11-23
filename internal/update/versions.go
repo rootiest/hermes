@@ -37,6 +37,7 @@ type versionInfo struct {
 	curOK    bool         // cur is known
 	newer    []imagever.V // releases newer than cur, in its scheme, newest first
 	err      error        // the tag list could not be read
+	pinned   bool         // the compose file pins a digest (name:tag@sha256:...): compose starts that image, whatever the tag points at
 }
 
 // versions reads the registry's tags for the service's image; nil when the planner looks at no versions (no Tags source).
@@ -48,7 +49,7 @@ func (h *HomePlanner) versions(ctx context.Context, ref string, run Running) *ve
 	if tag == "" {
 		tag = "latest"
 	}
-	vi := &versionInfo{tag: tag}
+	vi := &versionInfo{tag: tag, pinned: imageref.Digest(ref) != ""}
 	tags, err := h.Tags(ctx, ref)
 	if err != nil {
 		vi.err = err
@@ -216,6 +217,8 @@ func (h *HomePlanner) whyNot(vi *versionInfo, n imagever.V, lock, rng, blocked s
 		return "outside the tag " + vi.tag + " the compose file names"
 	case rng == "" && !vi.moving:
 		return "update: is not set (the compose file's tag is kept)"
+	case rng == "" && vi.pinned:
+		return "update: is not set (the compose file's digest pin is kept)"
 	case !imagever.InRange(vi.cur, n, effectiveRange(rng, vi.moving)):
 		return fmt.Sprintf("a %s: outside %s", imagever.Level(vi.cur, n), rangeName(rng, vi.moving))
 	case blocked != "":

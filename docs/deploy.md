@@ -26,10 +26,19 @@ make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one to
 
 A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)). Without `SIGN_KEY` or `$HERMES_SIGN_KEY`, the
 deploy finds the key before it touches any host: it reads the owner keys the canary pins, then signs with the inserted YubiKey's SSH key when the
-owner's `yk-key` fish function (or `$HERMES_YK_KEY`, a command that prints a key file) names one the canary pins, and otherwise tries each pinned
+pinned `yk-key` (or `$HERMES_YK_KEY`, a command that prints a key file) names one the canary pins, and otherwise tries each pinned
 key with a key file in `~/.ssh` (`$HERMES_SIGN_KEY_DIR`) in name order. A FIDO2 key that is not plugged in fails at once without asking for a touch,
 so only the plugged-in one asks. An inserted key that is not pinned, or no pinned key file at all, stops the deploy with nothing changed and names
 the pinned keys. A canary that pins no keys gets the manifest unsigned, with a warning. `DRY=1` says which key it would use.
+
+#### The pinned yk-key
+
+`third_party/yk-key/yk-key` is a copy of [yk-key](https://git.rootiest.dev/rootiest/yk-key), a POSIX `sh` script that maps the inserted YubiKey
+to its SSH key file (`yk-key current --ssh-key --silent`). It needs `jq` and `gpg`, and reads its database from `$YK_KEY_DB`, else
+`${XDG_CONFIG_HOME:-~/.config}/yk-key/cards.json`; with no database, no card or a card it does not list, it answers nothing and the deploy goes on
+to the key files. `third_party/yk-key/VERSION` records the release tag, its URL and the file's sha256, and `make test` fails when the copy no
+longer matches it. The copy is never edited here: changes go to the yk-key repository, and a release is pinned with
+`make vendor-yk-key YK_KEY_TAG=vX.Y.Z`, which fetches that tag, checks it parses and reports that version, and rewrites both files.
 
 ### What ships: origin/main
 

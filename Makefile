@@ -1,7 +1,7 @@
 # Common tasks. `make test` is what CI runs.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: build test deploy pin clean
+.PHONY: build test deploy pin vendor-yk-key clean
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/hermes ./cmd/hermes
 
@@ -18,6 +18,10 @@ deploy:
 # make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=... as for deploy
 pin:
 	deploy/pin-owner-keys.sh $(if $(MANIFEST),-m $(MANIFEST)) $(foreach k,$(OWNER_KEYS),-k $(k)) $(if $(DRY),-n) $(HOSTS)
+
+# make vendor-yk-key YK_KEY_TAG=v1.0.0   pin third_party/yk-key/yk-key (deploy.sh's YubiKey lookup) to that yk-key release
+vendor-yk-key:
+	scripts/vendor-yk-key.sh $(YK_KEY_TAG)
 
 clean:
 	rm -rf bin

@@ -269,6 +269,9 @@ type PruneConfig struct {
 	// runs a newer image of, built longer ago than this. SupersededKeep (default 1) of the newest such images per repository stay as rollback points.
 	SupersededOlderThan string `yaml:"superseded_older_than,omitempty"`
 	SupersededKeep      *int   `yaml:"superseded_keep,omitempty"`
+	// OrphanedOlderThan turns on the orphaned kind (off unless set): tagged images that no container uses, pulled from a registry (they carry its
+	// digest), of a repository no container here runs and no ci_image_tags pattern matches, built longer ago than this.
+	OrphanedOlderThan string `yaml:"orphaned_older_than,omitempty"`
 }
 
 // CIVolumesConfig is the ci-volumes task. Volumes named GITEA-ACTIONS-TASK-* that no container references are removed once older than VolumesOlderThan.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"sort"
+	"strings"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
@@ -25,6 +26,9 @@ type PruneSettings struct {
 	// newer image of, built longer ago than this. SupersededKeep of them, the newest, stay per repository as rollback points.
 	SupersededOlderThan time.Duration
 	SupersededKeep      int
+	// OrphanedOlderThan turns on the orphaned kind (0, the default, leaves it off): pulled images of a repository no container here runs, built longer
+	// ago than this.
+	OrphanedOlderThan time.Duration
 }
 
 // PruneSettingsFrom resolves the manifest's settings.
@@ -43,6 +47,11 @@ func PruneSettingsFrom(c manifest.PruneConfig) (PruneSettings, error) {
 			return s, fmt.Errorf("superseded_older_than: %w", err)
 		}
 	}
+	if c.OrphanedOlderThan != "" {
+		if s.OrphanedOlderThan, err = time.ParseDuration(c.OrphanedOlderThan); err != nil {
+			return s, fmt.Errorf("orphaned_older_than: %w", err)
+		}
+	}
 	s.SupersededKeep = manifest.DefaultSupersededKeep
 	if c.SupersededKeep != nil {
 		s.SupersededKeep = *c.SupersededKeep
@@ -51,7 +60,8 @@ func PruneSettingsFrom(c manifest.PruneConfig) (PruneSettings, error) {
 }
 
 // Prune removes, and only removes: tags of CI image repositories other than :latest that no container uses, untagged images that nothing uses,
-// unused build cache older than a limit, and (when set) old images of a repository that a container here runs a newer image of. Every kind is a closed set: there is no "all unused images" mode (docs/m2.md, rule 1). It replaces ci-prune.sh,
+// unused build cache older than a limit, (when set) old images of a repository that a container here runs a newer image of, and (when set) old pulled
+// images of a repository that no container here runs. Every kind is a closed set: there is no "all unused images" mode (docs/m2.md, rule 1). It replaces ci-prune.sh,
 // the prune part of maintain.sh and Iolaus's `docker image prune -af`.
 type Prune struct {
 	Docker dockeract.API
@@ -115,7 +125,8 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		var pat string
 		for _, t := range im.Tags {
 			repo, tag := SplitRef(t)
-			if m, ok := matchesAny(p.Set.CIImageTags, repo); ok && tag != "latest" {
+			// :hermes-prev is a rollback point (RollbackTag), not a per-commit tag: left alone quietly, as a used tag is.
+			if m, ok := matchesAny(p.Set.CIImageTags, repo); ok && tag != "latest" && ":"+tag != RollbackTag {
 				cand, pat = append(cand, t), m
 			}
 		}
@@ -198,6 +209,16 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		}
 	}
 
+	// 5. Orphaned images (off unless set): see planOrphaned.
+	var orphaned int
+	if p.Set.OrphanedOlderThan > 0 {
+		oitems := planOrphaned(imgs, cts, never, planned, p.Set.CIImageTags, p.now().Add(-p.Set.OrphanedOlderThan), p.Set.OrphanedOlderThan)
+		for _, it := range oitems {
+			items = append(items, it)
+			orphaned++
+		}
+	}
+
 	// The second guard: a plan that names anything on the never-remove list is a bug or a bad setting, and the whole run stops.
 	byID := map[string]dockeract.Image{}
 	for _, im := range imgs {
@@ -218,6 +239,7 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		}
 	}
 
+	freed := freedByKind(items)
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].Kind != items[j].Kind {
 			return items[i].Kind < items[j].Kind
@@ -230,6 +252,12 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		if rollback > 0 {
 			note += fmt.Sprintf(" (%d older images kept as rollback points)", rollback)
 		}
+	}
+	if p.Set.OrphanedOlderThan > 0 {
+		note += fmt.Sprintf(", %d orphaned tags", orphaned)
+	}
+	if freed != "" {
+		note += "; frees " + freed
 	}
 	if skippedInUse > 0 {
 		note += fmt.Sprintf("; %d left alone because a container uses them", skippedInUse)
@@ -244,6 +272,39 @@ func (p *Prune) Plan(ctx context.Context) (Plan, error) {
 		note += fmt.Sprintf("; %d compose images use variables and cannot be protected by name (%s)", len(unresolved), unresolved[0])
 	}
 	return Plan{Items: items, Note: note}, nil
+}
+
+// freedByKind says what a plan frees, in all and per kind ("1.2 GB: superseded 800.0 MB, build cache 400.0 MB"), so that a plan answers what would
+// free space here. A kind is named from the reason of its items; an untag frees nothing and is not counted. "" when the plan frees nothing.
+func freedByKind(items []Item) string {
+	kinds := []string{"CI tags", "untagged", "build cache", "superseded", "orphaned"}
+	by := map[string]int64{}
+	var total int64
+	for _, it := range items {
+		k := "untagged"
+		switch {
+		case it.Kind == "build-cache":
+			k = "build cache"
+		case strings.HasPrefix(it.Reason, "per-commit CI tag"):
+			k = "CI tags"
+		case strings.HasPrefix(it.Reason, "superseded: "):
+			k = "superseded"
+		case strings.HasPrefix(it.Reason, "orphaned: "):
+			k = "orphaned"
+		}
+		by[k] += it.Bytes
+		total += it.Bytes
+	}
+	if total == 0 {
+		return ""
+	}
+	var parts []string
+	for _, k := range kinds {
+		if by[k] > 0 {
+			parts = append(parts, k+" "+human(by[k]))
+		}
+	}
+	return human(total) + ": " + strings.Join(parts, ", ")
 }
 
 // removableCache picks the build cache records a prune can actually remove: old enough and unused, and not a parent of a record that stays (that

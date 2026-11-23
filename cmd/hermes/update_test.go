@@ -19,6 +19,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
+	"git.rootiest.dev/rootiest/hermes/internal/registry"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
@@ -243,5 +244,38 @@ func TestThePlanPrintsVersionsAndWhatWasLeftOut(t *testing.T) {
 	}
 	if strings.Contains(s, "sha256:aaa") {
 		t.Errorf("the digest pin is left to the JSON:\n%s", s)
+	}
+}
+
+// A Docker that cannot ask the registry (Iolaus's) falls back to the registry's API; a failure there keeps the service UNKNOWN, never BUILT.
+func TestRemoteOrAsksTheRegistryWhenDockerCannot(t *testing.T) {
+	cannot := func(context.Context, string) (string, error) {
+		return "", update.ErrCannotAsk
+	}
+	var asked string
+	ok := func(_ context.Context, ref, tag string) (string, error) {
+		asked = ref + " " + tag
+		return "sha256:m2", nil
+	}
+	got, err := remoteOr(cannot, ok)(context.Background(), "eclipse-mosquitto:2.0.22")
+	if err != nil || got != "eclipse-mosquitto@sha256:m2" || asked != "eclipse-mosquitto:2.0.22 2.0.22" {
+		t.Fatalf("got %q %v (asked %q)", got, err, asked)
+	}
+	if _, err := remoteOr(cannot, ok)(context.Background(), "portainer/agent"); err != nil || asked != "portainer/agent latest" {
+		t.Errorf("no tag: %v (asked %q)", err, asked)
+	}
+	missing := func(context.Context, string, string) (string, error) { return "", registry.ErrNotFound }
+	if _, err := remoteOr(cannot, missing)(context.Background(), "rootiest-hub:latest"); !errors.Is(err, registry.ErrNotFound) || errors.Is(err, update.ErrCannotAsk) {
+		t.Errorf("not found: %v", err)
+	}
+	down := func(context.Context, string, string) (string, error) { return "", errors.New("connection refused") }
+	if _, err := remoteOr(cannot, down)(context.Background(), "eclipse-mosquitto:2.0.22"); !errors.Is(err, update.ErrCannotAsk) {
+		t.Errorf("down: %v", err)
+	}
+	// a Docker that can ask is not second-guessed
+	called := false
+	if got, _ := remoteOr(func(context.Context, string) (string, error) { return "x@sha256:a", nil },
+		func(context.Context, string, string) (string, error) { called = true; return "", nil })(context.Background(), "x:1"); got != "x@sha256:a" || called {
+		t.Errorf("docker asked: %q, registry called %v", got, called)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +86,12 @@ func TestBackupData(t *testing.T) {
 	}
 	if _, err := os.Stat(archive + ".tmp"); err == nil {
 		t.Error("no .tmp left")
+	}
+	if st, err := os.Stat(archive); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("the archive is readable by its owner alone: %v %v", st.Mode(), err)
+	}
+	if s := lr.scripts[0]; !strings.Contains(s, fmt.Sprintf("chown %d:%d /b/'before.tgz'.tmp", os.Getuid(), os.Getgid())) {
+		t.Errorf("the archive is handed to the user Hermes runs as: %s", s)
 	}
 	if err := s.BackupData([]string{"docker/none"}, archive).Do(context.Background()); err == nil {
 		t.Error("nothing to back up is an error, not an empty archive")

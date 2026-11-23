@@ -89,6 +89,10 @@ func TestValidateProblems(t *testing.T) {
 		{"changelog not a url", func(s string) string { return s + "    changelog: \"docs/{version}\"\n" }, "changelog: must be an http(s) URL"},
 		{"bad update range", func(s string) string { return s + "    update: major\n" }, "must be patch, minor or none"},
 		{"update range with a lock", func(s string) string { return s + "    update: minor\n    version_lock: {image: \"x:1\"}\n" }, "would move the version that version_lock pins"},
+		{"bad compose update range", func(s string) string { return s + "    update: {default: patch, postgres: major}\n" }, "services.svc.update.postgres: must be patch, minor or none"},
+		{"compose update range with a lock", func(s string) string {
+			return s + "    update: {postgres: minor}\n    version_lock: {image: \"x:1\"}\n"
+		}, "update.postgres: minor would move"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,6 +115,31 @@ func TestUpdateRanges(t *testing.T) {
 	}
 	if err := parse(t, base+"    update: none\n    version_lock: {image: \"x:1\"}\n").Validate(); err != nil {
 		t.Errorf("update: none beside a lock: %v", err)
+	}
+	// a range per compose service, with a default for the rest
+	m := parse(t, base+"    update: {default: patch, postgres: minor}\n")
+	if err := m.Validate(); err != nil {
+		t.Fatalf("a map: %v", err)
+	}
+	u := m.Services["svc"].Update
+	if u.For("postgres") != "minor" || u.For("app") != "patch" || u.IsZero() {
+		t.Errorf("per compose service: %+v", u)
+	}
+	u = parse(t, base+"    update: {postgres: minor}\n").Services["svc"].Update
+	if u.For("postgres") != "minor" || u.For("app") != "" {
+		t.Errorf("no default: the rest has no range: %+v", u)
+	}
+	if u := parse(t, base+"    update: minor\n").Services["svc"].Update; u.For("anything") != "minor" {
+		t.Errorf("a plain range is every compose service's: %+v", u)
+	}
+	if u := parse(t, base).Services["svc"].Update; !u.IsZero() || u.For("x") != "" {
+		t.Errorf("unset: %+v", u)
+	}
+	if err := parse(t, base+"    update: {default: none, postgres: none}\n    version_lock: {image: \"x:1\"}\n").Validate(); err != nil {
+		t.Errorf("none everywhere beside a lock: %v", err)
+	}
+	if _, err := Parse(strings.NewReader(base + "    update: [patch]\n")); err == nil || !strings.Contains(err.Error(), "a range (patch, minor, none) or a map") {
+		t.Errorf("a list: %v", err)
 	}
 }
 

@@ -477,7 +477,7 @@ func withVersions(h *update.HomePlanner, m *manifest.Manifest) {
 	h.Tags = c.Tags
 	h.TagDigest = c.Digest
 	h.Remote = remoteOr(h.Remote, c.Digest)
-	h.Range = func(s string) string { return m.Services[s].Update }
+	h.Range = func(s, compose string) string { return m.Services[s].Update.For(compose) }
 	h.Changelog = func(s string) string { return m.Services[s].Changelog }
 }
 

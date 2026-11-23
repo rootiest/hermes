@@ -267,7 +267,7 @@ before it cannot act ([m4g.md](m4g.md); built in steps, not yet live).
 
 ## Updates
 
-A service's `update` is the range `hermes update` may move its image in (design: [m4.md](m4.md), "Newer versions"). The versions come from the
+A service's `update` is the range `hermes update` may move its images in (design: [m4.md](m4.md), "Newer versions"). The versions come from the
 registry's tag list, never from the image's version label.
 
 | Value | |
@@ -278,6 +278,13 @@ registry's tag list, never from the image's version label.
 | `none` | Updated by hand (LibreChat, PDS, Home Assistant): nothing is applied, not even a new image for the same tag. Newer versions are reported |
 
 Pre-releases are never taken, and majors never. Not with `version_lock` (the lock names the version), except `none`.
+
+A map gives a compose service a range of its own, and `default` the range of the others (none when it is left out). Use it where one compose service's versions mean something else than the app's: Postgres's minor releases are fixes only, so its sidecar can take `minor` while the app keeps to `patch`. The names are the compose file's services.
+
+```yaml
+  mattermost:
+    update: {default: patch, postgres: minor}
+```
 
 In a failover group the home moves its compose file's tag only when every backup's compose file names the same image and can move with it; each backup moves its own as it follows the update (otherwise the plan says `NOFOLLOW`).
 

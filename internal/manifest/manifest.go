@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -144,6 +145,65 @@ func (p *JobPath) UnmarshalYAML(n *yaml.Node) error {
 	}
 	type plain JobPath
 	return n.Decode((*plain)(p))
+}
+
+// UpdateRange is a service's update range: one for all its compose services (`update: patch`), or one per compose service with a default for
+// the rest (`update: {default: patch, postgres: minor}`), so that a database whose minor releases are fixes only (Postgres) can take them while
+// its app keeps to patch releases. A compose service that is not named, with no default, has no range.
+type UpdateRange struct {
+	Default   string
+	ByCompose map[string]string
+}
+
+// UnmarshalYAML reads a plain range, or a map of compose services (and default) to ranges.
+func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
+	*u = UpdateRange{}
+	if n.Kind == yaml.ScalarNode {
+		return n.Decode(&u.Default)
+	}
+	var m map[string]string
+	if err := n.Decode(&m); err != nil {
+		return fmt.Errorf("update is a range (patch, minor, none) or a map of compose services to ranges: %w", err)
+	}
+	for k, v := range m {
+		if k == "default" {
+			u.Default = v
+			continue
+		}
+		if u.ByCompose == nil {
+			u.ByCompose = map[string]string{}
+		}
+		u.ByCompose[k] = v
+	}
+	return nil
+}
+
+// IsZero says the service sets no range at all.
+func (u UpdateRange) IsZero() bool { return u.Default == "" && len(u.ByCompose) == 0 }
+
+// For is the range of one compose service: its own, else the default ("" when neither is set).
+func (u UpdateRange) For(compose string) string {
+	if r, ok := u.ByCompose[compose]; ok {
+		return r
+	}
+	return u.Default
+}
+
+// Ranges are every range the service sets, the default first, then by compose service in name order (for validation).
+func (u UpdateRange) Ranges() []struct{ Compose, Range string } {
+	var out []struct{ Compose, Range string }
+	if u.Default != "" {
+		out = append(out, struct{ Compose, Range string }{"", u.Default})
+	}
+	keys := make([]string, 0, len(u.ByCompose))
+	for k := range u.ByCompose {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, struct{ Compose, Range string }{k, u.ByCompose[k]})
+	}
+	return out
 }
 
 // Notify is where a host finds its notification credentials. No credential enters the manifest. Secrets names the mode-0600 YAML file with the secrets
@@ -324,8 +384,9 @@ type Service struct {
 	VersionLock    *Lock    `yaml:"version_lock,omitempty"`
 	// Update is the range an update may move the service's image tag in (docs/m4.md, "Newer versions"): patch, minor, or none (updated by hand:
 	// nothing is applied, newer versions are reported). Unset, the tag the compose file names is kept (its image is refreshed within it, as before)
-	// and newer versions are reported. Not with a version_lock other than none: the lock names the version.
-	Update string `yaml:"update,omitempty"`
+	// and newer versions are reported. Not with a version_lock other than none: the lock names the version. A map gives a compose service a range
+	// of its own (UpdateRange).
+	Update UpdateRange `yaml:"update,omitempty"`
 	// Changelog is where the service's release notes are, for the update's report of newer versions, when its image does not say (its
 	// org.opencontainers.image.source label) or says wrong: an http(s) URL, where {version} is replaced with the version's tag.
 	Changelog string `yaml:"changelog,omitempty"`

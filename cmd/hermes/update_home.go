@@ -378,6 +378,7 @@ func withVersions(h *update.HomePlanner, m *manifest.Manifest) {
 	c := registry.New()
 	h.Tags = c.Tags
 	h.TagDigest = c.Digest
+	h.Remote = remoteOr(h.Remote, c.Digest)
 	h.Range = func(s string) string { return m.Services[s].Update }
 	h.Changelog = func(s string) string { return m.Services[s].Changelog }
 }
@@ -502,6 +503,30 @@ func remoteDigest(ctx context.Context, ref string) (string, error) {
 		return "", fmt.Errorf("imagetools inspect %s: no digest in %q", ref, strings.TrimSpace(out.String()))
 	}
 	return imageref.Repo(ref) + "@" + man.Digest, nil
+}
+
+// remoteOr is ask, or, on a host whose Docker cannot ask (update.ErrCannotAsk: Iolaus's has no `imagetools inspect --format`), the registry's
+// HTTP API through digest: what the tag points at, the same index digest Docker pulls by. A registry that has no such image says so
+// (registry.ErrNotFound, which reads a bare name as built here); any other failure keeps the service UNKNOWN, never BUILT.
+func remoteOr(ask func(context.Context, string) (string, error), digest func(ctx context.Context, ref, tag string) (string, error)) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, ref string) (string, error) {
+		from, err := ask(ctx, ref)
+		if !errors.Is(err, update.ErrCannotAsk) {
+			return from, err
+		}
+		_, tag, _ := imageref.Split(ref)
+		if tag == "" {
+			tag = "latest"
+		}
+		d, rerr := digest(ctx, ref, tag)
+		switch {
+		case errors.Is(rerr, registry.ErrNotFound):
+			return "", rerr
+		case rerr != nil:
+			return "", fmt.Errorf("%w; the registry's API: %v", err, rerr)
+		}
+		return imageref.Repo(ref) + "@" + d, nil
+	}
 }
 
 func printHomePlan(w io.Writer, p update.HomePlan) {

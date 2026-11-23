@@ -20,8 +20,12 @@ import (
 // updated is the image the home has just updated a service to, when the request names it (nil from a home whose Hermes predates it): the backup
 // takes it as the home's image for that reference whatever the home's catalog lists, since the catalog is refreshed by the home's scans, not by
 // the update, and can still list the old container when the request arrives (hermes #259).
+//
+// req.Move, when set, is the home's move of a service's compose tag (hermes #277): the backup moves its own compose file the same way before it
+// pulls. With req.Check it only says whether it could (nil error, nothing changed), so that the home refuses a move a backup cannot follow before
+// it changes anything.
 type StandbySyncer interface {
-	SyncStandby(ctx context.Context, group, caller string, updated *SyncImage) (json.RawMessage, error)
+	SyncStandby(ctx context.Context, caller string, req SyncRequest) (json.RawMessage, error)
 }
 
 // SyncImage is the image the home runs a service on right after updating it: the compose file's reference (normalized), the image ID and the
@@ -38,6 +42,17 @@ type SyncImage struct {
 type SyncRequest struct {
 	Group   string     `json:"group"`
 	Updated *SyncImage `json:"updated,omitempty"`
+	Move    *SyncMove  `json:"move,omitempty"`
+	Check   bool       `json:"check,omitempty"` // only whether Move could be followed: nothing is changed or pulled
+}
+
+// SyncMove is a compose tag the home moved (or is about to): the compose service's image, as the home's compose file wrote it before (From) and
+// after (To). A backup whose own compose file names From moves it to To; one that names To already has nothing to move; anything else is refused.
+type SyncMove struct {
+	Service string `json:"service"`
+	Compose string `json:"compose"`
+	From    string `json:"from"`
+	To      string `json:"to"`
 }
 
 // syncPost handles POST /v1/update/sync: the home of a group, having updated a service, asks the group's first backup to follow it. Signed, as a
@@ -58,7 +73,11 @@ func (s *Server) syncPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "updated needs a service, a ref and an image id (sha256:...)"})
 		return
 	}
-	out, err := s.Sync.SyncStandby(r.Context(), req.Group, id.Name, req.Updated)
+	if mv := req.Move; (mv != nil && (mv.Service == "" || mv.Compose == "" || mv.From == "" || mv.To == "")) || (req.Check && mv == nil) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "move needs a service, a compose service, from and to (check needs a move)"})
+		return
+	}
+	out, err := s.Sync.SyncStandby(r.Context(), id.Name, req)
 	switch {
 	case errors.Is(err, ErrNotAllowed):
 		log.Printf("api: refused %s from %s: %v", r.URL.Path, id.Name, err)
@@ -66,7 +85,11 @@ func (s *Server) syncPost(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	default:
-		log.Printf("api: %s asked for group %s's standby to follow it: synced", id.Name, req.Group)
+		if req.Check {
+			log.Printf("api: %s asked whether group %s's standby can follow its move of %s: it can", id.Name, req.Group, req.Move.Service)
+		} else {
+			log.Printf("api: %s asked for group %s's standby to follow it: synced", id.Name, req.Group)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(out)
 	}

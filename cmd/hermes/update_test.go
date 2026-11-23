@@ -131,11 +131,11 @@ func TestTheDaemonSyncsOnlyForTheGroupsHome(t *testing.T) {
 	}
 	d := daemonSyncer{m: m, self: "heracles", home: t.TempDir()}
 	for _, c := range [][2]string{{"a", "heracles"}, {"zz", "atlas"}} {
-		if _, err := d.SyncStandby(context.Background(), c[0], c[1], nil); !errors.Is(err, api.ErrNotAllowed) {
+		if _, err := d.SyncStandby(context.Background(), c[1], api.SyncRequest{Group: c[0]}); !errors.Is(err, api.ErrNotAllowed) {
 			t.Errorf("group %s from %s: %v", c[0], c[1], err)
 		}
 	}
-	if _, err := (daemonSyncer{m: m, self: "atlas"}).SyncStandby(context.Background(), "a", "atlas", nil); !errors.Is(err, api.ErrNotAllowed) {
+	if _, err := (daemonSyncer{m: m, self: "atlas"}).SyncStandby(context.Background(), "atlas", api.SyncRequest{Group: "a"}); !errors.Is(err, api.ErrNotAllowed) {
 		t.Errorf("the home is not its own backup: %v", err)
 	}
 	if !backupOfAny(m, "heracles") || backupOfAny(m, "atlas") {
@@ -277,5 +277,46 @@ func TestRemoteOrAsksTheRegistryWhenDockerCannot(t *testing.T) {
 	if got, _ := remoteOr(func(context.Context, string) (string, error) { return "x@sha256:a", nil },
 		func(context.Context, string, string) (string, error) { called = true; return "", nil })(context.Background(), "x:1"); got != "x@sha256:a" || called {
 		t.Errorf("docker asked: %q, registry called %v", got, called)
+	}
+}
+
+// The home's check before a tag move: the backup says whether its own compose file could follow, and changes nothing.
+func TestTheDaemonChecksAMoveWithoutMakingIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m, err := loadManifestFromString(updateManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, "docker", "gitea")
+	os.MkdirAll(dir, 0o755)
+	compose := "services:\n  gitea:\n    image: gitea/gitea:28.3.0@sha256:aa\n"
+	os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(compose), 0o644)
+	os.MkdirAll(dataDir(), 0o700)
+	d := daemonSyncer{m: m, self: "heracles", home: home}
+	mv := &api.SyncMove{Service: "gitea", Compose: "gitea", From: "gitea/gitea:28.3.0@sha256:aa", To: "gitea/gitea:28.3.2@sha256:bb"}
+	if _, err := d.SyncStandby(context.Background(), "atlas", api.SyncRequest{Group: "a", Move: mv, Check: true}); err != nil {
+		t.Fatalf("a backup that can follow: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "compose.yaml")); string(b) != compose {
+		t.Errorf("a check changed the file:\n%s", b)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".hermes-update")); err == nil {
+		t.Error("a check kept a copy")
+	}
+	other := *mv
+	other.From = "gitea/gitea:28.2.0@sha256:99"
+	if _, err := d.SyncStandby(context.Background(), "atlas", api.SyncRequest{Group: "a", Move: &other, Check: true}); err == nil || !strings.Contains(err.Error(), "move it by hand") {
+		t.Errorf("a backup whose file names another image: %v", err)
+	}
+	stranger := *mv
+	stranger.Service = "memos"
+	if _, err := d.SyncStandby(context.Background(), "atlas", api.SyncRequest{Group: "a", Move: &stranger, Check: true}); err == nil || !strings.Contains(err.Error(), "not a service of group a") {
+		t.Errorf("a service of no group: %v", err)
+	}
+	os.MkdirAll(filepath.Join(home, ".config", "hermes"), 0o700)
+	os.WriteFile(defaultKillSwitch(), nil, 0o600)
+	if _, err := d.SyncStandby(context.Background(), "atlas", api.SyncRequest{Group: "a", Move: mv, Check: true}); err == nil || !strings.Contains(err.Error(), "kill switch") {
+		t.Errorf("the kill switch: %v", err)
 	}
 }

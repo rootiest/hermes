@@ -35,6 +35,7 @@ const (
 	HomePaired   = "paired"   // it runs on other hosts at once on shared data: one copy alone is not updated
 	HomeOutside  = "outside"  // its moving tag points at a version outside the range now (a major, a pre-release): reported, not applied
 	HomeManual   = "manual"   // update: none: it is updated by hand, so an update it could take is reported, not applied
+	HomeNoFollow = "nofollow" // a backup's compose file could not follow the move of its tag: the home does not move alone
 )
 
 // Running is what the home runs for one compose service.
@@ -138,8 +139,8 @@ type HomePlanner struct {
 	Tags      func(ctx context.Context, ref string) ([]string, error)
 	TagDigest func(ctx context.Context, ref, tag string) (string, error)
 	Range     func(service string) string
-	// MoveTags lets an update move a compose file's tag to a newer version inside the range. Off for a failover group's home: the backups' compose
-	// files would still name the old tag. ImageAt is the compose file that names a compose service's image, and the image as it writes it.
+	// MoveTags lets an update move a compose file's tag to a newer version inside the range. A failover group's home moves its own file, and each
+	// backup its own as the home asks it to follow (cmd/hermes: checked with every backup before anything moves, HoldMove when one cannot). ImageAt is the compose file that names a compose service's image, and the image as it writes it.
 	MoveTags bool
 	ImageAt  func(dir, service string, files []string) (file, image string, err error)
 	// Changelog is a service's changelog URL in the manifest ("" when it has none): the first source of release notes.
@@ -249,8 +250,6 @@ func (h *HomePlanner) judgeImage(ctx context.Context, u standby.Use, run Running
 		if best, ok := imagever.Best(vi.cur, vi.newer, effectiveRange(it.Range, false)); ok {
 			it.Candidate, it.InRange = best.Tag, true
 			switch {
-			case !h.MoveTags && h.Group != "":
-				blocked = "a failover group's service: moving its tag would leave the backups' compose files on the old one; edit every copy's compose file by hand"
 			case !h.MoveTags:
 				blocked = "this plan does not move compose files"
 			default:

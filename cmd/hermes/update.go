@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -95,7 +96,7 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	var plan update.Plan
 	if *sync {
 		var problems []string
-		plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db, nil)
+		plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db, nil, nil)
 		if len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
@@ -125,10 +126,21 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 // syncStandbyNow is the sync of a group's standby here, as `--sync-standby` and the home's update (POST /v1/update/sync) ask for: nothing when the
 // group is not idle (the problems say why), else the pulls, each recorded as a failover event. updated, when the home's request names it, is the
 // image the home has just updated a service to: it is taken as the home's image for its reference whatever the home's catalog still lists
-// (hermes #259).
-func syncStandbyNow(ctx context.Context, m *manifest.Manifest, group, self, home string, db *state.DB, updated *api.SyncImage) (update.Plan, []string, error) {
+// (hermes #259). move, when the home moved the service's compose tag, is made in this host's compose file first (followMove), so that the pulls
+// below fetch the image it names now.
+func syncStandbyNow(ctx context.Context, m *manifest.Manifest, group, self, home string, db *state.DB, updated *api.SyncImage, move *api.SyncMove) (update.Plan, []string, error) {
 	if problems := syncProblems(ctx, m, group, home, db); len(problems) > 0 {
 		return update.Plan{}, problems, nil
+	}
+	if move != nil {
+		file, moved, err := followMove(m, group, self, home, *move, false, time.Now())
+		if err != nil {
+			return update.Plan{}, nil, err
+		}
+		if moved {
+			_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update",
+				Detail: fmt.Sprintf("%s now names %s for %s, as its home's does (was %s)", file, move.To, move.Compose, move.From)})
+		}
 	}
 	s := standbySyncer(m, group, self, home)
 	if updated != nil {
@@ -152,17 +164,31 @@ type daemonSyncer struct {
 	self, home string
 }
 
-func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string, updated *api.SyncImage) (json.RawMessage, error) {
+func (d daemonSyncer) SyncStandby(ctx context.Context, caller string, req api.SyncRequest) (json.RawMessage, error) {
+	group, updated := req.Group, req.Updated
 	g, ok := d.m.FailoverGroups[group]
 	if !ok || g.Drill || g.Home != caller || !slices.Contains(g.Backups, d.self) {
 		return nil, api.ErrNotAllowed
+	}
+	if mv := req.Move; mv != nil && !slices.Contains(d.m.GroupServices(group), mv.Service) {
+		return nil, fmt.Errorf("%s is not a service of group %s", mv.Service, group)
 	}
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
-	plan, problems, err := syncStandbyNow(ctx, d.m, group, d.self, d.home, db, updated)
+	if req.Check {
+		// the home asks before it moves its own compose file: a backup that could not follow is found while nothing has changed
+		if problems := syncProblems(ctx, d.m, group, d.home, db); len(problems) > 0 {
+			return nil, fmt.Errorf("group %s: not now: %s", group, strings.Join(problems, "; "))
+		}
+		if _, _, err := followMove(d.m, group, d.self, d.home, *req.Move, true, time.Now()); err != nil {
+			return nil, err
+		}
+		return json.Marshal(update.Plan{Group: group, Home: caller, Self: d.self})
+	}
+	plan, problems, err := syncStandbyNow(ctx, d.m, group, d.self, d.home, db, updated, req.Move)
 	switch {
 	case len(problems) > 0:
 		return nil, fmt.Errorf("group %s: not now: %s", group, strings.Join(problems, "; "))
@@ -175,6 +201,17 @@ func (d daemonSyncer) SyncStandby(ctx context.Context, group, caller string, upd
 		log.Printf("update: group %s's standby follows %s: %s", group, caller, plan.Summary())
 	}
 	return json.Marshal(plan)
+}
+
+// followMove makes (or with check, only tries) the home's move of a compose tag in this backup's compose file for the service (update.FollowMove).
+// The file from before is kept in ~/.hermes-update/<group>/, beside the home's update archives.
+func followMove(m *manifest.Manifest, group, self, home string, mv api.SyncMove, check bool, now time.Time) (string, bool, error) {
+	dir := m.Services[mv.Service].ComposeDir(self)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(home, dir)
+	}
+	keep := filepath.Join(home, ".hermes-update", group, fmt.Sprintf("follow-%s-%s-%s-compose.yaml", mv.Service, mv.Compose, now.UTC().Format("20060102T150405")))
+	return update.FollowMove(dir, mv.Compose, mv.From, mv.To, keep, check)
 }
 
 // backupOfAny says whether self is a backup of a real group (it then answers POST /v1/update/sync).

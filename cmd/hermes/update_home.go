@@ -87,6 +87,9 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	checkMoves(ctx, &plan, g.Backups, func(ctx context.Context, backup string, mv *api.SyncMove) error {
+		return askBackupToCheck(ctx, m, self, backup, group, mv)
+	})
 	if asJSON && !apply {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -159,7 +162,7 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 		fmt.Fprintf(stderr, "hermes: %s: the image it runs now could not be read (%v): the backups follow what %s's catalog lists\n", it.Service, err, self)
 	}
 	ask := func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error) {
-		return askBackupToSync(ctx, m, self, backup, group, img)
+		return askBackupToSync(ctx, m, self, backup, group, img, moveOf(it))
 	}
 	return followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
 }
@@ -236,7 +239,45 @@ var updatedImage = func(ctx context.Context, it update.HomeItem) (*api.SyncImage
 	if it.From != "" && !slices.Contains(digests, it.From) {
 		digests = append(slices.Clone(digests), it.From) // the digest the update pulled: the backup pulls it, then checks the ID
 	}
-	return &api.SyncImage{Service: it.Service, Ref: it.Ref, ID: r.ImageID, Digests: digests}, nil
+	return &api.SyncImage{Service: it.Service, Ref: followedRef(it), ID: r.ImageID, Digests: digests}, nil
+}
+
+// followedRef is the image reference a backup must hold after following it: the compose file's, or the one a move wrote there.
+func followedRef(it update.HomeItem) string {
+	if it.To != "" {
+		return standby.Normalize(it.To)
+	}
+	return it.Ref
+}
+
+// moveOf is the move of the item's compose tag a backup makes in its own compose file (nil when the update moves none).
+func moveOf(it update.HomeItem) *api.SyncMove {
+	if it.To == "" {
+		return nil
+	}
+	return &api.SyncMove{Service: it.Service, Compose: it.Compose, From: it.Written, To: it.To}
+}
+
+// checkMoves asks every backup whether its compose file can follow each move of a compose tag the plan makes, before anything moves: a move that
+// one backup cannot follow is held (NOFOLLOW, update.HomeItem.HoldMove). Moving the home's file alone would leave that backup to promote the old
+// version on data the new one may have migrated.
+func checkMoves(ctx context.Context, plan *update.HomePlan, backups []string, check func(ctx context.Context, backup string, mv *api.SyncMove) error) {
+	for i := range plan.Items {
+		it := &plan.Items[i]
+		mv := moveOf(*it)
+		if it.Action != update.HomeUpdate || mv == nil {
+			continue
+		}
+		var why []string
+		for _, b := range backups {
+			if err := check(ctx, b, mv); err != nil {
+				why = append(why, fmt.Sprintf("%s cannot follow the move: %s", b, strings.Join(strings.Fields(err.Error()), " ")))
+			}
+		}
+		if len(why) > 0 {
+			it.HoldMove(strings.Join(why, "; "))
+		}
+	}
 }
 
 // followUpdate asks every backup of the group to follow the update of it (img is the image it runs now; nil when it could not be read), and
@@ -267,7 +308,7 @@ func followUpdate(ctx context.Context, backups []string, group, self string, it 
 			code = 1
 			continue
 		}
-		if why := sp.NotFollowed(it.Ref); why != "" {
+		if why := sp.NotFollowed(followedRef(it)); why != "" {
 			record(fmt.Sprintf("%s did not follow the update of %s: %s", backup, it.Service, why))
 			fmt.Fprintf(stderr, "hermes: %s is updated here, but %s does not hold its new image (%s; %s):\n", it.Service, backup, why, sp.Summary())
 			printUpdatePlan(stderr, sp, true)
@@ -282,13 +323,35 @@ func followUpdate(ctx context.Context, backups []string, group, self string, it 
 
 // askBackupToSync is the signed POST /v1/update/sync to a backup of the group; it answers once its pulls are done. img, when not nil, is the image
 // the home has just updated a service to; older is true when the backup's Hermes refused it (an unknown field) and was asked again without it.
-func askBackupToSync(ctx context.Context, m *manifest.Manifest, self, backup, group string, img *api.SyncImage) (sp update.Plan, older bool, err error) {
+func askBackupToSync(ctx context.Context, m *manifest.Manifest, self, backup, group string, img *api.SyncImage, mv *api.SyncMove) (sp update.Plan, older bool, err error) {
 	k := loadHostKey(m, self, defaultHostKey())
 	if k == nil {
 		return sp, false, errors.New("this host has no host key to ask with")
 	}
 	sign := func(req *http.Request, body []byte) error { return hostSigner(k, self)(req, body, backup) }
-	return requestSync(ctx, peerBase(m.Hosts[backup])+"/v1/update/sync", backup, sign, api.SyncRequest{Group: group, Updated: img})
+	return requestSync(ctx, peerBase(m.Hosts[backup])+"/v1/update/sync", backup, sign, api.SyncRequest{Group: group, Updated: img, Move: mv})
+}
+
+// askBackupToCheck asks a backup whether its compose file can follow the move (the signed sync request with check set): nil when it can. It
+// changes nothing there.
+func askBackupToCheck(ctx context.Context, m *manifest.Manifest, self, backup, group string, mv *api.SyncMove) error {
+	k := loadHostKey(m, self, defaultHostKey())
+	if k == nil {
+		return errors.New("this host has no host key to ask with")
+	}
+	sign := func(req *http.Request, body []byte) error { return hostSigner(k, self)(req, body, backup) }
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	return requestCheck(ctx, peerBase(m.Hosts[backup])+"/v1/update/sync", backup, sign, group, mv)
+}
+
+// requestCheck posts the check of a move. A backup that answers 400 runs a Hermes from before moves were followed: it cannot follow one.
+func requestCheck(ctx context.Context, url, backup string, sign func(*http.Request, []byte) error, group string, mv *api.SyncMove) error {
+	_, status, err := postSync(ctx, url, backup, sign, api.SyncRequest{Group: group, Move: mv, Check: true})
+	if status == http.StatusBadRequest {
+		return fmt.Errorf("its Hermes does not follow a move of a compose tag (deploy it first): %v", err)
+	}
+	return err
 }
 
 // requestSync posts the sync request, and when the backup answers 400 to one that names the updated image (a Hermes from before the field, which
@@ -296,7 +359,7 @@ func askBackupToSync(ctx context.Context, m *manifest.Manifest, self, backup, gr
 func requestSync(ctx context.Context, url, backup string, sign func(*http.Request, []byte) error, req api.SyncRequest) (update.Plan, bool, error) {
 	sp, status, err := postSync(ctx, url, backup, sign, req)
 	if status == http.StatusBadRequest && req.Updated != nil {
-		req.Updated = nil
+		req.Updated, req.Move = nil, nil
 		sp, _, err = postSync(ctx, url, backup, sign, req)
 		return sp, true, err
 	}
@@ -369,6 +432,19 @@ func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePla
 		Compose:    standby.ComposeCLI, HomeDir: home,
 	}
 	withVersions(h, m)
+	// the home moves its own compose file; each backup moves its own as the follow asks (checkMoves first). A copy outside the group has nobody
+	// to move it.
+	h.MoveTags, h.ImageAt = true, update.ImageAt
+	backups := m.FailoverGroups[group].Backups
+	h.Copies = func(s string) []string {
+		var out []string
+		for _, f := range m.Services[s].Fallbacks {
+			if !slices.Contains(backups, f) {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
 	return h
 }
 
@@ -581,7 +657,8 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	parts := []string{fmt.Sprintf("%d to update", p.Count(update.HomeUpdate)), fmt.Sprintf("%d current", p.Count(update.HomeCurrent))}
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
-		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"}, {update.HomeUnknown, "unknown"}} {
+		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"},
+		{update.HomeNoFollow, "held by a backup"}, {update.HomeUnknown, "unknown"}} {
 		if n := p.Count(c.action); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}

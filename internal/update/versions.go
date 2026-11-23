@@ -226,3 +226,20 @@ func (h *HomePlanner) whyNot(vi *versionInfo, n imagever.V, lock, rng, blocked s
 	}
 	return "in range"
 }
+
+// HoldMove keeps an update that would move the compose file's tag from being taken (why: a backup's compose file could not follow it): the item
+// is NOFOLLOW and its candidate is reported among the newer versions not taken, with why.
+func (it *HomeItem) HoldMove(why string) {
+	if it.Action != HomeUpdate || it.To == "" {
+		return
+	}
+	lvl := ""
+	if cur, ok := imagever.Parse(it.Current); ok {
+		if cand, ok := imagever.Parse(it.Candidate); ok {
+			lvl = imagever.Level(cur, cand)
+		}
+	}
+	it.Newer = append([]Newer{{Version: it.Candidate, Level: lvl, Why: "in range, not taken: " + why, Notes: it.ReleaseNotes}}, it.Newer...)
+	it.Action, it.Detail = HomeNoFollow, why+" (not updated)"
+	it.To, it.File, it.Written, it.ReleaseNotes = "", "", "", ""
+}

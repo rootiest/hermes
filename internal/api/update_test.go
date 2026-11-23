@@ -18,12 +18,15 @@ import (
 type fakeSyncer struct {
 	asked   []string
 	updated []*SyncImage
+	reqs    []SyncRequest
 	err     error
 }
 
-func (f *fakeSyncer) SyncStandby(_ context.Context, group, caller string, updated *SyncImage) (json.RawMessage, error) {
+func (f *fakeSyncer) SyncStandby(_ context.Context, caller string, req SyncRequest) (json.RawMessage, error) {
+	group := req.Group
 	f.asked = append(f.asked, group+" "+caller)
-	f.updated = append(f.updated, updated)
+	f.updated = append(f.updated, req.Updated)
+	f.reqs = append(f.reqs, req)
 	if caller != "alpha" {
 		return nil, ErrNotAllowed
 	}
@@ -67,6 +70,20 @@ func TestTheSyncRequestIsSignedByTheHome(t *testing.T) {
 	}
 	for _, b := range []string{`{"group":"a","updated":{"service":"memos","ref":"m:1"}}`, `{"group":"a","updated":{"ref":"m:1","id":"sha256:x"}}`,
 		`{"group":"a","updated":{"service":"memos","ref":"m:1","id":"sha256:x","x":1}}`} {
+		if rec := post(s, b, true); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", b, rec.Code)
+		}
+	}
+	// a moved compose tag, and the check before it, reach the syncer; a move without its parts, or a check without a move, does not
+	mv := `"move":{"service":"memos","compose":"memos","from":"neosmemo/memos:26.11.0","to":"neosmemo/memos:26.11.2@sha256:ab"}`
+	if rec := post(s, `{"group":"a","check":true,`+mv+`}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("check: %d %s", rec.Code, rec.Body)
+	}
+	if r := f.reqs[len(f.reqs)-1]; !r.Check || r.Move == nil || r.Move.To != "neosmemo/memos:26.11.2@sha256:ab" || r.Move.Compose != "memos" {
+		t.Errorf("the move reaches the syncer: %+v", r)
+	}
+	for _, b := range []string{`{"group":"a","check":true}`, `{"group":"a","move":{"service":"memos","compose":"memos","from":"m:1"}}`,
+		`{"group":"a","move":{"service":"memos","from":"m:1","to":"m:2"}}`} {
 		if rec := post(s, b, true); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", b, rec.Code)
 		}

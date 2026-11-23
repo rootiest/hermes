@@ -211,7 +211,16 @@ func followMove(m *manifest.Manifest, group, self, home string, mv api.SyncMove,
 		dir = filepath.Join(home, dir)
 	}
 	keep := filepath.Join(home, ".hermes-update", group, fmt.Sprintf("follow-%s-%s-%s-compose.yaml", mv.Service, mv.Compose, now.UTC().Format("20060102T150405")))
-	return update.FollowMove(dir, mv.Compose, mv.From, mv.To, keep, check)
+	file, moved, err := update.FollowMove(dir, mv.Compose, mv.From, mv.To, keep, check)
+	if moved {
+		// the copies from before of older follows go, as the home's archives do (update.ArchivesKept)
+		if removed, perr := update.PruneArchives(filepath.Dir(keep), "follow-"+mv.Service+"-"+mv.Compose, update.ArchivesKept, nil); perr != nil {
+			log.Printf("update: removing older follow copies: %v", perr)
+		} else if len(removed) > 0 {
+			log.Printf("update: removed %d older follow copies of %s/%s", len(removed), mv.Service, mv.Compose)
+		}
+	}
+	return file, moved, err
 }
 
 // backupOfAny says whether self is a backup of a real group (it then answers POST /v1/update/sync).

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -307,5 +308,55 @@ func TestACommittedUpdatePrunesOlderArchives(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, n)); (err == nil) != want {
 			t.Errorf("%s: kept %v, want %v", n, err == nil, want)
 		}
+	}
+}
+
+// hermes #284: an update of a service with no data makes no archive, and its event names none.
+func TestAnUpdateWithNoDataNamesNoArchive(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	var out, errb bytes.Buffer
+	if code := l.run(context.Background(), "wakapi", true, false, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errb.String(), out.String())
+	}
+	if slices.Contains(c.log, "backup") {
+		t.Errorf("nothing to archive: %v", c.log)
+	}
+	evs, _ := l.db.FailoverEvents(context.Background(), "service:wakapi", time.Time{}, 0)
+	if len(evs) != 1 || strings.Contains(evs[0].Detail, ".tgz") || !strings.Contains(evs[0].Detail, "there was no data to keep") {
+		t.Errorf("the event names no archive: %+v", evs)
+	}
+}
+
+// hermes #284: two images of one project are updated by one plan: one stop, one archive, one start, and an event for each image.
+func TestTwoImagesOfOneProjectAreArchivedOnce(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	planner := l.planner
+	l.planner = func(ids []string) *update.HomePlanner {
+		h := planner(ids)
+		h.Remote = func(_ context.Context, ref string) (string, error) {
+			return strings.SplitN(ref, ":", 2)[0] + "@sha256:new", nil
+		}
+		return h
+	}
+	var out, errb bytes.Buffer
+	if code := l.run(context.Background(), "joplin", true, false, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errb.String(), out.String())
+	}
+	want := "pull joplin/server@sha256:new,pull postgres@sha256:new,stop joplin joplin-app,joplin-db,backup,up joplin joplin-app,joplin-db"
+	if got := strings.Join(c.log, ","); got != want {
+		t.Errorf("the update:\n got %s\nwant %s", got, want)
+	}
+	evs, _ := l.db.FailoverEvents(context.Background(), "service:joplin", time.Time{}, 0)
+	if len(evs) != 2 {
+		t.Fatalf("an event for each image: %+v", evs)
+	}
+	for _, e := range evs {
+		if !strings.Contains(e.Detail, "update-joplin-") || !strings.Contains(e.Detail, ".tgz") {
+			t.Errorf("each names the one archive: %s", e.Detail)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(l.updater.Archive("x")), "*.tgz"))
+	if len(files) != 1 {
+		t.Errorf("one archive: %v", files)
 	}
 }

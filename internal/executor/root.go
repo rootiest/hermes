@@ -107,8 +107,9 @@ func (s *Steps) ResumeJob(dataDir, name string) Step {
 }
 
 // BackupData archives paths (relative to the home directory; a SQLite database's -wal and -shm are taken with it, and a path that is not there is
-// skipped) into archive, as root in the helper container, before a failback overwrites them (failback-recv-fwd.sh's before.tgz). Running it
-// again writes the same archive again. There is nothing to undo.
+// skipped) into archive, as root in the helper container, before a failback overwrites them (failback-recv-fwd.sh's before.tgz) or an update
+// runs a new version on them. The archive is the Hermes user's, mode 0600. Running it again writes the same archive again. There is nothing to
+// undo.
 func (s *Steps) BackupData(paths []string, archive string) Step {
 	return Step{Name: "back up " + strings.Join(paths, ", ") + " to " + archive, Do: func(ctx context.Context) error {
 		if len(paths) == 0 {
@@ -127,9 +128,13 @@ func (s *Steps) BackupData(paths []string, archive string) Step {
 		for _, p := range paths {
 			list = append(list, shQuote(p), shQuote(p+"-wal"), shQuote(p+"-shm"))
 		}
+		// the archive is handed to the user Hermes runs as, readable by it alone: tar runs as root, and a root-owned archive could not be removed
+		// (hermes #284)
+		tmp, final := "/b/"+shQuote(path.Base(archive))+".tmp", "/b/"+shQuote(path.Base(archive))
 		script := "set -e; cd /h; set --; for p in " + strings.Join(list, " ") + `; do [ -e "$p" ] && set -- "$@" "$p"; done; ` +
 			`[ $# -gt 0 ] || { echo "none of the paths is there" >&2; exit 1; }; ` +
-			"tar czf /b/" + shQuote(path.Base(archive)) + ".tmp \"$@\" && mv -f /b/" + shQuote(path.Base(archive)) + ".tmp /b/" + shQuote(path.Base(archive))
+			"tar czf " + tmp + " \"$@\" && chown " + fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()) + " " + tmp + " && chmod 600 " + tmp +
+			" && mv -f " + tmp + " " + final
 		return s.Root.Run(ctx, []Mount{{Host: s.Home, Container: "/h", ReadOnly: true}, {Host: dir, Container: "/b"}}, script)
 	}}
 }

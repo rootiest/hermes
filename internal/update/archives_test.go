@@ -43,7 +43,7 @@ func TestPruneArchivesKeepsTheNewest(t *testing.T) {
 		"update-a-vaultwarden-20261113T090638.tgz",
 		"notes.txt", "update-a-memos.tgz")
 	protect := func(id string) bool { return id == "update-a-memos-20261110T010101" }
-	removed, err := PruneArchives(dir, KeyOf("update-a-memos-20261123T024835"), ArchivesKept, protect)
+	removed, err := PruneArchives(dir, []string{KeyOf("update-a-memos-20261123T024835")}, ArchivesKept, protect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestPruneArchivesKeepsTheNewest(t *testing.T) {
 		}
 	}
 	// run again: nothing more to remove
-	if removed, err := PruneArchives(dir, "update-a-memos", ArchivesKept, protect); err != nil || len(removed) != 0 {
+	if removed, err := PruneArchives(dir, []string{"update-a-memos"}, ArchivesKept, protect); err != nil || len(removed) != 0 {
 		t.Errorf("again: %v %v", removed, err)
 	}
 }
@@ -69,11 +69,11 @@ func TestPruneArchivesKeepsTheNewest(t *testing.T) {
 func TestPruneArchivesOfFollowsAndAMissingFolder(t *testing.T) {
 	dir := t.TempDir()
 	touch(t, dir, "follow-memos-memos-20261101T000000-compose.yaml", "follow-memos-memos-20261110T000000-compose.yaml", "follow-memos-memos-20261123T024852-compose.yaml")
-	removed, err := PruneArchives(dir, "follow-memos-memos", ArchivesKept, nil)
+	removed, err := PruneArchives(dir, []string{"follow-memos-memos"}, ArchivesKept, nil)
 	if err != nil || len(removed) != 1 || filepath.Base(removed[0]) != "follow-memos-memos-20261101T000000-compose.yaml" {
 		t.Errorf("%v %v", removed, err)
 	}
-	if removed, err := PruneArchives(filepath.Join(dir, "none"), "x", 2, nil); err != nil || removed != nil {
+	if removed, err := PruneArchives(filepath.Join(dir, "none"), []string{"x"}, 2, nil); err != nil || removed != nil {
 		t.Errorf("missing: %v %v", removed, err)
 	}
 	if KeyOf("update-joplin-joplin-app-20261123T020409") != "update-joplin-joplin-app" || KeyOf("odd") != "odd" {

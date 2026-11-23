@@ -218,20 +218,21 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	}
 	win := &updateWindow{path: l.maintPath, reason: "updating " + l.self + "'s services"}
 	defer win.close()
-	for _, it := range plan.Items {
-		if it.Action != update.HomeUpdate {
-			continue
-		}
-		if problems := l.problems(ctx, it.Service); len(problems) > 0 {
+	for _, items := range update.Batches(plan.Items) {
+		svc := items[0].Service
+		if problems := l.problems(ctx, svc); len(problems) > 0 {
 			for _, p := range problems {
-				fmt.Fprintf(stderr, "hermes: %s: not now: %s\n", it.Service, p)
+				fmt.Fprintf(stderr, "hermes: %s: not now: %s\n", svc, p)
 			}
-			reportOf(ctx).outcome("", it, updRefused, strings.Join(problems, "; "))
+			for _, it := range items {
+				reportOf(ctx).outcome("", it, updRefused, strings.Join(problems, "; "))
+			}
 			return 1
 		}
-		win.cover(l.updater.Budget(it, false))
-		id := "update-" + strings.ReplaceAll(itemLabel(it), "/", "-") + "-" + time.Now().UTC().Format("20060102T150405")
-		if !applyOne(ctx, l.updater, runner, record(it.Service), localPendingPath(it.Service), pendingUpdate{ID: id, Item: it}, stdout, stderr) {
+		win.cover(l.updater.BudgetAll(items, false))
+		// one plan per project, named after the service (as a group's are) so that its archives are pruned together however many images move
+		id := "update-" + svc + "-" + time.Now().UTC().Format("20060102T150405")
+		if !applyOne(ctx, l.updater, runner, record(svc), localPendingPath(svc), pendingOf(id, items), stdout, stderr) {
 			return 1
 		}
 	}
@@ -278,7 +279,7 @@ func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, recor
 			_ = os.Remove(f) // its plan never started: it is planned afresh
 			continue
 		}
-		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", itemLabel(p.Item), p.ID)
+		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
 		if !applyOne(ctx, l.updater, runner, record(p.Item.Service), f, p, stdout, stderr) {
 			return 1
 		}

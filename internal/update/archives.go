@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 )
 
@@ -29,10 +30,12 @@ func KeyOf(planID string) string {
 	return planID
 }
 
-// PruneArchives removes the files of key's updates in dir beyond the newest keep, oldest first, and says which it removed. An update protect
-// names (its plan ID: key-<time>) is kept whatever its age: a plan that failed and needs a person, or one still running. Only files named as
-// an update leaves them are ever looked at; nothing else in dir is touched. A missing dir has nothing to remove.
-func PruneArchives(dir, key string, keep int, protect func(planID string) bool) ([]string, error) {
+// PruneArchives removes the files of the updates of one service in dir beyond the newest keep, oldest first, and says which it removed. keys are
+// the service's keys: its own, and those its updates had before (a service outside the groups had one per image before hermes #284, update-
+// <service>-<compose service>), ordered together by time. An update protect names (its plan ID: key-<time>) is kept whatever its age: a plan
+// that failed and needs a person, or one still running. Only files named as an update leaves them are ever looked at; nothing else in dir is
+// touched. A missing dir has nothing to remove.
+func PruneArchives(dir string, keys []string, keep int, protect func(planID string) bool) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -41,22 +44,28 @@ func PruneArchives(dir, key string, keep int, protect func(planID string) bool) 
 		return nil, err
 	}
 	files := map[string][]string{} // plan ID -> its files
+	when := map[string]string{}    // plan ID -> its time
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
 		}
 		m := archiveFile.FindStringSubmatch(e.Name())
-		if m == nil || m[1] != key {
+		if m == nil || !slices.Contains(keys, m[1]) {
 			continue
 		}
 		id := m[1] + "-" + m[2]
-		files[id] = append(files[id], filepath.Join(dir, e.Name()))
+		files[id], when[id] = append(files[id], filepath.Join(dir, e.Name())), m[2]
 	}
 	ids := make([]string, 0, len(files))
 	for id := range files {
 		ids = append(ids, id)
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(ids))) // same key: the time orders them, newest first
+	sort.Slice(ids, func(i, j int) bool { // newest first
+		if when[ids[i]] != when[ids[j]] {
+			return when[ids[i]] > when[ids[j]]
+		}
+		return ids[i] > ids[j]
+	})
 	var removed []string
 	var errs []error
 	kept := 0

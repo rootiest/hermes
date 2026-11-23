@@ -214,7 +214,7 @@ func followMove(m *manifest.Manifest, group, self, home string, mv api.SyncMove,
 	file, moved, err := update.FollowMove(dir, mv.Compose, mv.From, mv.To, keep, check)
 	if moved {
 		// the copies from before of older follows go, as the home's archives do (update.ArchivesKept)
-		if removed, perr := update.PruneArchives(filepath.Dir(keep), "follow-"+mv.Service+"-"+mv.Compose, update.ArchivesKept, nil); perr != nil {
+		if removed, perr := update.PruneArchives(filepath.Dir(keep), []string{"follow-" + mv.Service + "-" + mv.Compose}, update.ArchivesKept, nil); perr != nil {
 			log.Printf("update: removing older follow copies: %v", perr)
 		} else if len(removed) > 0 {
 			log.Printf("update: removed %d older follow copies of %s/%s", len(removed), mv.Service, mv.Compose)

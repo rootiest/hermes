@@ -33,7 +33,12 @@ type Never struct {
 	used    map[string]string // image ID -> a container that uses it
 }
 
+// A neverEntry protects a repository or repository:tag pattern (path.Match wildcards), or, when the pattern starts with ":", that tag of every
+// repository (RollbackTag).
 type neverEntry struct{ pattern, why string }
+
+// RollbackTag is the tag hermes update gives the image a service ran before an update (internal/update), whatever the repository: a rollback needs it.
+const RollbackTag = ":hermes-prev"
 
 // Add protects a repository or repository:tag pattern (path.Match wildcards), saying why.
 func (n *Never) Add(pattern, why string) { n.entries = append(n.entries, neverEntry{pattern, why}) }
@@ -77,8 +82,14 @@ func (n *Never) Protects(imageID, ref string) (string, bool) {
 	if c, ok := n.used[imageID]; ok {
 		return "a container uses it (" + c + ")", true
 	}
-	repo, _ := SplitRef(ref)
+	repo, tag := SplitRef(ref)
 	for _, e := range n.entries {
+		if strings.HasPrefix(e.pattern, ":") {
+			if tag != "" && ":"+tag == e.pattern {
+				return e.why + " (" + e.pattern + ")", true
+			}
+			continue
+		}
 		for _, subject := range []string{ref, repo} {
 			if ok, _ := path.Match(e.pattern, subject); ok {
 				return e.why + " (" + e.pattern + ")", true

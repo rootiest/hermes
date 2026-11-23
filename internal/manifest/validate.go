@@ -501,6 +501,7 @@ func validatePrune(where string, c *PruneConfig, add func(string, string, ...any
 	}
 	validateAge(where+".build_cache_older_than", c.BuildCacheOlderThan, add)
 	validateAge(where+".superseded_older_than", c.SupersededOlderThan, add)
+	validateAge(where+".orphaned_older_than", c.OrphanedOlderThan, add)
 	if c.SupersededKeep != nil && (*c.SupersededKeep < 0 || *c.SupersededKeep > 10) {
 		add(where+".superseded_keep", "must be between 0 and 10, got %d", *c.SupersededKeep)
 	}

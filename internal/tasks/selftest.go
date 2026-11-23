@@ -73,6 +73,7 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 			for _, t := range m.ToolingImages {
 				e = append(e, neverEntry{t, "tooling_images"})
 			}
+			e = append(e, neverEntry{RollbackTag, "the rollback tag hermes update keeps"})
 			compose, unresolved := ComposeImages(d.Home, m, self)
 			return append(e, compose...), unresolved
 		}

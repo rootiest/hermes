@@ -354,6 +354,7 @@ chmod +x "$D/bin/"*
 deploy() {
   DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY=${SK:-} \
     HERMES_YK_KEY=${YK-} HERMES_SIGN_KEY_DIR=${SKD:-$D/nokeys} \
+    ${YKDEFAULT:+env -u HERMES_YK_KEY} \
     timeout 120 bash deploy/deploy.sh -w -m "$D/fleet.yaml" "$@" 2>&1 # a deploy that never ends fails the test instead of hanging it
 }
 hv() { "$D/hosts/$1/.local/share/hermes/current/hermes" version 2>/dev/null | cut -d' ' -f2; }
@@ -431,6 +432,18 @@ check "sign key: no pinned key file stops the deploy, nothing changed" test "$r 
 pin_canary
 out=$(YK="echo $K/owner" deploy -n) && r=0 || r=$?
 check "sign key: a dry run names the key and signs nothing" test "$r $(grep -c "would sign with the first of: $K/owner" <<<"$out") $(grep -c 'signing the manifest' <<<"$out")" = "0 1 0"
+
+# Without $HERMES_YK_KEY, the pinned yk-key asks gpg for the inserted card and looks it up in its database.
+mkdir -p "$D/gpgbin"
+printf '#!/bin/sh\ncase " $* " in *" --card-status "*) echo "serial:12345678:"; echo "fpr:%s::::" ;; *) exit 2 ;; esac\n' \
+  AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555 > "$D/gpgbin/gpg"
+chmod +x "$D/gpgbin/gpg"
+printf '[{"name": "test", "fingerprint": "AAAA1111BBBB2222CCCC3333DDDD4444EEEE5555", "serial": "12345678", "ssh-key": "%s"}]\n' "$K/owner" > "$D/cards.json"
+pin_canary
+if command -v jq >/dev/null; then
+  out=$(YKDEFAULT=1 YK_KEY_DB=$D/cards.json PATH="$D/gpgbin:$PATH" deploy -n) && r=0 || r=$?
+  check "sign key: by default the pinned yk-key names the inserted YubiKey's key" test "$r $(grep -c "inserted YubiKey's SSH key is $K/owner" <<<"$out")" = "0 1"
+fi
 
 rm -rf "$D/hosts"
 out=$(YK="echo $K/other" deploy) && r=0 || r=$?

@@ -26,8 +26,9 @@
 # happens once, before any host: a signing that fails stops the deploy with nothing changed.
 #
 # Without -k or $HERMES_SIGN_KEY, deploy.sh finds the key. It reads the owner keys the canary pins (~/.config/hermes/owner.keys), then signs with
-#   1. the inserted YubiKey's SSH key, as $HERMES_YK_KEY prints it (default: the owner's fish function `yk-key current --ssh-key --silent`,
-#      when fish has it; empty turns this off), if that key is pinned; an inserted key that is not pinned stops the deploy, naming the pinned ones;
+#   1. the inserted YubiKey's SSH key, as $HERMES_YK_KEY prints it (default: the pinned yk-key in third_party/yk-key,
+#      `yk-key current --ssh-key --silent`; empty turns this off), if that key is pinned; an inserted key that is not pinned stops the deploy,
+#      naming the pinned ones;
 #   2. else each pinned key with a private key file in $HERMES_SIGN_KEY_DIR (default ~/.ssh), in name order, until one signs. A FIDO2 key that is
 #      not plugged in fails at once, without asking for a touch, so only the one that is plugged in asks.
 # A canary that pins no keys takes an unsigned manifest, as before. When the canary cannot be read, every key file there is tried.
@@ -134,13 +135,14 @@ pinned_keys() {
   ssh-keygen -lf "$tmp/owner.keys" 2>/dev/null | awk '{print $2}'
 }
 
-# inserted_key: the SSH key file of the inserted YubiKey, from $HERMES_YK_KEY or the owner's yk-key; empty when there is none or no way to tell.
+# inserted_key: the SSH key file of the inserted YubiKey, from $HERMES_YK_KEY or the pinned yk-key (third_party/yk-key); empty when there is
+# none or no way to tell (no card, a card yk-key does not list, no yk-key database, no jq or gpg).
 inserted_key() {
   if [ -n "${HERMES_YK_KEY+set}" ]; then
     [ -n "$HERMES_YK_KEY" ] || return 0
     bash -c "$HERMES_YK_KEY" 2>/dev/null | head -1 || true
-  elif command -v fish >/dev/null && fish -c 'functions -q yk-key' 2>/dev/null; then
-    fish -c 'yk-key current --ssh-key --silent' 2>/dev/null | head -1 || true
+  elif [ -f third_party/yk-key/yk-key ]; then
+    sh third_party/yk-key/yk-key current --ssh-key --silent 2>/dev/null </dev/null | head -1 || true
   fi
 }
 

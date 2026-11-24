@@ -615,6 +615,7 @@ func TestIconTargets(t *testing.T) {
 		"untracked, with a reason": "    icons_untracked: set from the UI and nothing serves it\n",
 		"a theme stylesheet":       "    icon_targets:\n      - {source: themes/svc.css, verify: {file: docker/caddy/static/theme/svc.css}}\n",
 		"a theme json and font":    "    icon_targets:\n      - {source: themes/svc-mocha.json, record: true}\n      - {source: themes/fonts/x.woff2, verify: {file: a/x.woff2}}\n",
+		"a theme script":           "    icon_targets:\n      - {source: themes/svc.js, verify: {file: docker/caddy/static/theme/svc.js}}\n",
 		"theme and untracked":      "    icons_untracked: set from the UI\n    icon_targets:\n      - {source: themes/svc.css, verify: {file: a/svc.css}}\n",
 	}
 	for name, block := range ok {
@@ -640,6 +641,7 @@ func TestIconTargets(t *testing.T) {
 		"source not an image":    {"    icon_targets:\n      - {source: color/rootiest-svc.txt, record: true}\n", "source"},
 		"css outside themes":     {"    icon_targets:\n      - {source: color/rootiest-svc.css, record: true}\n", "source"},
 		"theme not a theme file": {"    icon_targets:\n      - {source: themes/svc.txt, record: true}\n", "source"},
+		"script outside themes":  {"    icon_targets:\n      - {source: color/svc.js, record: true}\n", "source"},
 		"theme escapes":          {"    icon_targets:\n      - {source: themes/../../x.css, record: true}\n", "source"},
 		"source unclean":         {"    icon_targets:\n      - {source: color//rootiest-svc.svg, record: true}\n", "source"},
 		"unknown host":           {"    icon_targets:\n      - {source: color/rootiest-svc.svg, host: nowhere, record: true}\n", "host"},

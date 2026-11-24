@@ -569,8 +569,9 @@ func (m *Manifest) validateDiskGuard(where, host string, c *DiskGuardConfig, add
 
 var (
 	iconSourceRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*\.(svg|png|webp|ico|jpg|jpeg)$`)
-	// themeSourceRE: a service theme's files under icons/themes/ (the generated stylesheets, an app's theme JSON, the fonts they load).
-	themeSourceRE = regexp.MustCompile(`^themes/[A-Za-z0-9][A-Za-z0-9._/-]*\.(css|json|woff2|woff)$`)
+	// themeSourceRE: a service theme's files under icons/themes/ (the generated stylesheets, an app's theme JSON, the fonts they load,
+	// a script served beside a stylesheet).
+	themeSourceRE = regexp.MustCompile(`^themes/[A-Za-z0-9][A-Za-z0-9._/-]*\.(css|json|js|woff2|woff)$`)
 	containerRE   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 )
 
@@ -611,7 +612,7 @@ func (m *Manifest) validateIconTargets(where string, s Service, add func(string,
 	for i, t := range s.IconTargets {
 		w := fmt.Sprintf("%s.icon_targets[%d]", where, i)
 		if !(iconSourceRE.MatchString(t.Source) || themeSourceRE.MatchString(t.Source)) || checkRelPath(t.Source) != nil {
-			add(w+".source", "must be a clean path under icons/ of rootiest-icons with an image extension (svg, png, webp, ico, jpg), or a theme file under themes/ (css, json, woff2, woff), got %q", t.Source)
+			add(w+".source", "must be a clean path under icons/ of rootiest-icons with an image extension (svg, png, webp, ico, jpg), or a theme file under themes/ (css, json, js, woff2, woff), got %q", t.Source)
 		}
 		host := s.IconHost(t)
 		switch {

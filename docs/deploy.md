@@ -16,14 +16,18 @@ command (`ACTION NEEDED`) when it is missing; `deploy.sh` repeats it at the end.
 From a checkout of `hermes` with `rootiest-infra` next to it (any branch: what ships is `origin/main`, see below):
 
 ```sh
-make deploy                       # every host in the manifest, canary first, until every host has it
-make deploy HOSTS="prometheus"    # just those hosts (the first one named is the canary)
+make deploy                       # every host in the manifest, in deploy_order, canary first, until every host has it
+make deploy HOSTS="prometheus"    # just those hosts, in the order named (the first one named is the canary)
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
 make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead of rootiest-infra's origin/main
 make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
 make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
 make deploy MANIFEST_ONLY=1       # only the manifest, to the Hermes each host already runs: no build, no new release (below)
 ```
+
+**Order.** A full deploy takes the hosts in the manifest's `deploy_order`, and the first one is the canary. Hosts the list leaves out come after the
+listed ones, by name, and the deploy still installs them, with a warning in the plan and above each one's install, so that the list can be kept
+complete; `hermes manifest check` notes them too. A manifest without `deploy_order` deploys every host by name, without warnings.
 
 Every host is reached as `rootiest` (`$HERMES_DEPLOY_USER`), whatever `~/.ssh/config` would pick: an agent session logs in to the servers as
 `agents`, and a deploy there would install a second Hermes beside the real one (it happened once, 2026-11-25). `pin-owner-keys.sh` and

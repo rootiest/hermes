@@ -13,7 +13,8 @@
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
 #   -n            dry run: build and check, print the plan, change nothing
-#   host ...      manifest host names; default is every host, in that order. The first one named (else the first by name) is the canary.
+#   host ...      manifest host names; default is every host, in the manifest's deploy_order (hosts it leaves out come after, by name, each
+#                 with a warning). The first one named (else the first in deploy order) is the canary.
 #
 # By default a deploy ships what is merged: it fetches both repositories and builds Hermes from origin/main in a temporary worktree, and takes the
 # manifest from rootiest-infra's origin/main ($HERMES_INFRA, default ../rootiest-infra). The checkouts are never switched or changed, so a branch
@@ -140,8 +141,11 @@ else
   "$BIN" manifest check "$MANIFEST" >/dev/null
 fi
 
-# host table: name <TAB> ssh alias <TAB> tailnet address <TAB> role <TAB> heartbeat port (- for none)
+# host table, in deploy order: name <TAB> ssh alias <TAB> tailnet address <TAB> role <TAB> heartbeat port (- for none) <TAB> place in
+# deploy_order (- when not listed). unlisted: the manifest has a deploy_order and leaves this host out (a manifest without one, or a hermes
+# older than deploy_order, which prints no such column, warns about no host).
 table=$("$BIN" manifest hosts "$MANIFEST")
+unlisted() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$6 ~ /^[0-9]+$/ { order = 1 } $1 == h && $6 == "-" { out = 1 } END { exit !(order && out) }'; }
 want=("$@")
 if [ ${#want[@]} -eq 0 ]; then mapfile -t want < <(printf '%s\n' "$table" | cut -f1); fi
 for h in "${want[@]}"; do
@@ -153,6 +157,9 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
 else
   echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary: ${want[0]})"
 fi
+for h in "${want[@]}"; do
+  if unlisted "$h"; then echo "deploy: warning: $h is not listed in the manifest's deploy_order" >&2; fi
+done
 
 SSH=${DEPLOY_SSH:-ssh}
 SCP=${DEPLOY_SCP:-scp}
@@ -297,7 +304,7 @@ accepted=0
 # 1 when the host refused it, 2 when it could not be reached or did not finish in time (tried again next round).
 attempt() {
   local h=$1 alias tailnet hbport stage st out
-  IFS=$'\t' read -r _ alias tailnet _ hbport < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
+  IFS=$'\t' read -r _ alias tailnet _ hbport _ < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
   stage=$(stage_dir)
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env bash). `env bash`, not `bash`: fish may
   # shadow bash with a function (fish-config's, which on some hosts loses bash's exit status), and env runs the real one. Nothing here trusts a
@@ -363,6 +370,7 @@ while :; do
   left=()
   for h in "${pending[@]}"; do
     echo "== $h (round $round)"
+    if unlisted "$h"; then echo "   warning: $h is not listed in the manifest's deploy_order"; fi
     rc=0
     attempt "$h" || rc=$?
     case $rc in

@@ -87,6 +87,17 @@ func (m *Manifest) Validate() error {
 		}
 	}
 
+	seenOrder := map[string]bool{}
+	for i, n := range m.DeployOrder {
+		where := fmt.Sprintf("deploy_order[%d]", i)
+		if _, ok := m.Hosts[n]; !ok {
+			add(where, "%q is not a host", n)
+		} else if seenOrder[n] {
+			add(where, "%q is listed twice", n)
+		}
+		seenOrder[n] = true
+	}
+
 	witnesses := 0
 	for _, name := range sortedKeys(m.Hosts) {
 		h := m.Hosts[name]

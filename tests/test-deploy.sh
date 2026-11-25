@@ -479,6 +479,19 @@ out=$(deploy) && r=0 || r=$?
 check "deploy: a host whose shell loses exit statuses is deployed all the same" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
 check "deploy: and its failed install is seen as one, and tried again" test "$(rounds_of h2 "$out")" = "== h2 (round 1) == h2 (round 2) "
 
+rm -rf "$D/hosts"; cp "$D/fleet.yaml" "$D/fleet.yaml.plain"
+printf 'deploy_order: [h3, h1]\n' >> "$D/fleet.yaml"
+out=$(deploy) && r=0 || r=$?
+check "deploy: hosts go in deploy_order, the unlisted after them, and the first listed is the canary" \
+  test "$r $(grep -o '== h[123] (round 1)' <<<"$out" | tr '\n' ' ')$(grep -c 'canary: h3)' <<<"$out")" = "0 == h3 (round 1) == h1 (round 1) == h2 (round 1) 1"
+check "deploy: an unlisted host is warned about, in the plan and before its install" \
+  test "$(grep -c 'warning: h2 is not listed in the manifest.s deploy_order' <<<"$out") $(grep -A1 '== h2 (round 1)' <<<"$out" | grep -c '   warning: h2 is not listed')" = "2 1"
+check "deploy: and only that one" test "$(grep -c 'warning: h[13] ' <<<"$out")" = 0
+mv "$D/fleet.yaml.plain" "$D/fleet.yaml"
+rm -rf "$D/hosts"
+out=$(deploy -n) && r=0 || r=$?
+check "deploy: a manifest without deploy_order warns about no host" test "$r $(grep -c 'warning: h[123] ' <<<"$out")" = "0 0"
+
 # ---- deploy.sh finds the signing key: the inserted YubiKey (HERMES_YK_KEY), else the first pinned key file that signs ---------------------
 K=$D/keys; mkdir -p "$K" "$D/nokeys"
 ssh-keygen -q -t ed25519 -N '' -C owner -f "$K/owner"

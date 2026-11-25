@@ -22,6 +22,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `access` | Optional. `tag` (the ACL tag every host carries), `owner` (the login whose devices may read the API) and `device_tags` (optional: ACL tags whose nodes may read it as devices too): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
 | `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
+| `deploy_order` | Optional list of host names: the order `make deploy` takes the hosts in, the first being the canary ([deploy.md](deploy.md)). Each must be a host, listed once. Hosts it leaves out are deployed after the listed ones, by name, with a warning, and `manifest check` notes each. Needs a Hermes that knows the field on every host before the manifest uses it |
 | `tooling_images` | Images that must never be removed even though no container or compose file names them: the restic, standby and failback helpers. Each entry is a repository (`restic-backup`, which protects every tag) or `repository:tag`, either with `path.Match` wildcards (`restic-*`). Not nothing but wildcards. Used by the maintenance tasks as a second guard (below) |
 
 ## Host

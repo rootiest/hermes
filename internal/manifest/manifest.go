@@ -67,6 +67,9 @@ type Manifest struct {
 	// ToolingImages are images that no container or compose file names but that must never be removed (the restic, standby and failback helpers):
 	// each is a repository (restic-backup, which protects every tag) or repository:tag, either with path.Match wildcards. See docs/tasks.md.
 	ToolingImages []string `yaml:"tooling_images,omitempty"`
+	// DeployOrder is the order a deploy takes the hosts in; the first is the canary. Hosts it leaves out come after the listed ones, by name, and
+	// a deploy warns about each. Empty, every host is taken by name.
+	DeployOrder []string `yaml:"deploy_order,omitempty"`
 }
 
 // Access says how the API identifies callers through Tailscale (docs/design.md, section 5.4). Without it the API admits only the
@@ -539,11 +542,36 @@ const NoLogo = "none"
 
 // Lint returns advisory notes that do not make a manifest invalid: services that have not said whether they have a logo, and services that name no
 // failover group but were adopted into one or would be left behind.
+// HostOrder is every host in deploy order: those DeployOrder lists, in its order, then the rest by name. listed says how many come from
+// DeployOrder (the first listed hosts of the result).
+func (m *Manifest) HostOrder() (hosts []string, listed int) {
+	seen := map[string]bool{}
+	for _, n := range m.DeployOrder {
+		if _, ok := m.Hosts[n]; ok && !seen[n] {
+			hosts = append(hosts, n)
+			seen[n] = true
+		}
+	}
+	listed = len(hosts)
+	for _, n := range sortedKeys(m.Hosts) {
+		if !seen[n] {
+			hosts = append(hosts, n)
+		}
+	}
+	return hosts, listed
+}
+
 func (m *Manifest) Lint() []string {
 	notes := m.failoverNotes()
 	for _, id := range sortedKeys(m.Services) {
 		if m.Services[id].Logo == "" {
 			notes = append(notes, fmt.Sprintf("services.%s.logo: not set (use an icon from rootiest-icons, or %q if it has none)", id, NoLogo))
+		}
+	}
+	if len(m.DeployOrder) > 0 {
+		hosts, listed := m.HostOrder()
+		for _, n := range hosts[listed:] {
+			notes = append(notes, fmt.Sprintf("deploy_order: %s is not listed (a deploy takes it after the listed hosts, by name)", n))
 		}
 	}
 	return notes

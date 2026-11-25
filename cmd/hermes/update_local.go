@@ -303,6 +303,7 @@ func localPlanner(m *manifest.Manifest, self, home string, ids []string) *update
 			return ""
 		},
 		HealthHTTP: func(s string) string { return m.Services[s].Health.HTTP },
+		HealthTCP:  healthTCP(m, self),
 		Paths: func(s string) []string {
 			var out []string
 			for _, d := range m.Services[s].Data {

@@ -527,6 +527,13 @@ func homeProblems(ctx context.Context, group, self string, db *state.DB) []strin
 	return p
 }
 
+// healthTCP is a service's health.tcp with {host} made self's tailnet address, the address the service binds its port to.
+func healthTCP(m *manifest.Manifest, self string) func(string) string {
+	return func(s string) string {
+		return strings.ReplaceAll(m.Services[s].Health.TCP, "{host}", m.Hosts[self].Tailnet)
+	}
+}
+
 // homePlanner is the home's plan over the real compose, Docker and registry.
 func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePlanner {
 	c := &standby.Checker{M: m, Group: group, Self: self, Home: home, Compose: standby.ComposeCLI}
@@ -543,6 +550,7 @@ func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePla
 			return ""
 		},
 		HealthHTTP: func(s string) string { return m.Services[s].Health.HTTP },
+		HealthTCP:  healthTCP(m, self),
 		Paths:      func(s string) []string { return failback.ServiceArchivePaths(m, group, s) },
 		Compose:    standby.ComposeCLI, HomeDir: home,
 	}
@@ -614,7 +622,8 @@ func (w *updateWindow) close() {
 func homeUpdater(m *manifest.Manifest, group, self, home string) update.Updater {
 	h := m.Hosts[self]
 	u := update.Updater{Group: group, HomeDir: home, Public: h.Public,
-		Steps: &executor.Steps{Home: home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}, HTTP: executor.HTTPAt},
+		Steps: &executor.Steps{Home: home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}, HTTP: executor.HTTPAt,
+			TCP: executor.DialTCP},
 		Pull: func(ctx context.Context, from string) error {
 			return dockerCLI(ctx, 15*time.Minute, "pull", "-q", from)
 		},

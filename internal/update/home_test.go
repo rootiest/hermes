@@ -101,6 +101,61 @@ func TestTheHomesPlanSaysWhatEachServiceGets(t *testing.T) {
 	}
 }
 
+// A service with no healthcheck and no health.http is updated when the manifest gives it a health.tcp (the Portainer agent): the port it listens
+// on, at this host's tailnet address, is what an update waits for; the new version counts as not healthy when nothing accepts a connection there.
+func TestAHealthTCPIsWhatAnUpdateWaitsFor(t *testing.T) {
+	uses := []standby.Use{{Service: "portainer-agent", Compose: "portainer_agent", Ref: "portainer/agent:latest"}}
+	h := &HomePlanner{Self: "atlas",
+		Uses: func(context.Context) ([]standby.Use, []standby.Result, error) { return uses, nil, nil },
+		Running: func(context.Context, string, string) (Running, error) {
+			return Running{Container: "portainer_agent", ImageID: "sha256:a1", Digests: []string{"portainer/agent@sha256:a1"}, State: "running"}, nil
+		},
+		Remote:     func(context.Context, string) (string, error) { return "docker.io/portainer/agent@sha256:a2", nil },
+		Locked:     func(string) string { return "" },
+		HealthHTTP: func(string) string { return "" },
+		Paths:      func(string) []string { return nil },
+	}
+	p, err := h.Plan(context.Background(), nil)
+	if err != nil || len(p.Items) != 1 || p.Items[0].Action != HomeNoHealth {
+		t.Fatalf("without health.tcp it is not updated: %v %+v", err, p.Items)
+	}
+	h.HealthTCP = func(string) string { return "100.64.0.1:9001" }
+	p, err = h.Plan(context.Background(), nil)
+	if err != nil || len(p.Items) != 1 || p.Items[0].Action != HomeUpdate || p.Items[0].Health != "tcp:100.64.0.1:9001" {
+		t.Fatalf("with it, it is: %v %+v", err, p.Items)
+	}
+
+	f := &fakeDocker{tags: map[string]string{"gitea/gitea:28": "sha256:old"}, running: "sha256:old"}
+	u, r := updaterFor(t, f, "")
+	var asked []string
+	u.Steps.TCP = func(_ context.Context, addr string) error {
+		asked = append(asked, addr)
+		if f.running == "sha256:new" && f.healthy {
+			return nil
+		}
+		return errors.New("connection refused")
+	}
+	it := giteaItem
+	it.Health = "tcp:100.64.0.1:9001"
+	if names := strings.Join(u.PlanFor("x", it).Names(), " | "); !strings.Contains(names, "wait for 100.64.0.1:9001 to accept a connection") {
+		t.Errorf("the wait: %s", names)
+	}
+	f.healthy = true
+	if res, err := r.Run(context.Background(), u.PlanFor("update-a-gitea-tcp1", it)); err != nil || res.Status != state.PlanDone {
+		t.Fatalf("a port that accepts: %v %+v", err, res)
+	}
+	if len(asked) == 0 || asked[0] != "100.64.0.1:9001" {
+		t.Errorf("it dialed %v", asked)
+	}
+	f.healthy, f.running, f.tags["gitea/gitea:28"] = false, "sha256:old", "sha256:old"
+	if res, err := r.Run(context.Background(), u.PlanFor("update-a-gitea-tcp2", it)); err != nil || res.Status != state.PlanUndone {
+		t.Fatalf("a port that accepts nothing rolls back: %v %+v", err, res)
+	}
+	if f.running != "sha256:old" {
+		t.Error("the old version runs again")
+	}
+}
+
 // fakeDocker is the home's Docker for a plan: tags, pulls, compose and health, recording what was done in order.
 type fakeDocker struct {
 	log     []string

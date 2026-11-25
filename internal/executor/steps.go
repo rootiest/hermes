@@ -51,7 +51,9 @@ type Steps struct {
 	// Health is a container's health status (healthy, starting, unhealthy, or "" with none).
 	Health func(ctx context.Context, container string) (string, error)
 	// HTTP fetches a URL at a fixed address (curl --resolve) and returns the status; 0 with an error when nothing answered.
-	HTTP  func(ctx context.Context, rawURL, addr string) (int, error)
+	HTTP func(ctx context.Context, rawURL, addr string) (int, error)
+	// TCP connects to host:port and closes the connection; an error when nothing accepted it.
+	TCP   func(ctx context.Context, addr string) error
 	Sleep func(ctx context.Context, d time.Duration) error
 	Root  Root // the helper container, for data only root can read or write
 	// Room says whether this host can run these services as well as what it runs (design.md 7.3); nil: no check is configured, and a promotion
@@ -329,6 +331,35 @@ func (s *Steps) WaitHTTP(rawURL, addr string, ok func(int) bool, tries int, ever
 		}
 		return fmt.Errorf("%s at %s answered %d after %d tries (%v)", rawURL, addr, code, tries, err)
 	}}
+}
+
+// WaitTCP waits for addr (host:port) to accept a connection: tries times, every apart. For a service whose only sign of life is a port it listens
+// on (the Portainer agent: no shell, no HTTP client, and an API that answers only the Portainer server).
+func (s *Steps) WaitTCP(addr string, tries int, every time.Duration) Step {
+	return Step{Name: "wait for " + addr + " to accept a connection", Do: func(ctx context.Context) error {
+		var err error
+		for i := 0; i < tries; i++ {
+			if err = s.TCP(ctx, addr); err == nil {
+				return nil
+			}
+			if i < tries-1 {
+				if serr := s.sleep(ctx, every); serr != nil {
+					return serr
+				}
+			}
+		}
+		return fmt.Errorf("%s accepted no connection after %d tries (%v)", addr, tries, err)
+	}}
+}
+
+// DialTCP connects to addr and closes the connection at once (5 seconds at most).
+func DialTCP(ctx context.Context, addr string) error {
+	d := net.Dialer{Timeout: 5 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 // Below500 accepts any answer under 500 (a redirect to a login page is alive).

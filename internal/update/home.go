@@ -28,7 +28,7 @@ const (
 	HomeLocked   = "locked"   // version_lock holds it: updated only when named with --service
 	HomeBuilt    = "built"    // built from source here: shipped by its own script, not pulled
 	HomeStopped  = "stopped"  // not running here: an update starts nothing
-	HomeNoHealth = "nohealth" // no way to tell it is healthy after the update: it needs a healthcheck or the manifest's health.http
+	HomeNoHealth = "nohealth" // no way to tell it is healthy after the update: it needs a healthcheck, or the manifest's health.http or health.tcp
 	HomeUnknown  = "unknown"  // the registry or Docker could not be asked
 	HomeNoBackup = "nobackup" // a database of its compose project keeps its data where an update cannot archive it: a rollback could not restore it
 	HomeBusy     = "busy"     // a CI runner while a CI job runs on the host: updated only when none runs
@@ -62,7 +62,7 @@ type HomeItem struct {
 	OldID     string   `json:"old_id,omitempty"`
 	Version   string   `json:"version,omitempty"`
 	From      string   `json:"from,omitempty"`   // the registry's repository@sha256 for the tag now
-	Health    string   `json:"health,omitempty"` // "docker", or the URL of the manifest's health.http
+	Health    string   `json:"health,omitempty"` // "docker", the URL of the manifest's health.http, or "tcp:" and the host:port of its health.tcp
 	Paths     []string `json:"paths,omitempty"`  // the data archived before the update (relative to the home directory)
 	// With are the other compose services of its project that run, stopped with it while its data is archived and started again after (its
 	// database sidecar among them): the archive is a copy of data nothing writes. Only when the update archives data.
@@ -122,7 +122,9 @@ type HomePlanner struct {
 	// Locked is the version_lock of a service ("" when it has none); HealthHTTP its manifest's health.http; Paths the data an update archives.
 	Locked     func(service string) string
 	HealthHTTP func(service string) string
-	Paths      func(service string) []string
+	// HealthTCP is the manifest's health.tcp with {host} made this host's tailnet address ("" when it has none; nil: not asked).
+	HealthTCP func(service string) string
+	Paths     func(service string) []string
 	// Compose is the compose project in a directory (nil: an update stops and archives its compose service alone, as before #276). With it the
 	// update stops the project's other running services too, and archives its databases' data folders (HomeDir is what the paths are relative to).
 	Compose func(ctx context.Context, dir string) (standby.Compose, error)
@@ -377,6 +379,13 @@ func orDash(s string) string {
 	return s
 }
 
+func (h *HomePlanner) healthTCP(service string) string {
+	if h.HealthTCP == nil {
+		return ""
+	}
+	return h.HealthTCP(service)
+}
+
 // ready makes an item an update when the new version can be told to be healthy, and says why not otherwise.
 func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it *HomeItem, why string) {
 	switch url := h.HealthHTTP(u.Service); {
@@ -387,8 +396,10 @@ func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it 
 		return
 	case url != "":
 		it.Health = url
+	case h.healthTCP(u.Service) != "":
+		it.Health = "tcp:" + h.healthTCP(u.Service)
 	default:
-		it.Action, it.Detail = HomeNoHealth, "it has no Docker healthcheck and the manifest gives it no health.http: there is no way to tell the new version works"
+		it.Action, it.Detail = HomeNoHealth, "it has no Docker healthcheck and the manifest gives it no health.http or health.tcp: there is no way to tell the new version works"
 		return
 	}
 	it.Paths = h.Paths(u.Service)
@@ -773,6 +784,9 @@ func (u Updater) waitHealthy(it HomeItem) executor.Step {
 	tries, every := u.tries()
 	if it.Health == "docker" {
 		return u.Steps.WaitHealthy(it.Container, tries, every)
+	}
+	if addr, ok := strings.CutPrefix(it.Health, "tcp:"); ok {
+		return u.Steps.WaitTCP(addr, tries, every)
 	}
 	return u.Steps.WaitHTTP(it.Health, u.Public, executor.Is200, tries, every)
 }

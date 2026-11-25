@@ -32,6 +32,9 @@
 #   2. else each pinned key with a private key file in $HERMES_SIGN_KEY_DIR (default ~/.ssh), in name order, until one signs. A FIDO2 key that is
 #      not plugged in fails at once, without asking for a touch, so only the one that is plugged in asks.
 # A canary that pins no keys takes an unsigned manifest, as before. When the canary cannot be read, every key file there is tried.
+#
+# Every host is reached as $HERMES_DEPLOY_USER (default rootiest), whatever ~/.ssh/config would pick: Hermes belongs to that account, and an
+# agent session's SSH config logs in as `agents`, where a deploy would install a second Hermes beside the real one.
 set -euo pipefail
 unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
 cd -- "$(dirname -- "$0")/.." || exit 1
@@ -118,7 +121,8 @@ echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary:
 
 SSH=${DEPLOY_SSH:-ssh}
 SCP=${DEPLOY_SCP:-scp}
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+DEPLOY_USER=${HERMES_DEPLOY_USER:-rootiest}
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER")
 
 # fingerprint FILE: the SHA256 fingerprint of a public key file, empty if it is not one.
 fingerprint() { ssh-keygen -lf "$1" 2>/dev/null | awk '{print $2}' | head -1; }

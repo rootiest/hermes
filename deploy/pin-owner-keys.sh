@@ -59,7 +59,8 @@ echo "pin: owner keys:"
 ssh-keygen -l -f "$keys" | sed 's/^/pin:   /'
 echo "pin: to: ${want[*]} (canary: ${want[0]})$([ "$DRY" = 1 ] && echo ', dry run')"
 
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+# As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=${HERMES_DEPLOY_USER:-rootiest}")
 for h in "${want[@]}"; do
   IFS=$'\t' read -r _ alias tailnet _ _ < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
   stage=".local/share/hermes/staging/pin"

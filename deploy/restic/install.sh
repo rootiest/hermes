@@ -28,7 +28,8 @@ ep=$(sed -n 's/^B2_S3_ENDPOINT=//p' "$keys" 2>/dev/null | tail -1)
 ep=${ep:-https://s3.us-east-005.backblazeb2.com}
 # Agent sessions (ROOTIEST_AGENT=1) route to the agent key in ~/.ssh/config; otherwise the plain key (no YubiKey touch).
 ID=(-i "$HOME/.ssh/id_ed25519" -o IdentitiesOnly=yes); [ -z "${ROOTIEST_AGENT:-}" ] || ID=()
-K=("${ID[@]}" -o BatchMode=yes -o ControlPath=none)
+# As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.
+K=("${ID[@]}" -o BatchMode=yes -o ControlPath=none -o "User=${HERMES_DEPLOY_USER:-rootiest}")
 # the remote login shell is fish: everything goes through /bin/bash (a fish `bash` function there drops exit codes)
 R() { ssh "${K[@]}" "$SSH_HOST" "/bin/bash -c '$1'"; }
 ts=$(date +%Y%m%d%H%M)

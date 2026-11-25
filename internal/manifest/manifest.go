@@ -119,6 +119,8 @@ type Host struct {
 	BackupJob *BackupJob `yaml:"backup_job,omitempty"`
 	// SupportDirs are the entries of ~/docker that are not Compose projects (restic, failover, ntfy.env): the compose standard's rule C3.
 	SupportDirs []string `yaml:"support_dirs,omitempty"`
+	// SecretReaders are the accounts besides a file's owner that may read env files through an ACL (agents): the compose standard's rule K2.
+	SecretReaders []string `yaml:"secret_readers,omitempty"`
 	// ComposeExceptions excuse this host from host-wide rules of the compose standard (H1), or every project on it from one, each with a reason.
 	ComposeExceptions []ComposeException `yaml:"compose_exceptions,omitempty"`
 }

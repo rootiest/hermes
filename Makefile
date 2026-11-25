@@ -11,9 +11,10 @@ test:
 # make deploy                 every host in the manifest, canary first
 # make deploy HOSTS="prometheus"   just those; DRY=1 builds and checks only; MANIFEST=... ships that manifest file and LOCAL=1 this
 #                                  working tree instead of origin/main (docs/deploy.md);
-#                                  SIGN_KEY=~/.ssh/<key> signs the manifest (default $HERMES_SIGN_KEY, else a pinned key it finds)
+#                                  SIGN_KEY=~/.ssh/<key> signs the manifest (default $HERMES_SIGN_KEY, else a pinned key it finds);
+#                                  MANIFEST_ONLY=1 ships only the manifest to the Hermes each host runs: no build, no new release
 deploy:
-	deploy/deploy.sh $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(DRY),-n) $(HOSTS)
+	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(DRY),-n) $(HOSTS)
 
 # make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=... as for deploy
 pin:

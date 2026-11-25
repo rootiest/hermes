@@ -59,6 +59,10 @@ mode-0600 files that never enter git or the deploy.
   manifest and its signature are installed, backed up and rolled back together; an installer rollback restores the pair it replaced.
 - **Roll-out.** A host with no `owner.keys` checks nothing and says so in its log (`manifest signatures are not checked`) and in the installer's output.
   `hermes manifest check` and `hosts` (used on the workstation to validate a candidate) never check signatures.
+- **A manifest-only deploy** (`make deploy MANIFEST_ONLY=1`, [deploy.md](deploy.md#a-manifest-only-deploy)) changes none of this: it signs once,
+  and each host's installer runs the same `manifest check` (with the release that host runs) and `manifest verify --current` before it changes
+  anything, and installs, backs up and rolls back the pair together. It restarts the daemon rather than reloading it, so the daemon's own signature
+  check at start applies too: `SIGHUP` never reads the manifest.
 - **Rolling back to an older manifest** on purpose: check it out and deploy it; the deploy signs it afresh.
 
 ## Runbooks
@@ -107,7 +111,7 @@ replacement token's line the same way.
 - **Reload, not restart.** `systemctl --user reload hermes` (SIGHUP) reads the secrets file and the host key again, without dropping the API or the outbox, and
   logs `reload: N notifier secret(s), host key <fingerprint>` (never a value). A file it cannot use (unreadable, mode not 0600, invalid YAML) is logged and
   the credentials it had are kept. The token of an M2 `ntfy_env` is read again too; its URL and topic, the manifest and everything else still need a restart
-  (a deploy restarts anyway). `hermes notify check --send` uses the files as they are on disk, so it checks a new credential before the reload as well.
+  (a deploy restarts anyway, a manifest-only one too: [deploy.md](deploy.md#restart-not-reload) says why). `hermes notify check --send` uses the files as they are on disk, so it checks a new credential before the reload as well.
 
 ## Planned
 

@@ -5,6 +5,9 @@
 # The directory it sits in is the stage and must hold:  hermes (the binary)  hermes.service  [manifest.yaml [manifest.yaml.sig]]  [hermes-job]
 # Environment:  VERSION  SHA256 (of the binary)  TAILNET (this host's tailnet address, for the health check)  [PORT=8421]
 #   [HEARTBEAT_PORT]  the host's heartbeat_port: when set, `/` and `/problems` on it must answer too, or the install rolls back
+#   [MANIFEST_ONLY=1] install only the manifest (and its signature), with the Hermes already running here: the stage needs only manifest.yaml
+#                     [.sig], VERSION and SHA256 are not used, the running release checks the manifest, and nothing but the manifest pair changes.
+#                     The daemon is restarted to take it up (docs/deploy.md, "A manifest-only deploy"), unless it already runs that manifest.
 #
 # Steps: verify the binary and the manifest (and, when this host pins owner keys in ~/.config/hermes/owner.keys, that the owner signed the manifest and
 # that it is not signed before the one in use: docs/security.md), install both, swap the `current` symlink atomically, restart the service and wait for
@@ -18,8 +21,7 @@ set -euo pipefail
 # With CDPATH set (Atlas exports one) a bare `cd` prints the directory too, and STAGE would be two lines.
 unset CDPATH
 STAGE=$(cd -- "$(dirname -- "$0")" && pwd)
-VERSION=${VERSION:?VERSION is required}
-SHA256=${SHA256:?SHA256 is required}
+MANIFEST_ONLY=${MANIFEST_ONLY:-0}
 TAILNET=${TAILNET:-}
 PORT=${PORT:-8421}
 HEARTBEAT_PORT=${HEARTBEAT_PORT:-}
@@ -38,18 +40,34 @@ die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 sctl() { "$SYSTEMCTL" --user "$@"; }
 
 # ---- verify before touching anything ------------------------------------------------------------------------------------------
-[ -f "$STAGE/hermes" ] || die "no binary in $STAGE"
-[ -f "$STAGE/hermes.service" ] || die "no hermes.service in $STAGE"
-got=$(sha256sum "$STAGE/hermes" | cut -d' ' -f1)
-[ "$got" = "$SHA256" ] || die "checksum mismatch (got $got, expected $SHA256); nothing was changed"
-chmod 755 "$STAGE/hermes"
-[ "$("$STAGE/hermes" version)" = "hermes $VERSION" ] || die "the binary reports a different version than $VERSION; nothing was changed"
+if [ "$MANIFEST_ONLY" = 1 ]; then
+  # The release that runs here checks the manifest: one it would refuse (a field it does not know) needs Hermes deployed with it.
+  BIN=$ROOT/current/hermes
+  [ -x "$BIN" ] || die "no Hermes is installed here ($ROOT/current), so there is nothing to give a manifest to: deploy Hermes (make deploy); nothing was changed"
+  [ -f "$STAGE/manifest.yaml" ] || die "no manifest in $STAGE"
+  [ -f "$CONFIG/manifest.yaml" ] || die "no manifest is installed here ($CONFIG/manifest.yaml) to go back to: deploy Hermes with it (make deploy); nothing was changed"
+  VERSION=$("$BIN" version | cut -d' ' -f2)
+  if ! err=$("$BIN" manifest check "$STAGE/manifest.yaml" 2>&1 >/dev/null); then
+    printf '%s\n' "$err" | sed 's/^/install:   /' >&2
+    die "hermes $VERSION, which runs here, refuses the manifest (a newer Hermes may be needed: deploy Hermes with it, make deploy); nothing was changed"
+  fi
+else
+  VERSION=${VERSION:?VERSION is required}
+  SHA256=${SHA256:?SHA256 is required}
+  BIN=$STAGE/hermes
+  [ -f "$STAGE/hermes" ] || die "no binary in $STAGE"
+  [ -f "$STAGE/hermes.service" ] || die "no hermes.service in $STAGE"
+  got=$(sha256sum "$STAGE/hermes" | cut -d' ' -f1)
+  [ "$got" = "$SHA256" ] || die "checksum mismatch (got $got, expected $SHA256); nothing was changed"
+  chmod 755 "$STAGE/hermes"
+  [ "$("$STAGE/hermes" version)" = "hermes $VERSION" ] || die "the binary reports a different version than $VERSION; nothing was changed"
+fi
 if [ -f "$STAGE/manifest.yaml" ]; then
-  "$STAGE/hermes" manifest check "$STAGE/manifest.yaml" >/dev/null || die "the manifest is not valid; nothing was changed"
+  "$BIN" manifest check "$STAGE/manifest.yaml" >/dev/null || die "the manifest is not valid; nothing was changed"
   # The owner keys are pinned on the host once, by hand, and never come with a deploy: a deploy that could replace them could sign for itself.
   if [ -f "$CONFIG/owner.keys" ]; then
     [ -f "$STAGE/manifest.yaml.sig" ] || die "this host runs only a manifest its owner signed, and this one is not signed (deploy with SIGN_KEY=...); nothing was changed"
-    signed=$("$STAGE/hermes" manifest verify --owner-keys "$CONFIG/owner.keys" --current "$CONFIG/manifest.yaml.sig" "$STAGE/manifest.yaml") ||
+    signed=$("$BIN" manifest verify --owner-keys "$CONFIG/owner.keys" --current "$CONFIG/manifest.yaml.sig" "$STAGE/manifest.yaml") ||
       die "the manifest's signature is refused; nothing was changed"
     say "install: manifest $signed"
   else
@@ -69,9 +87,11 @@ staged_manifest=0
 prev_sum=""
 [ -f "$CONFIG/manifest.yaml" ] && prev_sum=$(sha256sum "$CONFIG/manifest.yaml" | cut -c1-12)
 
-mkdir -p "$ROOT/releases/$VERSION"
-cp -f "$STAGE/hermes" "$ROOT/releases/$VERSION/hermes.new"
-mv -f "$ROOT/releases/$VERSION/hermes.new" "$ROOT/releases/$VERSION/hermes"
+if [ "$MANIFEST_ONLY" != 1 ]; then
+  mkdir -p "$ROOT/releases/$VERSION"
+  cp -f "$STAGE/hermes" "$ROOT/releases/$VERSION/hermes.new"
+  mv -f "$ROOT/releases/$VERSION/hermes.new" "$ROOT/releases/$VERSION/hermes"
+fi
 
 # same_file A B: both exist and are equal, or neither exists
 same_file() { if [ -e "$1" ] || [ -e "$2" ]; then cmp -s "$1" "$2" 2>/dev/null; fi; }
@@ -101,12 +121,12 @@ if [ -f "$STAGE/manifest.yaml" ]; then
 fi
 
 # hermes-job (the crontab wrapper that runs a job plainly when Hermes is missing) lives beside the releases, not in one, so it survives them all.
-if [ -f "$STAGE/hermes-job" ]; then
+if [ "$MANIFEST_ONLY" != 1 ] && [ -f "$STAGE/hermes-job" ]; then
   cp -f "$STAGE/hermes-job" "$ROOT/hermes-job.new" && chmod 755 "$ROOT/hermes-job.new" && mv -f "$ROOT/hermes-job.new" "$ROOT/hermes-job"
 fi
 
 unit_changed=0
-if ! cmp -s "$STAGE/hermes.service" "$UNITDIR/hermes.service" 2>/dev/null; then
+if [ "$MANIFEST_ONLY" != 1 ] && ! cmp -s "$STAGE/hermes.service" "$UNITDIR/hermes.service" 2>/dev/null; then
   unit_changed=1
   cp -f "$STAGE/hermes.service" "$UNITDIR/hermes.service"
 fi
@@ -115,13 +135,13 @@ fi
 rollback() {
   say "install: rolling back"
   if [ -n "$prev" ]; then
-    ln -sfn "$prev" "$ROOT/current.new" && mv -T "$ROOT/current.new" "$ROOT/current"
+    [ "$MANIFEST_ONLY" = 1 ] || { ln -sfn "$prev" "$ROOT/current.new" && mv -T "$ROOT/current.new" "$ROOT/current"; }
     if [ "$manifest_changed" = 1 ] && [ "$had_manifest" = 1 ] && [ -f "$CONFIG/manifest.yaml.bak" ]; then
       cp -f "$CONFIG/manifest.yaml.bak" "$CONFIG/manifest.yaml"
       if [ -f "$CONFIG/manifest.yaml.sig.bak" ]; then cp -f "$CONFIG/manifest.yaml.sig.bak" "$CONFIG/manifest.yaml.sig"; else rm -f "$CONFIG/manifest.yaml.sig"; fi
     fi
     sctl restart hermes || true
-    say "install: back on $prev"
+    if [ "$MANIFEST_ONLY" = 1 ]; then say "install: back on manifest ${prev_sum:-none}"; else say "install: back on $prev"; fi
   else
     sctl stop hermes || true
     say "install: first install failed; the service is stopped and nothing else was running before"
@@ -129,16 +149,31 @@ rollback() {
 }
 
 # ---- swap, restart, check ------------------------------------------------------------------------------------------------------
-ln -sfn "releases/$VERSION" "$ROOT/current.new"
-mv -T "$ROOT/current.new" "$ROOT/current"
-if [ -n "$prev" ] && [ "$prev" != "releases/$VERSION" ]; then ln -sfn "$prev" "$ROOT/previous"; fi
+if [ "$MANIFEST_ONLY" != 1 ]; then
+  ln -sfn "releases/$VERSION" "$ROOT/current.new"
+  mv -T "$ROOT/current.new" "$ROOT/current"
+  if [ -n "$prev" ] && [ "$prev" != "releases/$VERSION" ]; then ln -sfn "$prev" "$ROOT/previous"; fi
+fi
 
+# The manifest the daemon must report on /healthz once it runs (a Hermes from before it reported one passes on its version alone).
+want_manifest=""
+[ "$staged_manifest" = 1 ] && want_manifest=$(sha256sum "$CONFIG/manifest.yaml" | cut -c1-12)
+in_use=""
 healthy() {
   [ -n "$TAILNET" ] || return 0
   body=$("$CURL" -fsS --max-time 3 "http://$TAILNET:$PORT/healthz" 2>/dev/null) || return 1
-  case "$body" in *'"ok": true'*"\"version\": \"$VERSION\""* | *"\"version\": \"$VERSION\""*'"ok": true'*) return 0 ;; esac
-  return 1
+  case "$body" in *'"ok": true'*"\"version\": \"$VERSION\""* | *"\"version\": \"$VERSION\""*'"ok": true'*) ;; *) return 1 ;; esac
+  in_use=$(printf '%s\n' "$body" | sed -n 's/.*"manifest": *"\([0-9a-f]*\)".*/\1/p' | head -1)
+  [ -z "$want_manifest" ] || [ -z "$in_use" ] || [ "$in_use" = "$want_manifest" ]
 }
+
+# A manifest-only install of the manifest the daemon already runs has nothing to do: no restart.
+if [ "$MANIFEST_ONLY" = 1 ] && [ "$manifest_changed" = 0 ] && [ -n "$TAILNET" ] && healthy && [ "$in_use" = "$want_manifest" ]; then
+  rm -f "$STAGE/manifest.yaml" "$STAGE/manifest.yaml.sig" "$STAGE/install-on-host.sh"
+  say "install: manifest $want_manifest is in place (unchanged) and hermes $VERSION runs it; nothing to do, not restarted"
+  say "install: hermes $VERSION reports manifest $in_use in use"
+  exit 0
+fi
 
 sctl enable hermes >/dev/null 2>&1 || true
 if ! sctl restart hermes; then
@@ -181,7 +216,9 @@ fi
 
 # ---- the command on PATH -------------------------------------------------------------------------------------------------------
 # A link through current, made once: it needs no change on an upgrade or a roll-back. A real file there is someone else's and is left alone.
-if [ -L "$BINDIR/hermes" ] || [ ! -e "$BINDIR/hermes" ]; then
+if [ "$MANIFEST_ONLY" = 1 ]; then
+  :
+elif [ -L "$BINDIR/hermes" ] || [ ! -e "$BINDIR/hermes" ]; then
   if [ "$(readlink "$BINDIR/hermes" 2>/dev/null)" != "$ROOT/current/hermes" ]; then
     mkdir -p "$BINDIR" && ln -sfn "$ROOT/current/hermes" "$BINDIR/hermes.new" && mv -T "$BINDIR/hermes.new" "$BINDIR/hermes"
     say "install: linked $BINDIR/hermes to the current release"
@@ -196,7 +233,7 @@ cur=$(readlink "$ROOT/current" | sed 's|^releases/||')
 pre=""
 [ -L "$ROOT/previous" ] && pre=$(readlink "$ROOT/previous" | sed 's|^releases/||')
 n=0
-while read -r _ r; do
+[ "$MANIFEST_ONLY" = 1 ] || while read -r _ r; do
   n=$((n + 1))
   [ "$n" -le "$KEEP" ] && continue
   [ "$r" = "$cur" ] || [ "$r" = "$pre" ] || rm -rf "${ROOT:?}/releases/$r"
@@ -208,13 +245,22 @@ if [ "$(dirname -- "$STAGE")" = "$ROOT/staging" ]; then
   find "$ROOT/staging" -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
 fi
 
-say "install: $VERSION is running${prev:+ (was ${prev#releases/})}"
+if [ "$MANIFEST_ONLY" = 1 ]; then
+  say "install: $VERSION is running (unchanged: a manifest-only install), restarted with the new manifest"
+else
+  say "install: $VERSION is running${prev:+ (was ${prev#releases/})}"
+fi
 if [ "$staged_manifest" = 1 ]; then
   now_sum=$(sha256sum "$CONFIG/manifest.yaml" | cut -c1-12)
   if [ "$now_sum" = "$prev_sum" ]; then
     say "install: manifest $now_sum is in place (unchanged)"
   else
     say "install: manifest $now_sum is in place (was ${prev_sum:-none})"
+  fi
+  if [ -n "$in_use" ]; then
+    say "install: hermes $VERSION reports manifest $in_use in use"
+  elif [ -n "$TAILNET" ]; then
+    say "install: hermes $VERSION does not report its manifest on /healthz (a release from before it did), so the one in use is not confirmed"
   fi
 fi
 if [ "$("$LOGINCTL" show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != yes ]; then

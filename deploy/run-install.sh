@@ -6,6 +6,8 @@
 #   run-install.sh again    start it again after it finished with a failure (a later round of the deploy)
 #   run-install.sh status   done <exit status> | running | none (never started, or it died without finishing: start it again)
 #   run-install.sh log      the install's output
+#   run-install.sh check    whether the Hermes running here accepts the staged manifest.yaml, changing nothing (a manifest-only deploy asks every
+#                           host before it signs): check ok <version> | check refused <version>, then why | check none (no Hermes installed)
 #
 # The install itself runs under a lock (one install on the host at a time) and records its output (install.log) and exit status (install.rc).
 set -euo pipefail
@@ -54,10 +56,24 @@ case ${1:-} in
     echo "$rc" >"$STAGE/install.rc.tmp"
     mv -f "$STAGE/install.rc.tmp" "$STAGE/install.rc"
     ;;
+  check)
+    bin=$ROOT/current/hermes
+    if [ ! -x "$bin" ]; then
+      echo "check none"
+      exit 0
+    fi
+    v=$("$bin" version 2>/dev/null | cut -d' ' -f2)
+    if out=$("$bin" manifest check "$STAGE/manifest.yaml" 2>&1); then
+      echo "check ok $v"
+    else
+      echo "check refused $v"
+      printf '%s\n' "$out"
+    fi
+    ;;
   status) status ;;
   log) cat "$STAGE/install.log" 2>/dev/null || true ;;
   *)
-    echo "usage: run-install.sh start|status|log" >&2
+    echo "usage: run-install.sh start|again|status|log|check" >&2
     exit 2
     ;;
 esac

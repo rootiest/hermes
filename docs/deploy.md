@@ -22,6 +22,7 @@ make deploy DRY=1                 # build, check the manifest, print the plan, c
 make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead of rootiest-infra's origin/main
 make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
 make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
+make deploy MANIFEST_ONLY=1       # only the manifest, to the Hermes each host already runs: no build, no new release (below)
 ```
 
 Every host is reached as `rootiest` (`$HERMES_DEPLOY_USER`), whatever `~/.ssh/config` would pick: an agent session logs in to the servers as
@@ -81,6 +82,57 @@ the canary's verdict, and trying again would only restart Hermes everywhere ever
 tried again like any other failure. Running the same command again is always safe: it signs afresh (a host refuses only a signature older than the
 one it has) and a host that already runs the release installs it again unchanged.
 
+## A manifest-only deploy
+
+Most manifest changes are a line of config (an icon target, a job, a note) for a Hermes every host already runs. `make deploy MANIFEST_ONLY=1`
+(`deploy.sh -M`; `HOSTS=`, `MANIFEST=`, `SIGN_KEY=`, `DRY=1` and `LOCAL=1` work as for a full deploy) ships just that:
+
+1. It builds nothing to ship. A local `hermes` reads and signs the manifest: `$HERMES_BIN`, else `bin/hermes` in this checkout (built when missing,
+   never copied to a host). It must accept the manifest itself; if it is older than the manifest, `make build` or point `$HERMES_BIN` at a newer one.
+2. **Before it signs**, it asks every host it can reach whether the Hermes it runs accepts the manifest (`run-install.sh check`: `hermes manifest
+   check` with that host's `current` release). A host that refuses it, typically because the manifest uses a field its release does not know, or a
+   host with no Hermes installed, stops the deploy with nothing signed or changed and names the host: deploy Hermes with that manifest instead
+   (`make deploy`). A host it cannot reach is checked again by its own installer when it is reached. `DRY=1` asks every host too, and leaves nothing
+   behind.
+3. It signs once (one touch) and goes host by host, canary first, with the same rounds, retries and refusal rules as a full deploy. Each host gets
+   only the manifest, its signature, `install-on-host.sh` and `run-install.sh`; its installer runs with `MANIFEST_ONLY=1`: it checks the manifest with the
+   running release and the owner's signature exactly as a full install does, installs the pair (the old one kept as `.bak`), restarts Hermes and waits
+   for `/healthz` to report the same version **and the new manifest**, then for the heartbeat pages. If any of that fails, the `.bak` pair goes back
+   and Hermes restarts on it (`install: back on manifest <sum>`). The release, `current`, the unit and `hermes-job` are not touched.
+4. A host whose daemon already runs that manifest (it was installed and `/healthz` reports it) is not restarted: `nothing to do, not restarted`.
+5. The deploy ends with the manifest each host reports in use (a full deploy does too):
+
+   ```text
+   deploy: manifest 03df634437a5 shipped; in use: atlas=03df634437a5 heracles=03df634437a5 hestia=03df634437a5 ...
+   ```
+
+   A host whose Hermes is older than the `manifest` field of `/healthz` shows `?` and is listed as not confirmed. A host the deploy did not reach is
+   caught by [A host left behind](#a-host-left-behind): a manifest-only deploy signs afresh too, so the hosts that took it run a manifest signed later.
+
+### Restart, not reload
+
+A manifest-only deploy **restarts** each daemon; `SIGHUP` (`systemctl --user reload hermes`) still reloads only the notify secrets and the host key
+([security.md](security.md)). Taking a new manifest up in place was considered and turned down, for these reasons:
+
+- **Nearly everything holds the manifest.** The daemon reads it once and hands it to the catalog watcher, the API (and its allowlist or Tailscale
+  rules), the fleet view, the task scheduler and maintenance windows, the notifier, placement, the shadow and receive paths, drills, the live and
+  edge checks, both fences, the standby, compose and catalog watchers, icons, the replica owner and fallbacks, and the behind check. A reload that
+  swaps it safely has to stop and start each of them with the new one: a restart done inside the process, without the clean slate and supervision
+  systemd gives a real one.
+- **What must not change underneath is already a restart's problem.** A failover, promote or failback in progress, a running task, a maintenance
+  window and the replication schedule must not see the manifest change mid-way. Every full deploy restarts every daemon, so these paths already
+  have to come through a restart, and are exercised by one on every deploy. A reload would be a second, rarely used path that each of them would
+  have to be made and kept safe against.
+- **Rollback stays one mechanism.** The installer's check is the restarted daemon reporting the new manifest on `/healthz`, and its rollback is the
+  `.bak` pair and another restart: the same as a full deploy. A reload would need the daemon to judge, refuse and keep its old manifest itself, and a
+  way to report that it had.
+- **The restart is not what cost the time.** A full deploy for one changed line built Hermes, staged and swapped a binary on every host and waited for
+  all of them; the restart itself is seconds per host. A manifest-only deploy drops the build and the release, keeps the single touch, and skips the
+  restart on a host that already runs the manifest.
+
+Worth revisiting if a restart ever becomes disruptive in itself (a long start, or state that a restart loses); `/healthz`'s `manifest` field is what a
+reload would report through as well.
+
 ## A host left behind
 
 Every deploy signs the manifest afresh, so the signing time orders deploys. Each host reports when the manifest it runs was signed
@@ -106,15 +158,20 @@ down, or cut off from every peer, raises none (its other alerts do). A peer that
 2. Installs the release into `~/.local/share/hermes/releases/<version>/`, the manifest and its signature into `~/.config/hermes/manifest.yaml` and `.sig`
    (the previous ones are kept as `manifest.yaml.bak` and `manifest.yaml.sig.bak`), and the unit into `~/.config/systemd/user/hermes.service`.
 3. Swaps the `current` symlink atomically (the previous release stays as `previous`), enables and restarts the service.
-4. Waits up to 40 seconds for `http://<tailnet address>:8421/healthz` to report the new version, then (on a host whose manifest sets `heartbeat_port`) up to 40
+4. Waits up to 40 seconds for `http://<tailnet address>:8421/healthz` to report the new version (and, when it reports one, the manifest just
+   installed: `manifest`, the first 12 characters of its SHA-256; a Hermes from before that field passes on its version), then (on a host whose manifest sets `heartbeat_port`) up to 40
    seconds for `/` and `/problems` on that port to answer: `/healthz` is a different listener from the pages the status page reads.
-5. **If the restart or either check fails it rolls back**: `current` goes back to the previous release, the old manifest is restored, the service is
+5. **If the restart or any check fails it rolls back**: `current` goes back to the previous release, the old manifest is restored, the service is
    restarted. A failed first install stops the service (nothing was running before).
 6. Keeps the three newest releases (never removing `current` or `previous`).
 7. Says what it ended on, for both the binary and the manifest: `install: f2b658a is running (was f2b658a)` and
    `install: manifest 03df634437a5 is in place (was aefa0042fbcb)` (`(unchanged)` when the manifest was the one already in use). The manifest's 12
    characters are the start of the SHA-256 of the installed `~/.config/hermes/manifest.yaml`, the same ones `deploy.sh` prints when it signs the
-   manifest, so a host that did not take the deploy shows a different one.
+   manifest, so a host that did not take the deploy shows a different one. Then what the restarted daemon reports:
+   `install: hermes f2b658a reports manifest 03df634437a5 in use`.
+
+With `MANIFEST_ONLY=1` it installs only the manifest pair, checked by the release in `current`, and leaves the release, the unit and `hermes-job` as they
+are ([A manifest-only deploy](#a-manifest-only-deploy)).
 
 ```
 ~/.local/share/hermes/releases/<version>/hermes   current -> releases/<version>   previous -> releases/<older>
@@ -143,7 +200,9 @@ holds them to it), so write the file again after updating Hermes.
 
 `tests/test-deploy.sh` runs the installer in a sandbox with stub `systemctl`, `curl` and `loginctl` and real binaries of several versions: first install,
 upgrade, an unhealthy release rolled back, heartbeat pages that do not answer, a manifest change rolled back with it, a wrong checksum, an invalid manifest, a restart failure, pruning
-and the lingering warning. It is part of `make test`.
+and the lingering warning; the manifest-only install (installed, unchanged and not restarted, a daemon that does not take it up rolled back, a manifest
+the running release refuses, an older Hermes, no Hermes); and `deploy.sh` against three sandbox hosts, `-M` included (a dry run, every host taking it
+and confirming it, a host whose Hermes refuses it or that has none stopping the deploy before it signs). It is part of `make test`.
 
 ## Later
 

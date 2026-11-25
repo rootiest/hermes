@@ -46,7 +46,7 @@ whose name starts with a dot (`.retired/`) are not projects and are not trimmed.
 | `S5` | warn | A `logging:` block |
 | `S6` | warn | No `mem_limit` (or `deploy.resources.limits.memory`) on a host with `ram_mb` of 2048 or less |
 | `K1` | error | An `environment` key that looks secret (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `SALT`, ...; not `..._URL`, `..._PATH`, `..._FILE`, ...) with a literal value |
-| `K2` | error | An env file other than `.env` and `.env.example`, or an env file (also in `.bak/`) readable by others than its owner |
+| `K2` | error | An env file other than `.env` and `.env.example`, or an env file (also in `.bak/`) readable by others than its owner and the host's `secret_readers` (through an ACL: the owning group and named groups get nothing) |
 | `D2` | error | A volume source under `/home/`, `~` or `$HOME` |
 | `D3` | warn | A named volume |
 | `N2` | error | A published port bound to every interface, unless the port is in one of the project's services' `public_ports` |
@@ -75,7 +75,11 @@ services:
 A host's `compose_exceptions` excuse a rule for every project on it, and the host-wide `H1`. An `H1` finding names the part of `daemon.json`
 it is about in place of a Compose service (`log-driver`, `log-opts`, `live-restore`, `file`), so `{rule: H1, service: log-driver, reason: ...}`
 excuses the log driver alone and still reports live-restore. Its `support_dirs` list what `C3` allows besides
-projects ([manifest.md](manifest.md), Host).
+projects, and its `secret_readers` the accounts `K2` lets read env files through an ACL ([manifest.md](manifest.md), Host).
+
+With an ACL, a file's group mode bits are the ACL's mask, not the owning group's rights, so a `.env` shared with `agents` shows as `0660`.
+`K2` then reads the ACL itself: the file passes when others get nothing, the owning group and every named group get nothing, and each named
+user with any right is the file's owner or one of `secret_readers`. A file with no ACL is judged by its mode bits, as before.
 
 ## In the daemon
 

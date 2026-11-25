@@ -96,6 +96,7 @@ func (m *Manifest) Validate() error {
 		}
 		validateComposeExceptions(where, h.ComposeExceptions, add)
 		validateSupportDirs(where, h.SupportDirs, add)
+		validateSecretReaders(where, h.SecretReaders, add)
 		if _, err := netip.ParseAddr(h.Tailnet); err != nil {
 			add(where+".tailnet", "not an IP address: %q", h.Tailnet)
 		}

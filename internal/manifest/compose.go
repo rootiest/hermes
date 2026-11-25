@@ -4,6 +4,7 @@
 package manifest
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -44,6 +45,16 @@ func validateComposeExceptions(where string, ex []ComposeException, add func(str
 		}
 		if strings.TrimSpace(e.Reason) == "" {
 			add(where, "compose_exceptions[%d] (%s): a reason is required", i, e.Rule)
+		}
+	}
+}
+
+var userRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]*$`)
+
+func validateSecretReaders(where string, users []string, add func(string, string, ...any)) {
+	for _, u := range users {
+		if !userRE.MatchString(u) {
+			add(where, "secret_readers: %q must be a user name", u)
 		}
 	}
 }

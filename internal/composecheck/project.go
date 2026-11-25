@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	yaml "go.yaml.in/yaml/v3"
 
@@ -138,9 +139,28 @@ func (p *project) checkMode(n string) {
 	if strings.HasSuffix(n, ".env.example") || strings.HasSuffix(n, ".example.env") {
 		return
 	}
-	if st, err := os.Stat(filepath.Join(p.dir, n)); err == nil && st.Mode().Perm()&0o077 != 0 {
-		p.add("K2", "", "%s is mode %04o (want 0600)", n, st.Mode().Perm())
+	path := filepath.Join(p.dir, n)
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm()&0o077 == 0 {
+		return
 	}
+	perm := st.Mode().Perm()
+	if perm&0o007 == 0 {
+		// Group bits alone may be an ACL's mask: private if only the host's secret_readers get in.
+		var owner uint32
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			owner = sys.Uid
+		}
+		ok, who := aclPrivate(path, owner, p.host.SecretReaders)
+		if ok {
+			return
+		}
+		if who != "" {
+			p.add("K2", "", "%s is readable through its ACL by %s (want 0600, or only the host's secret_readers)", n, who)
+			return
+		}
+	}
+	p.add("K2", "", "%s is mode %04o (want 0600)", n, perm)
 }
 
 // gitTracked lists the files git tracks in the folder, when the folder is a checkout of upstream (F5).

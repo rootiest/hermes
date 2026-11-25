@@ -18,6 +18,7 @@ From a checkout of `hermes` with `rootiest-infra` next to it (any branch: what s
 ```sh
 make deploy                       # every host in the manifest, in deploy_order, canary first, until every host has it
 make deploy HOSTS="prometheus"    # just those hosts, in the order named (the first one named is the canary)
+make deploy CANARY=heracles       # that host as the canary for this deploy (the rest keep their order): when the usual canary is down
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
 make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead of rootiest-infra's origin/main
 make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
@@ -77,19 +78,24 @@ fetch fails: `deploy.sh` warns and ships the last fetched `origin/main` (or use 
 dropped connection or a closed terminal cannot stop it between swapping `current` and its health check or roll-back. It records its output and exit
 status in the stage, and `deploy.sh` follows it there.
 
-**The deploy keeps going until every host has the release.** A host it cannot reach, whose install does not finish within five minutes, or whose
-install fails, is tried again in the next round, the hosts left in their order, after a wait of 60 seconds that grows by half each round up to 15
-minutes; an install still running is followed, not started again. Between rounds it says which hosts are left. It ends when every host is done, when
-it is interrupted (Ctrl-C: it says which hosts were not deployed; running the same command again, with a new touch, finishes them), or when a host
-**refuses** the release (rolled back after a failed check, or its manifest refused) before any host has taken it: that is a bad build or manifest,
-the canary's verdict, and trying again would only restart Hermes everywhere every round. Once one host has taken the release, a refusal elsewhere is
-tried again like any other failure. Running the same command again is always safe: it signs afresh (a host refuses only a signature older than the
-one it has) and a host that already runs the release installs it again unchanged.
+**The canary goes alone, first.** No other host is touched until the canary has taken the release. A canary that cannot be reached, whose
+install cannot be started, or that **refuses** the release (rolled back after a failed check, or its manifest refused) stops the deploy: a refusal
+is a bad build or manifest, and an unreachable canary has not tested anything. A slow install is followed for up to three rounds of polling (about
+fifteen minutes) and never started twice; one still running after that stops the deploy too, and running the same command again follows it. The
+message names another canary for this deploy, `make deploy CANARY=<host>`: the manifest's witness (Heracles), unless it is the canary or not
+among the hosts being deployed. Iolaus being down does not then block a deploy, and a release only reaches Heracles first when you say so.
+
+**After the canary, the deploy keeps going until every host has the release.** A host it cannot reach, whose install does not finish within
+five minutes, or whose install fails, is tried again in the next round, the hosts left in their order, after a wait of 60 seconds that grows by
+half each round up to 15 minutes; an install still running is followed, not started again. Between rounds it says which hosts are left. It ends
+when every host is done or when it is interrupted (Ctrl-C: it says which hosts were not deployed; running the same command again, with a new
+touch, finishes them). Running the same command again is always safe: it signs afresh (a host refuses only a signature older than the one it
+has) and a host that already runs the release installs it again unchanged.
 
 ## A manifest-only deploy
 
 Most manifest changes are a line of config (an icon target, a job, a note) for a Hermes every host already runs. `make deploy MANIFEST_ONLY=1`
-(`deploy.sh -M`; `HOSTS=`, `MANIFEST=`, `SIGN_KEY=`, `DRY=1` and `LOCAL=1` work as for a full deploy) ships just that:
+(`deploy.sh -M`; `HOSTS=`, `CANARY=`, `MANIFEST=`, `SIGN_KEY=`, `DRY=1` and `LOCAL=1` work as for a full deploy) ships just that:
 
 1. It builds nothing to ship. A local `hermes` reads and signs the manifest: `$HERMES_BIN`, else `bin/hermes` in this checkout (built when missing,
    never copied to a host). It must accept the manifest itself; if it is older than the manifest, `make build` or point `$HERMES_BIN` at a newer one.

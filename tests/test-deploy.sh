@@ -446,20 +446,41 @@ rm -f "$D/ssh-opts.log"
 out=$(HERMES_DEPLOY_USER=someone deploy h1) || true
 check "deploy: HERMES_DEPLOY_USER picks another account" test "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=someone"
 
-rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1" "$D/hosts/a3"
-echo 1 > "$D/hosts/a1/down"; echo 2 > "$D/hosts/a3/down"
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a2" "$D/hosts/a3"
+echo 1 > "$D/hosts/a2/down"; echo 2 > "$D/hosts/a3/down"
 out=$(deploy) && r=0 || r=$?
-check "deploy: hosts that cannot be reached are tried again until they are" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
-check "deploy: only the failed ones: h1 twice, h2 once, h3 three times" \
-  test "$(rounds_of h1 "$out")|$(rounds_of h2 "$out")|$(rounds_of h3 "$out")" = \
-  "== h1 (round 1) == h1 (round 2) |== h2 (round 1) |== h3 (round 1) == h3 (round 2) == h3 (round 3) "
-check "deploy: in order: round 2 tries h1 before h3" test "$(grep -o '== h[13] (round 2)' <<<"$out" | tr '\n' ' ')" = "== h1 (round 2) == h3 (round 2) "
-check "deploy: and says who is left between rounds" grep -q 'not deployed yet: h1 h3;' <<<"$out"
+check "deploy: hosts after the canary that cannot be reached are tried again until they are" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
+check "deploy: only the failed ones: the canary once, h2 twice, h3 three times" \
+  test "$(grep -c '== h1 (canary)' <<<"$out")|$(rounds_of h2 "$out")|$(rounds_of h3 "$out")" = \
+  "1|== h2 (round 1) == h2 (round 2) |== h3 (round 1) == h3 (round 2) == h3 (round 3) "
+check "deploy: in order: round 2 tries h2 before h3" test "$(grep -o '== h[23] (round 2)' <<<"$out" | tr '\n' ' ')" = "== h2 (round 2) == h3 (round 2) "
+check "deploy: and says who is left between rounds" grep -q 'not deployed yet: h2 h3;' <<<"$out"
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1"
+echo 1 > "$D/hosts/a1/down"
+out=$(deploy) && r=0 || r=$?
+check "deploy: a canary that cannot be reached stops the deploy" test "$r $(grep -c 'the canary h1 could not be reached' <<<"$out")" = "1 1"
+check "deploy: and no other host is touched" test ! -e "$D/hosts/a2" -a ! -e "$D/hosts/a3"
+check "deploy: the canary being the witness, it suggests no host by name" grep -q 'make deploy CANARY=<host>' <<<"$out"
+
+rm -rf "$D/hosts"; mkdir -p "$D/hosts/a2"
+echo 1 > "$D/hosts/a2/down"
+out=$(deploy -c h2) && r=0 || r=$?
+check "deploy: -c takes another canary; one that cannot be reached stops the deploy" test "$r $(grep -c 'the canary h2 could not be reached' <<<"$out")" = "1 1"
+check "deploy: and the message suggests the witness as the canary instead" grep -q 'make deploy CANARY=h1' <<<"$out"
+check "deploy: having touched no other host" test ! -e "$D/hosts/a1" -a ! -e "$D/hosts/a3"
+
+rm -rf "$D/hosts"
+out=$(deploy -c h2) && r=0 || r=$?
+check "deploy: -c puts the canary first and keeps the others' order" \
+  test "$r $(grep -o '== h[123] ([a-z0-9 ]*)' <<<"$out" | tr '\n' ' ')" = "0 == h2 (canary) == h1 (round 1) == h3 (round 1) "
+out=$(deploy -n -c h9) && r=0 || r=$?
+check "deploy: -c refuses a host the deploy does not take" test "$r $(grep -c 'the canary h9 is not one of the hosts' <<<"$out")" = "1 1"
 
 rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1"
 echo 1 > "$D/hosts/a1/refuse"
 out=$(deploy) && r=0 || r=$?
-check "deploy: a refusal before any host took the release stops the deploy" test "$r $(grep -c 'no host has taken it yet' <<<"$out")" = "1 1"
+check "deploy: a refusal by the canary stops the deploy" test "$r $(grep -c 'the canary h1 refused the release' <<<"$out")" = "1 1"
 check "deploy: and the other hosts are not touched" test ! -e "$D/hosts/a2/.local" -a ! -e "$D/hosts/a3/.local"
 
 rm -rf "$D/hosts"; mkdir -p "$D/hosts/a2"
@@ -483,7 +504,7 @@ rm -rf "$D/hosts"; cp "$D/fleet.yaml" "$D/fleet.yaml.plain"
 printf 'deploy_order: [h3, h1]\n' >> "$D/fleet.yaml"
 out=$(deploy) && r=0 || r=$?
 check "deploy: hosts go in deploy_order, the unlisted after them, and the first listed is the canary" \
-  test "$r $(grep -o '== h[123] (round 1)' <<<"$out" | tr '\n' ' ')$(grep -c 'canary: h3)' <<<"$out")" = "0 == h3 (round 1) == h1 (round 1) == h2 (round 1) 1"
+  test "$r $(grep -o '== h[123] ([a-z0-9 ]*)' <<<"$out" | tr '\n' ' ')$(grep -c 'canary: h3)' <<<"$out")" = "0 == h3 (canary) == h1 (round 1) == h2 (round 1) 1"
 check "deploy: an unlisted host is warned about, in the plan and before its install" \
   test "$(grep -c 'warning: h2 is not listed in the manifest.s deploy_order' <<<"$out") $(grep -A1 '== h2 (round 1)' <<<"$out" | grep -c '   warning: h2 is not listed')" = "2 1"
 check "deploy: and only that one" test "$(grep -c 'warning: h[13] ' <<<"$out")" = 0

@@ -132,7 +132,7 @@ func TestManifestHosts(t *testing.T) {
 	if code := run([]string{"manifest", "hosts", "../../docs/examples/manifest.example.yaml"}, &out, &errb); code != 0 {
 		t.Fatalf("code %d: %s", code, errb.String())
 	}
-	want := "alpha\talpha-vps\t100.64.0.1\tworker\t-\nbeta\tbeta\t100.64.0.2\twitness\t-\ngamma\tgamma\t100.64.0.3\tworker\t-\nhome\thome\t100.64.0.4\tstandalone\t-\n"
+	want := "alpha\talpha-vps\t100.64.0.1\tworker\t-\t-\nbeta\tbeta\t100.64.0.2\twitness\t-\t-\ngamma\tgamma\t100.64.0.3\tworker\t-\t-\nhome\thome\t100.64.0.4\tstandalone\t-\t-\n"
 	if out.String() != want {
 		t.Errorf("hosts:\n%q\nwant\n%q", out.String(), want)
 	}
@@ -145,7 +145,20 @@ func TestManifestHostsShowsTheHeartbeatPort(t *testing.T) {
 	if code := run([]string{"manifest", "hosts", mf}, &out, &errb); code != 0 {
 		t.Fatalf("code %d: %s", code, errb.String())
 	}
-	if want := "a\ta\t100.64.0.1\twitness\t8098\nb\tb\t100.64.0.2\tworker\t-\n"; out.String() != want {
+	if want := "a\ta\t100.64.0.1\twitness\t8098\t-\nb\tb\t100.64.0.2\tworker\t-\t-\n"; out.String() != want {
+		t.Errorf("hosts:\n%q\nwant\n%q", out.String(), want)
+	}
+}
+
+func TestManifestHostsFollowsTheDeployOrder(t *testing.T) {
+	mf := filepath.Join(t.TempDir(), "m.yaml")
+	os.WriteFile(mf, []byte("version: 1\ndeploy_order: [c, a]\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\n  b: {tailnet: 100.64.0.2, role: worker}\n  c: {tailnet: 100.64.0.3, role: worker}\n  d: {tailnet: 100.64.0.4, role: worker}\n"), 0o600)
+	var out, errb bytes.Buffer
+	if code := run([]string{"manifest", "hosts", mf}, &out, &errb); code != 0 {
+		t.Fatalf("code %d: %s", code, errb.String())
+	}
+	want := "c\tc\t100.64.0.3\tworker\t-\t1\na\ta\t100.64.0.1\twitness\t-\t2\nb\tb\t100.64.0.2\tworker\t-\t-\nd\td\t100.64.0.4\tworker\t-\t-\n"
+	if out.String() != want {
 		t.Errorf("hosts:\n%q\nwant\n%q", out.String(), want)
 	}
 }

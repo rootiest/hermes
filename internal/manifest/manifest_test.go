@@ -939,3 +939,31 @@ func TestMountAndPauseReadABindMountThroughItsContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployOrder(t *testing.T) {
+	m := parse(t, base+"    logo: none\ndeploy_order: [h, a]\n")
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if hosts, listed := m.HostOrder(); strings.Join(hosts, " ") != "h a b" || listed != 2 {
+		t.Errorf("order %v, %d listed; want h a b, 2 listed", hosts, listed)
+	}
+	if notes := m.Lint(); len(notes) != 1 || !strings.Contains(notes[0], "deploy_order: b is not listed") {
+		t.Errorf("an unlisted host gets a note: %v", notes)
+	}
+	if hosts, listed := parse(t, base).HostOrder(); strings.Join(hosts, " ") != "a b h" || listed != 0 {
+		t.Errorf("without deploy_order: %v, %d listed; want a b h by name, none listed", hosts, listed)
+	}
+	if notes := parse(t, base+"    logo: none\n").Lint(); len(notes) != 0 {
+		t.Errorf("without deploy_order no host is noted: %v", notes)
+	}
+	for list, want := range map[string]string{
+		"[a, zz]": `deploy_order[1]: "zz" is not a host`,
+		"[a, a]":  `deploy_order[1]: "a" is listed twice`,
+	} {
+		err := parse(t, base+"deploy_order: "+list+"\n").Validate()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("deploy_order %s: %v, want %s", list, err, want)
+		}
+	}
+}

@@ -321,7 +321,7 @@ hosts:
 EOF
 cat > "$D/bin/ssh" <<EOF
 #!/usr/bin/env bash
-while [ "\${1:-}" = -o ]; do shift 2; done
+while [ "\${1:-}" = -o ]; do echo "\$2" >> "$D/ssh-opts.log"; shift 2; done
 h=$D/hosts/\$1; shift
 mkdir -p "\$h"
 if [ "\$1" = mkdir ] && [ -f "\$h/down" ]; then n=\$(cat "\$h/down"); if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$h/down"; exit 255; fi; fi
@@ -366,6 +366,12 @@ out=$(deploy) && r=0 || r=$?
 V=$(bin/hermes version | cut -d' ' -f2)
 check "deploy: every host is installed in one round" test "$r $(all_have a1 a2 a3 && echo yes) $(grep -c 'round 2' <<<"$out")" = "0 yes 0"
 check "deploy: and the install ran detached, its log shown" grep -q '   install: ' <<<"$out"
+check "deploy: every connection logs in as rootiest, whatever the ssh config says" \
+  test "$(grep -c '^User=' "$D/ssh-opts.log") $(grep -vc '^User=rootiest$' <(grep '^User=' "$D/ssh-opts.log"))" != "0 0" -a \
+  "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=rootiest"
+rm -f "$D/ssh-opts.log"
+out=$(HERMES_DEPLOY_USER=someone deploy h1) || true
+check "deploy: HERMES_DEPLOY_USER picks another account" test "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=someone"
 
 rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1" "$D/hosts/a3"
 echo 1 > "$D/hosts/a1/down"; echo 2 > "$D/hosts/a3/down"

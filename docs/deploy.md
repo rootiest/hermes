@@ -24,6 +24,10 @@ make deploy LOCAL=1               # build Hermes from this working tree instead 
 make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
 ```
 
+Every host is reached as `rootiest` (`$HERMES_DEPLOY_USER`), whatever `~/.ssh/config` would pick: an agent session logs in to the servers as
+`agents`, and a deploy there would install a second Hermes beside the real one (it happened once, 2026-11-25). `pin-owner-keys.sh` and
+`restic/install.sh` do the same.
+
 A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)). Without `SIGN_KEY` or `$HERMES_SIGN_KEY`, the
 deploy finds the key before it touches any host: it reads the owner keys the canary pins, then signs with the inserted YubiKey's SSH key when the
 pinned `yk-key` (or `$HERMES_YK_KEY`, a command that prints a key file) names one the canary pins, and otherwise tries each pinned

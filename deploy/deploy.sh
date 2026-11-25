@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy.sh: build Hermes, check the manifest, and install both on hosts, one at a time, canary first.
 #
-#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-k KEY] [-n] [host ...]
+#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-k KEY] [-c HOST] [-n] [host ...]
 #
 #   -M            manifest only: ship the manifest (signed, checked and rolled back as always) to the Hermes each host already runs; nothing is built
 #                 or installed but the manifest, and each daemon restarts to take it up (one that already runs it does not). Before it signs,
@@ -12,6 +12,7 @@
 #   -w            build Hermes from this working tree (default: from origin/main, whatever is checked out here)
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
+#   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy CANARY=...)
 #   -n            dry run: build and check, print the plan, change nothing
 #   host ...      manifest host names; default is every host, in the manifest's deploy_order (hosts it leaves out come after, by name, each
 #                 with a warning). The first one named (else the first in deploy order) is the canary.
@@ -25,7 +26,11 @@
 # Each host's install-on-host.sh verifies the checksum, installs, restarts, waits for /healthz and rolls back on failure. It runs detached from
 # the SSH session (run-install.sh), so a dropped connection cannot stop it halfway; deploy.sh follows it until it has finished.
 #
-# Until every host has the release, deploy.sh keeps going: a host it cannot reach, or whose install fails, is tried again in the next round, in
+# The canary goes alone first, and no other host is touched until it has taken the release. A canary that cannot be reached, whose install
+# cannot be started, or that refuses the release stops the deploy; one whose install is slow is followed for up to three rounds of polling.
+# The message names another canary to run with (the manifest's witness, unless that is the canary), for when the canary is down.
+#
+# After the canary, until every host has the release, deploy.sh keeps going: a host it cannot reach, or whose install fails, is tried again in the next round, in
 # order, after a wait that grows from DEPLOY_WAIT (60 s) by half each round up to DEPLOY_WAIT_MAX (900 s). It stops only when every host is
 # done, when it is interrupted (it says which hosts were left), or when a host refuses the release (rolled back, or its manifest refused)
 # before any host has taken it: that is a bad build or manifest, and trying again would only restart Hermes everywhere each round. Signing
@@ -52,12 +57,14 @@ SIGN_KEY_DIR=${HERMES_SIGN_KEY_DIR:-$HOME/.ssh}
 DRY=0
 LOCAL=0
 MANIFEST_ONLY=0
-while getopts "Mm:wk:nh" opt; do
+CANARY=""
+while getopts "Mm:wk:c:nh" opt; do
   case $opt in
     M) MANIFEST_ONLY=1 ;;
     m) MANIFEST=$OPTARG ;;
     w) LOCAL=1 ;;
     k) SIGN_KEY=$OPTARG ;;
+    c) CANARY=$OPTARG ;;
     n) DRY=1 ;;
     h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
@@ -151,6 +158,13 @@ if [ ${#want[@]} -eq 0 ]; then mapfile -t want < <(printf '%s\n' "$table" | cut 
 for h in "${want[@]}"; do
   printf '%s\n' "$table" | cut -f1 | grep -qx "$h" || { echo "deploy: $h is not a host in the manifest" >&2; exit 1; }
 done
+if [ -n "$CANARY" ]; then
+  # The named canary goes first; the rest keep their order. It must be one of the hosts this deploy takes.
+  rest=()
+  for h in "${want[@]}"; do [ "$h" = "$CANARY" ] || rest+=("$h"); done
+  [ ${#rest[@]} -lt ${#want[@]} ] || { echo "deploy: the canary $CANARY is not one of the hosts this deploy takes (${want[*]})" >&2; exit 1; }
+  want=("$CANARY" "${rest[@]+"${rest[@]}"}")
+fi
 
 if [ "$MANIFEST_ONLY" = 1 ]; then
   echo "deploy: manifest $SUM only to: ${want[*]} (canary: ${want[0]}); each host keeps the Hermes it runs"
@@ -298,10 +312,10 @@ POLL=${DEPLOY_POLL:-3}
 POLL_MAX=${DEPLOY_POLL_MAX:-300} # how long one round follows an install before it counts as not finished (it goes on; the next round looks again)
 linger_notes=()
 in_use=() # host=manifest each host reports in use after its install
-accepted=0
 
 # attempt HOST: stage the release on the host (once per deploy), start its install there unless it has run, follow it. Returns 0 when installed,
-# 1 when the host refused it, 2 when it could not be reached or did not finish in time (tried again next round).
+# 1 when the host refused it, 2 when it could not be reached or its install could not be started, 3 when its install is running but did not
+# finish in time (2 and 3: tried again next round).
 attempt() {
   local h=$1 alias tailnet hbport stage st out
   IFS=$'\t' read -r _ alias tailnet _ hbport _ < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
@@ -345,7 +359,7 @@ attempt() {
   done
   case $st in
     "done "*) ;;
-    *) echo "   $h: the install has not finished (${st}); it is looked at again next round"; return 2 ;;
+    *) echo "   $h: the install has not finished (${st}); it is looked at again next round"; return 3 ;;
   esac
   out=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" log 2>/dev/null) || true
   [ -n "$out" ] || out="(its log could not be read)"
@@ -364,9 +378,44 @@ attempt() {
 envfile=$tmp/install.env
 pending=("${want[@]}")
 trap 'echo; echo "deploy: interrupted; not deployed: ${pending[*]} (run the same command again)" >&2; exit 130' INT TERM
+
+# The canary, alone: nothing else is touched until it has the release. Its install is followed while it runs (three rounds of polling), never
+# started twice.
+canary=${want[0]}
+witness=""   # the other canary to suggest: the manifest's witness, when this deploy takes it and it is not the canary
+for h in "${want[@]:1}"; do
+  [ "$(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h { print $4 }')" = witness ] && { witness=$h; break; }
+done
+other="make deploy CANARY=${witness:-<host>}"
+for _ in 1 2 3; do
+  echo "== $canary (canary)"
+  if unlisted "$canary"; then echo "   warning: $canary is not listed in the manifest's deploy_order"; fi
+  rc=0
+  attempt "$canary" || rc=$?
+  [ "$rc" = 3 ] || break
+done
+case $rc in
+  0) pending=("${want[@]:1}") ;;
+  1)
+    echo "deploy: the canary $canary refused the release (rolled back where it had a previous one): a bad build or manifest?" \
+      "No other host was touched" >&2
+    exit 1
+    ;;
+  2)
+    echo "deploy: the canary $canary could not be reached, or its install could not be started; no host was touched." \
+      "Run again once it is back, or take another canary for this deploy: $other" >&2
+    exit 1
+    ;;
+  *)
+    echo "deploy: the canary $canary has not finished its install (it may still be running there); no other host was touched." \
+      "Run the same command again to follow it, or take another canary for this deploy: $other" >&2
+    exit 1
+    ;;
+esac
+
 wait=$WAIT
 round=1
-while :; do
+while [ ${#pending[@]} -gt 0 ]; do
   left=()
   for h in "${pending[@]}"; do
     echo "== $h (round $round)"
@@ -374,13 +423,8 @@ while :; do
     rc=0
     attempt "$h" || rc=$?
     case $rc in
-      0) accepted=$((accepted + 1)) ;;
+      0) ;;
       1)
-        if [ "$accepted" = 0 ]; then
-          echo "deploy: $h refused the release (rolled back where it had a previous one) and no host has taken it yet:" \
-            "a bad build or manifest? stopping before the remaining hosts" >&2
-          exit 1
-        fi
         echo "deploy: $h refused the release (rolled back); it is tried again next round" >&2
         left+=("$h")
         ;;

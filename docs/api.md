@@ -32,7 +32,7 @@ not help, and an untagged or differently owned machine cannot read anything. The
 
 | Endpoint | Meaning |
 |---|---|
-| `GET /healthz` | `200` with version and scan age once a scan has succeeded, `503` before |
+| `GET /healthz` | `200` with version, scan age and `manifest` (the first 12 characters of the SHA-256 of the manifest in use) once a scan has succeeded, `503` before |
 | `GET /v1/host` | This host's facts |
 | `GET /v1/services` | Compose and declared services on this host. `?all=1` adds lone containers (CI job containers are only ever in the full snapshot) |
 | `GET /v1/services/{id}` | One service, `404` if it is not on this host |

@@ -54,7 +54,7 @@ func (denyAll) Identify(*http.Request) (Identity, bool) { return Identity{}, fal
 func testSnapshot() *catalog.Snapshot {
 	return &catalog.Snapshot{
 		TakenAt: time.Now().UTC(),
-		Host:    catalog.HostFacts{Name: "alpha", Hostname: "a"},
+		Host:    catalog.HostFacts{Name: "alpha", Hostname: "a", ManifestSHA256: "03df634437a5aefa0042fbcb"},
 		Services: []catalog.Service{
 			{ID: "svc", Declared: true, Compose: true, Containers: []catalog.Container{{Name: "svc", State: "running"}}},
 			{ID: "hassio_dns", Containers: []catalog.Container{{Name: "hassio_dns", State: "running"}}},
@@ -158,6 +158,10 @@ func TestEndpoints(t *testing.T) {
 	}
 	if rec := get(t, s, "/healthz"); !strings.Contains(rec.Body.String(), `"ok": true`) {
 		t.Errorf("healthz: %s", rec.Body.String())
+	}
+	// the manifest in use, as deploy.sh and the installer print it
+	if rec := get(t, s, "/healthz"); !strings.Contains(rec.Body.String(), `"manifest": "03df634437a5"`) {
+		t.Errorf("healthz does not report the manifest: %s", rec.Body.String())
 	}
 }
 

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # deploy.sh: build Hermes, check the manifest, and install both on hosts, one at a time, canary first.
 #
-#   deploy/deploy.sh [-m MANIFEST] [-w] [-k KEY] [-n] [host ...]
+#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-k KEY] [-n] [host ...]
 #
+#   -M            manifest only: ship the manifest (signed, checked and rolled back as always) to the Hermes each host already runs; nothing is built
+#                 or installed but the manifest, and each daemon restarts to take it up (one that already runs it does not). Before it signs,
+#                 every host it can reach checks the manifest with the release it runs: one that refuses it (it needs a newer Hermes) stops the
+#                 deploy with nothing changed. The local hermes that reads and signs the manifest is $HERMES_BIN, else bin/hermes here (built
+#                 when missing; never shipped).
 #   -m MANIFEST   ship this manifest file as it is (default: $HERMES_MANIFEST, else manifest/manifest.yaml of rootiest-infra's origin/main)
 #   -w            build Hermes from this working tree (default: from origin/main, whatever is checked out here)
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
@@ -45,14 +50,16 @@ SIGN_KEY=${HERMES_SIGN_KEY:-}
 SIGN_KEY_DIR=${HERMES_SIGN_KEY_DIR:-$HOME/.ssh}
 DRY=0
 LOCAL=0
-while getopts "m:wk:nh" opt; do
+MANIFEST_ONLY=0
+while getopts "Mm:wk:nh" opt; do
   case $opt in
+    M) MANIFEST_ONLY=1 ;;
     m) MANIFEST=$OPTARG ;;
     w) LOCAL=1 ;;
     k) SIGN_KEY=$OPTARG ;;
     n) DRY=1 ;;
     h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -92,22 +99,46 @@ if [ "$LOCAL" = 0 ]; then
   fetch "$REPO"
   src=$tmp/src
   git worktree add -q --detach "$src" origin/main
-  echo "deploy: hermes from origin/main ($(git -C "$src" log -1 --format='%h %s'))"
+  if [ "$MANIFEST_ONLY" = 1 ]; then
+    echo "deploy: deploy scripts from origin/main ($(git -C "$src" log -1 --format='%h %s')); no Hermes is built or shipped"
+  else
+    echo "deploy: hermes from origin/main ($(git -C "$src" log -1 --format='%h %s'))"
+  fi
   if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "deploy: note: this checkout ($(git branch --show-current || true)) differs from origin/main; it is not shipped (-w ships it)"
   fi
   cd -- "$src"
 else
-  echo "deploy: warning: building Hermes from the working tree ($(git branch --show-current || true)), not origin/main" >&2
+  if [ "$MANIFEST_ONLY" = 1 ]; then
+    echo "deploy: warning: the deploy scripts come from the working tree ($(git branch --show-current || true)), not origin/main" >&2
+  else
+    echo "deploy: warning: building Hermes from the working tree ($(git branch --show-current || true)), not origin/main" >&2
+  fi
 fi
 
-make build >/dev/null
-BIN=bin/hermes
-VERSION=$("$BIN" version | cut -d' ' -f2)
-case "$VERSION" in *-dirty) echo "deploy: warning: the working tree has uncommitted changes ($VERSION)" >&2 ;; esac
-SHA256=$(sha256sum "$BIN" | cut -d' ' -f1)
-"$BIN" manifest check "$MANIFEST" | grep -v '^note:' || true
-"$BIN" manifest check "$MANIFEST" >/dev/null
+SUM=$(sha256sum "$MANIFEST" | cut -c1-12)
+if [ "$MANIFEST_ONLY" = 1 ]; then
+  # Nothing is built to ship: a local hermes only reads and signs the manifest. Each host checks it again with the release it runs.
+  BIN=${HERMES_BIN:-$REPO/bin/hermes}
+  if [ ! -x "$BIN" ]; then
+    echo "deploy: no local hermes at $BIN to read and sign the manifest with; building one (it is not shipped)"
+    make build >/dev/null
+    BIN=$PWD/bin/hermes
+  fi
+  VERSION=manifest-$SUM
+  SHA256=""
+  "$BIN" manifest check "$MANIFEST" | grep -v '^note:' || true
+  "$BIN" manifest check "$MANIFEST" >/dev/null ||
+    { echo "deploy: $BIN ($("$BIN" version)) refuses the manifest; if it is older than the manifest, update it (make build) or set \$HERMES_BIN" >&2; exit 1; }
+else
+  make build >/dev/null
+  BIN=bin/hermes
+  VERSION=$("$BIN" version | cut -d' ' -f2)
+  case "$VERSION" in *-dirty) echo "deploy: warning: the working tree has uncommitted changes ($VERSION)" >&2 ;; esac
+  SHA256=$(sha256sum "$BIN" | cut -d' ' -f1)
+  "$BIN" manifest check "$MANIFEST" | grep -v '^note:' || true
+  "$BIN" manifest check "$MANIFEST" >/dev/null
+fi
 
 # host table: name <TAB> ssh alias <TAB> tailnet address <TAB> role <TAB> heartbeat port (- for none)
 table=$("$BIN" manifest hosts "$MANIFEST")
@@ -117,7 +148,11 @@ for h in "${want[@]}"; do
   printf '%s\n' "$table" | cut -f1 | grep -qx "$h" || { echo "deploy: $h is not a host in the manifest" >&2; exit 1; }
 done
 
-echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary: ${want[0]})"
+if [ "$MANIFEST_ONLY" = 1 ]; then
+  echo "deploy: manifest $SUM only to: ${want[*]} (canary: ${want[0]}); each host keeps the Hermes it runs"
+else
+  echo "deploy: hermes $VERSION (sha256 ${SHA256:0:12}...) to: ${want[*]} (canary: ${want[0]})"
+fi
 
 SSH=${DEPLOY_SSH:-ssh}
 SCP=${DEPLOY_SCP:-scp}
@@ -181,6 +216,48 @@ if [ -z "$SIGN_KEY" ]; then
   fi
 fi
 
+RUN=$(date -u +%Y%m%dT%H%M%S)-$$
+
+# stage_dir: where this deploy stages its files on a host (under ~)
+stage_dir() { printf '.local/share/hermes/staging/%s-%s' "$VERSION" "$RUN"; }
+
+# A manifest-only deploy asks every host before it signs (no touch for a manifest a host would refuse) whether the Hermes it runs accepts the
+# manifest: one that refuses it, or runs no Hermes, stops the deploy with nothing changed. A host it cannot reach is checked when it installs.
+if [ "$MANIFEST_ONLY" = 1 ]; then
+  echo "deploy: asking each host whether the Hermes it runs accepts the manifest"
+  refused=()
+  for h in "${want[@]}"; do
+    alias=$(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h { print $2 }')
+    stage=$(stage_dir)
+    ans=""
+    if "$SSH" "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage" </dev/null 2>/dev/null &&
+      "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
+      "$SCP" -q "${SSH_OPTS[@]}" deploy/run-install.sh "${alias}:$stage/"; then
+      ans=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" check </dev/null 2>/dev/null) || true
+    fi
+    [ "$DRY" = 1 ] && { "$SSH" "${SSH_OPTS[@]}" "$alias" rm -rf "$stage" </dev/null >/dev/null 2>&1 || true; }
+    case $ans in
+      "check ok "*) echo "   $h: hermes ${ans#check ok } accepts it" ;;
+      "check refused "*)
+        first=${ans%%$'\n'*}
+        echo "   $h: hermes ${first#check refused } refuses it:" >&2
+        printf '%s\n' "$ans" | tail -n +2 | sed 's/^/     /' >&2
+        refused+=("$h")
+        ;;
+      "check none"*)
+        echo "   $h: no Hermes is installed there, so it has nothing to take the manifest up: deploy Hermes there (make deploy HOSTS=$h)" >&2
+        refused+=("$h")
+        ;;
+      *) echo "   $h: could not be asked (unreachable?); it checks the manifest when it installs it" >&2 ;;
+    esac
+  done
+  if [ ${#refused[@]} -gt 0 ]; then
+    echo "deploy: ${refused[*]} would not take this manifest with the Hermes they run; nothing was signed or changed." \
+      "Deploy Hermes with it instead (make deploy, without MANIFEST_ONLY)" >&2
+    exit 1
+  fi
+fi
+
 if [ "$DRY" = 1 ]; then
   case "$SIGN_KEY" in
     "") ;;
@@ -212,8 +289,8 @@ WAIT=${DEPLOY_WAIT:-60}
 WAIT_MAX=${DEPLOY_WAIT_MAX:-900}
 POLL=${DEPLOY_POLL:-3}
 POLL_MAX=${DEPLOY_POLL_MAX:-300} # how long one round follows an install before it counts as not finished (it goes on; the next round looks again)
-RUN=$(date -u +%Y%m%dT%H%M%S)-$$
 linger_notes=()
+in_use=() # host=manifest each host reports in use after its install
 accepted=0
 
 # attempt HOST: stage the release on the host (once per deploy), start its install there unless it has run, follow it. Returns 0 when installed,
@@ -221,7 +298,7 @@ accepted=0
 attempt() {
   local h=$1 alias tailnet hbport stage st out
   IFS=$'\t' read -r _ alias tailnet _ hbport < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
-  stage=".local/share/hermes/staging/$VERSION-$RUN"
+  stage=$(stage_dir)
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env bash). `env bash`, not `bash`: fish may
   # shadow bash with a function (fish-config's, which on some hosts loses bash's exit status), and env runs the real one. Nothing here trusts a
   # remote exit status anyway: only what run-install.sh prints (done <status>, running) counts, anything else is "not started".
@@ -233,12 +310,19 @@ attempt() {
   esac
   if [ "$st" = none ]; then
     "$SSH" "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage" || return 2
-    printf 'VERSION=%s\nSHA256=%s\nTAILNET=%s\nHEARTBEAT_PORT=%s\n' "$VERSION" "$SHA256" "$tailnet" "${hbport#-}" >"$envfile"
-    local files=("$BIN" "$MANIFEST" deploy/hermes.service deploy/hermes-job deploy/install-on-host.sh deploy/run-install.sh "$envfile")
-    "$SCP" -q "${SSH_OPTS[@]}" "$BIN" "${alias}:$stage/hermes" &&
+    if [ "$MANIFEST_ONLY" = 1 ]; then
+      printf 'MANIFEST_ONLY=1\nTAILNET=%s\nHEARTBEAT_PORT=%s\n' "$tailnet" "${hbport#-}" >"$envfile"
       "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
-      { [ -z "$SIG" ] || "$SCP" -q "${SSH_OPTS[@]}" "$SIG" "${alias}:$stage/manifest.yaml.sig"; } &&
-      "$SCP" -q "${SSH_OPTS[@]}" "${files[@]:2}" "${alias}:$stage/" || return 2
+        { [ -z "$SIG" ] || "$SCP" -q "${SSH_OPTS[@]}" "$SIG" "${alias}:$stage/manifest.yaml.sig"; } &&
+        "$SCP" -q "${SSH_OPTS[@]}" deploy/install-on-host.sh deploy/run-install.sh "$envfile" "${alias}:$stage/" || return 2
+    else
+      printf 'VERSION=%s\nSHA256=%s\nTAILNET=%s\nHEARTBEAT_PORT=%s\n' "$VERSION" "$SHA256" "$tailnet" "${hbport#-}" >"$envfile"
+      local files=("$BIN" "$MANIFEST" deploy/hermes.service deploy/hermes-job deploy/install-on-host.sh deploy/run-install.sh "$envfile")
+      "$SCP" -q "${SSH_OPTS[@]}" "$BIN" "${alias}:$stage/hermes" &&
+        "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
+        { [ -z "$SIG" ] || "$SCP" -q "${SSH_OPTS[@]}" "$SIG" "${alias}:$stage/manifest.yaml.sig"; } &&
+        "$SCP" -q "${SSH_OPTS[@]}" "${files[@]:2}" "${alias}:$stage/" || return 2
+    fi
     st=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" start 2>/dev/null) || true
   fi
   case $st in
@@ -261,6 +345,9 @@ attempt() {
   if [ "$st" = "done 0" ]; then
     printf '%s\n' "$out" | sed 's/^/   /'
     if printf '%s\n' "$out" | grep -q '^ACTION NEEDED'; then linger_notes+=("$h"); fi
+    local m
+    m=$(printf '%s\n' "$out" | sed -n 's/^install: hermes .* reports manifest \([0-9a-f]*\) in use$/\1/p' | tail -1)
+    in_use+=("$h ${m:-?}")
     return 0
   fi
   printf '%s\n' "$out" | sed 's/^/   /' >&2
@@ -305,6 +392,14 @@ while :; do
 done
 
 echo "deploy: done"
+# What each host reports it runs: the manifest this deploy shipped, or ? where its Hermes does not report one (older than /healthz's manifest).
+summary=() other=()
+for e in "${in_use[@]+"${in_use[@]}"}"; do
+  summary+=("${e% *}=${e#* }")
+  [ "${e#* }" = "$SUM" ] || other+=("${e% *}")
+done
+echo "deploy: manifest $SUM shipped; in use: ${summary[*]}"
+[ ${#other[@]} -eq 0 ] || echo "deploy: not confirmed by its Hermes (it reports no manifest, or another): ${other[*]}"
 if [ ${#linger_notes[@]} -gt 0 ]; then
   echo "deploy: lingering is off on: ${linger_notes[*]}. Run once on each: sudo loginctl enable-linger rootiest"
 fi

@@ -43,6 +43,10 @@ cat > "$T/bin/curl" <<EOF
 case "\$*" in *:8098/*) [ "\$(cat "$T/pages" 2>/dev/null)" = down ] && exit 22; exit 0 ;; esac
 v=\$(cat "$T/health")
 [ "\$v" = down ] && exit 7
+# $T/health-manifest: the manifest the daemon reports in use (auto: the installed one, as a restarted daemon would); absent: none (an older Hermes)
+m=\$(cat "$T/health-manifest" 2>/dev/null)
+[ "\$m" = auto ] && m=\$(sha256sum "$T/config/manifest.yaml" | cut -c1-12)
+if [ -n "\$m" ]; then printf '{\n  "ok": true,\n  "version": "%s",\n  "manifest": "%s"\n}\n' "\$v" "\$m"; exit 0; fi
 printf '{\n  "ok": true,\n  "version": "%s"\n}\n' "\$v"
 EOF
 cat > "$T/bin/loginctl" <<EOF
@@ -307,6 +311,74 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   echo t6 > "$T/health"
 fi
 
+# 14. a manifest-only install: the manifest pair only, checked by the release that runs here, the daemon restarted to take it up
+install_manifest() { # MANIFEST [SIG]: stage only the manifest and run the installer in manifest-only mode
+  local stage="$T/mstage-$RANDOM"
+  mkdir -p "$stage"
+  cp "$REPO/deploy/install-on-host.sh" "$stage/"
+  cp "$1" "$stage/manifest.yaml"
+  [ -z "${2:-}" ] || cp "$2" "$stage/manifest.yaml.sig"
+  HERMES_ROOT=${MROOT:-$T/root} HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
+    HERMES_BINDIR="$T/localbin" MANIFEST_ONLY=1 TAILNET=100.64.0.1 HEALTH_WAIT=2 bash "$stage/install-on-host.sh" 2>&1
+}
+sum12() { sha256sum "$1" | cut -c1-12; }
+echo t6 > "$T/health"; echo yes > "$T/linger"; rm -f "$T/pages"; echo auto > "$T/health-manifest"
+install_release t6 "$T/good.yaml" >/dev/null
+releases_before=$(find "$T/root/releases" -mindepth 1 -maxdepth 1 | sort)
+unit_before=$(stat -c %Y "$T/units/hermes.service")
+: > "$T/systemctl.log"
+out=$(install_manifest "$T/two.yaml") && r=0 || r=$?
+check "manifest only: a new manifest is installed" test "$r" = 0
+check "manifest only: it is the one in place" cmp -s "$T/two.yaml" "$T/config/manifest.yaml"
+check "manifest only: the old one is kept as .bak" cmp -s "$T/good.yaml" "$T/config/manifest.yaml.bak"
+check "manifest only: the release is the same, no release was added" \
+  test "$(cur)|$(find "$T/root/releases" -mindepth 1 -maxdepth 1 | sort)" = "releases/t6|$releases_before"
+check "manifest only: the unit is not touched" test "$(stat -c %Y "$T/units/hermes.service")" = "$unit_before"
+check "manifest only: Hermes is restarted to take it up" grep -q -- '--user restart hermes' "$T/systemctl.log"
+check "manifest only: and the manifest it reports in use is shown" grep -q "install: hermes t6 reports manifest $(sum12 "$T/two.yaml") in use" <<<"$out"
+check "manifest only: and which one it replaced" grep -q "install: manifest $(sum12 "$T/two.yaml") is in place (was $(sum12 "$T/good.yaml"))" <<<"$out"
+
+: > "$T/systemctl.log"
+out=$(install_manifest "$T/two.yaml") && r=0 || r=$?
+check "manifest only: the manifest already in use changes nothing and restarts nothing" \
+  test "$r $(grep -c restart "$T/systemctl.log")" = "0 0"
+check "manifest only: and says so" grep -q 'nothing to do, not restarted' <<<"$out"
+
+echo 000000000000 > "$T/health-manifest"   # the daemon comes back on another manifest than the one installed
+: > "$T/systemctl.log"
+out=$(install_manifest "$T/good.yaml") && r=0 || r=$?
+check "manifest only: a daemon that does not report the new manifest fails the install" test "$r" = 1
+check "manifest only: and the manifest goes back" cmp -s "$T/two.yaml" "$T/config/manifest.yaml"
+check "manifest only: and the release stays" test "$(cur)" = releases/t6
+check "manifest only: and it says so" grep -q "back on manifest $(sum12 "$T/two.yaml")" <<<"$out"
+echo auto > "$T/health-manifest"
+
+printf 'version: 1\nnewer_hermes_field: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\n' > "$T/newer.yaml"
+: > "$T/systemctl.log"
+out=$(install_manifest "$T/newer.yaml") && r=0 || r=$?
+check "manifest only: a manifest the running release refuses is refused" test "$r" = 1
+check "manifest only: and says a newer Hermes may be needed" grep -q 'which runs here, refuses the manifest' <<<"$out"
+check "manifest only: with nothing changed or restarted" \
+  test "$(cmp -s "$T/two.yaml" "$T/config/manifest.yaml" && echo same) $(grep -c restart "$T/systemctl.log")" = "same 0"
+
+rm -f "$T/health-manifest"   # a Hermes from before /healthz reported its manifest
+out=$(install_manifest "$T/good.yaml") && r=0 || r=$?
+check "manifest only: an older Hermes that reports no manifest passes on its version" test "$r" = 0
+check "manifest only: and the install says the manifest is not confirmed" grep -q 'does not report its manifest' <<<"$out"
+
+out=$(MROOT="$T/emptyroot" install_manifest "$T/two.yaml") && r=0 || r=$?
+check "manifest only: a host with no Hermes installed is refused" test "$r" = 1
+check "manifest only: and says to deploy Hermes" grep -q 'no Hermes is installed here' <<<"$out"
+
+echo auto > "$T/health-manifest"
+out=$(install_release t6 "$T/two.yaml") && r=0 || r=$?
+check "a full install also shows the manifest Hermes reports in use" grep -q "reports manifest $(sum12 "$T/two.yaml") in use" <<<"$out"
+echo 000000000000 > "$T/health-manifest"
+echo t5 > "$T/health"
+out=$(install_release t5 "$T/good.yaml") && r=0 || r=$?
+check "a full install whose daemon reports another manifest rolls back" test "$r $(cur)" = "1 releases/t6"
+rm -f "$T/health-manifest"
+
 # ---- deploy.sh: three hosts in sandbox home directories, reached through fake ssh and scp -------------------------------------------------
 # A host's directory holds: masks (every remote command exits 0, whatever it did), down (how many more connections fail), refuse (how many more installs fail: a restart that fails), slow (the
 # health check takes 2 s). The installs run detached, as on the hosts.
@@ -347,7 +419,8 @@ cat > "$D/bin/curl" <<EOF
 #!/bin/sh
 case "\$*" in *:8098/*) exit 0 ;; esac
 [ -f "\$HOME/slow" ] && sleep 2
-printf '{"ok": true, "version": "%s"}\n' "\$("\$HOME/.local/share/hermes/current/hermes" version | cut -d' ' -f2)"
+printf '{"ok": true, "version": "%s", "manifest": "%s"}\n' "\$("\$HOME/.local/share/hermes/current/hermes" version | cut -d' ' -f2)" \
+  "\$(sha256sum "\$HOME/.config/hermes/manifest.yaml" | cut -c1-12)"
 EOF
 printf '#!/bin/sh\necho yes\n' > "$D/bin/loginctl"
 chmod +x "$D/bin/"*
@@ -454,6 +527,56 @@ fi
 rm -rf "$D/hosts"
 out=$(YK="echo $K/other" deploy) && r=0 || r=$?
 check "sign key: a canary that pins no keys still takes an unsigned manifest" test "$r $(all_have a1 a2 a3 && echo yes) $(grep -c 'pins no owner keys' <<<"$out")" = "0 yes 1"
+
+# ---- deploy.sh -M: the manifest only, to the Hermes each host runs --------------------------------------------------------------------------
+rm -rf "$D/hosts"
+out=$(deploy) && r=0 || r=$?
+check "manifest only: (a full deploy first)" test "$r $(all_have a1 a2 a3 && echo yes)" = "0 yes"
+check "deploy: the end of a deploy says which manifest each host runs" \
+  grep -q "in use: h1=$(sum12 "$D/fleet.yaml") h2=$(sum12 "$D/fleet.yaml") h3=$(sum12 "$D/fleet.yaml")" <<<"$out"
+{ cat "$D/fleet.yaml"; echo '# one more line'; } > "$D/fleet2.yaml"
+S2=$(sum12 "$D/fleet2.yaml")
+mf() { sha256sum "$D/hosts/$1/.config/hermes/manifest.yaml" | cut -c1-12; }
+rel() { find "$D/hosts/$1/.local/share/hermes/releases" -mindepth 1 -maxdepth 1 | wc -l; }
+
+out=$(deploy -n -M -m "$D/fleet2.yaml") && r=0 || r=$?
+check "manifest only: a dry run asks every host and changes nothing" \
+  test "$r $(grep -c 'accepts it' <<<"$out") $(mf a1) $(find "$D/hosts" -path '*staging/manifest-*' | wc -l)" = "0 3 $(sum12 "$D/fleet.yaml") 0"
+
+r1=$(restarts a1); rels=$(rel a1)
+out=$(deploy -M -m "$D/fleet2.yaml") && r=0 || r=$?
+check "manifest only: every host takes the new manifest" test "$r $(mf a1) $(mf a2) $(mf a3)" = "0 $S2 $S2 $S2"
+check "manifest only: and keeps its release, none added" test "$(all_have a1 a2 a3 && echo yes) $(rel a1)" = "yes $rels"
+# shellcheck disable=SC2329 # called through check
+no_release() { ! grep -q '^deploy: hermes ' <<<"$out" && grep -q "^deploy: manifest $S2 only to: h1 h2 h3" <<<"$out"; }
+check "manifest only: no release is built or shipped, and the deploy says so" no_release
+check "manifest only: each daemon restarts once" test "$(restarts a1)" = "$((r1 + 1))"
+check "manifest only: and the deploy confirms the manifest on each host" grep -q "in use: h1=$S2 h2=$S2 h3=$S2" <<<"$out"
+
+r1=$(restarts a1)
+out=$(deploy -M -m "$D/fleet2.yaml") && r=0 || r=$?
+check "manifest only: again, nothing restarts" test "$r $(restarts a1)" = "0 $r1"
+
+{ cat "$D/fleet.yaml"; echo '# and another'; } > "$D/fleet3.yaml"
+cat > "$D/oldhermes" <<'EOF2'
+#!/bin/sh
+case "$1" in version) echo "hermes old" ;; manifest) echo "hermes: field newer_thing not found" >&2; exit 1 ;; esac
+EOF2
+chmod +x "$D/oldhermes"
+real=$(readlink -f "$D/hosts/a3/.local/share/hermes/current/hermes")
+mv "$real" "$real.real"; cp "$D/oldhermes" "$real"
+r1=$(restarts a1)
+out=$(deploy -M -m "$D/fleet3.yaml") && r=0 || r=$?
+check "manifest only: a host whose Hermes refuses the manifest stops the deploy before it signs or installs" \
+  test "$r $(mf a1) $(restarts a1)" = "1 $S2 $r1"
+check "manifest only: and names the host and why" grep -q 'h3: hermes old refuses it' <<<"$out"
+check "manifest only: and says to deploy Hermes instead" grep -q 'Deploy Hermes with it instead' <<<"$out"
+mv "$real.real" "$real"
+
+rm -rf "$D/hosts/a2/.local/share/hermes"
+out=$(deploy -M -m "$D/fleet3.yaml") && r=0 || r=$?
+check "manifest only: a host with no Hermes stops the deploy too" test "$r $(mf a1)" = "1 $S2"
+check "manifest only: and says to deploy Hermes there" grep -q 'h2: no Hermes is installed there' <<<"$out"
 
 [ "$fail" = 0 ] && echo "deploy tests: all passed"
 exit "$fail"

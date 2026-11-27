@@ -217,7 +217,7 @@ if command -v ssh-keygen >/dev/null 2>&1; then
     cp "$mf" "$stage/manifest.yaml"
     [ -f "$sig" ] && cp "$sig" "$stage/manifest.yaml.sig"
     HERMES_ROOT="$T/root" HERMES_CONFIG="$T/config" SYSTEMD_DIR="$T/units" SYSTEMCTL="$T/bin/systemctl" CURL="$T/bin/curl" LOGINCTL="$T/bin/loginctl" \
-      VERSION=$v SHA256=$(sha256sum "$T/hermes-$v" | cut -d' ' -f1) TAILNET=100.64.0.1 HEALTH_WAIT=2 \
+      HERMES_BINDIR="$T/localbin" VERSION=$v SHA256=$(sha256sum "$T/hermes-$v" | cut -d' ' -f1) TAILNET=100.64.0.1 HEALTH_WAIT=2 \
       bash "$stage/install-on-host.sh" 2>&1
   }
   echo t6 > "$T/health"; echo yes > "$T/linger"; rm -f "$T/pages"

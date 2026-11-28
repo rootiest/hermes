@@ -36,6 +36,7 @@ const (
 	HomeOutside  = "outside"  // its moving tag points at a version outside the range now (a major, a pre-release): reported, not applied
 	HomeManual   = "manual"   // update: none: it is updated by hand, so an update it could take is reported, not applied
 	HomeNoFollow = "nofollow" // a backup's compose file could not follow the move of its tag: the home does not move alone
+	HomePair     = "pair"     // a copy of a live pair that another host updates with every copy together (hermes #310): reported there, not here
 )
 
 // Running is what the home runs for one compose service.
@@ -87,8 +88,11 @@ type HomeItem struct {
 	// ReleaseNotes is where to read about the candidate (ReleaseNotes; each Newer has its own).
 	ReleaseNotes string `json:"release_notes,omitempty"`
 	Note         string `json:"note,omitempty"`
-	Action       string `json:"action"`
-	Detail       string `json:"detail"`
+	// Pair are the hosts of a live pair's copies that run this image, in the order they are updated (hermes #310): set on the line a pair's plan
+	// shows for the pair as a whole, never on one copy's own.
+	Pair   []string `json:"pair,omitempty"`
+	Action string   `json:"action"`
+	Detail string   `json:"detail"`
 }
 
 // HomePlan is the home's plan.
@@ -415,7 +419,7 @@ func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it 
 		if others := h.Live(u.Service); len(others) > 0 && (hasDB || (h.Shares != nil && h.Shares(u.Service))) {
 			// hermes #276: updating the copies together needs the hosts to coordinate, which nothing does yet; one copy alone would run two
 			// versions on one data set (a CouchDB replicating to an older one, an ntfy replica fed by a newer schema)
-			it.Action, it.Detail = HomePaired, fmt.Sprintf("it runs on %s at the same time, on shared data: one copy is not updated alone; update every copy by hand, together (not updated)", strings.Join(others, " and "))
+			it.Action, it.Detail = HomePaired, fmt.Sprintf("it runs on %s at the same time, on shared data: one copy is not updated alone (not updated)", strings.Join(others, " and "))
 			return
 		}
 	}

@@ -213,7 +213,7 @@ Hermes keeps its own copy of a service's `data` on each fallback, beside the bas
 
 | Field | |
 |---|---|
-| `from` | The host that holds the live data. Default: the service's `home`. Required for a service that runs on several hosts at once (the hub's support desk, ntfy) |
+| `from` | The host that holds the live data. Default: the service's `home`. Required for a service that runs on several hosts at once (the hub's support desk, ntfy). For such a live pair it is also the order of its update: the `to` hosts first, `from` last, and `from` is the pair's lead ([m4.md](m4.md), "Updating a live pair") |
 | `to` | The hosts that keep a copy. Default: the service's `fallbacks`. Required without them; never the `from` host, and each must carry the service |
 | `stamp` | A file on the `from` host (relative to its home) that the old snapshot job writes when it has finished. When it changes Hermes snapshots at once, so its copy is seconds from the old one. Without it, Hermes snapshots at the schedule's interval |
 | `installed_stamp` | The same stamp as the old pull left it on a `to` host, once it had installed that snapshot. Hermes compares only when the two are equal. Needs `stamp` |

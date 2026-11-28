@@ -139,8 +139,8 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 			switch {
 			case it.Action == update.HomeUpdate:
 				p.Items = append(p.Items, tasks.Item{Kind: "update", ID: itemLabel(it), Reason: updateWhat(hp.Group, it)})
-			case it.Candidate != "" && it.InRange && it.Action != update.HomeCurrent:
-				held++
+			case it.Candidate != "" && it.InRange && it.Action != update.HomeCurrent && it.Action != update.HomePair:
+				held++ // a copy of a pair another host updates is that host's to report (hermes #310)
 			}
 		}
 	}
@@ -164,6 +164,9 @@ func updateWhat(group string, it update.HomeItem) string {
 	}
 	if group != "" {
 		s += " (group " + group + ")"
+	}
+	if len(it.Pair) > 1 {
+		s += " (pair: " + strings.Join(it.Pair, ", then ") + ")"
 	}
 	return s
 }
@@ -303,7 +306,7 @@ func (t *updateTask) digestLines(run state.Run) ([]digestLine, map[string]bool) 
 	for _, hp := range t.planR.Plans {
 		for _, it := range hp.Items {
 			label := itemLabel(it)
-			if it.Action != update.HomeUpdate && it.Action != update.HomeCurrent && it.Candidate != "" && it.InRange {
+			if it.Action != update.HomeUpdate && it.Action != update.HomeCurrent && it.Action != update.HomePair && it.Candidate != "" && it.InRange {
 				once("Held by a check", "held:"+label+":"+it.Candidate+":"+it.Action,
 					fmt.Sprintf("%s: %s, %s: %s", label, updateWhat(hp.Group, it), strings.ToUpper(it.Action), it.Detail))
 			}

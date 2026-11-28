@@ -82,6 +82,10 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 		f.setWaiting(s.Name, "promoted", "not installing: this host is promoted, its standby copies serve")
 		return
 	}
+	if why, held := Held(f.Dir, s.Name, f.now()); held { // under the lock: a pair update sets its hold, then waits for the lock (hermes #310)
+		f.setWaiting(s.Name, "held", "not installing: "+why)
+		return // the generation is tried again once the hold ends
+	}
 	f.removeShadowCopies(s) // under the lock, so a sync by hand is not copying meanwhile
 
 	byName := map[string]Snapshot{}
@@ -395,6 +399,9 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 		return err
 	}
 	defer unlock()
+	if why, held := Held(f.Dir, s.Name, f.now()); held {
+		return errors.New("not installing: " + why)
+	}
 	started := f.now()
 	var idx Index
 	if _, err := f.getJSON(ctx, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {

@@ -67,6 +67,11 @@ func (s *Server) receivePost(w http.ResponseWriter, r *http.Request) {
 // signedHostBody reads a request that must come from a host and be signed by it, always (nothing unsigned is let through: these change what runs
 // on this host), within the body limit.
 func (s *Server) signedHostBody(w http.ResponseWriter, r *http.Request, have bool) ([]byte, Identity, bool) {
+	return s.signedHostBodyUpTo(w, r, have, maxReceiveBody)
+}
+
+// signedHostBodyUpTo is signedHostBody for a request whose body may be up to limit bytes.
+func (s *Server) signedHostBodyUpTo(w http.ResponseWriter, r *http.Request, have bool, limit int64) ([]byte, Identity, bool) {
 	id, ok := s.caller(w, r)
 	if !ok {
 		return nil, id, false
@@ -76,7 +81,7 @@ func (s *Server) signedHostBody(w http.ResponseWriter, r *http.Request, have boo
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
 		return nil, id, false
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxReceiveBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "reading the request: " + err.Error()})
 		return nil, id, false

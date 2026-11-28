@@ -56,6 +56,9 @@ type Server struct {
 	// Sync pulls a group's images here as its home runs them, when the home asks after an update (docs/m4.md, "Updating the home"); nil: this host
 	// is no group's first backup.
 	Sync StandbySyncer
+	// Pair does this host's part of a live pair's update, for the host that runs it (docs/m4.md, "Updating a live pair"); nil: this host runs no
+	// copy of a pair.
+	Pair PairAgent
 	// Act checks and runs the tokens of notification buttons (POST /v1/act, GET /v1/act/confirm, POST /v1/act/mattermost); nil: no button leads here.
 	Act Actor
 	// StatusCommand answers the Mattermost command that writes on the status page (POST /v1/status/mattermost, docs/status-messages.md); nil: this host does not take it.
@@ -115,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/failover/hold/{group}", s.holdGet)
 	mux.HandleFunc("POST /v1/failover/hold", s.holdPost)
 	mux.HandleFunc("POST /v1/update/sync", s.syncPost)
+	mux.HandleFunc("POST /v1/update/pair", s.pairPost)
 	mux.HandleFunc("POST /v1/act", s.actPost)
 	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)
 	mux.HandleFunc("POST /v1/act/mattermost", s.actMattermost)

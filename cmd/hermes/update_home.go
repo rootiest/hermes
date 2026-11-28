@@ -782,7 +782,7 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
 		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"},
-		{update.HomeNoFollow, "held by a backup"}, {update.HomeUnknown, "unknown"}} {
+		{update.HomeNoFollow, "held by a backup"}, {update.HomePair, "updated with their pair from another host"}, {update.HomeUnknown, "unknown"}} {
 		if n := p.Count(c.action); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}

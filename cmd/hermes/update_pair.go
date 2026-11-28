@@ -625,8 +625,7 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 	}
 	pulled := map[string][]pairImage{}
 	for _, c := range p.Copies {
-		items, _ := json.Marshal(c.Plan.Items)
-		b, err := r.ask(ctx, c.Host, api.PairRequest{Service: p.Service, Phase: api.PairPrepare, Pair: id, Hosts: p.Order, Items: items,
+		b, err := r.ask(ctx, c.Host, api.PairRequest{Service: p.Service, Phase: api.PairPrepare, Pair: id, Hosts: p.Order, Items: itemsJSON(c.Plan.Items),
 			Budget: int64(budget / time.Second), Hold: c.Role == update.PairReceiver})
 		var pp pairPrepared
 		if err == nil {
@@ -657,8 +656,7 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 			fmt.Fprintf(stdout, "%s: nothing changes (it runs the image already)\n", c.Host)
 			continue
 		}
-		js, _ := json.Marshal(items)
-		b, err := r.ask(ctx, c.Host, api.PairRequest{Service: p.Service, Phase: api.PairApply, Pair: id, Items: js})
+		b, err := r.ask(ctx, c.Host, api.PairRequest{Service: p.Service, Phase: api.PairApply, Pair: id, Items: itemsJSON(items)})
 		var ap pairApplied
 		if err == nil {
 			err = json.Unmarshal(b, &ap)
@@ -732,8 +730,15 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 	return end(updApplied, "every copy updated: "+strings.Join(p.Order, ", then "))
 }
 
+// itemsJSON is a copy's items as a request carries them: what the copy needs to pull, update or take back, without the report's newer versions
+// and release notes.
 func itemsJSON(items []update.HomeItem) json.RawMessage {
-	b, _ := json.Marshal(items)
+	lean := make([]update.HomeItem, len(items))
+	for i, it := range items {
+		it.Newer, it.ReleaseNotes, it.Note = nil, "", ""
+		lean[i] = it
+	}
+	b, _ := json.Marshal(lean)
 	return b
 }
 

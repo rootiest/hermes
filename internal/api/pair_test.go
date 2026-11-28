@@ -64,6 +64,10 @@ func TestThePairRequestIsSignedAndChecked(t *testing.T) {
 	if r := f.reqs[len(f.reqs)-1]; !r.Hold || r.Budget != 3600 || len(r.Hosts) != 2 || len(r.Items) == 0 || f.canceled[len(f.canceled)-1] {
 		t.Errorf("prepare reaches the agent whole, and is not canceled with its request: %+v", r)
 	}
+	big := `{"service":"ntfy","phase":"apply","pair":"pair-ntfy-20261127T030405","items":[{"service":"ntfy","detail":"` + strings.Repeat("x", 20<<10) + `"}]}`
+	if rec := post(s, big, true); rec.Code != http.StatusOK {
+		t.Errorf("a copy's items are more than 4 KB: %d %s", rec.Code, rec.Body)
+	}
 	for _, b := range []string{
 		`{}`, `not json`, `{"service":"ntfy","phase":"plan","x":1}`,
 		`{"service":"ntfy","phase":"dance"}`,

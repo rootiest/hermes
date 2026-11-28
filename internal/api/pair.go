@@ -51,6 +51,9 @@ type PairRequest struct {
 
 var pairID = regexp.MustCompile(`^pair-[a-z0-9][a-z0-9_.-]*-\d{8}T\d{6}$`)
 
+// maxPairBody bounds a pair request: a copy's items, each with its versions and release notes, are more than a receive's 4 KB.
+const maxPairBody = 256 << 10
+
 // maxPairBudget is the longest a pair update may hold a host's window, claim and replica: a maintenance window's limit.
 const maxPairBudget = 24 * time.Hour
 
@@ -74,7 +77,7 @@ func (r PairRequest) Check() string {
 // pairPost handles POST /v1/update/pair: another live host of a pair, running its update, asks this host to do one phase for its copy. Signed,
 // as a receive is: it stops, archives and recreates a service here. It answers when the phase is done (an update's health wait takes minutes).
 func (s *Server) pairPost(w http.ResponseWriter, r *http.Request) {
-	body, id, ok := s.signedHostBody(w, r, s.Pair != nil)
+	body, id, ok := s.signedHostBodyUpTo(w, r, s.Pair != nil, maxPairBody)
 	if !ok {
 		return
 	}

@@ -20,7 +20,12 @@ var errInstallBusy = errors.New("another install of this service runs here")
 // same standby never overlap, and one that waits sees what the other left (found in review, 2026-10-24: a scheduled install that began before a
 // move set its marker could land after the move's last copy). wait 0 tries once (errInstallBusy when held); otherwise it waits up to wait.
 func (f *Fallback) installLock(ctx context.Context, service string, wait time.Duration) (func(), error) {
-	dir := filepath.Join(f.Dir, service)
+	return lockInstall(ctx, f.Dir, service, wait)
+}
+
+// lockInstall is installLock for the replica folder root (a fallback's Dir), for a process that has no Fallback (a pair update's hold).
+func lockInstall(ctx context.Context, root, service string, wait time.Duration) (func(), error) {
+	dir := filepath.Join(root, service)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

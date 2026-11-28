@@ -260,3 +260,64 @@ func TestTheDaemonInstallsNothingWhileAnotherInstallHoldsTheLock(t *testing.T) {
 		t.Errorf("installed once the lock is free: %d users", n)
 	}
 }
+
+// A pair update's hold (hermes #310) stops every install of the service here until it ends or is cleared: the scheduled one and a move's alike.
+// A hold past its time, or one that cannot be read, holds nothing.
+func TestAHoldStopsTheInstallsUntilItEnds(t *testing.T) {
+	w, in := installWorld(t)
+	var calls []string
+	in.Stop = func(context.Context) error { calls = append(calls, "stop"); return nil }
+	in.Start = func(context.Context) error { calls = append(calls, "start"); return nil }
+	w.newGeneration("S2", `INSERT INTO users VALUES (3,'c')`)
+	if err := replicate.SetHold(w.fb.Dir, "svc", "updating svc on a and b together", time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if why, held := replicate.Held(w.fb.Dir, "svc", time.Now()); !held || !strings.Contains(why, "updating svc on a and b together") {
+		t.Fatalf("held: %q %v", why, held)
+	}
+	w.fb.Tick(bg)
+	if n := users(t, w.standby); n != 2 || len(calls) != 0 {
+		t.Fatalf("held: nothing installed, the copy here not stopped: %d %v", n, calls)
+	}
+	if err := w.fb.InstallNow(bg, "svc", time.Time{}, replicate.TreeOptions{}); err == nil || !strings.Contains(err.Error(), "updating svc") {
+		t.Errorf("a move's install is held too: %v", err)
+	}
+	if err := replicate.WaitInstalls(bg, w.fb.Dir, "svc", time.Second); err != nil {
+		t.Errorf("no install runs: the wait ends at once: %v", err)
+	}
+	if err := replicate.ClearHold(w.fb.Dir, "svc"); err != nil {
+		t.Fatal(err)
+	}
+	w.fb.Tick(bg)
+	if n := users(t, w.standby); n != 3 {
+		t.Fatalf("installed once the hold is cleared: %d users", n)
+	}
+	if err := replicate.ClearHold(w.fb.Dir, "svc"); err != nil {
+		t.Errorf("clearing no hold: %v", err)
+	}
+	// one that has ended holds nothing, and neither does a broken file
+	replicate.SetHold(w.fb.Dir, "svc", "old", time.Now().Add(-time.Minute))
+	if _, held := replicate.Held(w.fb.Dir, "svc", time.Now()); held {
+		t.Error("a hold past its time")
+	}
+	os.WriteFile(replicate.HoldPath(w.fb.Dir, "svc"), []byte("garbage\n"), 0o600)
+	if _, held := replicate.Held(w.fb.Dir, "svc", time.Now()); held {
+		t.Error("a broken hold file")
+	}
+}
+
+// WaitInstalls waits for an install that holds the lock, and gives up after its wait.
+func TestWaitInstallsWaitsForTheLock(t *testing.T) {
+	w, _ := installWorld(t)
+	unlock, err := w.fb.InstallLockForTest(bg, "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replicate.WaitInstalls(bg, w.fb.Dir, "svc", 0); err == nil {
+		t.Error("an install runs: no wait gives up at once")
+	}
+	go func() { time.Sleep(200 * time.Millisecond); unlock() }()
+	if err := replicate.WaitInstalls(bg, w.fb.Dir, "svc", 5*time.Second); err != nil {
+		t.Errorf("the install ends within the wait: %v", err)
+	}
+}

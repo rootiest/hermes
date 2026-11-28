@@ -252,6 +252,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}
+	if pairHost(m, self) {
+		srv.Pair = realPairAgent(m, self, home, nil) // the other copies of a live pair ask for their part of its update (hermes #310)
+	}
 	if act != nil { // nor a nil *actor
 		srv.Act = act
 	}

@@ -45,6 +45,8 @@ type localUpdate struct {
 	maintPath string
 	// home runs the update of a failover group's services this host is the home of (updateHome): their standby follows them.
 	homeRun func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int
+	// pairs coordinates the update of a live pair's copies (hermes #310); nil: a pair stays PAIRED, as before.
+	pairs *pairRun
 }
 
 // updateLocal is `hermes update [--dry-run] all | <service>` (hermes #276; docs/m4.md, "Updating every service"): every service on this host within
@@ -83,6 +85,7 @@ func updateLocal(args []string, stdout, stderr io.Writer) int {
 // the command and the scheduled update task alike.
 func realLocalUpdate(m *manifest.Manifest, self, home string, db *state.DB) *localUpdate {
 	return &localUpdate{m: m, self: self, home: home, db: db, updater: localUpdater(m, self, home), maintPath: defaultMaintenancePath(),
+		pairs:  realPairRun(m, self, realPairAgent(m, self, home, db), db),
 		killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		planner: func(ids []string) *update.HomePlanner {
 			return localPlanner(m, self, home, ids)
@@ -96,6 +99,7 @@ func realLocalUpdate(m *manifest.Manifest, self, home string, db *state.DB) *loc
 type allPlans struct {
 	Groups    []update.HomePlan `json:"groups,omitempty"`
 	Local     update.HomePlan   `json:"local"`
+	Pairs     []update.PairPlan `json:"pairs,omitempty"`
 	Elsewhere map[string]string `json:"elsewhere,omitempty"`
 }
 
@@ -141,7 +145,7 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
 			return 1
 		}
-		out.Local = p
+		out.Local, out.Pairs = l.withPairs(ctx, p, target != "all")
 		if target == "all" {
 			out.Elsewhere = sc.Elsewhere
 		}
@@ -201,24 +205,39 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	plan, pairs := l.withPairs(ctx, plan, named)
 	reportOf(ctx).plan(plan)
 	printHomePlan(stdout, plan)
-	n := plan.Count(update.HomeUpdate)
+	for _, pp := range pairs {
+		printPairPlan(stdout, pp)
+	}
+	n := update.HomePlan{Items: localItems(plan.Items)}.Count(update.HomeUpdate)
+	np := 0
+	for _, pp := range pairs {
+		if pp.Action == update.HomeUpdate {
+			np++
+		}
+	}
 	if !apply {
-		if n > 0 {
-			fmt.Fprintf(stdout, "Nothing was changed: `hermes update %s` updates %d, one at a time.\n", map[bool]string{true: ids[0], false: "all"}[named], n)
-		} else {
+		switch {
+		case n > 0 && np > 0:
+			fmt.Fprintf(stdout, "\nNothing was changed: `hermes update %s` updates %d, one at a time, then %d pairs, every copy together.\n", map[bool]string{true: ids[0], false: "all"}[named], n, np)
+		case n > 0:
+			fmt.Fprintf(stdout, "\nNothing was changed: `hermes update %s` updates %d, one at a time.\n", map[bool]string{true: ids[0], false: "all"}[named], n)
+		case np > 0:
+			fmt.Fprintf(stdout, "\nNothing was changed: `hermes update %s` updates %d pairs, every copy together.\n", map[bool]string{true: ids[0], false: "all"}[named], np)
+		default:
 			fmt.Fprintln(stdout, "Nothing was changed.")
 		}
 		return 0
 	}
-	if n == 0 {
+	if n == 0 && np == 0 {
 		fmt.Fprintln(stdout, "Nothing to update.")
 		return 0
 	}
 	win := &updateWindow{path: l.maintPath, reason: "updating " + l.self + "'s services"}
 	defer win.close()
-	for _, items := range update.Batches(plan.Items) {
+	for _, items := range update.Batches(localItems(plan.Items)) {
 		svc := items[0].Service
 		if problems := l.problems(ctx, svc); len(problems) > 0 {
 			for _, p := range problems {
@@ -236,20 +255,45 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			return 1
 		}
 	}
+	// each pair after this host's own services, in its own window over every copy's host (the run's own is closed first: a pair's would not
+	// replace it, and it is sized for one service)
+	win.close()
+	for _, pp := range pairs {
+		if pp.Action != update.HomeUpdate {
+			continue
+		}
+		if l.killed() {
+			fmt.Fprintln(stderr, "hermes: not now: the kill switch is set")
+			reportOf(ctx).note(l.self + ": not now: the kill switch is set")
+			return 1
+		}
+		result, detail := l.pairs.apply(ctx, pp, stdout, stderr)
+		for _, it := range pp.Items {
+			reportOf(ctx).outcome("", it, result, detail)
+		}
+		if result != updApplied {
+			return 1
+		}
+	}
 	fmt.Fprintf(stdout, "%s: every update is done.\n", l.self)
 	return 0
 }
 
 // problems are the reasons a service outside the groups must not be updated now: a plan of it running, or its last one failed and needs a person.
 func (l *localUpdate) problems(ctx context.Context, service string) []string {
+	return localProblems(ctx, l.db, service)
+}
+
+// localProblems are those reasons in db (a pair update's copy asks the same, hermes #310).
+func localProblems(ctx context.Context, db *state.DB, service string) []string {
 	var p []string
 	key := update.LocalGroup(service)
-	if run, err := l.db.RunningPlan(ctx, key); err != nil {
+	if run, err := db.RunningPlan(ctx, key); err != nil {
 		p = append(p, err.Error())
 	} else if run != nil {
 		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
 	}
-	if plans, err := l.db.Plans(ctx, key, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
+	if plans, err := db.Plans(ctx, key, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
 		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
 	}
 	return p

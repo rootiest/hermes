@@ -146,7 +146,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		},
 	}
 	go w.Run(ctx)
-	tasksStatus, tasksProblems, closeTasks := startTasks(ctx, m, self, o.docker, w.Latest)
+	tasksStatus, tasksProblems, tasksNotices, closeTasks := startTasks(ctx, m, self, o.docker, w.Latest)
 	defer closeTasks()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
@@ -318,7 +318,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Owners: owners}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners}
 		hostProblems = pages.Problems
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()

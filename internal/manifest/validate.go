@@ -527,10 +527,27 @@ func validateJob(where, name string, j Job, add func(string, string, ...any)) {
 	if !nameRE.MatchString(name) {
 		add(where, "name must match %s", nameRE)
 	}
-	if j.MaxAge == "" {
-		add(where+".max_age", "is required: how long the job may go without succeeding (for example 15m or 7h)")
-	} else if d, err := time.ParseDuration(j.MaxAge); err != nil || d < time.Minute || d > 365*24*time.Hour {
-		add(where+".max_age", "must be a duration between 1m and 8760h, got %q", j.MaxAge)
+	switch {
+	case j.Schedule != "" || j.Grace != "":
+		if j.MaxAge != "" {
+			add(where+".max_age", "cannot be used with schedule and grace: a scheduled job is stale its grace after it is due")
+		}
+		if j.Schedule == "" {
+			add(where+".schedule", "is required with grace: when the job is due (for example \"sun 03:00\")")
+		} else if _, err := schedule.Parse(j.Schedule); err != nil {
+			add(where+".schedule", "%v", err)
+		}
+		if j.Grace == "" {
+			add(where+".grace", "is required with schedule: how long the job may stay due before it is stale (for example 48h)")
+		} else if d, err := time.ParseDuration(j.Grace); err != nil || d < time.Minute || d > 30*24*time.Hour {
+			add(where+".grace", "must be a duration between 1m and 720h, got %q", j.Grace)
+		}
+	case j.MaxAge == "":
+		add(where+".max_age", "is required (or schedule and grace): how long the job may go without succeeding (for example 15m or 7h)")
+	default:
+		if d, err := time.ParseDuration(j.MaxAge); err != nil || d < time.Minute || d > 365*24*time.Hour {
+			add(where+".max_age", "must be a duration between 1m and 8760h, got %q", j.MaxAge)
+		}
 	}
 	if j.Artifact != "" {
 		if err := checkDirPath(j.Artifact); err != nil {

@@ -138,7 +138,7 @@ The task's last run is also the `update-available` info finding, one per service
 
 ## Cron jobs
 
-The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...) can be seen without changing their scripts. The status page then says when one fails or stops running, which no script can do for itself (a cron line lost in an edit, cron not started after a reboot). A job is declared under the host's `jobs` in the [manifest](manifest.md#jobs) with a `max_age`, and is seen in one of two ways:
+The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...) can be seen without changing their scripts. The status page then says when one fails or stops running, which no script can do for itself (a cron line lost in an edit, cron not started after a reboot). A job is declared under the host's `jobs` in the [manifest](manifest.md#jobs) with a `max_age` (or a `schedule` and `grace`, below), and is seen in one of two ways:
 
 - **Wrapped (preferred).** The crontab line gets `~/.local/share/hermes/hermes-job <name> --` in front of the command:
   `*/5 * * * * $HOME/.local/share/hermes/hermes-job caddy-sync -- $HOME/docker/caddy/sync.sh >/dev/null 2>&1`.
@@ -160,6 +160,19 @@ pause nobody lifts ends by itself; one that cannot be read pauses nothing.
 | `task caddy-sync stale: not seen to run since Hermes began watching it 3 h ago (expected within 15m)` | listed, never seen to run, and Hermes has been watching for longer than `max_age`. For `max_age` after listing it is `waiting` (in `/v1/tasks`, no line), so a job that is listed before its crontab line is changed does not alarm |
 | `task restic stale: /home/rootiest/docker/restic/stage/reports/git.json last written 30 h ago, expected within 7h` | an artifact job whose file is too old, or `... is not there` |
 
+**Scheduled jobs.** A job that cannot run at a fixed time (the workstation's weekly copy of the backups, [backup.md](backup.md#the-second-copy): a laptop that is
+off or asleep runs it when it is back) has a `schedule` and a `grace` instead of a `max_age`. It is due at the first scheduled time after its last success (or after
+Hermes began watching it), so a run that comes late does not move the next due time. Until then it is `ok` (`waiting` if it never ran); from the due time it is
+`pending` for `grace`, with a line in the heartbeat's `/notices` and none in `/problems`: the status page shows it as a neutral row and sends nothing. After the grace it
+is stale like any other job:
+
+| Line | When |
+|---|---|
+| `task restic-copy pending: due 2026-11-29 03:00 UTC, stale after 2026-12-01 03:00 UTC` (in `/notices`) | due, within its grace |
+| `task restic-copy stale: last ok 8 d ago, due 2026-11-29 03:00 UTC, not done within its 48h grace` | the grace is over |
+
+A failed run is a problem at once, as for any job.
+
 A job declared with `alert: false` (its script already pushes its own failures) has no `failed` line while it has succeeded within `max_age`: the failed run is in the job's state and in `hermes job list`, and the status page hears about it from the script's own push. The lines for a job that stopped running, or has not succeeded for `max_age`, stay.
 
-`GET /v1/tasks` also lists the jobs (`jobs`: name, state `ok`, `failed`, `stale` or `waiting`, last run and exit, last success). Failed **tasks** of Hermes's own (a prune that was refused, a timeout, a failed removal) are reported the same way: `task prune failed (2026-10-17 04:41 UTC): refusing to plan: ...` until a run of that task succeeds. A task that is `off` is not reported.
+`GET /v1/tasks` also lists the jobs (`jobs`: name, state `ok`, `failed`, `stale`, `waiting` or `pending`, `max_age` or `schedule`, `grace` and `due`, last run and exit, last success). Failed **tasks** of Hermes's own (a prune that was refused, a timeout, a failed removal) are reported the same way: `task prune failed (2026-10-17 04:41 UTC): refusing to plan: ...` until a run of that task succeeds. A task that is `off` is not reported.

@@ -223,7 +223,14 @@ type Notify struct {
 // a job that already leaves a trace can name it instead (Artifact), and then needs no wrapper.
 type Job struct {
 	// MaxAge is how long the job may go without succeeding before the status page says so (a Go duration, 1m to 8760h). Several times the interval it runs at.
-	MaxAge string `yaml:"max_age"`
+	// A job has either MaxAge or Schedule and Grace.
+	MaxAge string `yaml:"max_age,omitempty"`
+	// Schedule is when the job is due, in the tasks' form ("daily 04:13", "sun 03:00", "every 6h"; UTC), for a job that does not run at a fixed time
+	// (a laptop's timer that catches up when it is back). It is due at the first scheduled time after its last success; from then it is pending (a
+	// /notices line, no alert) for Grace, then stale. Needs Grace, and no MaxAge.
+	Schedule string `yaml:"schedule,omitempty"`
+	// Grace is how long a scheduled job may stay due before it is stale (a Go duration, 1m to 720h).
+	Grace string `yaml:"grace,omitempty"`
 	// Artifact, if set, is a file (relative to the home directory, or absolute) the job writes when it succeeds: it counts as having succeeded when the
 	// file was modified within MaxAge. Failure cannot be seen this way, only that it stopped.
 	Artifact string `yaml:"artifact,omitempty"`

@@ -306,6 +306,16 @@ func TestPages(t *testing.T) {
 	if code, body := serve(t, s, "/checks"); code != 200 || body != "" {
 		t.Errorf("/checks = %d %q (empty until M1b)", code, body)
 	}
+	if code, body := serve(t, s, "/notices"); code != 200 || body != "" {
+		t.Errorf("/notices = %d %q (no source: empty)", code, body)
+	}
+	s.Notices = func(context.Context) []string {
+		return []string{"task restic-copy pending: due 2026-11-29 03:00 UTC, stale after 2026-12-01 03:00 UTC"}
+	}
+	if _, body := serve(t, s, "/notices"); body != "task restic-copy pending: due 2026-11-29 03:00 UTC, stale after 2026-12-01 03:00 UTC\n" {
+		t.Errorf("/notices = %q", body)
+	}
+	s.Notices = nil
 
 	// Promoted: the marker file turns the standby rules on.
 	os.MkdirAll(filepath.Join(home, "docker", "failover"), 0o755)

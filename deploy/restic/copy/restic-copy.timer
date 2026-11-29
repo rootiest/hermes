@@ -1,0 +1,11 @@
+# Sundays 03:00 UTC. Persistent: a run missed while the workstation was off or asleep starts as soon as it is back, and the job's
+# grace in the Hermes manifest (restic-copy on Heracles) gives it 48 hours to do so before the status page calls it stale.
+[Unit]
+Description=Weekly copy of the restic repositories to the second B2 account
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

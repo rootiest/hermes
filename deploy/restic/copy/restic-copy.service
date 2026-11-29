@@ -1,0 +1,14 @@
+# The weekly copy of every host's restic repository into the second B2 account (hermes docs/backup.md, "The second copy").
+# Installed by install.sh into ~/.config/systemd/user; started by restic-copy.timer.
+[Unit]
+Description=Copy the restic repositories to the second B2 account
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/restic-copy/copy.sh
+StandardOutput=append:%h/.local/state/restic-copy/copy.log
+StandardError=inherit
+Nice=10
+IOSchedulingClass=idle

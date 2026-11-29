@@ -145,12 +145,75 @@ The bucket has Object Lock on (since 2026-11-11) with a default retention of 30 
 version is locked for 30 days after upload, and no host key has `bypassGovernance`, so a stolen host key can hide its
 own files but cannot destroy any version younger than 30 days. The lock never keeps data past the 6-month limit above:
 a file is hidden only after it was uploaded, and the lifecycle rule waits 30 days from hiding. Versions older than 30
-days are not locked, so a stolen host key can still delete those (its own, not the other hosts'). A second copy
-elsewhere (for example `restic copy` to Google Drive) is the answer to that.
+days are not locked, so a stolen host key can still delete those (its own, not the other hosts'). The second copy
+(below) is the answer to that.
 
 To add a host: create a B2 key limited to `<host>/`, add `<HOST>_B2_KEY_ID` and `<HOST>_B2_KEY` to the key file, copy
 `hosts/atlas` to `hosts/<host>` and adjust its `job.env`, give the host a `backup_job` and its `backups` their `paths` in the manifest and
-deploy it, then run the installer.
+deploy it, then run the installer. Then add the host to `hosts_all` in `copy/copy.sh` and its two passwords to the copy's key file (below).
+
+## The second copy
+
+Every host's repository is copied once a week into a **second B2 account**, in US West (`us-west-004`), bucket `rootiest-backups-copy`,
+one repository per host (`s3:https://s3.us-west-004.backblazeb2.com/rootiest-backups-copy/<host>`), each with its own password (hermes #224).
+A separate account, not a second bucket: B2 sets the region per account, and one account problem (suspension, billing, a hijacked login or
+master key) cannot reach both copies. No host key can reach it.
+
+The bucket is set up as `rootiest-backups` is (Object Lock, 30 days governance by default, SSE-B2), except that its lifecycle rule deletes
+hidden files after **22 days**, not 30. The copy forgets a few days later than the host does (its weekly run, up to 48 hours late), and 22 days
+keeps the copy inside the 6-month limit above: 5 months, at most 9 days to the next copy run, 22 days hidden.
+
+**How it runs:** `deploy/restic/copy/copy.sh` on the workstation, from a systemd user timer (`restic-copy.timer`, Sundays 03:00 UTC,
+`Persistent=true`: a run missed while the laptop was off or asleep starts when it is back). For each host it:
+
+1. initializes the copy on its first run, with `--copy-chunker-params` from the source, so the copy deduplicates as the source does;
+2. `restic copy` from the host's repository: only snapshots the copy does not have, so only their new packs are uploaded;
+3. `forget` with the hosts' retention (6 last, 7 daily, 4 weekly, 5 monthly), then `prune --max-unused 0`;
+4. runs `verify.sh`, the hosts' weekly restore check ([Restore checks](#restore-checks)), against the copy, with the host's own services list
+   (fetched from its `stage/job/services`; the last one fetched is used when the host does not answer).
+
+It runs in the `restic-copy` image (`copy/Dockerfile`: restic 0.19 with sqlite3, jq and rclone). The source is read through restic's
+`rclone:` backend because restic's `s3:` backend takes one `AWS_*` key pair, and the copy is in the other account. The source is read with
+`--no-lock`: its key cannot write restic's lock files. A pack the host prunes during a copy fails that run, and the next one copies from
+the snapshots that are left. The copy itself is locked as usual. Logs: `~/.local/state/restic-copy/copy.log`.
+
+The result is recorded on Heracles as the Hermes job `restic-copy` (the workstation runs no Hermes): `copy.sh` runs
+`hermes-job restic-copy -- sh -c 'exit <status>'` there over ssh. A failed run shows at once. In the manifest the job has a schedule and a grace,
+not a `max_age` ([tasks.md](tasks.md#cron-jobs)): from Sunday 03:00 UTC it is **pending** (a neutral row, no alert) until it runs, and stale
+48 hours later.
+
+**Keys**, made with `b2 key create` (never the web UI), on the workstation in two files, mode 0600:
+
+| Key | Account, bucket | Capabilities | File |
+|---|---|---|---|
+| copy | second, `rootiest-backups-copy` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles` | `~/.config/rootiest/b2-copy.env` (`COPY_B2_KEY_ID`, `COPY_B2_KEY`) |
+| read | first, `rootiest-backups` | `listBuckets`, `listFiles`, `readFiles` | `~/.config/rootiest/b2-copy.env` (`SOURCE_B2_KEY_ID`, `SOURCE_B2_KEY`) |
+| prune | second, `rootiest-backups-copy` | the copy key's and `deleteFiles` | `~/.config/rootiest/b2-copy-prune.env` (`PRUNE_B2_KEY_ID`, `PRUNE_B2_KEY`), read only for step 3 |
+
+`b2-copy.env` also holds `COPY_B2_BUCKET`, `COPY_B2_S3_ENDPOINT`, and per host `<HOST>_SOURCE_PASSWORD` (the host's own) and
+`<HOST>_COPY_PASSWORD` (the copy's). Copy the `_COPY_PASSWORD`s into Vaultwarden too. The CLI's login to the second account is kept apart
+from the first: `B2_ACCOUNT_INFO=~/.config/b2/account_info_copy uvx --from b2 b2 ...` (plain `b2` on the workstation is Boost.Build).
+
+**What a stolen key can do:** without `deleteFiles`, the copy key cannot destroy a file version. It can *hide* files (B2 counts a hide as a
+write, and restic needs it to remove its lock files), and the lifecycle rule would delete hidden files 22 days later. The weekly `restic check`
+in step 4 fails as soon as packs are hidden, which leaves at least two runs to notice and unhide them with the master key.
+
+**Install or update** on the workstation, after the key files exist: `deploy/restic/copy/install.sh` (copies the scripts to
+`~/.local/share/restic-copy`, builds the image, enables the timer). By hand:
+
+```sh
+~/.local/share/restic-copy/copy.sh                  # a full run, recorded on Heracles
+~/.local/share/restic-copy/copy.sh atlas            # one host, not recorded
+~/.local/share/restic-copy/copy.sh verify --dry-run
+~/.local/share/restic-copy/copy.sh restic atlas snapshots
+```
+
+To restore from the copy without the workstation: restic, the copy key (or the prune key) and the host's `_COPY_PASSWORD`:
+
+```sh
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… RESTIC_PASSWORD=…
+restic -r s3:https://s3.us-west-004.backblazeb2.com/rootiest-backups-copy/atlas snapshots
+```
 
 ## The passwords
 

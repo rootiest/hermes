@@ -576,6 +576,8 @@ func TestJobs(t *testing.T) {
 		"with notes":       `y: {max_age: 24h, notes: "daily pull"}`,
 		"quiet":            `mullvad-sign: {max_age: 3h, alert: false}`,
 		"longest and many": `a: {max_age: 8760h}, b: {max_age: 1m}`,
+		"scheduled":        `restic-copy: {schedule: "sun 03:00", grace: 48h}`,
+		"scheduled every":  `c: {schedule: "every 6h", grace: 720h, artifact: docker/c/done}`,
 	} {
 		if err := parse(t, with(block)).Validate(); err != nil {
 			t.Errorf("%s should be valid: %v", name, err)
@@ -589,6 +591,11 @@ func TestJobs(t *testing.T) {
 		"bad name":               {`"Bad Name": {max_age: 1h}`, "jobs.Bad Name"},
 		"artifact escapes":       {`j: {max_age: 1h, artifact: ../etc/passwd}`, "jobs.j.artifact"},
 		"artifact unclean":       {`j: {max_age: 1h, artifact: /var//log/x}`, "jobs.j.artifact"},
+		"schedule and max_age":   {`j: {max_age: 1h, schedule: "sun 03:00", grace: 48h}`, "jobs.j.max_age"},
+		"schedule without grace": {`j: {schedule: "sun 03:00"}`, "jobs.j.grace"},
+		"grace without schedule": {`j: {grace: 48h}`, "jobs.j.schedule"},
+		"bad schedule":           {`j: {schedule: "sunday 3am", grace: 48h}`, "jobs.j.schedule"},
+		"grace too large":        {`j: {schedule: "sun 03:00", grace: 800h}`, "jobs.j.grace"},
 	} {
 		err := parse(t, with(c.block)).Validate()
 		if err == nil || !strings.Contains(err.Error(), c.where) {

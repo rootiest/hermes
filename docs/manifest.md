@@ -56,7 +56,9 @@ A cron job that is not Hermes's own can still be seen: the status page says when
 
 | Field | |
 |---|---|
-| `max_age` | Required: how long the job may go without succeeding (`1m` to `8760h`), several times the interval it runs at. No success within it is *stale* |
+| `max_age` | Required, unless the job has `schedule` and `grace`: how long the job may go without succeeding (`1m` to `8760h`), several times the interval it runs at. No success within it is *stale* |
+| `schedule` | Instead of `max_age`, for a job that does not run at a fixed time (a laptop's timer that catches up when it is back): when it is due, in the tasks' form (`daily 04:13`, `sun 03:00`, `every 6h`; UTC). It is due at the first scheduled time after its last success, then *pending* (a `/notices` line, no alert) for `grace`, then *stale*. Needs `grace` |
+| `grace` | With `schedule`: how long the job may stay due before it is stale (`1m` to `720h`) |
 | `artifact` | Optional file (relative to the home directory, or an absolute clean path) the job writes when it succeeds. With it Hermes needs no wrapper: the job counts as having succeeded when the file was modified within `max_age`. Only "it stopped" can be seen this way, not "it failed" |
 | `alert` | Optional, default `true`. `false` is for a job whose script already pushes its own failures: a failed run is then shown in `hermes job list` and `/v1/tasks` but is not a `/problems` line (no second push) while the job has succeeded within `max_age`. A job that stops running is always reported, and so is one that has gone `max_age` without a success |
 | `notes` | Free text |
@@ -72,6 +74,7 @@ hosts:
     jobs:
       caddy-sync: {max_age: 15m}                                              # wrapped in the crontab: hermes-job caddy-sync -- ...
       restic:     {max_age: 7h, artifact: docker/restic/stage/reports/status.json}
+      restic-copy: {schedule: "sun 03:00", grace: 48h}                         # recorded from the workstation's timer (docs/backup.md)
 ```
 
 ## Maintenance

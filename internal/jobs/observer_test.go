@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/schedule"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -222,4 +223,78 @@ func TestHumanDurations(t *testing.T) {
 		}
 	}
 	_ = errors.New
+}
+
+func TestVerdictsForAScheduledJob(t *testing.T) {
+	// t0 is Saturday 2026-10-17 12:00 UTC. The job is due Sundays 03:00 with 48h grace.
+	sc, err := schedule.Parse("sun 03:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := Watch{Name: "restic-copy", Schedule: &sc, Grace: 48 * time.Hour}
+	o, db := newObs(t, w)
+	at := func(now time.Time) Status {
+		o.Now = func() time.Time { return now }
+		return status(t, o, "restic-copy")
+	}
+
+	// Listed on Saturday, never run: waiting until it is due on Sunday.
+	o.Start(bg)
+	if s := at(t0); s.State != StateWaiting || s.Line != "" || s.Notice != "" || s.Due != t0.Add(15*time.Hour) {
+		t.Errorf("listed, not due yet: %+v", s)
+	}
+	// Due (Sunday 05:00), never run: pending, a notice and no problem.
+	if s := at(t0.Add(17 * time.Hour)); s.State != StatePending || s.Line != "" ||
+		s.Notice != "task restic-copy pending: due 2026-10-18 03:00 UTC, stale after 2026-10-20 03:00 UTC" {
+		t.Errorf("due, within grace: %+v", s)
+	}
+	if n, p := o.Notices(bg), o.Problems(bg); len(n) != 1 || len(p) != 0 {
+		t.Errorf("pending is a notice, not a problem: notices %v, problems %v", n, p)
+	}
+	// Past the grace: stale.
+	if s := at(t0.Add(64 * time.Hour)); s.State != StateStale || s.Notice != "" ||
+		!strings.Contains(s.Line, "task restic-copy stale: not seen to run since Hermes began watching it 3 d ago (due 2026-10-18 03:00 UTC, not done within its 48h grace)") {
+		t.Errorf("never ran, past the grace: %+v", s)
+	}
+
+	// The laptop ran it late, on Monday 10:00: ok until next Sunday 03:00, counted from the schedule, not from the run.
+	mon := t0.Add(46 * time.Hour)
+	db.RecordJob(bg, "restic-copy", mon.Add(-time.Hour), mon, 0)
+	if s := at(mon.Add(time.Hour)); s.State != StateOK || s.Line != "" || s.Notice != "" || !s.Due.Equal(time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC)) {
+		t.Errorf("ran late: %+v", s)
+	}
+	if s := at(time.Date(2026, 10, 25, 2, 59, 0, 0, time.UTC)); s.State != StateOK {
+		t.Errorf("just before it is due: %+v", s)
+	}
+	if s := at(time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)); s.State != StatePending {
+		t.Errorf("due a day and a half ago: %+v", s)
+	}
+	if s := at(time.Date(2026, 10, 27, 3, 0, 0, 0, time.UTC)); s.State != StateStale ||
+		s.Line != "task restic-copy stale: last ok 8 d ago, due 2026-10-25 03:00 UTC, not done within its 48h grace" {
+		t.Errorf("grace over: %+v", s)
+	}
+	// A failed run is a problem at once, pending or not.
+	db.RecordJob(bg, "restic-copy", mon.Add(25*time.Hour), mon.Add(26*time.Hour), 1)
+	if s := at(mon.Add(27 * time.Hour)); s.State != StateFailed || !strings.HasPrefix(s.Line, "task restic-copy failed (exit 1, ") {
+		t.Errorf("failed: %+v", s)
+	}
+	if st := at(t0); st.Schedule != "sun 03:00" || st.Grace != "48h" || st.MaxAge != "" {
+		t.Errorf("a scheduled job shows its schedule and grace: %+v", st)
+	}
+}
+
+func TestScheduledJobFromTheManifest(t *testing.T) {
+	ws, err := WatchesFor(manifest.Host{Jobs: map[string]manifest.Job{
+		"restic-copy": {Schedule: "sun 03:00", Grace: "48h"},
+		"caddy-sync":  {MaxAge: "15m"},
+	}}, "/home/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws[0].Name != "caddy-sync" || ws[0].MaxAge != 15*time.Minute || ws[0].Schedule != nil || ws[0].Describe() != "within 15m" {
+		t.Errorf("max_age job: %+v", ws[0])
+	}
+	if ws[1].Schedule == nil || ws[1].Grace != 48*time.Hour || ws[1].Describe() != "on sun 03:00 with 48h grace" {
+		t.Errorf("scheduled job: %+v", ws[1])
+	}
 }

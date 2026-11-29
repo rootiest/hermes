@@ -48,10 +48,13 @@ type Server struct {
 	Owners func() map[string]string
 	// Planned supplies the lines of /maintenance (see Planned.Lines); nil: the page is empty.
 	Planned func(context.Context) []string
+	// Notices supplies the lines of /notices: what the status page shows without alerting (a scheduled job that is due, within its grace);
+	// nil: the page is empty.
+	Notices func(context.Context) []string
 	Now     func() time.Time
 }
 
-// Handler returns the handler for /, /problems, /vitals, /health, /checks, /maintenance and /backup/.
+// Handler returns the handler for /, /problems, /notices, /vitals, /health, /checks, /maintenance and /backup/.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.index)
@@ -71,6 +74,13 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		text(w, s.Planned(r.Context()))
+	})
+	mux.HandleFunc("GET /notices", func(w http.ResponseWriter, r *http.Request) {
+		if s.Notices == nil {
+			text(w, nil)
+			return
+		}
+		text(w, s.Notices(r.Context()))
 	})
 	mux.HandleFunc("GET /checks", func(w http.ResponseWriter, r *http.Request) {
 		if s.Checks == nil {

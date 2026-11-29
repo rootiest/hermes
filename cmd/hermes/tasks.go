@@ -337,15 +337,16 @@ func taskErr(stderr io.Writer, err error) int {
 }
 
 // startTasks runs this host's scheduler in the background until ctx ends, starts watching its cron jobs, and returns what the API and the heartbeat pages
-// use. Failure to open the state database is logged and the daemon carries on without them: the heartbeat pages and the catalog must never depend on it.
-func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string, local func() *catalog.View) (status func(context.Context) (any, error), problems func(context.Context) []string, closeFn func()) {
+// use (notices: the /notices lines of the jobs that are due within their grace). Failure to open the state database is logged and the daemon carries on
+// without them: the heartbeat pages and the catalog must never depend on it.
+func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket string, local func() *catalog.View) (status func(context.Context) (any, error), problems, notices func(context.Context) []string, closeFn func()) {
 	ht, err := newHostTasks(m, self, defaultStatePath(), dockerSocket, local, log.Printf)
 	if err != nil {
 		log.Printf("hermes: maintenance tasks and job watching are off: %v", err)
-		return nil, nil, func() {}
+		return nil, nil, nil, func() {}
 	}
 	if ht == nil {
-		return nil, nil, func() {}
+		return nil, nil, nil, func() {}
 	}
 	sctx, cancel := context.WithCancel(ctx)
 	var sched *tasks.Scheduler
@@ -372,7 +373,7 @@ func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket st
 			if w.Artifact != "" {
 				how = "by its file " + w.Artifact
 			}
-			log.Printf("hermes: job %s: watched %s, must succeed within %s", w.Name, how, w.MaxAge)
+			log.Printf("hermes: job %s: watched %s, must succeed %s", w.Name, how, w.Describe())
 		}
 	}
 	status = func(ctx context.Context) (any, error) {
@@ -407,5 +408,8 @@ func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket st
 		sort.Strings(out)
 		return out
 	}
-	return status, problems, func() { cancel(); <-done; ht.close() }
+	if ht.Observer != nil {
+		notices = ht.Observer.Notices
+	}
+	return status, problems, notices, func() { cancel(); <-done; ht.close() }
 }

@@ -186,7 +186,11 @@ func (e *estate) hosts() []byte {
 		if len(mh.Jobs) > 0 {
 			b.WriteString("\nWatched cron jobs (`hermes job list`):\n\n")
 			for _, j := range sortedKeys(mh.Jobs) {
-				fmt.Fprintf(&b, "- `%s`: no success within %s is stale\n", j, mh.Jobs[j].MaxAge)
+				if job := mh.Jobs[j]; job.Schedule != "" {
+					fmt.Fprintf(&b, "- `%s`: due %s UTC, pending for %s, then stale\n", j, job.Schedule, job.Grace)
+				} else {
+					fmt.Fprintf(&b, "- `%s`: no success within %s is stale\n", j, job.MaxAge)
+				}
 			}
 		}
 		if len(mh.Backups) > 0 {

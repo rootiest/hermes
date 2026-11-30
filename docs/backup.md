@@ -83,8 +83,9 @@ backup (`run.lock`, up to an hour), then, in the `restic-backup` image (`verify.
 - for each service in `stage/job/services`, one piece of the latest snapshot, restored with `restic restore --verify` into `stage/verify/` (removed
   after): its largest SQLite copy (`PRAGMA quick_check` must say `ok`; a `.sql` dump of one is first loaded into a scratch database, which
   must load without an error), else its first dump (a `.sql` must end with "PostgreSQL database
-  cluster dump complete", an `.archive` start with mongodump's magic bytes), else its largest file. Each is at most `VERIFY_MAX_MB` (1024).
-  A service with nothing in the snapshot fails.
+  cluster dump complete", an `.archive` start with mongodump's magic bytes), else its largest file. Each is at most `VERIFY_MAX_MB` (1024 by default; 2048 on Hestia, 4096 on Heracles, whose status page history
+  dump passed 1024 MiB in late November 2026 and grows about 24 MB a day).
+  A service with nothing in the snapshot fails, and so does one whose files are all over `VERIFY_MAX_MB`: its line names the largest.
 
 Each item and the result go to `verify.log`, `stage/verify.json` and the exit code. `./run.sh verify --dry-run` shows the subset and the
 piece it would restore per service without reading file data. Time limits in `.env`: `RESTIC_TIMEOUT_CHECK` (7200 s),

@@ -8,7 +8,7 @@
 #        into a scratch database first),
 #        its first dump (a .sql ends "PostgreSQL database cluster dump complete", an .archive starts with mongodump's magic bytes),
 #        its largest file under its paths (--verify alone),
-#      each up to VERIFY_MAX_MB (default 1024). A service with nothing in the snapshot fails.
+#      each up to VERIFY_MAX_MB (default 1024). A service with nothing in the snapshot fails, and so does one whose files are all larger.
 # The result is in the log, /stage/verify.json and the exit code (0: everything passed). --dry-run says what it would read and restore, and
 # reads no file data. Nothing is written to the repository but restic's own lock files.
 set -eu
@@ -58,10 +58,10 @@ else
   echo "snapshot ${snap%"${snap#????????}"}"
 fi
 
-# largest <prefix>...: the largest file (size, a tab, path) under any prefix, up to $max
+# largest <prefix>...: the largest file (size, a tab, path) under any prefix, up to $max, or up to $lim when it is set
 largest() {
   for pre; do
-    jq -r --arg pre "$pre/" --argjson max "$max" \
+    jq -r --arg pre "$pre/" --argjson max "${lim:-$max}" \
       'select(.struct_type == "node" and .type == "file" and (.path | startswith($pre)) and .size > 0 and .size <= $max)
        | "\(.size)\t\(.path)"' "$stage/verify.ls"
   done | sort -n | tail -n 1 | cut -f 2-
@@ -81,6 +81,9 @@ grep -v '^[[:space:]]*\(#\|$\)' "$job/services" | while read -r id spaths; do
   if f=$(largest $sqlite) && [ -n "$f" ]; then kind=sqlite
   elif [ -n "$dump" ]; then f=$dump kind=dump
   elif f=$(largest $dirs) && [ -n "$f" ]; then kind="file"
+  elif big=$(lim=9223372036854775807 largest $sqlite $dirs) && [ -n "$big" ]; then
+    item "$id" none "$big" failed "larger than VERIFY_MAX_MB (${VERIFY_MAX_MB:-1024}), raise it in job.env"
+    continue
   else
     item "$id" none "$spaths" failed "nothing under its paths in the snapshot"
     continue

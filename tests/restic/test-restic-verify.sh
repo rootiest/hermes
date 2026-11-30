@@ -101,6 +101,9 @@ sed -i '/^status/d' "$T/job/services"
 
 # VERIFY_MAX_MB: a database over it is passed over for the next
 [ "$(VERIFY_MAX_MB=0 run)" = 1 ] && ok || bad "with nothing small enough the run passed"
+# ...and a service whose files are all over it says so, naming the largest, instead of "nothing under its paths"
+grep -q "^vault none $T/stage/sqlite$d/vault/db.sqlite3: failed (larger than VERIFY_MAX_MB (0)" "$T/out" && ok || bad "an oversized piece is not named: $(cat "$T/out")"
+grep -q "^git none .*nothing under its paths" "$T/out" && bad "an oversized file reads as missing: $(cat "$T/out")" || ok
 
 echo "restic-verify: $pass passed, $fail failed"
 [ "$fail" = 0 ]

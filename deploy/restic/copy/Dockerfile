@@ -3,5 +3,7 @@
 # copy needs the other account's.
 FROM restic/restic:0.19.1
 RUN apk add --no-cache sqlite jq rclone
+# the source remote is all in RCLONE_CONFIG_SRC_* (copy.sh): no config file, and no notice on every run that there is none
+ENV RCLONE_CONFIG=/dev/null
 COPY verify.sh /
 ENTRYPOINT ["restic"]

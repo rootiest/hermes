@@ -84,15 +84,21 @@ verify() {
 
 # one <host>: the weekly run for one host
 one() {
-  local h=$1 rc=0
-  if ! r "$h" copy -- cat config > /dev/null 2>&1; then
-    log "$h: no copy repository yet: init with the source's chunker parameters"
-    r "$h" copy -- init --from-repo "$(src "$h")" --copy-chunker-params || return 1
-  fi
+  local h=$1 rc=0 crc=0 copied
+  # restic exits 10 only when there is no repository: any other failure (the network, B2, a wrong password) must not start an init over one
+  r "$h" copy -- cat config > /dev/null 2>&1 || crc=$?
+  case $crc in
+    0) ;;
+    10)
+      log "$h: no copy repository yet: init with the source's chunker parameters"
+      r "$h" copy -- init --from-repo "$(src "$h")" --copy-chunker-params || return 1 ;;
+    *) log "$h: cannot open the copy repository (restic exit $crc)"; return 1 ;;
+  esac
   log "$h: copy"
   # --no-lock: the source is read with a key that cannot write restic's lock (the copy is still locked). A pack the host prunes meanwhile
   # fails this run, and the next copies it from the snapshots that are left.
   tl=$t_copy r "$h" copy --name "restic-copy-$h" -- --no-lock copy --from-repo "$(src "$h")" || { log "$h: copy failed"; return 1; }
+  copied=$(date +%s)
   log "$h: forget and prune"
   if tl=$t_forget r "$h" prune --name "restic-copy-prune-$h" -- forget --host "$h" --group-by host \
     --keep-last 6 --keep-daily 7 --keep-weekly 4 --keep-monthly 5 --prune --max-unused 0 > "$state/forget.out" 2>&1; then
@@ -104,8 +110,24 @@ one() {
   fi
   rm -f "$state/forget.out"
   log "$h: restore check"
-  verify "$h" || { log "$h: restore check failed"; rc=1; }
+  if verify "$h"; then
+    noted "$h" "$copied"
+  else
+    log "$h: restore check failed"
+    rc=1
+  fi
   return $rc
+}
+
+# noted <host> <epoch>: tell the host's Hermes when its repository was last copied, with a restore from the copy checked: it adds the time to
+# the host's backup reports, and the status page shows it ("copy 3d"). When it cannot be written the page keeps the older time, which is still true.
+noted() {
+  local h=$1 t=$2
+  # shellcheck disable=SC2088 # expanded by the remote shell
+  printf '{"last_copy":"%s","last_copy_epoch":%s}\n' "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ)" "$t" |
+    ssh -o ConnectTimeout=20 -o BatchMode=yes "$h" \
+      'cat > ~/.local/share/hermes/restic-copy.json.tmp && mv -f ~/.local/share/hermes/restic-copy.json.tmp ~/.local/share/hermes/restic-copy.json' ||
+    log "$h: could not note the copy time on $h"
 }
 
 case "${1:-}" in

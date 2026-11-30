@@ -4,10 +4,12 @@
 package probe
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
@@ -57,6 +59,38 @@ func TestBackupsServeReportsAndKeepTheLastGoodCopy(t *testing.T) {
 	b.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/backup/git.json", nil))
 	if rec.Code != 404 {
 		t.Errorf("only GET is served: %d", rec.Code)
+	}
+}
+
+func TestBackupsAddTheCopyTime(t *testing.T) {
+	d := t.TempDir()
+	path, cp := filepath.Join(d, "git.json"), filepath.Join(d, "restic-copy.json")
+	os.WriteFile(path, []byte(report), 0o644)
+	b := NewBackups([]BackupReport{{ID: "git", Path: path}})
+	b.Copy = cp
+	if _, body := getBackup(b, "/backup/git.json"); body != report {
+		t.Errorf("no copy file yet: the report as it is: %q", body)
+	}
+	os.WriteFile(cp, []byte(`{"last_copy":"2026-10-18T03:40:00Z","last_copy_epoch":1792294800}`), 0o644)
+	var got map[string]any
+	_, body := getBackup(b, "/backup/git.json")
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["last_copy"] != "2026-10-18T03:40:00Z" || got["last_copy_epoch"] != float64(1792294800) || got["bytes"] != float64(6194675077) ||
+		got["last_backup_epoch"] != float64(1792154258) {
+		t.Errorf("the copy's fields are added, the report's kept: %s", body)
+	}
+	if !strings.Contains(body, `"last_copy_epoch":1792294800`) {
+		t.Errorf("the epoch stays an integer: %s", body)
+	}
+	os.WriteFile(cp, []byte(`{"last_copy":`), 0o644) // being rewritten
+	if _, again := getBackup(b, "/backup/git.json"); again != body {
+		t.Errorf("an unreadable copy file: the last good one is used: %q", again)
+	}
+	os.WriteFile(path, []byte(`{"service":"git"}`), 0o644)
+	if _, again := getBackup(b, "/backup/git.json"); again != body {
+		t.Errorf("an unreadable report: its last good copy, with the copy time: %q", again)
 	}
 }
 

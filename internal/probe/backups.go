@@ -23,8 +23,13 @@ type BackupReport struct {
 // while this keeps running. A file that is missing or does not parse (being rewritten) is replaced by the last good copy, if there is one.
 type Backups struct {
 	paths map[string]string
-	mu    sync.Mutex
-	good  map[string][]byte
+	// Copy is the file deploy/restic/copy/copy.sh writes on this host after it copied the host's repository to the second account and checked
+	// a restore from it ({"last_copy": ..., "last_copy_epoch": ...}). Its two fields are added to every report served, so the status page
+	// shows both copies' ages. "" or a file that is not there (yet) adds nothing.
+	Copy     string
+	mu       sync.Mutex
+	good     map[string][]byte
+	goodCopy []byte
 }
 
 // NewBackups publishes the given reports.
@@ -53,10 +58,39 @@ func (b *Backups) get(id string) ([]byte, bool) {
 	defer b.mu.Unlock()
 	if raw, err := os.ReadFile(path); err == nil && validReport(raw) {
 		b.good[id] = raw
-		return raw, true
 	}
 	raw, ok := b.good[id]
-	return raw, ok
+	if !ok {
+		return nil, false
+	}
+	return b.withCopy(raw), true
+}
+
+// withCopy adds last_copy and last_copy_epoch from the Copy file (or its last good version) to a report. Called with mu held.
+func (b *Backups) withCopy(raw []byte) []byte {
+	if b.Copy == "" {
+		return raw
+	}
+	var c struct {
+		At    json.RawMessage `json:"last_copy"`
+		Epoch *float64        `json:"last_copy_epoch"`
+	}
+	if f, err := os.ReadFile(b.Copy); err == nil && json.Unmarshal(f, &c) == nil && c.Epoch != nil && c.At != nil {
+		b.goodCopy = f
+	} else if b.goodCopy == nil || json.Unmarshal(b.goodCopy, &c) != nil {
+		return raw
+	}
+	var r map[string]json.RawMessage
+	if json.Unmarshal(raw, &r) != nil {
+		return raw
+	}
+	r["last_copy"] = c.At
+	r["last_copy_epoch"], _ = json.Marshal(*c.Epoch)
+	out, err := json.Marshal(r)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // Handler serves GET /backup/<id>.json for the published ids and 404 for anything else.

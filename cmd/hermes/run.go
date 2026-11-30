@@ -292,6 +292,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			reports = append(reports, probe.BackupReport{ID: r.ID, Path: r.Path})
 		}
 		backups := probe.NewBackups(reports)
+		backups.Copy = filepath.Join(dataDir(), "restic-copy.json") // written over ssh by deploy/restic/copy/copy.sh
 		planned := &probe.Planned{Manifest: m, Self: self, DataDir: dataDir(), MaintenanceFile: defaultMaintenancePath(),
 			Snapshot: func() *catalog.Snapshot {
 				if v := w.Latest(); v != nil {

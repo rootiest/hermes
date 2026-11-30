@@ -182,6 +182,11 @@ The result is recorded on Heracles as the Hermes job `restic-copy` (the workstat
 not a `max_age` ([tasks.md](tasks.md#cron-jobs)): from Sunday 03:00 UTC it is **pending** (a neutral row, no alert) until it runs, and stale
 48 hours later.
 
+After a host's copy and its restore check pass, `copy.sh` writes the time over ssh to that host's `~/.local/share/hermes/restic-copy.json`
+(`last_copy`, `last_copy_epoch`). The host's Hermes adds both fields to every backup report it serves, and the status page shows them under
+each service: "Backup 4h · copy 3d · 50.4 MiB", amber when the backup is over 26 hours old or the copy over 9 days. A host whose copy fails keeps its
+older time. The first check of a run opens the copy's config: restic's exit 10 (no repository) starts an init, and any other failure fails that host.
+
 **Keys**, made with `b2 key create` (never the web UI), on the workstation in two files, mode 0600:
 
 | Key | Account, bucket | Capabilities | File |

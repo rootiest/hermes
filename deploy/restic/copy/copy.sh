@@ -25,6 +25,7 @@ hosts_all=(hestia atlas heracles prometheus)
 source_bucket=${SOURCE_B2_BUCKET:-rootiest-backups}
 source_endpoint=${SOURCE_B2_S3_ENDPOINT:-https://s3.us-east-005.backblazeb2.com}
 record_host=${RECORD_HOST:-heracles}
+ssh_key=${COPY_SSH_KEY:-$HOME/.ssh/id_restic_copy} # authorize.sh: its own key, which the hosts let run remote.sh and nothing else
 image=${COPY_IMAGE:-restic-copy}
 t_copy=${RESTIC_TIMEOUT_COPY:-86400} t_forget=${RESTIC_TIMEOUT_PRUNE:-7200}
 
@@ -65,13 +66,24 @@ r() {
 }
 src() { echo "rclone:src:$source_bucket/$1"; }
 
+# rs <host> <services|noted|record N>: ssh to the host with the job's own key only (remote.sh answers there). Your ssh config is not read, so a
+# security key in it is never offered (nobody is there to touch it); the address and host key alias are taken from it, as yourself.
+rs() {
+  local h=$1 hn ka port
+  shift
+  read -r hn ka port < <(env -u ROOTIEST_AGENT ssh -G "$h" 2> /dev/null |
+    awk '$1 == "hostname" {n = $2} $1 == "hostkeyalias" {a = $2} $1 == "port" {p = $2} END {print n, (a ? a : n), p}')
+  ssh -F /dev/null -o HostName="$hn" -o HostKeyAlias="$ka" -o Port="${port:-22}" -o User=rootiest -o IdentityFile="$ssh_key" \
+    -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes "$h" "$@"
+}
+
 # verify <host> [--dry-run]: verify.sh, the hosts' weekly restore check, against the copy. Its services list is the host's own, from the
 # host's last run (stage/job/services, written there by hermes backup job --files); the last one fetched is used when the host does not answer.
 verify() {
   local h=$1 st=$state/$1
   shift
   mkdir -p "$st/job"
-  if ssh -o ConnectTimeout=20 -o BatchMode=yes "$h" 'cat ~/docker/restic/stage/job/services' > "$st/job/services.new" 2> /dev/null &&
+  if rs "$h" services > "$st/job/services.new" &&
     [ -s "$st/job/services.new" ]; then
     mv "$st/job/services.new" "$st/job/services"
   else
@@ -123,14 +135,15 @@ one() {
 # the host's backup reports, and the status page shows it ("copy 3d"). When it cannot be written the page keeps the older time, which is still true.
 noted() {
   local h=$1 t=$2
-  # shellcheck disable=SC2088 # expanded by the remote shell
-  printf '{"last_copy":"%s","last_copy_epoch":%s}\n' "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ)" "$t" |
-    ssh -o ConnectTimeout=20 -o BatchMode=yes "$h" \
-      'cat > ~/.local/share/hermes/restic-copy.json.tmp && mv -f ~/.local/share/hermes/restic-copy.json.tmp ~/.local/share/hermes/restic-copy.json' ||
+  printf '{"last_copy":"%s","last_copy_epoch":%s}\n' "$(date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ)" "$t" | rs "$h" noted ||
     log "$h: could not note the copy time on $h"
 }
 
 case "${1:-}" in
+  ssh) # copy.sh ssh <host> <services|noted|record N>: what the job does on a host, by hand (authorize.sh checks the key with it)
+    shift
+    rs "$@"
+    exit ;;
   restic)
     h=${2:?usage: copy.sh restic <host> <args...>}
     shift 2
@@ -161,7 +174,5 @@ for h in "${@:-${hosts_all[@]}}"; do
 done
 log "== copy run: $([ $rc = 0 ] && echo ok || echo FAILED)"
 # Recorded on the Hermes host (the workstation runs no Hermes); a failure to record shows as the job going stale, not as this run failing
-# shellcheck disable=SC2088 # expanded by the remote shell
-[ $# -gt 0 ] || ssh -o ConnectTimeout=20 -o BatchMode=yes "$record_host" \
-  "~/.local/share/hermes/hermes-job restic-copy -- sh -c 'exit $rc'" || log "could not record the run on $record_host"
+[ $# -gt 0 ] || rs "$record_host" record "$rc" || log "could not record the run on $record_host"
 exit $rc

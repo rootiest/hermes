@@ -179,11 +179,11 @@ It runs in the `restic-copy` image (`copy/Dockerfile`: restic 0.19 with sqlite3,
 the snapshots that are left. The copy itself is locked as usual. Logs: `~/.local/state/restic-copy/copy.log`.
 
 The result is recorded on Heracles as the Hermes job `restic-copy` (the workstation runs no Hermes): `copy.sh` runs
-`hermes-job restic-copy -- sh -c 'exit <status>'` there over ssh. A failed run shows at once. In the manifest the job has a schedule and a grace,
+`hermes-job restic-copy -- sh -c 'exit <status>'` there over ssh, with its own key (below). A failed run shows at once. In the manifest the job has a schedule and a grace,
 not a `max_age` ([tasks.md](tasks.md#cron-jobs)): from Sunday 03:00 UTC it is **pending** (a neutral row, no alert) until it runs, and stale
 48 hours later.
 
-After a host's copy and its restore check pass, `copy.sh` writes the time over ssh to that host's `~/.local/share/hermes/restic-copy.json`
+After a host's copy and its restore check pass, `copy.sh` writes the time over ssh (its own key, below) to that host's `~/.local/share/hermes/restic-copy.json`
 (`last_copy`, `last_copy_epoch`). The host's Hermes adds both fields to every backup report it serves, and the status page shows them under
 each service: "Backup 4h · copy 3d · 50.4 MiB", amber when the backup is over 26 hours old or the copy over 9 days. A host whose copy fails keeps its
 older time. The first check of a run opens the copy's config: restic's exit 10 (no repository) starts an init, and any other failure fails that host.
@@ -204,14 +204,26 @@ from the first: `B2_ACCOUNT_INFO=~/.config/b2/account_info_copy uvx --from b2 b2
 write, and restic needs it to remove its lock files), and the lifecycle rule would delete hidden files 22 days later. The weekly `restic check`
 in step 4 fails as soon as packs are hidden, which leaves at least two runs to notice and unhide them with the master key.
 
-**Install or update** on the workstation, after the key files exist: `deploy/restic/copy/install.sh` (copies the scripts to
-`~/.local/share/restic-copy`, builds the image, enables the timer). By hand:
+**Its ssh key.** The job reaches the hosts over ssh three times: for a host's services list before its restore check, to note the copy time,
+and to record the run on Heracles. The timer runs with nobody there to touch a security key, so the job has its own key,
+`~/.ssh/id_restic_copy` (ed25519, no passphrase), and `copy.sh` uses only that one, without reading the ssh config (it takes the address
+and host key alias from it). On each host the key is held to `deploy/restic/copy/remote.sh` by its `authorized_keys` line:
+`restrict,from="<the workstation's tailnet address>",command="~/.local/share/restic-copy/remote.sh"`. That script answers `services`
+(prints `~/docker/restic/stage/job/services`), `noted` (writes `restic-copy.json` from stdin, if it is a copy time and nothing else) and,
+only where the command ends in ` record` (Heracles), `record <0-255>`. A stolen key can read the services lists and set a wrong copy
+time or job result: it reaches no shell, file or port. `deploy/restic/copy/authorize.sh` makes the key and installs both on the hosts,
+logging in as you (one touch each); run it again when `remote.sh` changes or the workstation's tailnet address does. To take the key
+away, delete the `restic-copy` line from each host's `~/.ssh/authorized_keys`.
+
+**Install or update** on the workstation, after the key files exist and `authorize.sh` has run: `deploy/restic/copy/install.sh` (copies
+the scripts to `~/.local/share/restic-copy`, builds the image, enables the timer). By hand:
 
 ```sh
 ~/.local/share/restic-copy/copy.sh                  # a full run, recorded on Heracles
 ~/.local/share/restic-copy/copy.sh atlas            # one host, not recorded
 ~/.local/share/restic-copy/copy.sh verify --dry-run
 ~/.local/share/restic-copy/copy.sh restic atlas snapshots
+~/.local/share/restic-copy/copy.sh ssh atlas services   # what the job's key does on a host
 ```
 
 To restore from the copy without the workstation: restic, the copy key (or the prune key) and the host's `_COPY_PASSWORD`:

@@ -8,6 +8,7 @@ for f in "${COPY_ENV:-$HOME/.config/rootiest/b2-copy.env}" "${PRUNE_ENV:-$HOME/.
   [ -f "$f" ] || { echo "missing $f (hermes docs/backup.md, \"The second copy\")"; exit 1; }
   [ "$(stat -c %a "$f")" = 600 ] || { echo "$f must be mode 0600"; exit 1; }
 done
+[ -f "${COPY_SSH_KEY:-$HOME/.ssh/id_restic_copy}" ] || { echo "no ssh key for the job: run authorize.sh first"; exit 1; }
 mkdir -p "$dest" "$HOME/.local/state/restic-copy" "$HOME/.config/systemd/user"
 install -m 0755 "$here/copy.sh" "$dest/copy.sh"
 install -m 0644 "$here/Dockerfile" "$here/../verify.sh" "$dest/"

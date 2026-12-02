@@ -35,6 +35,10 @@ const (
 	Fail Status = "fail" // it cannot work
 )
 
+// HomeUnasked is the check of a report whose home could not be asked which images it runs (it was restarting, or down): skew was not judged,
+// which is not skew.
+const HomeUnasked = "home"
+
 // Result is one check of one service ("" for a check of the whole group or host).
 type Result struct {
 	Service string `json:"service,omitempty"`
@@ -225,7 +229,7 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 		if h, err := c.HomeImages(ctx); err == nil {
 			home = h
 		} else {
-			add("", "skew", Warn, "the home could not be asked which images it runs (%v): version skew is not judged", err)
+			add("", HomeUnasked, Warn, "the home could not be asked which images it runs (%v): version skew is not judged", err)
 		}
 	}
 

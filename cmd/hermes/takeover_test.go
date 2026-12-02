@@ -242,8 +242,12 @@ func TestATakeoverRefusesImageSkew(t *testing.T) {
 		{Service: "gitea", Check: "network", Status: standby.Fail, Detail: "hooks_net does not exist"},
 		{Service: "pocket-id", Check: "skew", Status: standby.Warn, Detail: "another image here"},
 		{Service: "kutt", Check: "image", Status: standby.Warn, Detail: "would be pulled"},
+		{Check: standby.HomeUnasked, Status: standby.Warn, Detail: "the home could not be asked"},
 	}}
 	got := strings.Join(takeoverProblems(rep, "a"), "\n")
+	if !strings.Contains(got, "home: the home could not be asked") {
+		t.Errorf("a home that could not be asked refuses a takeover (skew was not judged):\n%s", got)
+	}
 	if !strings.Contains(got, "gitea: network") || !strings.Contains(got, "pocket-id: skew") || !strings.Contains(got, "--sync-standby a") || strings.Contains(got, "kutt") {
 		t.Errorf("failures and skew refuse, other warnings do not:\n%s", got)
 	}
@@ -287,5 +291,59 @@ func TestTheStandingCheckTellsOfSkewOncePerChange(t *testing.T) {
 	if len(told) != 3 || !strings.Contains(told[0], "heracles runs other images than atlas for group a") || !strings.Contains(told[0], "--sync-standby a") ||
 		!strings.Contains(told[1], "two") || !strings.Contains(told[2], "two") {
 		t.Errorf("told when it appears, when it changes, and when it comes back after a clean run:\n%s", strings.Join(told, "\n"))
+	}
+}
+
+// A home that cannot be asked (restarting in a deploy) is not skew: nothing is told, and what was told before stands, also across a restart.
+func TestTheStandingCheckIgnoresAnUnaskedHomeAndRemembersWhatItTold(t *testing.T) {
+	skew := func(d string) standby.Report {
+		return standby.Report{Group: "a", Results: []standby.Result{{Service: "pocket-id", Check: "skew", Status: standby.Warn, Detail: d}}}
+	}
+	unasked := standby.Report{Group: "a", Results: []standby.Result{{Check: standby.HomeUnasked, Status: standby.Warn, Detail: "connection refused"}}}
+	path := filepath.Join(t.TempDir(), "standby-skew.json")
+	run := func(reports ...standby.Report) []string {
+		ch := make(chan standby.Report, len(reports))
+		for _, r := range reports {
+			ch <- r
+		}
+		var mu sync.Mutex
+		var told []string
+		done := make(chan struct{})
+		w := &standbyWatch{latest: map[string]standby.Report{}, groups: []string{"a"}, every: time.Millisecond, first: time.Millisecond, self: "atlas",
+			homeOf: func(string) string { return "heracles" }, path: path,
+			notify: func(title, body string) { mu.Lock(); told = append(told, title+" | "+body); mu.Unlock() },
+			run: func(context.Context, string) (standby.Report, error) {
+				select {
+				case r := <-ch:
+					return r, nil
+				default:
+					select {
+					case <-done:
+					default:
+						close(done)
+					}
+					return standby.Report{}, errors.New("nothing more")
+				}
+			}}
+		ctx, cancel := context.WithCancel(context.Background())
+		go w.Run(ctx)
+		<-done
+		cancel()
+		mu.Lock()
+		defer mu.Unlock()
+		return told
+	}
+	if told := run(unasked); len(told) != 0 {
+		t.Errorf("an unasked home was told as skew: %v", told)
+	}
+	if told := run(skew("one"), unasked, skew("one")); len(told) != 1 {
+		t.Errorf("want the skew told once, an unasked home between changing nothing: %v", told)
+	}
+	// A restart (a deploy) with the same skew: not told again.
+	if told := run(unasked, skew("one")); len(told) != 0 {
+		t.Errorf("a restart told the same skew again: %v", told)
+	}
+	if told := run(skew("two")); len(told) != 1 || !strings.Contains(told[0], "two") {
+		t.Errorf("a change after a restart is told: %v", told)
 	}
 }

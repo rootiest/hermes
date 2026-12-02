@@ -119,13 +119,17 @@ func handoverFor(m *manifest.Manifest, group, self, home string, db *state.DB) (
 	}, nil
 }
 
-// takeoverProblems are what refuses a takeover in the standby's report: its failures, and its image skew (hermes #139). A promotion only reports
+// takeoverProblems are what refuses a takeover in the standby's report: its failures, its image skew (hermes #139), and a home that could not be
+// asked, so skew was not judged. A promotion only reports
 // skew (with the home down, another version beats no service); at a takeover nothing is down, so the standby is synced first.
 func takeoverProblems(rep standby.Report, group string) []string {
 	p := rep.Problems()
 	for _, r := range rep.With(standby.Warn) {
-		if r.Check == "skew" {
+		switch r.Check {
+		case "skew":
 			p = append(p, fmt.Sprintf("%s: skew: %s (`hermes update services --sync-standby %s` pulls the home's)", r.Service, r.Detail, group))
+		case standby.HomeUnasked: // skew not judged: no takeover on a guess
+			p = append(p, "home: "+r.Detail)
 		}
 	}
 	return p

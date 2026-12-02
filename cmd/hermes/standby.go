@@ -297,6 +297,46 @@ type standbyWatch struct {
 	notify func(title, body string)
 	self   string
 	homeOf func(group string) string
+	// told is the skew last told, by group; path keeps it across restarts ("": in memory only), so a deploy does not tell it again.
+	told map[string]string
+	path string
+}
+
+// loadTold reads the skew already told; a missing or unreadable file is nothing told.
+func (w *standbyWatch) loadTold() {
+	w.told = map[string]string{}
+	if w.path == "" {
+		return
+	}
+	if b, err := os.ReadFile(w.path); err == nil {
+		if json.Unmarshal(b, &w.told) != nil {
+			w.told = map[string]string{}
+		}
+	}
+}
+
+func (w *standbyWatch) saveTold() {
+	if w.path == "" {
+		return
+	}
+	b, _ := json.Marshal(w.told)
+	err := os.MkdirAll(filepath.Dir(w.path), 0o700)
+	if err == nil {
+		err = os.WriteFile(w.path, b, 0o600)
+	}
+	if err != nil && w.logf != nil {
+		w.logf("standby: cannot write %s: %v", w.path, err)
+	}
+}
+
+// homeAsked says whether the report's home answered which images it runs: without that, skew was not judged.
+func homeAsked(rep standby.Report) bool {
+	for _, r := range rep.Results {
+		if r.Check == standby.HomeUnasked {
+			return false
+		}
+	}
+	return true
 }
 
 // skewOf is the skew lines of a report, the version differences a promotion would meet.
@@ -345,6 +385,7 @@ func (w *standbyWatch) Run(ctx context.Context) {
 	if first == 0 {
 		first = 2 * time.Minute // the daemon has just started: let the catalog and the replica records settle first
 	}
+	w.loadTold()
 	timer := time.NewTimer(first)
 	defer timer.Stop()
 	for {
@@ -362,13 +403,18 @@ func (w *standbyWatch) Run(ctx context.Context) {
 				continue
 			}
 			w.mu.Lock()
-			prev, prevSkew := w.latest[g].Summary(), skewOf(w.latest[g])
+			prev := w.latest[g].Summary()
 			w.latest[g] = rep
 			w.mu.Unlock()
-			if sk := skewOf(rep); sk != "" && sk != prevSkew && w.notify != nil {
-				home := w.homeOf(g)
-				w.notify(fmt.Sprintf("%s runs other images than %s for group %s", w.self, home, g),
-					sk+"\nA promotion would start them, and a newer version may migrate the data so that "+home+" cannot read it back. `hermes update services --sync-standby "+g+"` on "+w.self+" pulls "+home+"'s.")
+			// A home that could not be asked (restarting in a deploy, or down) says nothing of skew: what was told stands until it answers.
+			if sk := skewOf(rep); homeAsked(rep) && sk != w.told[g] {
+				if sk != "" && w.notify != nil {
+					home := w.homeOf(g)
+					w.notify(fmt.Sprintf("%s runs other images than %s for group %s", w.self, home, g),
+						sk+"\nA promotion would start them, and a newer version may migrate the data so that "+home+" cannot read it back. `hermes update services --sync-standby "+g+"` on "+w.self+" pulls "+home+"'s.")
+				}
+				w.told[g] = sk
+				w.saveTold()
 			}
 			if sum := rep.Summary(); sum != prev && w.logf != nil {
 				if sum == "" {
@@ -400,6 +446,7 @@ func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home str
 		return nil, func() {}
 	}
 	w := &standbyWatch{latest: map[string]standby.Report{}, groups: groups, every: standbyWatchEvery, logf: log.Printf, notify: notify, self: self,
+		path:   filepath.Join(dataDir(), "standby-skew.json"),
 		homeOf: func(g string) string { return m.FailoverGroups[g].Home },
 		run: func(ctx context.Context, g string) (standby.Report, error) {
 			return daemonStandbyChecker(m, g, self, home, db).Run(ctx)

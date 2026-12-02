@@ -266,8 +266,13 @@ func TestVersionSkewAgainstTheHomeIsAWarning(t *testing.T) {
 	}
 	c.HomeImages = func(context.Context) (map[string]string, error) { return nil, errors.New("the home does not answer") }
 	rep, _ = c.Run(context.Background())
-	if r := find(rep, "", "skew"); r == nil || r.Status != Warn || !strings.Contains(r.Detail, "not judged") {
+	if r := find(rep, "", HomeUnasked); r == nil || r.Status != Warn || !strings.Contains(r.Detail, "not judged") {
 		t.Errorf("an unreachable home is said, not guessed: %+v", r)
+	}
+	for _, r := range rep.Results {
+		if r.Check == "skew" {
+			t.Errorf("an unreachable home is not skew: %+v", r)
+		}
 	}
 }
 

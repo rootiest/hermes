@@ -43,7 +43,7 @@ var completionCommands = []compCmd{
 	{"update", "update this host's services, or a group's on the standby and the home", []string{"all", "services"}},
 	{"dns", "the public names' DNS records against the manifest", []string{"plan", "live", "apply"}},
 	{"docs", "write the estate's reference files from the fleet view", nil},
-	{"compose", "this host's Compose projects against the compose standard", []string{"check", "trim"}},
+	{"compose", "this host's Compose projects against the compose standard", []string{"check", "trim", "perms"}},
 	{"completion", "print shell completions (fish)", []string{"fish"}},
 	{"help", "print the help", nil},
 }

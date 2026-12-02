@@ -15,13 +15,17 @@ import (
 )
 
 const composeUsage = `usage: hermes compose check [--manifest F] [--host H] [--json] [<project dir>...]
-       hermes compose trim [--keep N] [--dry-run] [<project dir>...]`
+       hermes compose trim [--keep N] [--dry-run] [<project dir>...]
+       hermes compose perms [--dry-run] [--json] [<path>...]`
 
 // runCompose is hermes compose check: this host's Compose projects against the compose standard. Exit 0 clean (warnings allowed), 1 errors,
-// 2 could not check. hermes compose trim is the daemon's .bak/ trimming, run by hand.
+// 2 could not check. hermes compose trim is the daemon's .bak/ trimming, run by hand; hermes compose perms takes files back to the owner.
 func runCompose(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "trim" {
 		return runComposeTrim(args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "perms" {
+		return runComposePerms(args[1:], stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "check" {
 		fmt.Fprintln(stderr, composeUsage)

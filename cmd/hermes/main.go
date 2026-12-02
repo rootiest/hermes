@@ -106,6 +106,7 @@ Commands:
   catalog [flags]            what runs on this host now (services, containers, memory, exposed ports)
   drift [flags]              differences between the manifest and what runs (exit 1 if any is an error)
   compose check [dir...]     this host's Compose projects against the compose standard (exit 1 if any is an error)
+  compose perms [path...]    take files in ~/docker back to the owner after an agent's edit replaced them; env files made private (docs/compose.md)
   completion fish            print fish completions: hermes completion fish > ~/.config/fish/completions/hermes.fish
   help                       print this help
 

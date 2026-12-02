@@ -1,4 +1,4 @@
-# hermes compose check
+# hermes compose
 
 Checks this host's Compose projects against the compose standard (rootiest-infra `docs/compose-standard.md`, which defines the rules and their ids).
 
@@ -24,6 +24,38 @@ ones, printing each. Only regular files named `<file>.<YYYYMMDDHHMMSS>` count, a
 older name such as `catalog.json.bak-heartbeat`, a folder, a symlink) is left for a person, since its age cannot be read from its name. Folders
 whose name starts with a dot (`.retired/`) are not projects and are not trimmed. `--dry-run` removes nothing. The daemon does the same on its own
 (below); run it by hand to see what it would do. Exit 0 done, 1 a folder could not be read or a copy removed, 2 bad usage.
+
+```
+hermes compose perms [--dry-run] [--json] [--manifest F] [--host H] [<path>...]
+```
+
+Hands files under `~/docker` back to the owner after another account replaced them. An edit that writes a temporary file and renames it over the
+old one (`sed -i`, most editors, `scp`) leaves a new file owned by the editing account (the `agents` user), with that account's umask and the
+folder's default ACL: an env file then breaks `K2`, and the file is no longer the owner's. The owner cannot `chown` or `chmod` a file it does not
+own, so Hermes, running as the owner (for `agents`, through its `sudo` wrapper), copies each such file into a new one in the same folder and
+renames that over it.
+
+- **Whose files.** Files owned by one of the host's `secret_readers` (the `agents` user) are taken back. The owner's own env files that break
+  `K2` are tightened in place. Files of any other account (root, a container's user) are left alone.
+- **What the copy keeps.** The content and the times. Every account keeps the rights it had: the old owner gets them as a named ACL entry,
+  other named entries stay, and the owning group, which is now the owner's, gets only what others already had. Setuid, setgid and sticky
+  bits are dropped. Nothing gets a right it did not have.
+- **Env files** that `K2` judges (in a project's folder or its `.bak/`, not `.env.example`) are also made private: the owner, and the
+  `secret_readers` that had a right, only. A `.env` written by `agents` comes out `0660` (owner and `agents` read-write, nothing else).
+- **Limits.** Only regular files with a single link and at most 64 MiB are copied; a file with hard links or a larger one is listed as
+  skipped. Symlinks are never followed, nothing outside `~/docker` is reached (Go's `os.Root`), `.git` folders are not entered, and a file
+  that changes while it is copied is left for the next run. Folders keep their owner.
+- **Paths** are relative to `~/docker`, or absolute under it; `/home/agents/docker/...` (the `agents` user's link) stands for the same files.
+  None means all of `~/docker`. `~/docker` is the owner's home from the account database, never `$HOME`.
+- **Env files' content** is read only to be copied into the new file; it is never printed, logged or kept.
+
+It prints each file (`reowned`, `tightened` or `skipped`, the mode before and after; with `--dry-run`, `would be ...`), then checks the
+projects it touched and prints any `K2` finding left. Exit 0 when everything is the owner's and `K2` passes, 1 when a file was skipped or
+`K2` still fails, 2 when it could not run. A container that bind-mounts one of the replaced files by itself (not its folder) keeps reading
+the old copy until it is restarted, as after any such edit.
+
+Run it right after editing in `~/docker`: the daemon tells only an error two checks in a row find (below), so a fix within about ten minutes
+sends no notice.
 
 ## Rules checked
 
@@ -88,7 +120,8 @@ does (it logs each copy it removes), and adds the findings to this host's drift
 (`hermes drift`, `GET /v1/drift`, `fleet.sh drift`) as `compose:<rule>`, with the project as the service and the Compose service as the container.
 An error of the standard is drift at `warn` (it is reported, it does not page); a warning is `info` (shown with `--all`).
 
-Errors that were not there before send one `notice` (`<host>: N new compose standard error(s)`), at most one a day per host; new errors found
-within the day wait for the next notice. What has been told is kept in `~/.local/share/hermes/compose-check.json`, so a restart does not send it
+Errors that were not there before, and that two checks in a row find (10 minutes apart), send one `notice` (`<host>: N new compose standard
+error(s)`), at most one a day per host; new errors found within the day wait for the next notice. An error gone by the second check (an edit
+fixed with `hermes compose perms`) is never told; it is still drift while it lasts. What has been told is kept in `~/.local/share/hermes/compose-check.json`, so a restart does not send it
 again. The first run on a host notifies nothing: the errors already there are known (the standard's phase 3 list). An error that is fixed and
 comes back is new again. Delete the file to take the current errors as known again.

@@ -41,8 +41,21 @@ func TestComposeWatch(t *testing.T) {
 		t.Fatalf("drift: %+v", ds)
 	}
 
-	// A new error: one notice.
+	// A new error that the next check no longer finds (an edit fixed in minutes): no notice.
+	current = append(current, e("K2", "memos"))
+	w.once()
+	current = current[:1]
+	w.once()
+	if len(sent) != 0 {
+		t.Fatalf("an error found once was notified: %v", sent)
+	}
+
+	// A new error: one notice, once a second check finds it too.
 	current = append(current, e("S1", "vaultwarden"))
+	w.once()
+	if len(sent) != 0 {
+		t.Fatalf("notified on the first check that found it: %v", sent)
+	}
 	w.once()
 	if len(sent) != 1 {
 		t.Fatalf("want one notice, got %v", sent)
@@ -51,6 +64,7 @@ func TestComposeWatch(t *testing.T) {
 	// Another new one the same day waits; the next day it is sent.
 	current = append(current, e("K1", "opengist"))
 	now = now.Add(time.Hour)
+	w.once()
 	w.once()
 	if len(sent) != 1 {
 		t.Fatalf("a second notice the same day: %v", sent)
@@ -73,6 +87,7 @@ func TestComposeWatch(t *testing.T) {
 	w.once()
 	current = append(current, e("S1", "vaultwarden"))
 	now = now.Add(48 * time.Hour)
+	w.once()
 	w.once()
 	if len(sent) != 3 {
 		t.Fatalf("an error that came back was not notified: %v", sent)

@@ -26,8 +26,8 @@ const composeWatchEvery = 10 * time.Minute
 // composeNoticeEvery is the least time between two notices of new compose errors on one host.
 const composeNoticeEvery = 24 * time.Hour
 
-// composeWatch runs hermes compose check in the daemon: its findings become drift (compose:<rule>), and errors that were not there before become one
-// notice, at most one a day. Before each check it trims every project's .bak/ to the newest composecheck.BackupKeep copies of each file. What it has told the owner about is kept in a file, so a restart (every deploy) does not tell it again.
+// composeWatch runs hermes compose check in the daemon: its findings become drift (compose:<rule>), and errors that were not there before, and that
+// two checks in a row found, become one notice, at most one a day. Before each check it trims every project's .bak/ to the newest composecheck.BackupKeep copies of each file. What it has told the owner about is kept in a file, so a restart (every deploy) does not tell it again.
 type composeWatch struct {
 	mu     sync.Mutex
 	latest []composecheck.Finding
@@ -46,6 +46,9 @@ type composeWatch struct {
 type composeSeen struct {
 	Sent time.Time `json:"sent"` // the last notice
 	Seen []string  `json:"seen"` // the errors told (or present when the file was first written), as findingKey
+	// Pending are new errors found by the last check and not told yet. An error is told only once two checks in a row find it, so one an edit
+	// leaves for a few minutes (an agent's replaced .env, fixed with hermes compose perms) is never news.
+	Pending []string `json:"pending,omitempty"`
 }
 
 func findingKey(f composecheck.Finding) string { return f.Rule + " " + f.Project + "/" + f.Service }
@@ -139,16 +142,28 @@ func (w *composeWatch) once() {
 		w.save(composeSeen{Seen: keys})
 		return
 	}
-	var fresh []composecheck.Finding
+	var fresh, ripe []composecheck.Finding // new errors; those the check before found too
+	var pending []string
 	for _, f := range errs {
-		if !slices.Contains(st.Seen, findingKey(f)) {
+		if k := findingKey(f); !slices.Contains(st.Seen, k) {
 			fresh = append(fresh, f)
+			pending = append(pending, k)
+			if slices.Contains(st.Pending, k) {
+				ripe = append(ripe, f)
+			}
+		}
+	}
+	// Forget what was fixed (so it is news if it comes back).
+	var kept []string
+	for _, k := range st.Seen {
+		if slices.Contains(keys, k) {
+			kept = append(kept, k)
 		}
 	}
 	now := w.now()
-	if len(fresh) > 0 && w.notify != nil && now.Sub(st.Sent) >= composeNoticeEvery {
+	if len(ripe) > 0 && w.notify != nil && now.Sub(st.Sent) >= composeNoticeEvery {
 		var body strings.Builder
-		for _, f := range fresh {
+		for _, f := range ripe {
 			who := f.Project
 			if f.Service != "" {
 				who += "/" + f.Service
@@ -156,19 +171,22 @@ func (w *composeWatch) once() {
 			fmt.Fprintf(&body, "%s %s: %s\n", f.Rule, who, f.Detail)
 		}
 		body.WriteString("\n`hermes compose check` on " + w.self + " lists every finding; the rules are in rootiest-infra docs/compose-standard.md.")
-		w.notify(fmt.Sprintf("%s: %d new compose standard error(s)", w.self, len(fresh)), body.String())
-		w.save(composeSeen{Sent: now, Seen: keys})
+		w.notify(fmt.Sprintf("%s: %d new compose standard error(s)", w.self, len(ripe)), body.String())
+		var still []string // found once only: they wait for the next check
+		for _, f := range ripe {
+			kept = append(kept, findingKey(f))
+		}
+		for _, k := range pending {
+			if !slices.Contains(kept, k) {
+				still = append(still, k)
+			}
+		}
+		w.save(composeSeen{Sent: now, Seen: kept, Pending: still})
 		return
 	}
-	// Forget what was fixed (so it is news if it comes back); keep what is new but not told yet out of Seen, so the next notice carries it.
-	var kept []string
-	for _, k := range st.Seen {
-		if slices.Contains(keys, k) {
-			kept = append(kept, k)
-		}
-	}
-	if !slices.Equal(kept, st.Seen) {
-		w.save(composeSeen{Sent: st.Sent, Seen: kept})
+	// What is new but not told yet stays out of Seen, so the next notice carries it.
+	if !slices.Equal(kept, st.Seen) || !slices.Equal(pending, st.Pending) {
+		w.save(composeSeen{Sent: st.Sent, Seen: kept, Pending: pending})
 	}
 }
 

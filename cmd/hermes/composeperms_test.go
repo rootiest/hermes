@@ -3,7 +3,12 @@
 
 package main
 
-import "testing"
+import (
+	"flag"
+	"io"
+	"slices"
+	"testing"
+)
 
 func TestStacksRel(t *testing.T) {
 	root := "/home/rootiest/docker"
@@ -26,5 +31,30 @@ func TestStacksRel(t *testing.T) {
 		if got, err := stacksRel(root, bad); err == nil {
 			t.Errorf("%s: accepted as %q", bad, got)
 		}
+	}
+}
+
+func TestParseInterspersed(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		rest []string
+		dry  bool
+	}{
+		{[]string{"pds", "--dry-run"}, []string{"pds"}, true},
+		{[]string{"--dry-run", "pds", "memos/.env"}, []string{"pds", "memos/.env"}, true},
+		{[]string{"pds", "memos"}, []string{"pds", "memos"}, false},
+		{nil, nil, false},
+	} {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		dry := fs.Bool("dry-run", false, "")
+		rest, err := parseInterspersed(fs, c.args)
+		if err != nil || !slices.Equal(rest, c.rest) || *dry != c.dry {
+			t.Errorf("%v: got %v dry=%v %v", c.args, rest, *dry, err)
+		}
+	}
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if _, err := parseInterspersed(fs, []string{"pds", "--bogus"}); err == nil {
+		t.Error("an unknown flag after a path was accepted")
 	}
 }

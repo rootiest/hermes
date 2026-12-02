@@ -4,9 +4,11 @@
 package composecheck
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -96,7 +98,7 @@ func TestFixPerms(t *testing.T) {
 	mtime := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
 	files := map[string]os.FileMode{
 		"app/.env": 0o644, "app/compose.yaml": 0o644, "app/.bak/.env.20261130080000": 0o644, "app/config/nested.env": 0o644,
-		"app/.env.example": 0o644, "app/run.sh": 0o4755, "app/.git/HEAD": 0o644, "app/linked": 0o644,
+		"app/.env.example": 0o644, "app/run.sh": 0o4755, "app/.git/HEAD": 0o644, "app/linked": 0o644, "app/secrets/pw": 0o600,
 	}
 	for p, m := range files {
 		full := filepath.Join(root, p)
@@ -113,6 +115,9 @@ func TestFixPerms(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Chmod(filepath.Join(root, "app/secrets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Link(filepath.Join(root, "app/linked"), filepath.Join(root, "app/linked2")); err != nil {
 		t.Fatal(err)
 	}
@@ -123,39 +128,59 @@ func TestFixPerms(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The test cannot own files as two accounts: Owner is someone else and the test's own account is the reader whose files are taken back.
-	o := PermsOptions{Root: root, Owner: 4242, Readers: map[uint32]string{me: "agents"}, DryRun: true}
-	before := inode(t, filepath.Join(root, "app/.env"))
+	// The test cannot own files as two accounts: Owner is someone else, the test's own account is the reader whose entries are handed back, and
+	// the chown only records what it was asked.
+	var chowned []string
+	o := PermsOptions{Root: root, Owner: 4242, Readers: map[uint32]string{me: "agents"}, DryRun: true, assumeChowned: true,
+		Chown: func(rels []string) error { chowned = append(chowned, rels...); return nil }}
+	inodes := map[string]uint64{}
+	for p := range files {
+		inodes[p] = inode(t, filepath.Join(root, p))
+	}
 	got, err := FixPerms(o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var paths []string
 	for _, c := range got {
-		paths = append(paths, c.Path+" "+c.Action)
+		paths = append(paths, c.Path+" "+c.Kind+" "+c.Action)
 	}
 	want := []string{
-		"app/.bak/.env.20261130080000 reowned", "app/.env reowned", "app/.env.example reowned", "app/compose.yaml reowned",
-		"app/config/nested.env reowned", "app/linked skipped", "app/linked2 skipped", "app/run.sh reowned",
+		"app dir reowned", "app/.bak dir reowned", "app/.bak/.env.20261130080000 file reowned", "app/.env file reowned",
+		"app/.env.example file reowned", "app/.git dir reowned", "app/.git/HEAD file reowned", "app/compose.yaml file reowned",
+		"app/config dir reowned", "app/config/nested.env file reowned", "app/escape symlink reowned", "app/linked file reowned",
+		"app/linked2 file reowned", "app/run.sh file reowned", "app/secrets dir reowned", "app/secrets/pw file reowned",
 	}
 	if !slices.Equal(paths, want) {
 		t.Fatalf("dry run:\n got %v\nwant %v", paths, want)
 	}
-	if inode(t, filepath.Join(root, "app/.env")) != before {
-		t.Fatal("a dry run replaced a file")
+	if len(chowned) != 0 {
+		t.Fatalf("a dry run chowned %v", chowned)
+	}
+	if st, _ := os.Stat(filepath.Join(root, "app/.env")); st.Mode().Perm() != 0o644 {
+		t.Fatal("a dry run changed a mode")
 	}
 
 	o.DryRun = false
-	if _, err := FixPerms(o); err != nil {
+	got, err = FixPerms(o)
+	if err != nil {
 		t.Fatal(err)
 	}
-	env := filepath.Join(root, "app/.env")
-	if inode(t, env) == before {
-		t.Error(".env was not replaced")
+	if len(got) != len(want) || slices.ContainsFunc(got, func(c PermsChange) bool { return c.Action != "reowned" }) {
+		t.Fatalf("got %+v", got)
+	}
+	slices.Sort(chowned)
+	var wantChown []string
+	for _, w := range want {
+		wantChown = append(wantChown, strings.Fields(w)[0])
+	}
+	if !slices.Equal(chowned, wantChown) {
+		t.Errorf("chowned %v, want %v", chowned, wantChown)
 	}
 	modes := map[string]os.FileMode{
 		"app/.env": 0o660, "app/.bak/.env.20261130080000": 0o660, "app/compose.yaml": 0o664, "app/.env.example": 0o664,
-		"app/config/nested.env": 0o664, "app/run.sh": 0o775, "app/.git/HEAD": 0o644, "app/linked": 0o644,
+		"app/config/nested.env": 0o664, "app/run.sh": 0o775, "app/.git/HEAD": 0o664, "app/linked": 0o664, "app/secrets/pw": 0o660,
+		"app": 0o775, "app/secrets": 0o770,
 	}
 	for p, m := range modes {
 		full := filepath.Join(root, p)
@@ -163,14 +188,20 @@ func TestFixPerms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Mode()&0o7777 != m {
-			t.Errorf("%s: mode %04o, want %04o", p, st.Mode()&0o7777, m)
+		if st.Mode()&(os.ModePerm|os.ModeSetuid|os.ModeSetgid) != m {
+			t.Errorf("%s: mode %v, want %04o", p, st.Mode(), m)
+		}
+		if st.IsDir() {
+			continue
 		}
 		if b, _ := os.ReadFile(full); string(b) != "content of "+p {
 			t.Errorf("%s: content %q", p, b)
 		}
 		if !st.ModTime().Equal(mtime) {
 			t.Errorf("%s: mtime %v, want %v", p, st.ModTime(), mtime)
+		}
+		if inode(t, full) != inodes[p] {
+			t.Errorf("%s: replaced, not changed in place", p)
 		}
 	}
 	if b, _ := os.ReadFile(outside); string(b) != "not ours" {
@@ -179,8 +210,18 @@ func TestFixPerms(t *testing.T) {
 	if st, _ := os.Stat(outside); st.Mode().Perm() != 0o644 {
 		t.Error("the symlink's target mode changed")
 	}
-	if leftovers, _ := filepath.Glob(filepath.Join(root, "app/.hermes-perms-*")); len(leftovers) != 0 {
-		t.Errorf("temporary files left: %v", leftovers)
+
+	// A failed chown changes nothing and is an error.
+	if err := os.Chmod(filepath.Join(root, "app/compose.yaml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o.Chown = func([]string) error { return errors.New("no docker") }
+	got, err = FixPerms(o)
+	if err == nil || slices.ContainsFunc(got, func(c PermsChange) bool { return c.Action != "skipped" }) {
+		t.Errorf("a failed chown: %+v %v", got, err)
+	}
+	if st, _ := os.Stat(filepath.Join(root, "app/compose.yaml")); st.Mode().Perm() != 0o644 {
+		t.Error("a failed chown still changed a mode")
 	}
 
 	// Outside the root is refused.

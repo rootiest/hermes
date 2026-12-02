@@ -12,7 +12,7 @@ the source and regenerate.
 
 - [manifest.md](manifest.md): the manifest schema and how to validate one.
 - [catalog.md](catalog.md): `hermes catalog` and `hermes drift`, what they record and the drift codes.
-- [compose.md](compose.md): `hermes compose check`, the compose standard's rules as Hermes checks them, and their exceptions; `hermes compose perms`, which hands files an agent's edit replaced back to the owner.
+- [compose.md](compose.md): `hermes compose check`, the compose standard's rules as Hermes checks them, and their exceptions; `hermes compose perms`, which hands what the agents user created or replaced in `~/docker` back to the owner.
 - [api.md](api.md): `hermes run`, the endpoints and who may call them.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
 - [ship-it.md](ship-it.md): the rules for pull requests, merging and deploying, step by step.

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -16,15 +17,18 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/composecheck"
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 )
 
 const composePermsUsage = `usage: hermes compose perms [--dry-run] [--json] [--manifest F] [--host H] [<path>...]
 
-Takes files under ~/docker back to the owner after an edit by another account (the host's secret_readers, the agents user) replaced them:
-the file is copied to the owner and renamed over itself, keeping its content, times and every account's rights, and env files are made
-private (K2). Paths are relative to ~/docker, or absolute under it (an agents user's ~/docker link is understood); none means all of it.`
+Hands files, folders and symlinks under ~/docker that another account (the host's secret_readers, the agents user) owns back to the
+owner: chowned in place as root in Hermes's helper container, keeping every account's rights, with env files made private (K2). Paths are
+relative to ~/docker, or absolute under it (an agents user's ~/docker link is understood); none means all of it. Flags may come before or
+after the paths.`
 
 // agentsDockerRE is a path under some account's ~/docker link: /home/agents/docker/x is the owner's ~/docker/x.
 var agentsDockerRE = regexp.MustCompile(`^/home/[^/]+/docker(/|$)`)
@@ -39,7 +43,8 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 	host := fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
 	dry := fs.Bool("dry-run", false, "change nothing; list what would change")
 	asJSON := fs.Bool("json", false, "print JSON")
-	if err := fs.Parse(args); err != nil {
+	args2, err := parseInterspersed(fs, args)
+	if err != nil {
 		return 2
 	}
 	uid := os.Getuid()
@@ -70,7 +75,7 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	var rels []string
-	for _, a := range fs.Args() {
+	for _, a := range args2 {
 		rel, err := stacksRel(root, a)
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -78,7 +83,27 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 		}
 		rels = append(rels, rel)
 	}
-	changes, ferr := composecheck.FixPerms(composecheck.PermsOptions{Root: root, Paths: rels, Owner: uint32(uid), Readers: readers, DryRun: *dry})
+	chown := func(rels []string) error {
+		// As root in the helper container, ~/docker at /w: chown -h never follows a symlink, and one inside the tree cannot reach past the
+		// container's own files.
+		for len(rels) > 0 {
+			n := min(len(rels), 200)
+			q := make([]string, n)
+			for i, r := range rels[:n] {
+				q[i] = shQuote("/w/" + r)
+			}
+			script := fmt.Sprintf("chown -h %d:%d -- %s", uid, os.Getgid(), strings.Join(q, " "))
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			err := executor.DockerRoot{}.Run(ctx, []executor.Mount{{Host: root, Container: "/w"}}, script)
+			cancel()
+			if err != nil {
+				return err
+			}
+			rels = rels[n:]
+		}
+		return nil
+	}
+	changes, ferr := composecheck.FixPerms(composecheck.PermsOptions{Root: root, Paths: rels, Owner: uint32(uid), Readers: readers, Chown: chown, DryRun: *dry})
 
 	// What K2 still says about the projects looked at, once the files are fixed.
 	var k2 []composecheck.Finding
@@ -86,7 +111,7 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 		var dirs []string
 		for _, c := range changes {
 			p := strings.SplitN(c.Path, "/", 2)[0]
-			if d := filepath.Join(root, p); len(strings.Split(c.Path, "/")) > 1 && !slices.Contains(dirs, d) {
+			if d := filepath.Join(root, p); (strings.Contains(c.Path, "/") || c.Kind == "dir") && !slices.Contains(dirs, d) {
 				dirs = append(dirs, d)
 			}
 		}
@@ -120,7 +145,6 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 		}
 	} else {
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-		reowned := false
 		for _, c := range changes {
 			action := c.Action
 			if *dry && c.Action != "skipped" {
@@ -128,12 +152,15 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 			}
 			switch c.Action {
 			case "skipped":
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", action, c.Path, c.OldMode, c.Reason)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", action, c.Kind, c.Path, c.OldMode, c.Reason)
 			case "reowned":
-				reowned = true
-				fmt.Fprintf(tw, "%s\t%s\t%s -> %s\tfrom %s\n", action, c.Path, c.OldMode, c.NewMode, c.From)
+				modes := c.OldMode + " -> " + c.NewMode
+				if c.Kind == "symlink" {
+					modes = ""
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\tfrom %s\n", action, c.Kind, c.Path, modes, c.From)
 			default:
-				fmt.Fprintf(tw, "%s\t%s\t%s -> %s\t\n", action, c.Path, c.OldMode, c.NewMode)
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s -> %s\t\n", action, c.Kind, c.Path, c.OldMode, c.NewMode)
 			}
 		}
 		tw.Flush()
@@ -142,9 +169,6 @@ func runComposePerms(args []string, stdout, stderr io.Writer) int {
 		}
 		for _, f := range k2 {
 			fmt.Fprintf(stdout, "K2 still fails: %s %s\n", f.Project, f.Detail)
-		}
-		if reowned && !*dry {
-			fmt.Fprintln(stdout, "A container that mounts one of these files by itself (not its folder) keeps the old copy until it is restarted.")
 		}
 	}
 	if ferr != nil {

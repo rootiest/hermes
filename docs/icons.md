@@ -96,8 +96,9 @@ file written where the group is not served would be replaced by the failback. A 
 **The record.** Each applied run makes a folder, `<time>-<service>`, under `--backup-dir` (on a host `~/.local/share/hermes/icon-backups`,
 which the restic job backs up; on the workstation `~/projects/rootiest-icons/backup`): the old files at their paths (`file/...`,
 `container/<name>/...`, `url/<host>/...`) and `deploy.json` (per target the source, where, adapter, old and new SHA-256, the upstream commit
-and the result). To roll back, copy a file back from there (or upload it again with `rid.sh`). The renders that are not targets (Vaultwarden's
-290×60 logos, Kutt's `favicon-196x196.png` and `logo.png`) stay by hand, as rootiest-icons `docs/deployments.md` describes.
+and the result). To roll back, copy a file back from there (or upload it again with `rid.sh`). Files a service needs in a shape of
+its own (Vaultwarden's 290×60 logos, Kutt's `favicon-196x196.png` and `logo.png`) are published by rootiest-icons under `services/<service>/`
+and are targets like any other.
 
 ## What is stored
 

@@ -1,6 +1,6 @@
 # The weekly fleet digest
 
-Status: **plan, for the owner's review** (decisions 11 and 12 in [notify.md](notify.md), 2026-12-04). Nothing here is built yet; the open questions are at the end.
+Status: **plan, agreed with the owner on 2026-12-04** (decisions 11 and 12 in [notify.md](notify.md), 2026-12-04). Nothing here is built yet; the decisions are at the end.
 
 **Goal:** one message a week that says how the whole fleet did since the last one, instead of a push per host per night. Successful updates are only told
 here. Something that needs a person is still told the moment it happens, as today, **and** again in the digest, so the week reads in one place.
@@ -86,7 +86,7 @@ newer versions and icons do not make a week unclean: they are news, not problems
 
 The text is plain, with light Markdown (`**bold**` headings, `- ` lists), so it reads as is in an email and renders in Mattermost. It is cut short,
 with a line saying how much was left out, at the notification body's limit (16 KB); the email and the Mattermost post carry the same text. An HTML
-email part is not in this plan (see questions).
+email part comes later (decision 2).
 
 ## Routes
 
@@ -117,12 +117,12 @@ One pull request each, in this order:
    (a clean week, a bad week, an unreachable host and the week after, a digest that could not be sent).
 4. **rootiest-infra**: the notifiers and routes (once #323 and #324 are deployed), the task in `dry-run` on Heracles, the secrets on every host.
 5. After a week or two of reading dry-run digests: the task `on`, then the icon section and `icon-digest` off.
+6. The HTML part of the email (decision 2).
 
-## Open questions
+## Decisions (owner, 2026-12-04)
 
-1. **A Monday the witness misses.** A weekday slot that passed while Hermes was down is skipped today, so a witness down at 10:00 Monday sends no
-   digest until the next Monday. Proposed: the `digest` task catches up when its last delivered digest is more than 7 days and 1 hour old, at the next
-   start. (The window rule above already makes the late digest complete.)
-2. **An HTML part** for the email (a table per section, colours for severity). Plain text is enough to start; worth adding later?
-3. **Drills.** A failover drill raises `critical` messages by design. Proposed: listed under Issues like any other, marked "drill", and not counted
-   against a clean week.
+| # | Question | Decision |
+|---|---|---|
+| 1 | A Monday the witness misses | The `digest` task **catches up**: at the next start, when its last delivered digest is more than 7 days and 1 hour old, it runs a minute after Hermes starts (the window rule makes the late digest complete) |
+| 2 | An HTML part for the email | **Yes, long term.** Plain text with light Markdown first; an HTML part (a table per section, a colour per severity) follows as its own piece, with the plain text kept as the other part |
+| 3 | Drills | Listed under Issues like any other event, marked **drill**, and not counted against a clean week |

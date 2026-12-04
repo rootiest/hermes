@@ -7,6 +7,7 @@ package digest
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -36,7 +37,11 @@ type History struct {
 	Notifications []Note                `json:"notifications"`
 	Failover      []state.FailoverEvent `json:"failover"`
 	Problems      []string              `json:"problems"`
+	Held          []string              `json:"held,omitempty"` // updates a check holds and newer versions outside the range, as the last update run saw them
 }
+
+// HeldKey is the state database key (the policy-state table) under which the update task keeps Held.
+const HeldKey = "task:update:held"
 
 // Note is one notification as a history carries it.
 type Note struct {
@@ -81,6 +86,13 @@ func Collect(ctx context.Context, db *state.DB, self string, since, now time.Tim
 		if FailoverKinds[e.Kind] && e.At.Before(h.Until) {
 			h.Failover = append(h.Failover, e)
 		}
+	}
+	b, at, err := db.LoadShadow(ctx, HeldKey)
+	if err != nil {
+		return nil, err
+	}
+	if b != nil && at.After(now.Add(-MaxWindow)) { // older: the update task no longer runs here
+		_ = json.Unmarshal(b, &h.Held)
 	}
 	if problems != nil {
 		h.Problems = append(h.Problems, problems(ctx)...)

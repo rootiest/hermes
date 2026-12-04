@@ -129,3 +129,24 @@ func TestAMissedMondayIsCaughtUp(t *testing.T) {
 		t.Errorf("missed by 20 minutes: %s", s.initialDue(bg, e, late))
 	}
 }
+
+func TestADigestOnDemandLeavesTheWeeklyOneAlone(t *testing.T) {
+	r := newFleetRig(t, manifest.ModeOn)
+	r.run(t)
+	weekly := r.now
+	r.sent, r.now = nil, r.now.Add(48*time.Hour)
+	r.fill = func(h *digest.History) { h.Problems = []string{"disk low"} }
+	r.d.OnDemand = true
+	if run, err := r.g.r.Run(bg, "digest", RunOptions{Manual: true, Apply: true}); err != nil || run.Status != state.StatusOK {
+		t.Fatalf("%+v %v", run, err)
+	}
+	if len(r.sent) != 1 || !strings.HasPrefix(r.sent[0], "digest | ") {
+		t.Errorf("the digest, without the push: %v", r.sent)
+	}
+	if !r.since["atlas"].Equal(r.now.Add(-digestFirst)) {
+		t.Errorf("it covers the last 7 days: %s", r.since["atlas"])
+	}
+	if m := r.d.marks(bg); !m.Delivered.Equal(weekly) || !m.Hosts["atlas"].Equal(weekly) {
+		t.Errorf("the weekly digest's marks moved: %+v", m)
+	}
+}

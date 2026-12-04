@@ -205,6 +205,17 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "%s: %d objects, %d bytes%s\n", rest[0], len(p.Items), total, note(p.Note))
 		printItems(stdout, itemsOf(p))
 	case "run":
+		if rest[0] == "digest" && *apply {
+			noSecrets := ""
+			e, db, err := loadNotifyEngine(notifyCommon{manifest: &mp, host: &self, state: statePath, secrets: &noSecrets}, true)
+			if err != nil {
+				fmt.Fprintf(stderr, "hermes: the digest cannot be sent: %v\n", err)
+				return 1
+			}
+			defer db.Close()
+			send := digestSender(e, self)
+			taskRouteSend.Store(&send)
+		}
 		run, err := r.Run(ctx, rest[0], tasks.RunOptions{Apply: *apply, Large: *large, Manual: true})
 		if err != nil {
 			return taskErr(stderr, err)

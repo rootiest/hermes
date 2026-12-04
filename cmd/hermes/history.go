@@ -22,6 +22,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/digest"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/tasks"
 )
@@ -53,11 +54,27 @@ func currentProblems() func(context.Context) []string {
 	return nil
 }
 
-// taskRouteSend sends a message on a named route through this host's notification engine; the daemon sets it once the engine is up (nil: the
-// digest cannot be sent, and its run says so).
+// digestSender sends the digest's messages with a notification engine.
+func digestSender(e *notify.Engine, self string) func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error {
+	return func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error {
+		msg := notify.Message{Source: self + "/digest", Route: route, Severity: severity, Title: title, Body: body, Key: key, NoDedupe: true}
+		if len(data) > 0 {
+			msg.Event, msg.Data = "digest.weekly", data
+		}
+		rc, err := e.Send(ctx, msg)
+		if err == nil && rc.Status != state.NotifyDelivered && rc.Status != state.NotifyQueued {
+			err = fmt.Errorf("not delivered (%s): %s", rc.Status, rc.Error)
+		}
+		return err
+	}
+}
+
+// taskRouteSend sends a message on a named route through this host's notification engine; the daemon sets it once the engine is up, and a digest
+// run by hand with an engine of its own (nil: the digest cannot be sent, and its run says so).
 var taskRouteSend atomic.Pointer[func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error]
 
-// newFleetDigest is the witness's weekly fleet digest (docs/digest.md): it asks each host for its history over the API, and itself directly.
+// newFleetDigest is the witness's weekly fleet digest (docs/digest.md): it asks each host for its history over the API, and itself directly. On the
+// command line (no local view) it is the digest on demand, and asks this host's daemon like any other: only the daemon knows what is wrong now.
 func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.View, db *state.DB, logf func(string, ...any)) *tasks.FleetDigest {
 	hosts := make([]string, 0, len(m.Hosts))
 	for h := range m.Hosts {
@@ -66,9 +83,9 @@ func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.Vie
 	sort.Strings(hosts)
 	client := &http.Client{Timeout: 30 * time.Second}
 	return &tasks.FleetDigest{
-		Hosts: hosts, State: db, Logf: logf,
+		Hosts: hosts, State: db, Logf: logf, OnDemand: local == nil,
 		Fetch: func(ctx context.Context, host string, since time.Time) (*digest.History, error) {
-			if host == self {
+			if host == self && local != nil {
 				return digest.Collect(ctx, db, self, since, time.Now(), currentProblems())
 			}
 			return fetchHistory(ctx, client, "http://"+net.JoinHostPort(m.Hosts[host].Tailnet, strconv.Itoa(api.DefaultPort)), since)

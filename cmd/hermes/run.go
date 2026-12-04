@@ -168,17 +168,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			return err
 		}
 		taskNotice.Store(&sendTask)
-		sendRoute := func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error {
-			msg := notify.Message{Source: self + "/digest", Route: route, Severity: severity, Title: title, Body: body, Key: key, NoDedupe: true}
-			if len(data) > 0 {
-				msg.Event, msg.Data = "digest.weekly", data
-			}
-			rc, err := notifier.Send(ctx, msg)
-			if err == nil && rc.Status != state.NotifyDelivered && rc.Status != state.NotifyQueued {
-				err = fmt.Errorf("not delivered (%s): %s", rc.Status, rc.Error)
-			}
-			return err
-		}
+		sendRoute := digestSender(notifier, self)
 		taskRouteSend.Store(&sendRoute)
 	}
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
@@ -238,13 +228,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			srv.StatusRelay = statusRelayer{m: m, self: self, home: home}
 		}
 	}
-	var historyProblems atomic.Pointer[func(context.Context) []string]      // set once the heartbeat pages are up
 	srv.History = func(ctx context.Context, since time.Time) (any, error) { // the weekly digest's view of this host (docs/digest.md)
-		var problems func(context.Context) []string
-		if p := historyProblems.Load(); p != nil {
-			problems = *p
-		}
-		return collectHistory(ctx, defaultStatePath(), self, since, time.Now(), problems)
+		return collectHistory(ctx, defaultStatePath(), self, since, time.Now(), currentProblems())
 	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)

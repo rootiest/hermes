@@ -91,6 +91,9 @@ func Render(in Input) Report {
 			add(SecNow, h.Host, p)
 			issues++
 		}
+		for _, t := range h.Held {
+			add(SecHeld, h.Host, t)
+		}
 		// issues: warn and critical messages, grouped by key (or title), with how many times (a suppressed repeat is a message of its own in the log)
 		type group struct {
 			n           int

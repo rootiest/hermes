@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
+	"git.rootiest.dev/rootiest/hermes/internal/digest"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/tasks"
@@ -231,6 +232,7 @@ func (t *updateTask) Report(ctx context.Context, run state.Run) {
 	}
 	announced := t.announced(ctx)
 	lines, seen := t.digestLines(run)
+	t.saveHeld(ctx, lines)
 	var fresh []digestLine
 	for _, l := range lines {
 		if t.quiet && l.section != "Rolled back" && l.section != "Failed, needs a person" {
@@ -391,6 +393,23 @@ func digestText(lines []digestLine) string {
 		fmt.Fprintf(&b, "... and %d more (hermes update --dry-run all)\n", len(lines)-shown)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// saveHeld keeps what a check holds and the newer versions for the weekly digest (digest.History.Held). A run that could not plan keeps the last ones.
+func (t *updateTask) saveHeld(ctx context.Context, lines []digestLine) {
+	if t.db == nil || t.planR == nil {
+		return
+	}
+	held := []string{}
+	for _, l := range lines {
+		if l.section == "Held by a check" || l.section == "Newer versions outside the range" {
+			held = append(held, l.text)
+		}
+	}
+	b, _ := json.Marshal(held)
+	if err := t.db.SaveShadow(ctx, digest.HeldKey, b, t.now()); err != nil && t.logf != nil {
+		t.logf("task update: keeping the held updates for the digest: %v", err)
+	}
 }
 
 func (t *updateTask) announced(ctx context.Context) map[string]bool {

@@ -38,8 +38,11 @@ type FleetDigest struct {
 	// Send sends a message on a route; data, when given, is what an email lays out as its header.
 	Send  func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error
 	State *state.DB
-	Now   func() time.Time
-	Logf  func(string, ...any)
+	// OnDemand is a digest asked for by hand: the last 7 days, sent without the push, and the weekly digest's marks stay as they are, so the next
+	// one covers its whole week.
+	OnDemand bool
+	Now      func() time.Time
+	Logf     func(string, ...any)
 
 	mu      sync.Mutex
 	pending *digestPlan
@@ -90,7 +93,7 @@ func (d *FleetDigest) Plan(ctx context.Context) (Plan, error) {
 	until := map[string]time.Time{}
 	for _, h := range d.Hosts {
 		since, ok := marks.Hosts[h]
-		if !ok || since.After(now) {
+		if !ok || since.After(now) || d.OnDemand {
 			since = now.Add(-digestFirst)
 		}
 		hist, err := d.Fetch(ctx, h, since)
@@ -138,6 +141,13 @@ func (d *FleetDigest) Apply(ctx context.Context, p Plan) ([]Outcome, error) {
 		map[string]string{"heading": digest.Heading, "summary": rep.Summary, "date": rep.Date}); err != nil {
 		return nil, fmt.Errorf("sending the digest: %w", err)
 	}
+	out := make([]Outcome, len(p.Items))
+	for i := range out {
+		out[i] = Outcome{State: state.ItemDone}
+	}
+	if d.OnDemand {
+		return out, nil
+	}
 	if !rep.Clean {
 		if err := d.Send(ctx, DigestPushRoute, manifest.SeverityWarn, rep.PushTitle, rep.PushBody, digestKey+"-push", nil); err != nil {
 			// the digest itself went out: the push is a convenience, so its failure is logged, not a reason to send the digest again
@@ -156,10 +166,6 @@ func (d *FleetDigest) Apply(ctx context.Context, p Plan) ([]Outcome, error) {
 		if err := d.State.SaveShadow(ctx, digestMarksKey, b, d.now()); err != nil {
 			return nil, fmt.Errorf("the digest was sent, but remembering where it left each host failed (the next one repeats this week): %w", err)
 		}
-	}
-	out := make([]Outcome, len(p.Items))
-	for i := range out {
-		out[i] = Outcome{State: state.ItemDone}
 	}
 	return out, nil
 }

@@ -27,6 +27,12 @@ hosts:
       digest: {mode: on, schedule: "mon 10:00 America/New_York"}
 ```
 
+### A digest on demand
+
+On the witness, `hermes tasks run digest --apply` sends a digest of the last 7 days at once, by email and in the `hermes-digest` channel, without the
+ntfy push. The weekly digest is not affected: it still goes out on its schedule and covers its whole week. `hermes tasks plan digest` shows what would
+be sent.
+
 ### Schedules with a time zone
 
 Schedules are UTC today. "Monday 10:00 Eastern" is 15:00 UTC in winter and 14:00 UTC in summer, so a fixed UTC time would move by an hour twice a year.
@@ -47,10 +53,11 @@ through Hermes (never `sqlite3` on a live database) and answers, at most 14 days
 | `notifications` | the notification log | every message at `warn` or `critical` this host sent, queued or dropped: time, severity, source, key, title, status (`delivered`, `queued`, `failed`, `expired`, `held`) and how many duplicates were suppressed |
 | `failover` | `failover_events` | the events that change something or ask the owner: `ask`, `promote`, `failback`, and `drill` (drill mode opening and ending, which says which of the others were a drill) |
 | `problems` | `/problems` | what is wrong **now** (a digest that only looked back would call a week clean while a problem is still open) |
+| `held` | the last update run | updates a check held, and newer versions outside the range |
 | `covered` | | the time the answer runs to, which the witness keeps as where the next digest starts for this host |
 
-Held updates and newer versions outside the range are not history: they come from each host's current `update-available` findings, which the fleet
-view already carries, and the icon findings come the same way they do for `icon-digest` today.
+Held updates and newer versions are not history: `held` is what the host's last scheduled update run saw. Updates that run would take and did not come
+from the `update-available` findings in the fleet view, and the icon findings come the same way.
 
 ## The window
 

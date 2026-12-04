@@ -87,7 +87,7 @@ type Notifier struct {
 	Kind      string   `yaml:"kind"`
 	Topic     string   `yaml:"topic,omitempty"`  // ntfy and mqtt
 	Endpoints []string `yaml:"endpoints"`        // tried in order: the first that accepts the message wins (endpoint failover)
-	Secret    string   `yaml:"secret,omitempty"` // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt or SMTP password, a mattermost incoming-webhook id
+	Secret    string   `yaml:"secret,omitempty"` // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt or SMTP password, a mattermost incoming-webhook id or bot token
 	// User is the login: for mqtt the broker user (the password is the secret), where "{host}" is this host's name, so "hermes-{host}" is a user of its
 	// own on every host; for email the SMTP user name.
 	User    string `yaml:"user,omitempty"`
@@ -100,6 +100,9 @@ type Notifier struct {
 	// neither shows a link to the confirmation page instead of buttons.
 	Server string            `yaml:"server,omitempty"`
 	Users  map[string]string `yaml:"users,omitempty"`
+	// Channel makes a mattermost notifier post as a bot account to this channel, through the REST API with the bot's token as the secret, instead of to
+	// an incoming webhook. It is a channel id or "team/channel-name" (the names in the channel's URL); the bot must be a member of the channel.
+	Channel string `yaml:"channel,omitempty"`
 }
 
 // MattermostButtons says whether the notifier shows buttons: it names the host its server runs on and who may press.
@@ -124,6 +127,24 @@ func (m *Manifest) MattermostPresser(host, userID string) (string, bool) {
 
 // mattermostUserRE is a Mattermost id: 26 lower-case letters and digits.
 var mattermostUserRE = regexp.MustCompile(`^[a-z0-9]{26}$`)
+
+// mattermostNameRE is a Mattermost team or channel name, as it appears in a URL.
+var mattermostNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// MattermostID says whether s is a Mattermost id (26 lower-case letters and digits).
+func MattermostID(s string) bool { return mattermostUserRE.MatchString(s) }
+
+// MattermostChannel splits a notifier's channel into a channel id, or a team and a channel name. ok is false when it is neither.
+func MattermostChannel(s string) (id, team, name string, ok bool) {
+	if MattermostID(s) {
+		return s, "", "", true
+	}
+	team, name, found := strings.Cut(s, "/")
+	if !found || !mattermostNameRE.MatchString(team) || !mattermostNameRE.MatchString(name) {
+		return "", "", "", false
+	}
+	return "", team, name, true
+}
 
 // Notifications is the routing and limiting policy of the notification function (docs/notify.md).
 type Notifications struct {
@@ -343,6 +364,9 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		if n.Kind != NotifierEmail {
 			n.rejectEmailFields(where, add, n.Kind)
 		}
+		if n.Kind != NotifierMattermost && n.Channel != "" {
+			add(where+".channel", "belongs on a mattermost notifier, not %s", n.Kind)
+		}
 		switch n.Kind {
 		case NotifierNtfy:
 			n.rejectMQTTFields(where, add, "ntfy")
@@ -380,10 +404,15 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		case NotifierMattermost:
 			n.rejectMQTTFields(where, add, "mattermost")
 			if n.Topic != "" {
-				add(where+".topic", "mattermost posts to an incoming webhook, not a topic")
+				add(where+".topic", "mattermost posts to an incoming webhook or a channel, not a topic")
 			}
 			if n.Secret == "" {
-				add(where+".secret", "is required for mattermost: the name of the secret that holds the incoming-webhook id")
+				add(where+".secret", "is required for mattermost: the name of the secret that holds the incoming-webhook id (or the bot's token, with channel)")
+			}
+			if n.Channel != "" {
+				if _, _, _, ok := MattermostChannel(n.Channel); !ok {
+					add(where+".channel", "must be a channel id (26 lower-case letters and digits) or team/channel-name, got %q", n.Channel)
+				}
 			}
 			for i, ep := range n.Endpoints {
 				if why := httpEndpoint(ep); why != "" {

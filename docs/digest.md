@@ -34,7 +34,7 @@ Schedules are UTC today. "Monday 10:00 Eastern" is 15:00 UTC in winter and 14:00
 A schedule gains an optional **IANA zone** after the time (`mon 10:00 America/New_York`, `daily 03:30 Europe/London`); without one it stays UTC, so
 every schedule in the manifest today means what it means now. The time-zone database is built into the binary (`time/tzdata`), so a host without
 `tzdata` installed still knows the zone, and an unknown zone is a manifest error. On the night the clocks change, a time that does not exist that day
-(02:30 in spring) runs at the next valid minute, and one that happens twice (01:30 in autumn) runs once.
+(02:30 in spring) runs an hour later (03:30), and one that happens twice (01:30 in autumn) runs once.
 
 ## What each host shares
 
@@ -111,7 +111,7 @@ behaves exactly as now, so switching the digest off, or never on, can never make
 
 One pull request each, in this order:
 
-1. **Schedules with a zone** (`internal/schedule`, the scheduler, the manifest check, `time/tzdata`), with tests on the two nights the clocks change.
+1. **Schedules with a zone** (`internal/schedule`, the scheduler, the manifest check, `time/tzdata`), with tests on the two nights the clocks change. *Built.*
 2. **`GET /v1/history`** and the state queries behind it, host-only, with tests.
 3. **The `digest` task**: collect, render, the per-host marks, the clean rule, the two routes; the update task's quiet mode; tests on a fake fleet
    (a clean week, a bad week, an unreachable host and the week after, a digest that could not be sent).

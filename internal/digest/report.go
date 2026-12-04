@@ -63,10 +63,11 @@ const (
 	SecUpdates = "Updates"
 	SecHeld    = "Held and newer"
 	SecIcons   = "Icons"
+	SecDrills  = "Drills"
 	SecLost    = "Notifications that did not arrive"
 )
 
-var sections = []string{SecNow, SecIssues, SecUpdates, SecHeld, SecIcons, SecLost}
+var sections = []string{SecNow, SecIssues, SecUpdates, SecHeld, SecIcons, SecDrills, SecLost}
 
 // How a failover drill is recognised (internal/failover): its messages are titled "DRILL: ...", and its events follow the "drill" event that opened
 // drill mode for the group. Drills raise alarms by design and do not make a week unclean.
@@ -131,19 +132,21 @@ func Render(in Input) Report {
 		}
 		for _, k := range order {
 			g := groups[k]
-			text := fmt.Sprintf("%s: %s", g.sev, g.title)
+			sec, text := SecIssues, g.sev+": "+g.title
+			switch { // only what counts as an issue is listed as one
+			case g.drill:
+				sec, text = SecDrills, strings.TrimPrefix(g.title, drillTitle)
+			case g.told:
+				sec = SecUpdates
+			default:
+				issues++
+			}
 			if g.n > 1 {
 				text += fmt.Sprintf(" (%d times, %s to %s)", g.n, g.first.Format("Mon 15:04"), g.last.Format("Mon 15:04"))
 			} else {
 				text += " (" + g.first.Format("Mon 15:04") + ")"
 			}
-			switch {
-			case g.drill:
-				text += " [drill]"
-			case !g.told:
-				issues++
-			}
-			add(SecIssues, h.Host, text)
+			add(sec, h.Host, text)
 		}
 		drilling := map[string]bool{}
 		for _, e := range h.Failover {
@@ -155,14 +158,13 @@ func Render(in Input) Report {
 				}
 				continue
 			}
-			drill := drilling[e.Group]
 			text := fmt.Sprintf("failover group %s, %s: %s (%s)", e.Group, e.Kind, oneLine(e.Detail), e.At.Format("Mon 15:04"))
-			if drill {
-				text += " [drill]"
-			} else {
-				issues++
+			if drilling[e.Group] {
+				add(SecDrills, h.Host, text)
+				continue
 			}
 			add(SecIssues, h.Host, text)
+			issues++
 		}
 		done := map[string]int{} // a moving tag is updated again and again to "a new image": one line, with how many times
 		var doneOrder []string

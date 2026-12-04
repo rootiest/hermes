@@ -81,16 +81,17 @@ Sections, in this order, each left out when empty:
 1. **Summary**: the period, the hosts covered, any host that could not be asked, and one line of counts.
 2. **Needs attention now**: each host's current `/problems`.
 3. **Issues this week**: the `warn` and `critical` notifications from every host, grouped by host and key (or title, for a message without a key),
-   with how many times, first and last; failed task runs; failover events. Already-told issues are included on purpose. The update task's own alert is
-   listed too, but not counted again when Updates already says what went wrong. The digest's own push is left out, or one bad week would make the
+   with how many times, first and last; failed task runs; failover events. Already-told issues are included on purpose. When Updates says what went
+   wrong, the update task's own alert is listed there, not here. The digest's own push is left out, or one bad week would make the
    next one unclean.
 4. **Updates**: per host, what was updated (`gitea: 1.25.2 -> 1.25.3`), rolled back (with the reason) or failed.
 5. **Held and newer**: updates a check held, and newer versions outside the range, as each host's findings say now.
 6. **Icons**: the icon findings that need attention (what the `icon-digest` task sent).
-7. **Notifications that did not arrive**: messages that failed or expired undelivered, by host; their being missed is the reason to read this.
+7. **Drills**: failover drills, and what happened during them. They are not issues and not counted.
+8. **Notifications that did not arrive**: messages that failed or expired undelivered, by host; their being missed is the reason to read this.
 
-**Clean** means: every host answered, nothing in sections 2, 3 and 7, and nothing rolled back or failed in section 4. Updates that went well, holds,
-newer versions and icons do not make a week unclean: they are news, not problems.
+**Clean** means: every host answered, nothing in sections 2, 3 and 8, and nothing rolled back or failed in section 4. Updates that went well, holds,
+newer versions, icons and drills do not make a week unclean: they are news, not problems.
 
 The text is plain, with light Markdown (`**bold**` headings, `- ` lists), so it reads as is in an email and renders in Mattermost. It is cut short,
 with a line saying how much was left out, at the notification body's limit (16 KB); the email and the Mattermost post carry the same text. The
@@ -133,4 +134,4 @@ One pull request each, in this order:
 |---|---|---|
 | 1 | A Monday the witness misses | The `digest` task **catches up**: at the next start, when a slot has passed since the last delivered digest, it runs shortly after Hermes starts. (First agreed as "more than 7 days and 1 hour old", which would have missed a witness that was down for only a few minutes at 10:00) (the window rule makes the late digest complete) |
 | 2 | An HTML part for the email | **Yes, long term.** Plain text with light Markdown first; an HTML part (a table per section, a colour per severity) follows as its own piece, with the plain text kept as the other part |
-| 3 | Drills | Listed under Issues like any other event, marked **drill**, and not counted against a clean week |
+| 3 | Drills | Listed, and not counted against a clean week. In a section of their own (first agreed as marked lines under Issues, where they made the count look wrong) |

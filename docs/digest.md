@@ -112,7 +112,7 @@ behaves exactly as now, so switching the digest off, or never on, can never make
 One pull request each, in this order:
 
 1. **Schedules with a zone** (`internal/schedule`, the scheduler, the manifest check, `time/tzdata`), with tests on the two nights the clocks change. *Built.*
-2. **`GET /v1/history`** and the state queries behind it, host-only, with tests.
+2. **`GET /v1/history`** and the state queries behind it, host-only, with tests. *Built.*
 3. **The `digest` task**: collect, render, the per-host marks, the clean rule, the two routes; the update task's quiet mode; tests on a fake fleet
    (a clean week, a bad week, an unreachable host and the week after, a digest that could not be sent).
 4. **rootiest-infra**: the notifiers and routes (once #323 and #324 are deployed), the task in `dry-run` on Heracles, the secrets on every host.

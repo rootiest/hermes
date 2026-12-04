@@ -226,6 +226,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			srv.StatusRelay = statusRelayer{m: m, self: self, home: home}
 		}
 	}
+	var historyProblems atomic.Pointer[func(context.Context) []string]      // set once the heartbeat pages are up
+	srv.History = func(ctx context.Context, since time.Time) (any, error) { // the weekly digest's view of this host (docs/digest.md)
+		var problems func(context.Context) []string
+		if p := historyProblems.Load(); p != nil {
+			problems = *p
+		}
+		return collectHistory(ctx, defaultStatePath(), self, since, time.Now(), problems)
+	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)
 	srv.GroupCheck = edgedns.Answers   // and of a failover group's home (step 4)
@@ -321,6 +329,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
 			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners}
 		hostProblems = pages.Problems
+		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

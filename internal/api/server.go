@@ -28,6 +28,10 @@ type Server struct {
 	Version  string
 	// Tasks reports the maintenance tasks (docs/tasks.md); nil on a host that has none.
 	Tasks func(context.Context) (any, error)
+	// History answers GET /v1/history, what this host recorded since a time, for the weekly digest (docs/digest.md); nil: no state database.
+	History   func(ctx context.Context, since time.Time) (any, error)
+	historyMu sync.Mutex
+	historyAt time.Time
 	// Reach pings a host for GET /v1/reach, the second opinion (docs/m4.md, M4d); nil: this host gives none.
 	Reach Reacher
 	// EdgeCheck fetches a live target's check at an edge for GET /v1/edge, a witness's view (docs/flip.md, step 2); nil: this host gives none.
@@ -96,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/icons", s.authed(s.icons))
 	mux.HandleFunc("GET /v1/placement", s.authed(s.placement))
 	mux.HandleFunc("GET /v1/reach", s.reach)
+	mux.HandleFunc("GET /v1/history", s.history)
 	mux.HandleFunc("GET /v1/edge", s.edge)
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
 	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex(ownReplicas))

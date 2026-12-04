@@ -65,10 +65,10 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 func TestTheSubjectSaysTheWeekAtAGlance(t *testing.T) {
 	run := state.Run{Task: "update", Applied: true, Started: t0, Status: state.StatusFailed, Items: []state.Item{{ID: "a", Outcome: state.ItemDone}, {ID: "b", Outcome: state.ItemDone},
 		{ID: "c", Outcome: state.ItemFailed, Error: "rolled-back: x"}}}
-	if got := render(History{Runs: []state.Run{run}, Problems: []string{"p", "q"}}); got.Title != "2026-12-07 (2⚠|1↺|2⟳) - Hermes Weekly Digest" || got.Summary != "2 issues · 1 rollback" {
+	if got := render(History{Runs: []state.Run{run}, Problems: []string{"p", "q"}}); got.Title != "2026-12-07 (2⚠|1↺|2⟳) - Summary" || got.Summary != "2 issues · 1 rollback" {
 		t.Errorf("%q %q", got.Title, got.Summary)
 	}
-	if got := render(History{}); got.Title != "2026-12-07 (✓) - Hermes Weekly Digest" {
+	if got := render(History{}); got.Title != "2026-12-07 (✓) - Summary" {
 		t.Errorf("%q", got.Title)
 	}
 }

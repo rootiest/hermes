@@ -66,7 +66,7 @@ func (r *fleetRig) run(t *testing.T) *state.Run {
 
 func TestACleanWeekIsStillSentAndHasNoPush(t *testing.T) {
 	r := newFleetRig(t, manifest.ModeOn)
-	if run := r.run(t); run.Status != state.StatusOK || len(r.sent) != 1 || r.sent[0] != "digest | 2026-12-07 (✓) - Hermes Weekly Digest" {
+	if run := r.run(t); run.Status != state.StatusOK || len(r.sent) != 1 || r.sent[0] != "digest | 2026-12-07 (✓) - Summary" {
 		t.Fatalf("%+v %v", run, r.sent)
 	}
 	if !r.since["atlas"].Equal(r.now.Add(-digestFirst)) {

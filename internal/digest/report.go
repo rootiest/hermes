@@ -24,7 +24,7 @@ type Finding struct {
 	Host, Service, Code, Message string
 }
 
-// Heading is what the digest is called.
+// Heading is what the digest is called, at the top of its email (the subject is shorter, to fit one line on a phone).
 const Heading = "Hermes Weekly Digest"
 
 // Input is everything one digest is made of.
@@ -246,7 +246,7 @@ func Render(in Input) Report {
 		glance = append([]string{"✓"}, glance...)
 	}
 	rep := Report{Clean: clean, Date: date, Summary: strings.Join(counts, " · "), Lines: lines,
-		Title: fmt.Sprintf("%s (%s) - %s", date, strings.Join(glance, "|"), Heading)}
+		Title: fmt.Sprintf("%s (%s) - Summary", date, strings.Join(glance, "|"))}
 	if clean {
 		rep.Summary = "All clean"
 	}

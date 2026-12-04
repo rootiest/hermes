@@ -101,7 +101,7 @@ func TestOneRouteCanCarryAllThreeKinds(t *testing.T) {
 			"mqtt": {Kind: manifest.NotifierMQTT, Topic: "t", Endpoints: []string{broker.endpoint()}},
 			"mm":   {Kind: manifest.NotifierMattermost, Endpoints: []string{mm.URL}, Secret: "mm-hook"},
 		},
-		Notifications: &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"critical": {Notifiers: []string{"ntfy", "mqtt", "mm"}}}}}
+		Notifications: &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"critical": {Notifiers: manifest.Steps("ntfy", "mqtt", "mm")}}}}
 	e, _ := New(Config{Manifest: m, Self: "h1", Secrets: &Secrets{Notifiers: map[string]string{"mm-hook": "webhookid-abcdef"}}, Store: db})
 	rc, err := e.Send(context.Background(), Message{Severity: "critical", Title: "down", Body: "x"})
 	if err != nil || rc.Status != state.NotifyDelivered || !ntfyHit || !mmHit || len(broker.pubs) != 1 || len(rc.Attempts) != 3 {
@@ -109,7 +109,7 @@ func TestOneRouteCanCarryAllThreeKinds(t *testing.T) {
 	}
 	// the old notices used a different route: with deliver "first" and the ntfy down, the next notifier takes over
 	n.Close()
-	m.Notifications.Routes["critical"] = manifest.NotifyRoute{Notifiers: []string{"ntfy", "mqtt", "mm"}, Deliver: "first"}
+	m.Notifications.Routes["critical"] = manifest.NotifyRoute{Notifiers: manifest.Steps("ntfy", "mqtt", "mm"), Deliver: "first"}
 	e, _ = New(Config{Manifest: m, Self: "h1", Secrets: &Secrets{Notifiers: map[string]string{"mm-hook": "webhookid-abcdef"}}, Store: db})
 	broker.pubs = nil
 	rc, _ = e.Send(context.Background(), Message{Severity: "critical", Title: "down 2", Body: "x", NoDedupe: true})
@@ -164,5 +164,78 @@ func TestTheEngineGivesMattermostButtonsOnlyWhereTheNotifierAllowsThem(t *testin
 	}
 	if a, ok := e.adapterFor("mm", full).(*MattermostAdapter); !ok || !a.Buttons {
 		t.Errorf("buttons: %+v", a)
+	}
+}
+
+// With a channel the notifier posts as a bot through the REST API: the token is a bearer header (never in the URL) and the attachment travels in props.
+func TestMattermostPostsAsABotToAChannel(t *testing.T) {
+	const chID = "abcdefghijklmnopqrstuvwxyz"
+	var lookups, posts int
+	var auth string
+	var post struct {
+		ChannelID string `json:"channel_id"`
+		Props     struct {
+			Attachments []mmAttachment `json:"attachments"`
+		} `json:"props"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/teams/name/rootiest/channels/name/service-alerts":
+			lookups++
+			io.WriteString(w, `{"id":"`+chID+`","name":"service-alerts"}`)
+		case r.Method == http.MethodGet:
+			w.WriteHeader(404)
+			io.WriteString(w, `{"message":"Unable to find the existing channel."}`)
+		case r.URL.Path == "/api/v4/posts":
+			posts++
+			b, _ := io.ReadAll(r.Body)
+			json.Unmarshal(b, &post)
+			w.WriteHeader(http.StatusCreated)
+			io.WriteString(w, `{"id":"p1"}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	a := &MattermostAdapter{Channel: "rootiest/service-alerts"}
+	m := Message{Severity: "warn", Source: "atlas", Title: "update rolled back", Body: "gitea 1.25 -> 1.26: health check failed"}
+	for i := 0; i < 2; i++ {
+		if err := a.Send(context.Background(), srv.URL, "bot-token-123456", m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lookups != 1 || posts != 2 {
+		t.Errorf("the channel is looked up once and posted to twice: %d lookups, %d posts", lookups, posts)
+	}
+	if auth != "Bearer bot-token-123456" || post.ChannelID != chID || len(post.Props.Attachments) != 1 {
+		t.Fatalf("auth %q, post %+v", auth, post)
+	}
+	if at := post.Props.Attachments[0]; at.Title != "update rolled back" || at.Color != "#f59e0b" || at.Footer != "atlas · warn" {
+		t.Errorf("%+v", at)
+	}
+	// a channel id needs no lookup
+	lookups, posts = 0, 0
+	a = &MattermostAdapter{Channel: chID}
+	if err := a.Send(context.Background(), srv.URL, "bot-token-123456", m); err != nil || lookups != 0 || posts != 1 {
+		t.Errorf("by id: %v, %d lookups, %d posts", err, lookups, posts)
+	}
+	// a channel the bot cannot see says so
+	a = &MattermostAdapter{Channel: "rootiest/hermes-digest"}
+	err := a.Send(context.Background(), srv.URL, "bot-token-123456", m)
+	if err == nil || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "is the bot a member of rootiest/hermes-digest") {
+		t.Errorf("unknown channel: %v", err)
+	}
+	// buttons ride in the same attachment
+	a = &MattermostAdapter{Channel: chID, Buttons: true}
+	m.Rendered = []RenderedAction{{Label: "Allow", BaseURL: "http://100.64.0.2:8421", Token: "tok.sig"}}
+	if err := a.Send(context.Background(), srv.URL, "bot-token-123456", m); err != nil {
+		t.Fatal(err)
+	}
+	if acts := post.Props.Attachments[0].Actions; len(acts) != 1 || acts[0].Integration.URL != "http://100.64.0.2:8421/v1/act/mattermost" || acts[0].Integration.Context["token"] != "tok.sig" {
+		t.Errorf("buttons: %+v", acts)
+	}
+	if err := (&MattermostAdapter{Channel: chID}).Send(context.Background(), srv.URL, "", m); err == nil || !strings.Contains(err.Error(), "no bot token") {
+		t.Errorf("no token: %v", err)
 	}
 }

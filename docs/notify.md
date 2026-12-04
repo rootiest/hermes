@@ -1,8 +1,8 @@
 # M3.5: one notification function
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) M3.5c (outbox, relay, the endpoint) and M3.5d (action tokens, still switched off) are built; the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) M3.5c (outbox, relay, the endpoint) and M3.5d (action tokens, still switched off) are built, and so are the email kind, fallback groups in routes and Mattermost bot posts (2026-12, see "Email" and "Mattermost as a bot"); the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
-**Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
+**Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost, email) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
 **Why before M4:** the controller needs it (witness-silence questions, failover announcements, the approval buttons, "a flip is happening" notices), and the M4 simulator can assert on a fake notifier instead of real ntfy. It is also small and testable on its own, so it can be proven on the existing alerts (the M2 icon digest, the bash scripts) before the controller depends on it.
 
@@ -86,6 +86,7 @@ notifications:                   # (not `notify`: a host's own `notify` block sa
 ```
 
 - **`deliver: first`** tries the notifiers in order and stops at the first that accepts the message (channel failover). **`deliver: all`** sends to every one and counts a success if at least one accepted (for the messages that must not be missed).
+- **A fallback group** is an entry of `notifiers` that is itself a list: `notifiers: [[mail, mail-resend], mattermost], deliver: all` sends by email through `mail`, or `mail-resend` when `mail` takes nothing, and to Mattermost. A group is one step of the route whatever `deliver` says: its notifiers are always tried in order until one takes the message. It exists for two notifiers that are one channel with different credentials (two mail servers), which endpoint failover cannot express, since a notifier has one secret. (Added 2026-12.)
 - **Endpoint failover** is inside one notifier: its `endpoints` are tried in order, each with a short timeout, and the next is tried when one refuses or times out. This matters because ntfy and MQTT themselves run on hosts Hermes manages: the channel that reports a failure must not be assumed to survive it.
 - Notifier kinds are adapters behind one small interface (`Send(ctx, endpoint, secret, message) error`). Adding a kind is one adapter plus its tests; nothing else changes.
 
@@ -126,6 +127,7 @@ Each action is `{label, op, target, args}`: an operation name, the host that run
 | `ntfy` | An `http` action button | The phone, which is an owner device on the tailnet, so the identity check applies |
 | `mattermost` | An interactive message button (an attachment `action` with an `integration` URL and a secret `context`) | The **Mattermost server**, not the user's browser |
 | `mqtt` | The actionable payload of the existing Home Assistant approval channel | Home Assistant |
+| `email` | A line per action with the link to its confirmation page | The user's own device |
 | any kind without buttons | A signed link to a confirmation page | The user's own device, which passes the identity check |
 
 A link never acts on `GET`: chat apps and browsers prefetch links, so it opens a page with a confirm button that does the `POST`.
@@ -208,6 +210,8 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 | 8 | Authentication of a button press | A signed, expiring, single-use token plus the allowlist on a separate route, not the Tailscale identity check |
 | 9 | Severities (2026-10-18) | `info`, `notice`, `warn`, `critical`, mapped to ntfy priorities 2 to 5; `info` is quiet, `notice` is the new step for things to read with nothing to do. No `alert`/`urgent` (blurs with `critical`); importance is a route, not a step |
 | 10 | Dedupe identity (2026-10-18) | key + severity, so recoveries and escalations go through; `--no-dedupe` to force |
+| 11 | Email (2026-12-04) | A notifier kind of its own, over SMTP submission: our own mail server first (`noreply@rootiest.org`, an app password per host) and Resend as the fallback, as two notifiers in one fallback group |
+| 12 | Where email and chat go (2026-12-04) | Alerts to the Mattermost channel `service-alerts`, digests to `hermes-digest`, both through one bot account; email also on the `critical` route. Successful updates are no longer announced one by one: a weekly digest (Monday 10:00 Eastern) by email and Mattermost, with a short ntfy push only when the week was not clean |
 
 ## Open questions
 
@@ -219,7 +223,7 @@ Tried by hand on 2026-10-16 against the Mattermost on Prometheus (Team Edition 1
 
 ## Not in this milestone
 
-Deciding **what** deserves a notification (each caller keeps its own rule), what each approval operation does and the action routes (M4), free-text replies or two-way chat commands (only buttons and links answer a question), and email.
+Deciding **what** deserves a notification (each caller keeps its own rule), what each approval operation does and the action routes (M4), free-text replies or two-way chat commands (only buttons and links answer a question). Email was here; it was added in 2026-12 (see "Email").
 
 ## Slices
 
@@ -232,6 +236,8 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 | **M3.5c** | The outbox with expiry, relay with an origin id (the sending host owns a message; a receiver never queues a relayed one), `POST /v1/notify`, the `/problems` line, the daemon's drain loop | built |
 | **M3.5d** | Action tokens (signed, expiring, single use) and their rendering for each notifier, **switched off** until M4 adds the routes a press goes to | built |
 | follow-up | [Maintenance windows](maintenance.md): a host in a window holds what it would send below `critical`; `critical`, messages with buttons and relayed messages go through | built (2026-10-21), slice Ma |
+| email | The `email` kind (SMTP submission, TLS required) and fallback groups in routes (see "Email") | built (2026-12) |
+| bot | Mattermost notifiers that post as a bot account to a channel (see "Mattermost as a bot") | built (2026-12) |
 | after the shadow week | Moving the callers: the bash `curl` alerts become `hermes notify`, then the icon digest; the `ntfy_env` stopgap is dropped | planned |
 
 ### M3.5a: how it behaves
@@ -248,6 +254,22 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 - **Mattermost** posts one attachment to the incoming webhook `<endpoint>/hooks/<secret>` (the secret is the webhook id): a stripe in the severity's colour (grey, blue, amber, red), the title, the text and a footer with the source and the severity. The webhook id is in the URL a transport error carries, and the engine redacts it like any secret.
 - **`hermes notify check --send` publishes a real message** to each endpoint (an `info` one), including the real MQTT topic, so a subscriber will see "hermes notify check from <host>".
 - Buttons are not here: they come with the action tokens (M3.5d), so a Mattermost notifier needs no `receiver` or `users` yet.
+
+### Email
+
+- **SMTP submission, never in the clear.** `smtps://host:465` speaks TLS from the first byte; `smtp://host:587` must offer STARTTLS, and a server that does not is refused before the login or the message is sent. The certificate is checked against the system's roots for the endpoint's host name. The login is `AUTH PLAIN` as `user` with the notifier's secret.
+- **One message, every recipient.** One SMTP transaction per endpoint with every `to` address; a recipient the server refuses fails the attempt, and the next endpoint (or notifier in the group) is tried.
+- **The message** is plain text in UTF-8 (quoted-printable): the title is the subject (`[warn]` or `[CRITICAL]` in front for the messages that need a person; without a title, the first line of the body), the body the text, then a signature line naming the source and the severity. It carries `Auto-Submitted: auto-generated` (so vacation responders stay quiet), `X-Hermes-Severity` and `X-Hermes-Source` (for mail filters), and `Importance: high` when critical. Text from a caller is folded to one line before it goes in a header, so it cannot add one.
+- **Actions** are links to their confirmation pages, as for any kind without buttons.
+- **`hermes notify check --send` sends a real email** to every recipient of every email endpoint.
+- **Shared fate.** The mail server runs on a host Hermes manages, so email is never the only notifier of a route that reports host failures, and its fallback (Resend) is outside the fleet.
+
+### Mattermost as a bot
+
+- **`channel` on a mattermost notifier** makes it post as a **bot account** (`POST /api/v4/posts`, the bot's access token as a bearer header) to that channel instead of to an incoming webhook. The post carries the bot's own name and picture, and one bot serves several channels: a notifier per channel, all naming the same secret.
+- **`channel`** is a channel id or `team/channel-name`, as in the channel's URL (`chat.example.org/rootiest/channels/service-alerts` is `rootiest/service-alerts`). A name is looked up once per process with the bot's token, which only works when the bot is a **member** of the channel (for a private channel, someone in it adds the bot); the error says so.
+- **Buttons are unchanged**: the attachment, its actions and the `/v1/act/mattermost` press are the same as through a webhook, and `server` and `users` still decide who may press.
+- **Setup:** System Console, Integrations, Bot Accounts: create the bot (its name and picture are what the channels show), then an access token per host (each named for its host, so one can be revoked alone), and add the bot to each channel. The webhook path stays for a notifier without `channel`.
 
 ### M3.5c: what to know
 
@@ -283,6 +305,8 @@ Every host has credentials of its own for every service, so a leaked or retired 
 
 - **ntfy**: one token per host on the write-only publisher user (labelled `hermes-<host>`; `ntfy token list` shows which was used last, `ntfy token remove` revokes one).
 - **MQTT**: one broker user per host, `hermes-<host>` (the manifest says `user: hermes-{host}`), allowed to **write the alert topic and nothing else**: it cannot subscribe and cannot publish to the failover request, reply or status topics, which is what the shared `failover` user can. `deploy/mqtt/mqtt-users.py` makes the passwords and PBKDF2 hashes (the passwords stay in a mode-0600 file to be put on the hosts and deleted; only hashes and the ACL go to the broker host), and `deploy/mqtt/mqtt-apply.sh` run with `sudo` on the broker host adds them: it takes only lines of exactly that shape, refuses a user that exists, backs both files up, reloads the broker and puts the files back if it does not come up cleanly. `deploy/mqtt/selftest.sh` proves all of it against a throwaway Mosquitto in Docker (the real hash format, what the users may and may not do, every refusal and every rollback).
+- **Email**: one app password per host on the sending account (Stalwart: `x:AppPassword/set` on the `noreply` account, described `hermes on <host>` and limited by `allowedIps` to the host's public address), and one sending-only Resend API key per host, scoped to the sending domain. Each is revoked alone.
+- **Mattermost as a bot**: one access token per host on the one bot account (System Console, Bot Accounts, the bot's tokens, each described as its host); revoking one leaves the others.
 - **Mattermost** (when it is set up): one incoming webhook per host (`mmctl --local webhook create-incoming` inside the container; `webhook delete` revokes one).
 - **Hermes itself**: each host has an identity key, and a relay to another host is signed with it ([security.md](security.md)).
 

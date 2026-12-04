@@ -5,11 +5,14 @@ package manifest
 
 import (
 	"fmt"
+	"net/mail"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Severity is one step of the ladder a notification is sent at. Rank orders the steps (a higher one is more urgent) and NtfyPriority is the ntfy priority
@@ -61,6 +64,7 @@ const (
 	NotifierNtfy       = "ntfy"
 	NotifierMQTT       = "mqtt"
 	NotifierMattermost = "mattermost"
+	NotifierEmail      = "email"
 )
 
 // MQTTUser is the broker user of a notifier on a host: "{host}" in the manifest's user is the host's name.
@@ -81,16 +85,24 @@ const (
 // Notifier is one way to reach the owner. It holds addresses and the name of a secret, never a credential value.
 type Notifier struct {
 	Kind      string   `yaml:"kind"`
-	Topic     string   `yaml:"topic,omitempty"`   // ntfy and mqtt
-	Endpoints []string `yaml:"endpoints"`         // tried in order: the first that accepts the message wins (endpoint failover)
-	Secret    string   `yaml:"secret,omitempty"`  // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt password, a mattermost incoming-webhook id
-	User      string   `yaml:"user,omitempty"`    // mqtt: the broker user (the password is the secret); "{host}" is this host's name, so "hermes-{host}" is a user of its own on every host
-	Payload   string   `yaml:"payload,omitempty"` // mqtt: "text" (default, what the bash alerts publish) or "json"
+	Topic     string   `yaml:"topic,omitempty"`  // ntfy and mqtt
+	Endpoints []string `yaml:"endpoints"`        // tried in order: the first that accepts the message wins (endpoint failover)
+	Secret    string   `yaml:"secret,omitempty"` // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt or SMTP password, a mattermost incoming-webhook id or bot token
+	// User is the login: for mqtt the broker user (the password is the secret), where "{host}" is this host's name, so "hermes-{host}" is a user of its
+	// own on every host; for email the SMTP user name.
+	User    string `yaml:"user,omitempty"`
+	Payload string `yaml:"payload,omitempty"` // mqtt: "text" (default, what the bash alerts publish) or "json"
+	// From and To are an email notifier's sender ("Name <address>", which the SMTP server must let the user send as) and recipients.
+	From string   `yaml:"from,omitempty"`
+	To   []string `yaml:"to,omitempty"`
 	// Server is the host the Mattermost server runs on (mattermost): a button's press is made by that server, so POST /v1/act/mattermost takes presses
 	// from this host only. Users are the Mattermost user ids that may press (id: name, the name recorded as who answered). A mattermost notifier with
 	// neither shows a link to the confirmation page instead of buttons.
 	Server string            `yaml:"server,omitempty"`
 	Users  map[string]string `yaml:"users,omitempty"`
+	// Channel makes a mattermost notifier post as a bot account to this channel, through the REST API with the bot's token as the secret, instead of to
+	// an incoming webhook. It is a channel id or "team/channel-name" (the names in the channel's URL); the bot must be a member of the channel.
+	Channel string `yaml:"channel,omitempty"`
 }
 
 // MattermostButtons says whether the notifier shows buttons: it names the host its server runs on and who may press.
@@ -115,6 +127,24 @@ func (m *Manifest) MattermostPresser(host, userID string) (string, bool) {
 
 // mattermostUserRE is a Mattermost id: 26 lower-case letters and digits.
 var mattermostUserRE = regexp.MustCompile(`^[a-z0-9]{26}$`)
+
+// mattermostNameRE is a Mattermost team or channel name, as it appears in a URL.
+var mattermostNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// MattermostID says whether s is a Mattermost id (26 lower-case letters and digits).
+func MattermostID(s string) bool { return mattermostUserRE.MatchString(s) }
+
+// MattermostChannel splits a notifier's channel into a channel id, or a team and a channel name. ok is false when it is neither.
+func MattermostChannel(s string) (id, team, name string, ok bool) {
+	if MattermostID(s) {
+		return s, "", "", true
+	}
+	team, name, found := strings.Cut(s, "/")
+	if !found || !mattermostNameRE.MatchString(team) || !mattermostNameRE.MatchString(name) {
+		return "", "", "", false
+	}
+	return "", team, name, true
+}
 
 // Notifications is the routing and limiting policy of the notification function (docs/notify.md).
 type Notifications struct {
@@ -144,10 +174,62 @@ type NotifyOutbox struct {
 	ExpireAfter string `yaml:"expire_after,omitempty"` // a Go duration, default 24h
 }
 
-// NotifyRoute is an ordered list of notifiers (channel fallback). A route named after a severity serves that severity.
+// NotifyRoute is an ordered list of steps (channel fallback). A route named after a severity serves that severity.
 type NotifyRoute struct {
-	Notifiers []string `yaml:"notifiers"`
-	Deliver   string   `yaml:"deliver,omitempty"` // "first" (the default below critical) or "all" (the default for critical)
+	Notifiers []NotifyStep `yaml:"notifiers"`
+	Deliver   string       `yaml:"deliver,omitempty"` // "first" (the default below critical) or "all" (the default for critical)
+}
+
+// NotifyStep is one step of a route: a notifier, or a fallback group of notifiers tried in order until one takes the message. In the manifest a step is
+// a name (ntfy) or a list of names ([mail, mail-resend]), so "notifiers: [[mail, mail-resend], mattermost], deliver: all" sends to email through the
+// first mail server that takes it, and to Mattermost.
+type NotifyStep []string
+
+// UnmarshalYAML reads a step written as one name or as a list of names.
+func (s *NotifyStep) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		var one string
+		if err := n.Decode(&one); err != nil {
+			return err
+		}
+		*s = NotifyStep{one}
+		return nil
+	case yaml.SequenceNode:
+		var many []string
+		if err := n.Decode(&many); err != nil {
+			return err
+		}
+		*s = many
+		return nil
+	}
+	return fmt.Errorf("line %d: a route step is a notifier name or a list of them", n.Line)
+}
+
+// MarshalYAML writes a one-notifier step as its name, so a route reads as it was written.
+func (s NotifyStep) MarshalYAML() (any, error) {
+	if len(s) == 1 {
+		return s[0], nil
+	}
+	return []string(s), nil
+}
+
+// Steps makes a route of one-notifier steps.
+func Steps(ids ...string) []NotifyStep {
+	out := make([]NotifyStep, len(ids))
+	for i, id := range ids {
+		out[i] = NotifyStep{id}
+	}
+	return out
+}
+
+// NotifierIDs lists every notifier a route names, in order.
+func (r NotifyRoute) NotifierIDs() []string {
+	var out []string
+	for _, st := range r.Notifiers {
+		out = append(out, st...)
+	}
+	return out
 }
 
 // NotifyDedupe is how long a message with the same key and severity as an earlier one is suppressed.
@@ -187,11 +269,42 @@ func ParseRate(s string) (int, time.Duration, error) {
 // rejectMQTTFields flags the mqtt-only fields on a notifier of another kind: a typo that would be ignored silently otherwise.
 func (n Notifier) rejectMQTTFields(where string, add func(string, string, ...any), kind string) {
 	if n.User != "" {
-		add(where+".user", "belongs on an mqtt notifier, not %s", kind)
+		add(where+".user", "belongs on an mqtt or email notifier, not %s", kind)
 	}
 	if n.Payload != "" {
 		add(where+".payload", "belongs on an mqtt notifier, not %s", kind)
 	}
+}
+
+// rejectEmailFields flags the email-only fields on a notifier of another kind.
+func (n Notifier) rejectEmailFields(where string, add func(string, string, ...any), kind string) {
+	if n.From != "" {
+		add(where+".from", "belongs on an email notifier, not %s", kind)
+	}
+	if len(n.To) > 0 {
+		add(where+".to", "belongs on an email notifier, not %s", kind)
+	}
+}
+
+// smtpEndpoint says why an endpoint is not smtps://host:port (TLS from the first byte) or smtp://host:port (STARTTLS, required), or "" if it is one.
+// Mail is never sent in the clear: an smtp:// server that does not offer STARTTLS is refused when sending.
+func smtpEndpoint(ep string) string {
+	u, err := url.Parse(ep)
+	if err != nil {
+		return "is not a URL"
+	}
+	port, perr := strconv.Atoi(u.Port())
+	switch {
+	case u.Scheme != "smtps" && u.Scheme != "smtp":
+		return "needs smtps://host:port (TLS) or smtp://host:port (STARTTLS)"
+	case u.Hostname() == "" || perr != nil || port < 1 || port > 65535:
+		return "needs a host and a port (smtps://host:465)"
+	case u.User != nil:
+		return "must not carry credentials (the secret is a name)"
+	case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "":
+		return "has nothing after host:port"
+	}
+	return ""
 }
 
 // mqttEndpoint says why an endpoint is not mqtt://host:port, or "" if it is. A URL that does not parse is reported, never dereferenced.
@@ -248,6 +361,12 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		if n.Kind != NotifierMattermost && (n.Server != "" || len(n.Users) > 0) {
 			add(where, "server and users belong on a mattermost notifier, not %s", n.Kind)
 		}
+		if n.Kind != NotifierEmail {
+			n.rejectEmailFields(where, add, n.Kind)
+		}
+		if n.Kind != NotifierMattermost && n.Channel != "" {
+			add(where+".channel", "belongs on a mattermost notifier, not %s", n.Kind)
+		}
 		switch n.Kind {
 		case NotifierNtfy:
 			n.rejectMQTTFields(where, add, "ntfy")
@@ -285,10 +404,15 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		case NotifierMattermost:
 			n.rejectMQTTFields(where, add, "mattermost")
 			if n.Topic != "" {
-				add(where+".topic", "mattermost posts to an incoming webhook, not a topic")
+				add(where+".topic", "mattermost posts to an incoming webhook or a channel, not a topic")
 			}
 			if n.Secret == "" {
-				add(where+".secret", "is required for mattermost: the name of the secret that holds the incoming-webhook id")
+				add(where+".secret", "is required for mattermost: the name of the secret that holds the incoming-webhook id (or the bot's token, with channel)")
+			}
+			if n.Channel != "" {
+				if _, _, _, ok := MattermostChannel(n.Channel); !ok {
+					add(where+".channel", "must be a channel id (26 lower-case letters and digits) or team/channel-name, got %q", n.Channel)
+				}
 			}
 			for i, ep := range n.Endpoints {
 				if why := httpEndpoint(ep); why != "" {
@@ -311,8 +435,46 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 					add(where+".users."+uid, "needs a name: it is recorded as who answered")
 				}
 			}
+		case NotifierEmail:
+			if n.Payload != "" {
+				add(where+".payload", "belongs on an mqtt notifier, not email")
+			}
+			if n.Topic != "" {
+				add(where+".topic", "email sends to the to: addresses, not a topic")
+			}
+			if (n.User == "") != (n.Secret == "") {
+				add(where, "an SMTP login needs both user and secret (the name of the secret that holds the password)")
+			}
+			if strings.ContainsAny(n.User, " \t\r\n") {
+				add(where+".user", "must be an SMTP user name without spaces: %q", n.User)
+			}
+			if a, err := mail.ParseAddress(n.From); err != nil {
+				add(where+".from", "needs one sender address (\"Name <address>\" or address), got %q", n.From)
+			} else if !strings.Contains(a.Address, "@") {
+				add(where+".from", "needs a full address, got %q", n.From)
+			}
+			if len(n.To) == 0 {
+				add(where+".to", "at least one recipient is required")
+			}
+			seenTo := map[string]bool{}
+			for i, to := range n.To {
+				a, err := mail.ParseAddress(to)
+				if err != nil || !strings.Contains(a.Address, "@") {
+					add(fmt.Sprintf("%s.to[%d]", where, i), "is not an address: %q", to)
+					continue
+				}
+				if seenTo[strings.ToLower(a.Address)] {
+					add(fmt.Sprintf("%s.to[%d]", where, i), "%q is listed twice", a.Address)
+				}
+				seenTo[strings.ToLower(a.Address)] = true
+			}
+			for i, ep := range n.Endpoints {
+				if why := smtpEndpoint(ep); why != "" {
+					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "email %s, got %q", why, ep)
+				}
+			}
 		default:
-			add(where+".kind", "must be %s, %s or %s, got %q", NotifierNtfy, NotifierMQTT, NotifierMattermost, n.Kind)
+			add(where+".kind", "must be %s, %s, %s or %s, got %q", NotifierNtfy, NotifierMQTT, NotifierMattermost, NotifierEmail, n.Kind)
 		}
 	}
 	np := m.Notifications
@@ -329,14 +491,19 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 			add(rw+".notifiers", "at least one notifier is required")
 		}
 		seen := map[string]bool{}
-		for _, nid := range r.Notifiers {
-			if _, ok := m.Notifiers[nid]; !ok {
-				add(rw+".notifiers", "unknown notifier %q", nid)
+		for i, st := range r.Notifiers {
+			if len(st) == 0 {
+				add(fmt.Sprintf("%s.notifiers[%d]", rw, i), "an empty fallback group sends nowhere")
 			}
-			if seen[nid] {
-				add(rw+".notifiers", "%q is listed twice", nid)
+			for _, nid := range st {
+				if _, ok := m.Notifiers[nid]; !ok {
+					add(rw+".notifiers", "unknown notifier %q", nid)
+				}
+				if seen[nid] {
+					add(rw+".notifiers", "%q is listed twice", nid)
+				}
+				seen[nid] = true
 			}
-			seen[nid] = true
 		}
 		switch r.Deliver {
 		case "", DeliverFirst, DeliverAll:

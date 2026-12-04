@@ -115,7 +115,7 @@ func TestAMessageMustBeValid(t *testing.T) {
 
 func TestRoutes(t *testing.T) {
 	notifiers := map[string]manifest.Notifier{"a": ntfyN(""), "b": ntfyN(""), "c": ntfyN("")}
-	route := func(ns ...string) manifest.NotifyRoute { return manifest.NotifyRoute{Notifiers: ns} }
+	route := func(ns ...string) manifest.NotifyRoute { return manifest.NotifyRoute{Notifiers: manifest.Steps(ns...)} }
 	pick := func(policy *manifest.Notifications, requested, sev string) (string, manifest.NotifyRoute, error) {
 		r := newRig(t, notifiers, policy)
 		s, _ := manifest.SeverityByName(sev)
@@ -123,7 +123,7 @@ func TestRoutes(t *testing.T) {
 	}
 	// no routes: one route over every notifier, in name order; critical goes to all of them
 	name, r, err := pick(nil, "", "warn")
-	if err != nil || name != "default" || strings.Join(r.Notifiers, "") != "abc" || r.Deliver != manifest.DeliverFirst {
+	if err != nil || name != "default" || strings.Join(r.NotifierIDs(), "") != "abc" || r.Deliver != manifest.DeliverFirst {
 		t.Errorf("default: %s %+v %v", name, r, err)
 	}
 	if _, r, _ = pick(nil, "", "critical"); r.Deliver != manifest.DeliverAll {
@@ -147,7 +147,7 @@ func TestRoutes(t *testing.T) {
 	}
 	// named routes
 	p3 := &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"maintenance": route("b"), "warn": route("a")}}
-	if got, rr, err := pick(p3, "maintenance", "info"); err != nil || got != "maintenance" || rr.Notifiers[0] != "b" {
+	if got, rr, err := pick(p3, "maintenance", "info"); err != nil || got != "maintenance" || rr.NotifierIDs()[0] != "b" {
 		t.Errorf("named: %s %+v %v", got, rr, err)
 	}
 	if _, _, err := pick(p3, "nope", "info"); err == nil {
@@ -167,7 +167,7 @@ func TestRoutes(t *testing.T) {
 func TestEndpointFailoverAndDeliverModes(t *testing.T) {
 	notifiers := map[string]manifest.Notifier{"one": ntfyN("", "http://one-a", "http://one-b"), "two": ntfyN("", "http://two-a")}
 	policy := func(deliver string) *manifest.Notifications {
-		return &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"info": {Notifiers: []string{"one", "two"}, Deliver: deliver}}}
+		return &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"info": {Notifiers: manifest.Steps("one", "two"), Deliver: deliver}}}
 	}
 	// first: the first endpoint that takes it wins, and nothing else is tried
 	r := newRig(t, notifiers, policy("first"))
@@ -594,4 +594,48 @@ func writeSecret(path, body string) error {
 		return err
 	}
 	return os.Chmod(path, 0o600)
+}
+
+// A fallback group is one step of a route: its notifiers are tried in order until one takes the message, and under "all" the route goes on to the next
+// step whichever of the group took it.
+func TestFallbackGroupsInARoute(t *testing.T) {
+	notifiers := map[string]manifest.Notifier{"mail": ntfyN("", "http://mail"), "resend": ntfyN("", "http://resend"), "chat": ntfyN("", "http://chat")}
+	policy := &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{
+		"digest": {Notifiers: []manifest.NotifyStep{{"mail", "resend"}, {"chat"}}, Deliver: manifest.DeliverAll}}}
+	sent := func(r *rig) []string {
+		var out []string
+		for _, d := range r.sink.Deliveries() {
+			out = append(out, d.Notifier)
+		}
+		return out
+	}
+	// the first of the group takes it: the second of the group is not tried, the next step is
+	r := newRig(t, notifiers, policy)
+	rc := r.send(Message{Route: "digest", Body: "x"})
+	if got := sent(r); rc.Status != state.NotifyDelivered || strings.Join(got, ",") != "mail,chat" || rc.Error != "" {
+		t.Fatalf("group head takes it: %v %+v", got, rc)
+	}
+	// the first of the group is down: the second takes it, and the next step still gets it
+	r = newRig(t, notifiers, policy)
+	r.sink.Fail("http://mail", errors.New("down"))
+	rc = r.send(Message{Route: "digest", Body: "x"})
+	if got := sent(r); rc.Status != state.NotifyDelivered || strings.Join(got, ",") != "resend,chat" || !strings.Contains(rc.Error, "mail: down") {
+		t.Fatalf("group falls back: %v %+v", got, rc)
+	}
+	// the whole group is down: the other step still delivers it, and the error names both
+	r = newRig(t, notifiers, policy)
+	r.sink.Fail("http://mail", errors.New("down"))
+	r.sink.Fail("http://resend", errors.New("refused"))
+	rc = r.send(Message{Route: "digest", Body: "x"})
+	if got := sent(r); rc.Status != state.NotifyDelivered || strings.Join(got, ",") != "chat" || !strings.Contains(rc.Error, "resend: refused") {
+		t.Fatalf("group down: %v %+v", got, rc)
+	}
+	// under "first" a group that takes it ends the route
+	first := &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"digest": {Notifiers: []manifest.NotifyStep{{"mail", "resend"}, {"chat"}}}}}
+	r = newRig(t, notifiers, first)
+	r.sink.Fail("http://mail", errors.New("down"))
+	rc = r.send(Message{Route: "digest", Body: "x"})
+	if got := sent(r); rc.Status != state.NotifyDelivered || strings.Join(got, ",") != "resend" || rc.Error != "" {
+		t.Fatalf("first, group falls back: %v %+v", got, rc)
+	}
 }

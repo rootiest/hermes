@@ -162,12 +162,12 @@ func TestProblemsSpeakOnlyOnceAMessageHasWaitedTooLong(t *testing.T) {
 }
 
 func TestAQueuedMessageWhoseRouteWasRemovedWaitsAndSaysSo(t *testing.T) {
-	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"maintenance": {Notifiers: []string{"n"}}}})
+	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"maintenance": {Notifiers: manifest.Steps("n")}}})
 	r.e.Relay = false
 	r.sink.Fail("*", errors.New("down"))
 	rc := r.send(Message{Route: "maintenance", Body: "x"})
 	delete(r.e.policy.Routes, "maintenance")
-	r.e.policy.Routes["other"] = manifest.NotifyRoute{Notifiers: []string{"n"}}
+	r.e.policy.Routes["other"] = manifest.NotifyRoute{Notifiers: manifest.Steps("n")}
 	r.now = r.now.Add(time.Minute)
 	r.drain()
 	got := r.row(rc.ID)

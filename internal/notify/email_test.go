@@ -1,0 +1,353 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package notify
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"io"
+	"math/big"
+	"mime"
+	"mime/quotedprintable"
+	"net"
+	"net/mail"
+	"net/textproto"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+)
+
+// smtpServer is a fake submission server: implicit TLS (smtps) or plain with STARTTLS (smtp), AUTH PLAIN, and one recorded message per session.
+type smtpServer struct {
+	t        *testing.T
+	ln       net.Listener
+	cert     tls.Certificate
+	implicit bool // smtps: TLS from the first byte
+	startTLS bool // smtp: offer STARTTLS
+	user     string
+	pass     string
+
+	mu      sync.Mutex
+	authed  []string // "user:pass" of each login attempt
+	clear   []string // commands seen before TLS
+	from    string
+	rcpts   []string
+	data    string
+	clients int
+}
+
+func newTestCert(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "127.0.0.1"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(c)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, pool
+}
+
+func startSMTP(t *testing.T, implicit, startTLS bool) (*smtpServer, *tls.Config) {
+	t.Helper()
+	cert, pool := newTestCert(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &smtpServer{t: t, ln: ln, cert: cert, implicit: implicit, startTLS: startTLS, user: "noreply@example.org", pass: "app-password-1"}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go s.serve(c)
+		}
+	}()
+	return s, &tls.Config{RootCAs: pool}
+}
+
+func (s *smtpServer) endpoint() string {
+	scheme := "smtp"
+	if s.implicit {
+		scheme = "smtps"
+	}
+	return scheme + "://" + s.ln.Addr().String()
+}
+
+func (s *smtpServer) serve(c net.Conn) {
+	defer c.Close()
+	s.mu.Lock()
+	s.clients++
+	s.mu.Unlock()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	secure := false
+	if s.implicit {
+		c = tls.Server(c, &tls.Config{Certificates: []tls.Certificate{s.cert}})
+		secure = true
+	}
+	tp := textproto.NewConn(c)
+	_ = tp.PrintfLine("220 fake ESMTP")
+	for {
+		line, err := tp.ReadLine()
+		if err != nil {
+			return
+		}
+		if !secure {
+			s.mu.Lock()
+			s.clear = append(s.clear, line)
+			s.mu.Unlock()
+		}
+		verb, arg, _ := strings.Cut(line, " ")
+		switch strings.ToUpper(verb) {
+		case "EHLO", "HELO":
+			lines := []string{"fake", "AUTH PLAIN"}
+			if s.startTLS && !secure {
+				lines = append(lines, "STARTTLS")
+			}
+			for i, l := range lines {
+				sep := "-"
+				if i == len(lines)-1 {
+					sep = " "
+				}
+				_ = tp.PrintfLine("250%s%s", sep, l)
+			}
+		case "STARTTLS":
+			_ = tp.PrintfLine("220 go ahead")
+			c = tls.Server(c, &tls.Config{Certificates: []tls.Certificate{s.cert}})
+			tp = textproto.NewConn(c)
+			secure = true
+		case "AUTH":
+			_, b64, _ := strings.Cut(arg, " ")
+			raw, _ := base64.StdEncoding.DecodeString(b64)
+			parts := strings.Split(string(raw), "\x00")
+			if len(parts) != 3 {
+				_ = tp.PrintfLine("501 bad")
+				continue
+			}
+			s.mu.Lock()
+			s.authed = append(s.authed, parts[1]+":"+parts[2])
+			s.mu.Unlock()
+			if parts[1] == s.user && parts[2] == s.pass {
+				_ = tp.PrintfLine("235 ok")
+			} else {
+				_ = tp.PrintfLine("535 5.7.8 authentication failed")
+			}
+		case "MAIL":
+			s.mu.Lock()
+			s.from = arg
+			s.mu.Unlock()
+			_ = tp.PrintfLine("250 ok")
+		case "RCPT":
+			s.mu.Lock()
+			s.rcpts = append(s.rcpts, arg)
+			s.mu.Unlock()
+			_ = tp.PrintfLine("250 ok")
+		case "DATA":
+			_ = tp.PrintfLine("354 go")
+			b, _ := io.ReadAll(tp.DotReader())
+			s.mu.Lock()
+			s.data = string(b)
+			s.mu.Unlock()
+			_ = tp.PrintfLine("250 queued")
+		case "QUIT":
+			_ = tp.PrintfLine("221 bye")
+			return
+		default:
+			_ = tp.PrintfLine("502 no")
+		}
+	}
+}
+
+func emailAdapter(tc *tls.Config) *EmailAdapter {
+	return &EmailAdapter{User: "noreply@example.org", From: "Rootiest Hermes <noreply@example.org>", To: []string{"a@example.org", "B <b@example.net>"},
+		Self: "h1", TLS: tc, Now: func() time.Time { return t0 }}
+}
+
+// readMail parses what the server received and decodes its quoted-printable body.
+func readMail(t *testing.T, data string) (*mail.Message, string) {
+	t.Helper()
+	msg, err := mail.ReadMessage(strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("not a mail message: %v\n%s", err, data)
+	}
+	body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msg, string(body)
+}
+
+func TestEmailOverImplicitTLS(t *testing.T) {
+	s, tc := startSMTP(t, true, false)
+	m := Message{Source: "h1", Severity: manifest.SeverityCritical, Title: "Witness silent — ünïcode", Body: "line one\n.\nline three",
+		Rendered: []RenderedAction{{Label: "Allow", Confirm: "https://h2.example/v1/act/confirm?t=abc"}}}
+	if err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "app-password-1", m); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.Join(s.authed, ",") != "noreply@example.org:app-password-1" {
+		t.Errorf("login: %v", s.authed)
+	}
+	if s.from != "FROM:<noreply@example.org>" || strings.Join(s.rcpts, ",") != "TO:<a@example.org>,TO:<b@example.net>" {
+		t.Errorf("envelope: %q %v", s.from, s.rcpts)
+	}
+	msg, body := readMail(t, s.data)
+	subject, _ := new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject"))
+	if subject != "[CRITICAL] Witness silent — ünïcode" {
+		t.Errorf("subject: %q", subject)
+	}
+	for k, want := range map[string]string{"Auto-Submitted": "auto-generated", "X-Hermes-Severity": "critical", "Importance": "high",
+		"Content-Type": "text/plain; charset=utf-8", "Date": t0.Format(time.RFC1123Z)} {
+		if got := msg.Header.Get(k); got != want {
+			t.Errorf("%s: %q, want %q", k, got, want)
+		}
+	}
+	if !strings.HasSuffix(msg.Header.Get("Message-ID"), ".hermes@example.org>") {
+		t.Errorf("message id: %q", msg.Header.Get("Message-ID"))
+	}
+	if !strings.Contains(msg.Header.Get("To"), "b@example.net") || !strings.Contains(msg.Header.Get("From"), "Rootiest Hermes") {
+		t.Errorf("addresses: %q %q", msg.Header.Get("From"), msg.Header.Get("To"))
+	}
+	// a line holding only a dot survives the SMTP transparency rule; the action is a link; the footer names the source and severity
+	for _, want := range []string{"line one\n.\nline three", "Allow: https://h2.example/v1/act/confirm?t=abc", "\n-- \nh1 · critical"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestEmailOverSTARTTLS(t *testing.T) {
+	s, tc := startSMTP(t, false, true)
+	if err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "app-password-1", Message{Severity: manifest.SeverityInfo, Body: "hello"}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data == "" {
+		t.Fatal("nothing delivered")
+	}
+	for _, l := range s.clear {
+		if strings.HasPrefix(strings.ToUpper(l), "AUTH") || strings.HasPrefix(strings.ToUpper(l), "MAIL") {
+			t.Errorf("sent before TLS: %q", l)
+		}
+	}
+	msg, _ := readMail(t, s.data)
+	if got := msg.Header.Get("Subject"); got != "hello" {
+		t.Errorf("a message without a title takes its subject from the body: %q", got)
+	}
+	if msg.Header.Get("Importance") != "" {
+		t.Error("only critical is marked important")
+	}
+}
+
+// A server that does not offer STARTTLS is refused before the password or the message leaves the host.
+func TestEmailNeverSendsInTheClear(t *testing.T) {
+	s, tc := startSMTP(t, false, false)
+	err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "app-password-1", Message{Body: "x"})
+	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
+		t.Fatalf("want a STARTTLS refusal, got %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.authed) > 0 || s.data != "" {
+		t.Errorf("login or message went out in the clear: %v %q", s.authed, s.data)
+	}
+}
+
+func TestEmailRefusesAnUntrustedCertificate(t *testing.T) {
+	s, _ := startSMTP(t, true, false)
+	err := emailAdapter(nil).Send(context.Background(), s.endpoint(), "app-password-1", Message{Body: "x"})
+	if err == nil || !strings.Contains(err.Error(), "TLS") {
+		t.Fatalf("want a TLS error, got %v", err)
+	}
+}
+
+func TestEmailWrongPassword(t *testing.T) {
+	s, tc := startSMTP(t, true, false)
+	err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "wrong-password", Message{Body: "x"})
+	if err == nil || !strings.Contains(err.Error(), "535") || !strings.Contains(err.Error(), "login as noreply@example.org") {
+		t.Fatalf("want a login failure, got %v", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data != "" {
+		t.Error("a message went out without a login")
+	}
+}
+
+// Text from a caller can never add a header: a title with line breaks stays one Subject line.
+func TestEmailTitleCannotInjectHeaders(t *testing.T) {
+	s, tc := startSMTP(t, true, false)
+	if err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "app-password-1", Message{Title: "hi\r\nBcc: evil@example.com", Body: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	msg, _ := readMail(t, s.data)
+	if msg.Header.Get("Bcc") != "" || msg.Header.Get("Subject") != "hi Bcc: evil@example.com" {
+		t.Errorf("headers: %v", msg.Header)
+	}
+}
+
+func TestEmailBadEndpointOrAddresses(t *testing.T) {
+	a := emailAdapter(nil)
+	for _, ep := range []string{"https://x", "smtps://", "smtps://x"} {
+		if err := a.Send(context.Background(), ep, "pw-123456", Message{Body: "x"}); err == nil {
+			t.Errorf("%s: want an error", ep)
+		}
+	}
+	a.To = nil
+	if err := a.Send(context.Background(), "smtps://127.0.0.1:1", "pw-123456", Message{Body: "x"}); err == nil || !strings.Contains(err.Error(), "no recipients") {
+		t.Errorf("no recipients: %v", err)
+	}
+}
+
+// The engine builds an email adapter from an email notifier and redacts the password from what it logs.
+func TestEngineSendsEmail(t *testing.T) {
+	s, tc := startSMTP(t, true, false)
+	s.pass = "tk_secret_value" // the rig's secret "tok"
+	n := manifest.Notifier{Kind: manifest.NotifierEmail, Endpoints: []string{s.endpoint()}, User: "noreply@example.org", Secret: "tok",
+		From: "Hermes <noreply@example.org>", To: []string{"a@example.org"}}
+	r := newRig(t, map[string]manifest.Notifier{"mail": n}, nil)
+	delete(r.e.Adapters, "mail")
+	a, ok := r.e.adapterFor("mail", n).(*EmailAdapter)
+	if !ok || a.User != "noreply@example.org" || a.From != n.From || a.Self != "h1" {
+		t.Fatalf("adapter: %#v", r.e.adapterFor("mail", n))
+	}
+	a.TLS = tc
+	r.e.Adapters["mail"] = a
+	if rc := r.send(Message{Body: "hello"}); rc.Status != "delivered" {
+		t.Fatalf("receipt: %+v", rc)
+	}
+	s.mu.Lock()
+	s.pass = "something-else"
+	s.mu.Unlock()
+	rc := r.send(Message{Body: "again", NoDedupe: true})
+	if rc.Status == "delivered" || strings.Contains(rc.Error, "tk_secret_value") || !strings.Contains(rc.Error, "535") {
+		t.Fatalf("a refused login is reported without the password: %+v", rc)
+	}
+}

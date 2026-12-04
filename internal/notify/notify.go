@@ -469,7 +469,7 @@ func (e *Engine) resolveRoute(requested string, sev manifest.Severity) (string, 
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		name, r = defaultRoute, manifest.NotifyRoute{Notifiers: ids}
+		name, r = defaultRoute, manifest.NotifyRoute{Notifiers: manifest.Steps(ids...)}
 	default:
 		for _, cand := range ladderFrom(sev) {
 			if rr, ok := e.policy.Routes[cand]; ok {
@@ -552,6 +552,8 @@ func (e *Engine) adapterFor(id string, n manifest.Notifier) Adapter {
 		return &MQTTAdapter{Topic: n.Topic, User: n.MQTTUser(e.Self), Payload: n.Payload, Self: e.Self}
 	case manifest.NotifierMattermost:
 		return &MattermostAdapter{Client: e.Client, Buttons: n.MattermostButtons()}
+	case manifest.NotifierEmail:
+		return &EmailAdapter{User: n.User, From: n.From, To: n.To, Self: e.Self}
 	}
 	return failAdapter{fmt.Errorf("the notifier kind %q is not built", n.Kind)}
 }
@@ -571,57 +573,66 @@ func (e *Engine) secretFor(n manifest.Notifier) (string, bool) {
 	return v, ok
 }
 
-// deliver tries the route's notifiers in order, each through its endpoints in order. With "first" it stops at the first notifier that takes the message;
-// with "all" it goes on through every notifier and the message counts as delivered when at least one took it, the error naming those that did not.
+// deliver tries the route's steps in order. A step is a notifier, or a fallback group of notifiers tried in order until one takes the message; each
+// notifier tries its endpoints in order. With "first" it stops at the first step that takes the message; with "all" it goes on through every step and
+// the message counts as delivered when at least one took it, the error naming those that did not.
 func (e *Engine) deliver(ctx context.Context, m Message, r manifest.NotifyRoute) (attempts []state.NotifyAttempt, delivered bool, lastErr string) {
 	var failed []string
-	for _, id := range r.Notifiers {
-		n, ok := e.notifiers[id]
-		if !ok {
-			failed = append(failed, fmt.Sprintf("%s: not declared", id))
-			continue
-		}
-		secret, ok := e.secretFor(n)
-		if !ok {
-			failed = append(failed, fmt.Sprintf("%s: this host has no secret %q", id, n.Secret))
-			continue
-		}
-		a := e.adapterFor(id, n)
+	for _, step := range r.Notifiers {
 		took := false
-		why := "no endpoints"
-		for _, ep := range n.Endpoints {
-			if ctx.Err() != nil {
-				why = ctx.Err().Error()
-				break
-			}
-			err := a.Send(ctx, ep, secret, m)
-			at := state.NotifyAttempt{At: e.now(), Notifier: id, Endpoint: ep, OK: err == nil}
-			if err != nil {
-				at.Error = e.redact(err.Error())
-				why = at.Error
-			}
-			attempts = append(attempts, at)
-			if err == nil {
+		for _, id := range step {
+			at, ok, why := e.deliverVia(ctx, id, m)
+			attempts = append(attempts, at...)
+			if ok {
 				took = true
 				break
 			}
+			failed = append(failed, fmt.Sprintf("%s: %s", id, why))
 		}
 		if took {
 			delivered = true
 			if r.Deliver != manifest.DeliverAll {
 				return attempts, true, ""
 			}
-			continue
 		}
-		failed = append(failed, fmt.Sprintf("%s: %s", id, why))
 	}
 	if delivered {
-		return attempts, true, strings.Join(failed, "; ") // under "all": delivered, but not everywhere
+		return attempts, true, strings.Join(failed, "; ") // under "all", or a group that fell back: delivered, but not everywhere first time
 	}
 	if len(failed) == 0 {
 		failed = append(failed, "the route has no notifiers")
 	}
 	return attempts, false, strings.Join(failed, "; ")
+}
+
+// deliverVia sends m through one notifier, its endpoints in order, and says whether one took it and, if none did, why.
+func (e *Engine) deliverVia(ctx context.Context, id string, m Message) (attempts []state.NotifyAttempt, took bool, why string) {
+	n, ok := e.notifiers[id]
+	if !ok {
+		return nil, false, "not declared"
+	}
+	secret, ok := e.secretFor(n)
+	if !ok {
+		return nil, false, fmt.Sprintf("this host has no secret %q", n.Secret)
+	}
+	a := e.adapterFor(id, n)
+	why = "no endpoints"
+	for _, ep := range n.Endpoints {
+		if ctx.Err() != nil {
+			return attempts, false, ctx.Err().Error()
+		}
+		err := a.Send(ctx, ep, secret, m)
+		at := state.NotifyAttempt{At: e.now(), Notifier: id, Endpoint: ep, OK: err == nil}
+		if err != nil {
+			at.Error = e.redact(err.Error())
+			why = at.Error
+		}
+		attempts = append(attempts, at)
+		if err == nil {
+			return attempts, true, ""
+		}
+	}
+	return attempts, false, why
 }
 
 // CheckEntry is what Check found out about one endpoint.

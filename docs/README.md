@@ -23,6 +23,7 @@ the source and regenerate.
 - [icons.md](icons.md): icon tracking: which icon each service shows, whether it is the current one in rootiest-icons.
 - [m2.md](m2.md): the plan for maintenance tasks, job observation and icon records.
 - [notify.md](notify.md): the plan for one notification function (notifiers, routes, failover) between M3 and M4.
+- [digest.md](digest.md): the weekly fleet digest (plan): one message a week by email and Mattermost instead of a push per host per night, what it says, when a week is clean.
 - [maintenance.md](maintenance.md): maintenance windows: `hermes maintenance on 30m`, what a host holds while one is open, the file bash monitors read, and the slices.
 - [status-messages.md](status-messages.md): writing on the status page's Recent events list: `hermes status`, the Mattermost command and how to set them up.
 - [m4g.md](m4g.md): a failover group's second backup (group C: Heracles, then Atlas): the design, the decisions and the PRs.

@@ -150,6 +150,45 @@ func TestALiveServiceIsStoppedAroundTheReplaceAndAlwaysStartedAgain(t *testing.T
 	}
 }
 
+func TestALiveServiceIsNotStoppedForWhatMereUseChanges(t *testing.T) {
+	w, in := installWorld(t)
+	w.fb.Services[0].Subjects[0].InstallIgnore = []string{"sessions.tok", "usage"}
+	stops := 0
+	in.Stop = func(context.Context) error { stops++; return nil }
+	in.Start = func(context.Context) error { return nil }
+	step := func(name, stamp string, want int, stmts ...string) {
+		t.Helper()
+		stops = 0
+		w.newGeneration(stamp, stmts...)
+		w.fb.Tick(bg)
+		if r := w.runs(); stops != want || r[0].Verdict != state.VerdictInstalled {
+			t.Errorf("%s: %d stops, want %d: %+v", name, stops, want, r[0])
+		}
+	}
+	step("a new table is a change", "S2", 1, `CREATE TABLE usage (k, n)`)
+	step("only an ignored column", "S3", 0, `UPDATE sessions SET tok='used'`)
+	step("only an ignored table", "S4", 0, `INSERT INTO usage VALUES ('a',1)`)
+	step("a new row in the table of an ignored column", "S5", 1, `INSERT INTO sessions VALUES (2,'t2')`)
+	step("a row removed from it", "S6", 1, `DELETE FROM sessions WHERE id=1`)
+	step("another table", "S7", 1, `INSERT INTO users VALUES (3,'c')`)
+	// a move's last copy is installed whatever changed
+	stops = 0
+	w.newGeneration("S8", `UPDATE sessions SET tok='again'`)
+	if err := w.fb.InstallNow(bg, "svc", time.Time{}, replicate.TreeOptions{}); err != nil || stops != 1 {
+		t.Errorf("InstallNow: %d stops, %v", stops, err)
+	}
+	// a copy in use that cannot be read is replaced
+	os.WriteFile(w.standby, []byte("not a database"), 0o644)
+	step("a broken copy", "S9", 1, `UPDATE sessions SET tok='more'`)
+	// a copy nothing runs on is always brought up to date
+	in.Stop, in.Start = nil, nil
+	w.newGeneration("S10", `INSERT INTO usage VALUES ('b',1)`)
+	w.fb.Tick(bg)
+	if r := w.runs(); !strings.HasPrefix(r[0].Summary, "installed generation ") {
+		t.Errorf("a stopped standby: %+v", r[0])
+	}
+}
+
 func TestARootOwnedStandbyIsReadAndReplacedThroughTheHelper(t *testing.T) {
 	w, in := installWorld(t)
 	in.Root = true

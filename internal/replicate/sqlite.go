@@ -251,6 +251,16 @@ func (r *rowHasher) digest() TableDigest {
 
 // Digest summarises the database at path. It reads the whole file once; it is meant for snapshots, which nothing is writing.
 func Digest(ctx context.Context, path string, wait time.Duration) (*DBDigest, error) {
+	return digestWithout(ctx, path, wait, nil)
+}
+
+// digestWithout is Digest without the rows of the tables ("usage") and the values of the columns ("user_token.last_access") in ignore. The schema is
+// always part of it.
+func digestWithout(ctx context.Context, path string, wait time.Duration, ignore []string) (*DBDigest, error) {
+	skip := map[string]bool{}
+	for _, n := range ignore {
+		skip[n] = true
+	}
 	db, err := openRO(path, wait)
 	if err != nil {
 		return nil, err
@@ -293,7 +303,10 @@ func Digest(ctx context.Context, path string, wait time.Duration) (*DBDigest, er
 	}
 	sort.Strings(tables)
 	for _, t := range tables {
-		td, err := digestTable(ctx, db, t)
+		if skip[t] {
+			continue
+		}
+		td, err := digestTable(ctx, db, t, skip)
 		if err != nil {
 			return nil, fmt.Errorf("%s: table %s: %w", path, t, err)
 		}
@@ -302,7 +315,7 @@ func Digest(ctx context.Context, path string, wait time.Duration) (*DBDigest, er
 	return d, nil
 }
 
-func digestTable(ctx context.Context, db *sql.DB, table string) (TableDigest, error) {
+func digestTable(ctx context.Context, db *sql.DB, table string, skip map[string]bool) (TableDigest, error) {
 	rows, err := db.QueryContext(ctx, `SELECT * FROM `+quoteIdent(table))
 	if err != nil {
 		return TableDigest{}, err
@@ -321,6 +334,11 @@ func digestTable(ctx context.Context, db *sql.DB, table string) (TableDigest, er
 	for rows.Next() {
 		if err := rows.Scan(ptrs...); err != nil {
 			return TableDigest{}, err
+		}
+		for i, c := range cols {
+			if skip[table+"."+c] {
+				vals[i] = nil
+			}
 		}
 		h.add(vals)
 	}

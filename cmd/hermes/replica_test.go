@@ -132,7 +132,7 @@ services:
     compose: docker/tinyauth
     home: atlas
     fallbacks: [heracles]
-    data: [{path: docker/tinyauth/data/tinyauth.db, kind: sqlite, volatile: [sessions]}]
+    data: [{path: docker/tinyauth/data/tinyauth.db, kind: sqlite, volatile: [sessions], install_ignore: [usage]}]
     replica: {schedule: "every 7m", stamp: docker/.standby/snap/STAMP, installed_stamp: docker/standby/LAST_SNAPSHOT}
   kutt:
     compose: docker/kutt
@@ -183,7 +183,8 @@ func TestReplicaFallbackForBuildsWhatThisHostComparesWithTheOldPull(t *testing.T
 		t.Errorf("installed stamp: %s", ti.InstalledStamp)
 	}
 	if len(ti.Subjects) != 1 || ti.Subjects[0].Name != "tinyauth.db" || ti.Subjects[0].Standby != filepath.Join(home, "docker/tinyauth/data/tinyauth.db") ||
-		len(ti.Subjects[0].Volatile) != 1 || ti.Subjects[0].Volatile[0] != "sessions" {
+		len(ti.Subjects[0].Volatile) != 1 || ti.Subjects[0].Volatile[0] != "sessions" ||
+		len(ti.Subjects[0].InstallIgnore) != 1 || ti.Subjects[0].InstallIgnore[0] != "usage" {
 		t.Errorf("a database compared with the old pull's copy at the same path: %+v", ti.Subjects)
 	}
 	if k.Mode != manifest.ModeOn || len(k.Subjects) != 1 || k.Subjects[0].Name != "x.db" || k.Subjects[0].Standby != filepath.Join(home, "docker/kutt/standby-data/db/x.db") {

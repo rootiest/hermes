@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -102,7 +103,7 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			f.fetchError(s, sub.Name, started, fmt.Errorf("%s", why))
 			continue
 		}
-		_ = f.installOne(ctx, s, idx, sub, sn) // recorded: the daemon goes on with the others
+		_ = f.installOne(ctx, s, idx, sub, sn, false) // recorded: the daemon goes on with the others
 	}
 	for _, t := range s.Trees {
 		f.installTree(ctx, s, t, TreeOptions{})
@@ -117,8 +118,9 @@ func (f *Fallback) markDone(s FallbackService, idx Index, started time.Time) {
 	f.mu.Unlock()
 }
 
-// installOne installs one database (the error is also recorded and logged, as the daemon has it).
-func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot) error {
+// installOne installs one database (the error is also recorded and logged, as the daemon has it). Unless always is set (a planned move's last copy), a
+// service that runs here live is not stopped for a copy that differs only in what the subject's InstallIgnore names.
+func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot, always bool) error {
 	started := f.now()
 	in := s.Install
 	have, err := f.hashOf(ctx, sub.Standby, in.Root)
@@ -141,6 +143,11 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 		return err
 	}
 	defer os.Remove(tmp)
+	if in.Stop != nil && !always && have != "" && f.sameButIgnored(ctx, tmp, sub) {
+		run.Finished, run.Summary = f.now(), "unchanged: generation "+idx.Gen+" differs from the copy in use only in "+strings.Join(sub.InstallIgnore, ", ")
+		f.record(s, run)
+		return nil
+	}
 	if in.Stop != nil {
 		if err := in.Stop(ctx); err != nil {
 			err := fmt.Errorf("stopping %s to install: %w", s.Name, err)
@@ -163,6 +170,24 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 	f.record(s, run)
 	f.logf("hermes: replica %s: %s", s.Name, run.Summary)
 	return nil
+}
+
+// sameButIgnored says whether the fetched copy and the standby copy hold the same data apart from the subject's InstallIgnore. A copy that cannot be
+// read is not the same: it is installed over.
+func (f *Fallback) sameButIgnored(ctx context.Context, fetched string, sub FallbackSubject) bool {
+	if len(sub.InstallIgnore) == 0 {
+		return false
+	}
+	mine, err := digestWithout(ctx, fetched, f.wait(), sub.InstallIgnore)
+	if err != nil {
+		return false
+	}
+	have, err := digestWithout(ctx, sub.Standby, f.wait(), sub.InstallIgnore)
+	if err != nil {
+		f.logf("hermes: replica: reading the copy in use %s: %v (installing the new one)", sub.Standby, err)
+		return false
+	}
+	return Compare(have, mine, nil).Verdict == Match
 }
 
 func (f *Fallback) record(s FallbackService, run state.ReplicaRun) {
@@ -422,7 +447,7 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 		if !ok {
 			return fmt.Errorf("the owner's generation %s has no %s", idx.Gen, sub.Name)
 		}
-		if err := f.installOne(ctx, s, idx, sub, sn); err != nil {
+		if err := f.installOne(ctx, s, idx, sub, sn, true); err != nil {
 			return err
 		}
 	}

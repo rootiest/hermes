@@ -395,3 +395,23 @@ func TestEmailNotifier(t *testing.T) {
 		}
 	}
 }
+
+func TestMattermostChannel(t *testing.T) {
+	good := withNotify(`notifiers:
+  alerts: {kind: mattermost, endpoints: ["https://chat.example.org"], secret: mm-bot, channel: rootiest/service-alerts}
+  digest: {kind: mattermost, endpoints: ["https://chat.example.org"], secret: mm-bot, channel: abcdefghijklmnopqrstuvwxyz}`)
+	if err := parse(t, good).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"bare name":       {strings.Replace(good, "rootiest/service-alerts", "service-alerts", 1), "notifiers.alerts.channel"},
+		"capitals":        {strings.Replace(good, "rootiest/service-alerts", "Rootiest/Service", 1), "notifiers.alerts.channel"},
+		"path traversal":  {strings.Replace(good, "rootiest/service-alerts", "rootiest/../x", 1), "notifiers.alerts.channel"},
+		"channel on ntfy": {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], channel: a/b}"), "belongs on a mattermost notifier"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+}

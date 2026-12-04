@@ -39,7 +39,7 @@ A task only **plans** (builds the list of objects it would change, changing noth
 
 ## The scheduler
 
-Tasks are due on their `schedule` (UTC). An `every` task counts from its last recorded run, so a deploy does not reset the clock; one that has never run, or is overdue after a long downtime, first runs a minute after Hermes
+Tasks are due on their `schedule`, in UTC unless the schedule names a zone after its time (`mon 10:00 America/New_York`: 10:00 there, winter and summer; the zones are built into the binary). On the night the clocks go forward a time in the skipped hour runs an hour later (02:30 becomes 03:30); on the night they go back a time in the repeated hour runs once. An `every` task counts from its last recorded run, so a deploy does not reset the clock; one that has never run, or is overdue after a long downtime, first runs a minute after Hermes
 starts. A `daily` or weekday slot that passed while Hermes was down is **skipped**, not caught up (a `task-stale` check for that arrives with M2d). Runs older than 90 days are deleted once a day.
 
 ## `selftest`
@@ -123,6 +123,11 @@ Replaces the guard half of `maintain.sh` (which stopped the runner under 6 GB an
 **Modes.** `dry-run` plans and reports the low-disk line but stops nothing; `on` acts; the kill switch turns `on` into `dry-run` at once.
 
 **Where the line comes from.** `probe.Server.Extra` takes lines from every task that implements `Problemer`; M2d uses the same hook for failed and stale tasks.
+
+## `digest`
+
+The weekly fleet digest, on the witness only ([digest.md](digest.md)). Its plan asks every host for its week and is the digest, a line per item; a dry run sends nothing. Unlike other
+calendar tasks, a slot missed while Hermes was down is caught up at the next start. While it is `on` somewhere, the `update` task sends only rollbacks and failures at once.
 
 ## `icon-digest`
 

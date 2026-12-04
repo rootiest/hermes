@@ -45,12 +45,14 @@ const maxUpdateDigest = 3500
 // judgement, rollback and standby follow. After every scheduled run, dry or not, it sends one digest: what was applied, rolled back or failed,
 // and, said once each, what it would update (dry run), what a check holds, and the newer versions outside the range.
 type updateTask struct {
-	run    func(ctx context.Context, apply bool, stdout, stderr io.Writer) int // localUpdate.run of "all"
-	db     *state.DB
-	self   string
-	send   func(ctx context.Context, severity, title, body string) error // nil: the digest is only logged
-	logf   func(string, ...any)
-	now    func() time.Time
+	run  func(ctx context.Context, apply bool, stdout, stderr io.Writer) int // localUpdate.run of "all"
+	db   *state.DB
+	self string
+	send func(ctx context.Context, severity, title, body string) error // nil: the digest is only logged
+	logf func(string, ...any)
+	now  func() time.Time
+	// quiet tells only what needs a person (rolled back, failed) while the weekly digest is on somewhere (docs/digest.md): the rest is in the digest
+	quiet  bool
 	planR  *updateReport // what the last Plan saw
 	applyR *updateReport // what the last Apply did (nil after a dry run)
 
@@ -62,7 +64,7 @@ type updateTask struct {
 // newUpdateTask is the update task over the real update command.
 func newUpdateTask(m *manifest.Manifest, self, home string, db *state.DB, logf func(string, ...any)) *updateTask {
 	l := realLocalUpdate(m, self, home, db)
-	t := &updateTask{db: db, self: self, logf: logf, now: time.Now,
+	t := &updateTask{db: db, self: self, logf: logf, now: time.Now, quiet: digestOn(m),
 		run: func(ctx context.Context, apply bool, stdout, stderr io.Writer) int {
 			return l.run(ctx, "all", apply, false, stdout, stderr)
 		},
@@ -231,6 +233,9 @@ func (t *updateTask) Report(ctx context.Context, run state.Run) {
 	lines, seen := t.digestLines(run)
 	var fresh []digestLine
 	for _, l := range lines {
+		if t.quiet && l.section != "Rolled back" && l.section != "Failed, needs a person" {
+			continue // the weekly digest tells it
+		}
 		if l.key == "" || !announced[l.key] {
 			fresh = append(fresh, l)
 		}

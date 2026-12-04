@@ -893,3 +893,42 @@ func (d *DB) PruneReplicaRuns(ctx context.Context, before time.Time) (int64, err
 	}
 	return res.RowsAffected()
 }
+
+// RunsBetween lists the runs that started in [since, until), oldest first, that a digest reports: every run that did not end ok, and every run of
+// itemsTask with its items (the update task's, whose items say what was updated, rolled back or failed). At most limit runs (the newest).
+func (d *DB) RunsBetween(ctx context.Context, since, until time.Time, itemsTask string, limit int) ([]Run, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := d.db.QueryContext(ctx, `SELECT * FROM (SELECT `+runColumns+` FROM task_runs WHERE started >= ? AND started < ? AND (status != ? OR task = ?)
+		ORDER BY started DESC, id DESC LIMIT ?) ORDER BY started, id`, since.Unix(), until.Unix(), StatusOK, itemsTask, limit)
+	if err != nil {
+		return nil, err
+	}
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Task != itemsTask {
+			continue
+		}
+		full, err := d.Run(ctx, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		if full != nil {
+			out[i].Items = full.Items
+		}
+	}
+	return out, nil
+}

@@ -173,6 +173,15 @@ func (m *Manifest) Validate() error {
 				m.validateDiskGuard(where+".maintenance.disk-guard", name, c, add)
 			}
 			validateTask(where+".maintenance.update", mt.Update, add)
+			if c := mt.Digest; c != nil {
+				validateTask(where+".maintenance.digest", c, add)
+				switch {
+				case h.Role != RoleWitness:
+					add(where+".maintenance.digest", "runs on the witness only, and %s is a %s", name, h.Role)
+				case m.Notifications == nil || len(m.Notifications.Routes["digest"].Notifiers) == 0 || len(m.Notifications.Routes["digest-push"].Notifiers) == 0:
+					add(where+".maintenance.digest", "needs the routes digest and digest-push in notifications.routes")
+				}
+			}
 			if c := mt.IconDigest; c != nil {
 				validateTask(where+".maintenance.icon-digest", c, add)
 				switch {

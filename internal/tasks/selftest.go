@@ -37,6 +37,8 @@ type Deps struct {
 	Notify    func(ctx context.Context, title, body string) error
 	// Update builds the update task (cmd/hermes: it runs `hermes update all` in the process, hermes #278).
 	Update func() Task
+	// Digest builds the weekly fleet digest (cmd/hermes: it asks the fleet and sends through the notification engine, docs/digest.md).
+	Digest func() Task
 }
 
 // DefaultUpdateTimeout is the update task's timeout when the manifest gives none: one run updates its services one after another, each with a
@@ -100,6 +102,16 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 			return nil, err
 		}
 		out = append(out, Entry{Task: &IconDigest{Fleet: d.IconFleet, Send: d.Notify}, Cfg: cfg})
+	}
+	if c := mt.Digest; c != nil {
+		if d.Digest == nil {
+			return nil, errors.New("the digest task needs the fleet and the notification engine (cmd/hermes)")
+		}
+		cfg, err := ConfigFrom(*c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Entry{Task: d.Digest(), Cfg: cfg})
 	}
 	if c := mt.Update; c != nil {
 		if d.Update == nil {

@@ -168,6 +168,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			return err
 		}
 		taskNotice.Store(&sendTask)
+		sendRoute := func(ctx context.Context, route, severity, title, body, key string) error {
+			rc, err := notifier.Send(ctx, notify.Message{Source: self + "/digest", Route: route, Severity: severity, Title: title, Body: body, Key: key, NoDedupe: true})
+			if err == nil && rc.Status != state.NotifyDelivered && rc.Status != state.NotifyQueued {
+				err = fmt.Errorf("not delivered (%s): %s", rc.Status, rc.Error)
+			}
+			return err
+		}
+		taskRouteSend.Store(&sendRoute)
 	}
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {
@@ -225,6 +233,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		if slices.Contains(m.StatusPage.Hosts, self) {
 			srv.StatusRelay = statusRelayer{m: m, self: self, home: home}
 		}
+	}
+	var historyProblems atomic.Pointer[func(context.Context) []string]      // set once the heartbeat pages are up
+	srv.History = func(ctx context.Context, since time.Time) (any, error) { // the weekly digest's view of this host (docs/digest.md)
+		var problems func(context.Context) []string
+		if p := historyProblems.Load(); p != nil {
+			problems = *p
+		}
+		return collectHistory(ctx, defaultStatePath(), self, since, time.Now(), problems)
 	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)
@@ -321,6 +337,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
 			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners}
 		hostProblems = pages.Problems
+		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() { _ = hh.Serve(hln) }()
 		defer hh.Close()

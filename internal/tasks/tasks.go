@@ -68,6 +68,12 @@ type Reporter interface {
 	Report(ctx context.Context, run state.Run)
 }
 
+// CatchUpper is a task on a calendar schedule that wants a slot missed while Hermes was down run at start, instead of skipped (the weekly digest:
+// docs/digest.md, decision 1). It is asked once, when the scheduler first works out when the task is due: a slot between LastDone and now was missed. A zero LastDone is never caught up.
+type CatchUpper interface {
+	LastDone(ctx context.Context) time.Time
+}
+
 // Config is a task's settings with the defaults filled in.
 type Config struct {
 	Mode       string // manifest.ModeOff, ModeDryRun or ModeOn

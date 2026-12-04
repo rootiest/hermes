@@ -80,3 +80,55 @@ func TestEvery(t *testing.T) {
 		t.Error("a daily schedule is not an interval")
 	}
 }
+
+func TestAZoneFollowsItsDaylightSaving(t *testing.T) {
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	mon, err := Parse("mon 10:00 America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mon.String() != "mon 10:00 America/New_York" {
+		t.Errorf("canonical form keeps the zone's case: %q", mon.String())
+	}
+	daily2, _ := Parse("daily 02:30 America/New_York")
+	daily1, _ := Parse("daily 01:30 America/New_York")
+	for name, c := range map[string]struct {
+		s           Schedule
+		after, want string
+	}{
+		"winter: 10:00 EST is 15:00 UTC":           {mon, "2026-12-04T12:00:00Z", "2026-12-07T15:00:00Z"},
+		"summer: 10:00 EDT is 14:00 UTC":           {mon, "2026-06-01T00:00:00Z", "2026-06-01T14:00:00Z"},
+		"the Monday after the clocks go forward":   {mon, "2026-03-06T00:00:00Z", "2026-03-09T14:00:00Z"},
+		"the Monday after the clocks go back":      {mon, "2026-10-30T00:00:00Z", "2026-11-02T15:00:00Z"},
+		"later the same Monday is next week":       {mon, "2026-12-07T15:00:00Z", "2026-12-14T15:00:00Z"},
+		"a skipped time fires an hour later":       {daily2, "2026-03-08T06:00:00Z", "2026-03-08T07:30:00Z"},
+		"the day after the skip is back to normal": {daily2, "2026-03-08T07:30:00Z", "2026-03-09T06:30:00Z"},
+	} {
+		if got := c.s.Next(at(c.after)); !got.Equal(at(c.want)) || got.Location() != time.UTC {
+			t.Errorf("%s: got %s, want %s", name, got, c.want)
+		}
+	}
+	// the repeated hour in autumn fires once: the next run after it is the following day
+	first := daily1.Next(at("2026-11-01T04:00:00Z"))
+	if first.Format("2006-01-02") != "2026-11-01" {
+		t.Fatalf("01:30 on the day the clocks go back: %s", first)
+	}
+	if second := daily1.Next(first); second.Format("2006-01-02") != "2026-11-02" || !second.Equal(at("2026-11-02T06:30:00Z")) {
+		t.Errorf("fires twice on the day the clocks go back: %s then %s", first, second)
+	}
+	// UTC written out is the same as no zone
+	if u, err := Parse("daily 04:13 UTC"); err != nil || u.String() != "daily 04:13" {
+		t.Errorf("UTC zone: %v %q", err, u.String())
+	}
+	for _, bad := range []string{"every 1h UTC", "mon 10:00 Mars/Olympus", "mon 10:00 Local", "mon 10:00 America/New_York extra"} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+}

@@ -57,7 +57,7 @@ A cron job that is not Hermes's own can still be seen: the status page says when
 | Field | |
 |---|---|
 | `max_age` | Required, unless the job has `schedule` and `grace`: how long the job may go without succeeding (`1m` to `8760h`), several times the interval it runs at. No success within it is *stale* |
-| `schedule` | Instead of `max_age`, for a job that does not run at a fixed time (a laptop's timer that catches up when it is back): when it is due, in the tasks' form (`daily 04:13`, `sun 03:00`, `every 6h`; UTC). It is due at the first scheduled time after its last success, then *pending* (a `/notices` line, no alert) for `grace`, then *stale*. Needs `grace` |
+| `schedule` | Instead of `max_age`, for a job that does not run at a fixed time (a laptop's timer that catches up when it is back): when it is due, in the tasks' form (`daily 04:13`, `sun 03:00`, `every 6h`; UTC unless a zone follows the time, as for tasks). It is due at the first scheduled time after its last success, then *pending* (a `/notices` line, no alert) for `grace`, then *stale*. Needs `grace` |
 | `grace` | With `schedule`: how long the job may stay due before it is stale (`1m` to `720h`) |
 | `artifact` | Optional file (relative to the home directory, or an absolute clean path) the job writes when it succeeds. With it Hermes needs no wrapper: the job counts as having succeeded when the file was modified within `max_age`. Only "it stopped" can be seen this way, not "it failed" |
 | `alert` | Optional, default `true`. `false` is for a job whose script already pushes its own failures: a failed run is then shown in `hermes job list` and `/v1/tasks` but is not a `/problems` line (no second push) while the job has succeeded within `max_age`. A job that stops running is always reported, and so is one that has gone `max_age` without a success |
@@ -85,7 +85,7 @@ Every task takes:
 | Field | |
 |---|---|
 | `mode` | `off` (never runs), `dry-run` (the default: builds and records its plan, changes nothing) or `on` |
-| `schedule` | Required, UTC: `every 90m` (1 minute to 30 days, counted from the last run), `daily 04:13`, or a weekday and a time, `sun 04:13` (`mon` to `sun`). A calendar slot missed while Hermes was down is skipped, not caught up |
+| `schedule` | Required: `every 90m` (1 minute to 30 days, counted from the last run), `daily 04:13`, or a weekday and a time, `sun 04:13` (`mon` to `sun`). A time is UTC, or in the IANA zone written after it (`mon 10:00 America/New_York`), which follows that zone's daylight saving changes. A calendar slot missed while Hermes was down is skipped, not caught up |
 | `timeout` | A Go duration from `1s` to `24h`. Default `10m` (`update`: `2h`) |
 | `max_objects`, `max_gb` | The most one run may remove (defaults 200 objects and 20 GB); a larger plan is refused unless a person runs it by hand with `--large` |
 
@@ -139,6 +139,14 @@ Watches free space and, under a low mark, stops the CI runners, so CI can never 
 
 ```yaml
       disk-guard: {mode: on, schedule: "every 1m", low: 6GiB, stop: [runner-heracles]}
+```
+
+### `digest`
+
+The weekly fleet digest ([digest.md](digest.md)): the witness only, with the settings every task takes. It needs the routes `digest` and `digest-push` in `notifications.routes`.
+
+```yaml
+      digest: {mode: dry-run, schedule: "mon 10:00 America/New_York"}
 ```
 
 ### `icon-digest`

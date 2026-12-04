@@ -313,3 +313,15 @@ func (d *DB) ConsumeActionNonce(ctx context.Context, nonce, op string, now, expi
 	}
 	return n == 0, tx.Commit()
 }
+
+// NotificationsBetween lists, oldest first and without attempts, the messages created in [since, until) that a digest reports: those at one of
+// severities, and those that never arrived (failed, expired or still queued) at any severity. At most limit (the newest).
+func (d *DB) NotificationsBetween(ctx context.Context, since, until time.Time, severities []string, limit int) ([]NotifyMessage, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	sevs, _ := json.Marshal(severities)
+	return d.queryNotify(ctx, false, `SELECT * FROM (SELECT `+notifyColumns+` FROM notify_messages WHERE created >= ? AND created < ?
+		AND (severity IN (SELECT value FROM json_each(?)) OR status IN (?, ?, ?)) ORDER BY created DESC, id DESC LIMIT ?) ORDER BY created, id`,
+		since.Unix(), until.Unix(), string(sevs), NotifyFailed, NotifyExpired, NotifyQueued, limit)
+}

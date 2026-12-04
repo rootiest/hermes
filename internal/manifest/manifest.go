@@ -258,6 +258,8 @@ type Maintenance struct {
 	DiskGuard *DiskGuardConfig `yaml:"disk-guard,omitempty"` // stops the CI runners when free disk gets low
 	// IconDigest sends the weekly ntfy digest of icons that are stale, unreadable or gone upstream, for the whole fleet. Witness only, and the host needs notify.
 	IconDigest *TaskConfig `yaml:"icon-digest,omitempty"`
+	// Digest sends the weekly fleet digest (docs/digest.md) on the routes digest and digest-push. Witness only; needs declared notifiers.
+	Digest *TaskConfig `yaml:"digest,omitempty"`
 	// Update applies the in-range updates of the services this host updates (hermes update all: its own, and the groups it is the home of), one at a
 	// time, and sends one digest per run: applied, rolled back, held, and newer versions outside the range not announced before (hermes #278).
 	Update *TaskConfig `yaml:"update,omitempty"`
@@ -332,7 +334,7 @@ func ParseSize(s string) (int64, error) {
 // TaskConfig is what every task takes. Mode defaults to dry-run, Timeout to 10m, MaxObjects to 200 and MaxGB to 20.
 type TaskConfig struct {
 	Mode       string `yaml:"mode,omitempty"`
-	Schedule   string `yaml:"schedule"`          // see internal/schedule (UTC)
+	Schedule   string `yaml:"schedule"`          // see internal/schedule (UTC unless a zone follows the time)
 	Timeout    string `yaml:"timeout,omitempty"` // a Go duration, 1s to 24h
 	MaxObjects int    `yaml:"max_objects,omitempty"`
 	MaxGB      int    `yaml:"max_gb,omitempty"`

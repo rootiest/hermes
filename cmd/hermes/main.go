@@ -38,6 +38,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runManifest(args[1:], stdout, stderr)
 	case "tasks":
 		return runTasks(args[1:], stdout, stderr)
+	case "issues":
+		return runIssues(args[1:], stdout, stderr)
 	case "replicate":
 		return runReplicate(args[1:], stdout, stderr)
 	case "job":
@@ -90,6 +92,7 @@ Commands:
   icons status|refresh       what is deployed on this host against upstream; fetch upstream now
   replicate snapshot|digest|compare   a checked copy of a SQLite database, what it holds, and whether two match (docs/m3.md)
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)
+  issues [fixed|ignore|broken ID...]   the issues the weekly digest shows, and their tags (docs/digest.md)
   job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
   failover status|events     the shadow decider: what it sees and would do, in dry-run (docs/m4.md, M4c)
   placement [--json]         who serves each failover group, as this host last heard it (docs/m4.md)

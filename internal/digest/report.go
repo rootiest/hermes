@@ -5,6 +5,7 @@ package digest
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,11 +31,12 @@ const Heading = "Hermes Weekly Digest"
 // Input is everything one digest is made of.
 type Input struct {
 	Now         time.Time
-	Hosts       []string   // every host of the manifest, in order
-	Histories   []*History // what each host that answered recorded
-	Unreachable []string   // hosts that could not be asked
-	Updates     []Finding  // held and newer (code update-available)
-	Icons       []Finding  // icon findings (what icon-digest sends where it still runs)
+	Hosts       []string       // every host of the manifest, in order
+	Histories   []*History     // what each host that answered recorded
+	Unreachable []string       // hosts that could not be asked
+	Updates     []Finding      // held and newer (code update-available)
+	Icons       []Finding      // icon findings (what icon-digest sends where it still runs)
+	Tags        map[string]Tag // what the owner said of issues, by IssueID
 }
 
 // Line is one line of the digest, in its section.
@@ -42,6 +44,8 @@ type Line struct {
 	Section string
 	Host    string
 	Text    string
+	// An issue's own: its ID, state and severity (empty for news).
+	ID, State, Severity string
 }
 
 // Report is the rendered digest.
@@ -82,18 +86,37 @@ const (
 func Render(in Input) Report {
 	var lines []Line
 	add := func(sec, host, text string) { lines = append(lines, Line{Section: sec, Host: host, Text: text}) }
-	issues, rollbacks, failures, lost, updated := 0, 0, 0, 0, 0
+	issues, rollbacks, failures, lost, updated, fixed, ignored := 0, 0, 0, 0, 0, 0, 0
+	// issue adds a line with its tag; only what is still broken is counted
+	issue := func(count *int, sec, host, about, severity string, last time.Time, isFixed bool, text string) {
+		id := IssueID(host, about)
+		st := stateOf(in.Tags[id], severity, last, in.Now, isFixed)
+		switch st {
+		case Fixed:
+			fixed++
+		case Ignored:
+			ignored++
+		default:
+			*count++
+		}
+		lines = append(lines, Line{Section: sec, Host: host, Text: "[" + st + "] " + text, ID: id, State: st, Severity: severity})
+	}
 	var since time.Time
 	for _, h := range in.Histories {
 		if since.IsZero() || h.Since.Before(since) {
 			since = h.Since
 		}
 		for _, p := range h.Problems {
-			add(SecNow, h.Host, p)
-			issues++
+			issue(&issues, SecNow, h.Host, p, "warn", in.Now, false, p)
 		}
 		for _, t := range h.Held {
 			add(SecHeld, h.Host, t)
+		}
+		failedBack := map[string]time.Time{} // when each failover group was last moved home again, completely
+		for _, e := range h.Failover {
+			if e.Kind == "failback" && e.Detail == "the failback plan is done" {
+				failedBack[e.Group] = e.At
+			}
 		}
 		// issues: warn and critical messages, grouped by key (or title), with how many times (a suppressed repeat is a message of its own in the log)
 		type group struct {
@@ -101,6 +124,7 @@ func Render(in Input) Report {
 			first, last time.Time
 			sev, title  string
 			drill, told bool
+			fixed       bool
 		}
 		groups := map[string]*group{}
 		var order []string
@@ -128,25 +152,27 @@ func Render(in Input) Report {
 				order = append(order, k)
 			}
 			g.n++
-			g.last, g.sev = n.Created, maxSev(g.sev, n.Severity)
+			g.last, g.sev, g.fixed = n.Created, maxSev(g.sev, n.Severity), n.Fixed
 		}
 		for _, k := range order {
 			g := groups[k]
-			sec, text := SecIssues, g.sev+": "+g.title
-			switch { // only what counts as an issue is listed as one
-			case g.drill:
-				sec, text = SecDrills, strings.TrimPrefix(g.title, drillTitle)
-			case g.told:
-				sec = SecUpdates
-			default:
-				issues++
+			text := g.sev + ": " + g.title
+			if g.drill {
+				text = strings.TrimPrefix(g.title, drillTitle)
 			}
 			if g.n > 1 {
 				text += fmt.Sprintf(" (%d times, %s to %s)", g.n, g.first.Format("Mon 15:04"), g.last.Format("Mon 15:04"))
 			} else {
 				text += " (" + g.first.Format("Mon 15:04") + ")"
 			}
-			add(sec, h.Host, text)
+			switch { // only an issue is listed as one
+			case g.drill:
+				add(SecDrills, h.Host, text)
+			case g.told:
+				add(SecUpdates, h.Host, text)
+			default:
+				issue(&issues, SecIssues, h.Host, k, g.sev, g.last, g.fixed, text)
+			}
 		}
 		drilling := map[string]bool{}
 		for _, e := range h.Failover {
@@ -163,15 +189,22 @@ func Render(in Input) Report {
 				add(SecDrills, h.Host, text)
 				continue
 			}
-			add(SecIssues, h.Host, text)
-			issues++
+			issue(&issues, SecIssues, h.Host, "failover "+e.Group+" "+e.Kind, "critical", e.At, !e.At.After(failedBack[e.Group]), text)
+		}
+		doneAt := map[string]time.Time{} // when each service was last updated: an earlier failure is fixed by it
+		for _, r := range h.Runs {
+			for _, it := range r.Items {
+				if r.Task == ItemsTask && r.Applied && it.Outcome == state.ItemDone && r.Started.After(doneAt[it.ID]) {
+					doneAt[it.ID] = r.Started
+				}
+			}
 		}
 		done := map[string]int{} // a moving tag is updated again and again to "a new image": one line, with how many times
 		var doneOrder []string
 		for _, r := range h.Runs {
 			if r.Status != state.StatusOK && !failedItems(r) {
-				add(SecIssues, h.Host, fmt.Sprintf("task %s %s: %s (%s)", r.Task, r.Status, oneLine(first(r.Error, r.Summary)), r.Started.Format("Mon 15:04")))
-				issues++
+				issue(&issues, SecIssues, h.Host, "task "+r.Task, "warn", r.Started, slices.Contains(h.Healthy, r.Task),
+					fmt.Sprintf("task %s %s: %s (%s)", r.Task, r.Status, oneLine(first(r.Error, r.Summary)), r.Started.Format("Mon 15:04")))
 			}
 			if r.Task != ItemsTask || !r.Applied {
 				continue
@@ -188,11 +221,9 @@ func Render(in Input) Report {
 				case it.Outcome != state.ItemFailed:
 					// skipped (not updated now) or still planned: not news
 				case strings.HasPrefix(it.Error, rolledBack):
-					add(SecUpdates, h.Host, fmt.Sprintf("ROLLED BACK %s: %s: %s", it.ID, it.Reason, strings.TrimPrefix(strings.TrimPrefix(it.Error, rolledBack), ": ")))
-					rollbacks++
+					issue(&rollbacks, SecUpdates, h.Host, "update "+it.ID, "warn", r.Started, doneAt[it.ID].After(r.Started), fmt.Sprintf("ROLLED BACK %s: %s: %s", it.ID, it.Reason, strings.TrimPrefix(strings.TrimPrefix(it.Error, rolledBack), ": ")))
 				default:
-					add(SecUpdates, h.Host, fmt.Sprintf("FAILED %s: %s: %s", it.ID, it.Reason, it.Error))
-					failures++
+					issue(&failures, SecUpdates, h.Host, "update "+it.ID, "warn", r.Started, doneAt[it.ID].After(r.Started), fmt.Sprintf("FAILED %s: %s: %s", it.ID, it.Reason, it.Error))
 				}
 			}
 		}
@@ -247,11 +278,19 @@ func Render(in Input) Report {
 	if clean {
 		glance = append([]string{"✓"}, glance...)
 	}
+	var settled []string // not counted above, said in the summary
+	if fixed > 0 {
+		settled = append(settled, fmt.Sprintf("%d fixed", fixed))
+	}
+	if ignored > 0 {
+		settled = append(settled, fmt.Sprintf("%d ignored", ignored))
+	}
 	rep := Report{Clean: clean, Date: date, Summary: strings.Join(counts, " · "), Lines: lines,
 		Title: fmt.Sprintf("%s (%s) - Summary", date, strings.Join(glance, "|"))}
 	if clean {
 		rep.Summary = "All clean"
 	}
+	rep.Summary = strings.Join(append([]string{rep.Summary}, settled...), " · ")
 
 	var b strings.Builder
 	if since.IsZero() {
@@ -266,7 +305,7 @@ func Render(in Input) Report {
 	if len(unreachable) > 0 {
 		fmt.Fprintf(&b, "- Could not ask: %s (their week is in the next digest)\n", strings.Join(unreachable, ", "))
 	}
-	fmt.Fprintf(&b, "- %s; %d updated\n", verdictLine(clean, counts), updated)
+	fmt.Fprintf(&b, "- %s; %d updated\n", strings.Join(append([]string{verdictLine(clean, counts)}, settled...), ", "), updated)
 	omitted := 0
 	for _, sec := range sections {
 		var in []Line

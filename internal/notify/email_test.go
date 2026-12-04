@@ -223,9 +223,9 @@ func mailParts(t *testing.T, msg *mail.Message) map[string]string {
 
 // The HTML part says what the text says, as headings and tables, and nothing in a message becomes markup.
 func TestEmailHTML(t *testing.T) {
-	h := emailHTML(Message{Severity: manifest.SeverityNotice, Source: "heracles/digest", Body: "**Issues this week**\n- atlas: warn: <b>disk</b> & more\n- atlas: ROLLED BACK gitea\n- 3 issues\n\nplain <script>alert(1)</script>",
+	h := emailHTML(Message{Severity: manifest.SeverityNotice, Source: "heracles/digest", Body: "**Issues this week**\n- atlas: warn: <b>disk</b> & more\n- atlas: ROLLED BACK gitea\n- atlas: [Fixed] warn: was\n- 3 issues\n\nplain <script>alert(1)</script>",
 		Rendered: []RenderedAction{{Label: "Allow", Confirm: "https://h/x?t=1&u=2"}, {Label: "Bad", Confirm: "javascript:alert(1)"}}}, "A <title>")
-	for _, want := range []string{"A &lt;title&gt;</h1>", "Issues this week</h2>", ">atlas</th>", ">warn</span>: &lt;b&gt;disk&lt;/b&gt; &amp; more", ">ROLLED BACK</span> gitea", `colspan="2"`,
+	for _, want := range []string{"A &lt;title&gt;</h1>", "Issues this week</h2>", ">atlas</th>", ">warn</span>: &lt;b&gt;disk&lt;/b&gt; &amp; more", ">ROLLED BACK</span> gitea", ">[Fixed]</span> <span", ">warn</span>: was", `colspan="2"`,
 		"&lt;script&gt;", `href="https://h/x?t=1&amp;u=2"`, "heracles/digest · notice"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("lacks %q:\n%s", want, h)

@@ -410,7 +410,7 @@ func (w *standbyWatch) Run(ctx context.Context) {
 			if sk := skewOf(rep); homeAsked(rep) && sk != w.told[g] {
 				if sk != "" && w.notify != nil {
 					home := w.homeOf(g)
-					w.notify(fmt.Sprintf("%s runs other images than %s for group %s", w.self, home, g),
+					w.notify(w.skewTitle(g),
 						sk+"\nA promotion would start them, and a newer version may migrate the data so that "+home+" cannot read it back. `hermes update services --sync-standby "+g+"` on "+w.self+" pulls "+home+"'s.")
 				}
 				w.told[g] = sk
@@ -426,6 +426,23 @@ func (w *standbyWatch) Run(ctx context.Context) {
 		}
 		timer.Reset(w.every)
 	}
+}
+
+func (w *standbyWatch) skewTitle(g string) string {
+	return fmt.Sprintf("%s runs other images than %s for group %s", w.self, w.homeOf(g), g)
+}
+
+// skews says of each group's skew warning, by its title, whether it holds now; a group not judged yet, or whose home did not answer, is left out.
+func (w *standbyWatch) skews() map[string]bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := map[string]bool{}
+	for _, g := range w.groups {
+		if rep, ok := w.latest[g]; ok && homeAsked(rep) {
+			out[w.skewTitle(g)] = skewOf(rep) != ""
+		}
+	}
+	return out
 }
 
 // startStandbyWatch runs the standing check for each real group this host is a backup of; the drift it returns is nil on any other host.
@@ -451,6 +468,8 @@ func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home str
 		run: func(ctx context.Context, g string) (standby.Report, error) {
 			return daemonStandbyChecker(m, g, self, home, db).Run(ctx)
 		}}
+	skews := w.skews
+	standingAlerts.Store(&skews)
 	wctx, cancel := context.WithCancel(ctx)
 	go w.Run(wctx)
 	log.Printf("standby: checking that this host can start groups %v every %s (docs/m4.md, the standby readiness check)", groups, standbyWatchEvery)

@@ -15,6 +15,7 @@ var rowLabel = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9 _.-]{0,23}): (.+)$`)
 // rowMarks are the words a line starts with that say how bad it is, with the colour they are shown in.
 var rowMarks = []struct{ word, class string }{
 	{"critical", "bad"}, {"ROLLED BACK", "bad"}, {"FAILED", "bad"}, {"warn", "warn"},
+	{"[Broken]", "bad"}, {"[Fixed]", "good"}, {"[Ignored]", "mute"},
 }
 
 // emailStyle is inlined on each element (many mail clients drop a style sheet); the sheet in the head only adds the dark colours.
@@ -31,12 +32,14 @@ var emailStyle = map[string]string{
 	"td":    "vertical-align:top;padding:5px 0;border-top:1px solid #e5e7eb;overflow-wrap:anywhere",
 	"bad":   "color:#b91c1c;font-weight:600",
 	"warn":  "color:#b45309;font-weight:600",
+	"good":  "color:#15803d;font-weight:600",
+	"mute":  "color:#6b7280;font-weight:600",
 	"foot":  "margin:22px 0 0;font-size:13px;color:#6b7280",
 	"btn":   "display:inline-block;margin:6px 10px 0 0;padding:8px 16px;border-radius:5px;background:#1d4ed8;color:#ffffff;text-decoration:none",
 }
 
 const emailDark = `@media (prefers-color-scheme:dark){.page{background:#111827!important;color:#e5e7eb!important}.card{background:#1f2937!important}` +
-	`.th,.td{border-color:#374151!important}.bad{color:#fca5a5!important}.warn{color:#fcd34d!important}.foot,.date,.sub{color:#9ca3af!important}}`
+	`.th,.td{border-color:#374151!important}.bad{color:#fca5a5!important}.warn{color:#fcd34d!important}.good{color:#86efac!important}.mute,.foot,.date,.sub{color:#9ca3af!important}}`
 
 func tag(name, class, extra string) string {
 	return "<" + name + ` class="` + class + `" style="` + emailStyle[class] + extra + `">`
@@ -106,11 +109,15 @@ func emailHTML(m Message, title string) string {
 	return b.String()
 }
 
-// marked escapes a row's text and colours the word it starts with when that says how bad it is.
+// marked escapes a row's text and colours the word it starts with when that says how bad it is, and the one after a "[tag]".
 func marked(s string) string {
 	for _, m := range rowMarks {
 		if rest, ok := strings.CutPrefix(s, m.word); ok && (strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, " ")) {
-			return tag("span", m.class, "") + m.word + "</span>" + html.EscapeString(rest)
+			out := tag("span", m.class, "") + m.word + "</span>"
+			if m.word[0] == '[' {
+				return out + " " + marked(strings.TrimPrefix(rest, " "))
+			}
+			return out + html.EscapeString(rest)
 		}
 	}
 	return html.EscapeString(s)

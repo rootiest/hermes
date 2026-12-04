@@ -66,7 +66,8 @@ last answer it got (in its state database). So:
 
 ## What the digest says
 
-Title: `Hermes weekly digest, 2026-12-07: all clean` or `Hermes weekly digest, 2026-12-07: 3 issues, 1 rollback`.
+Title, and the email's subject: `2026-12-07 (3⚠|1↺|9⟳) - Hermes Weekly Digest`, the counts first so a subject cut short still shows them: `⚠` issues (hosts not
+reached and lost notifications among them), `↺` rollbacks, `✗` failed updates, `⟳` updates, and `✓` for a clean week.
 
 Sections, in this order, each left out when empty:
 

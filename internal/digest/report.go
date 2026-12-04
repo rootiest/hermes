@@ -24,6 +24,9 @@ type Finding struct {
 	Host, Service, Code, Message string
 }
 
+// Heading is what the digest is called.
+const Heading = "Hermes Weekly Digest"
+
 // Input is everything one digest is made of.
 type Input struct {
 	Now         time.Time
@@ -44,7 +47,9 @@ type Line struct {
 // Report is the rendered digest.
 type Report struct {
 	Clean     bool
-	Title     string
+	Title     string // the subject: the date and the counts first, so a cut-off subject still says how the week was
+	Summary   string // the counts in words
+	Date      string
 	Body      string
 	Lines     []Line
 	PushTitle string // the short push that goes with a week that was not clean
@@ -225,7 +230,23 @@ func Render(in Input) Report {
 		verdict = strings.Join(counts, ", ")
 	}
 	date := in.Now.Format("2006-01-02")
-	rep := Report{Clean: clean, Title: fmt.Sprintf("Hermes weekly digest, %s: %s", date, verdict), Lines: lines}
+	var glance []string
+	for _, c := range []struct {
+		n    int
+		sign string
+	}{{issues + lost + len(unreachable), "⚠"}, {rollbacks, "↺"}, {failures, "✗"}, {updated, "⟳"}} {
+		if c.n > 0 {
+			glance = append(glance, fmt.Sprintf("%d%s", c.n, c.sign))
+		}
+	}
+	if clean {
+		glance = append([]string{"✓"}, glance...)
+	}
+	rep := Report{Clean: clean, Date: date, Summary: strings.Join(counts, " · "), Lines: lines,
+		Title: fmt.Sprintf("%s (%s) - %s", date, strings.Join(glance, "|"), Heading)}
+	if clean {
+		rep.Summary = "All clean"
+	}
 
 	var b strings.Builder
 	if since.IsZero() {

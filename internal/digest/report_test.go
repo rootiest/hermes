@@ -52,12 +52,24 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 			drill("drill", "drill mode expired: the real checks judge the group again"), drill("promote", "the promote plan is done")}}, "1 issue", ""},
 	} {
 		rep := render(c.h)
-		if want := "Hermes weekly digest, 2026-12-07: " + c.title; rep.Title != want || rep.Clean != (c.title == "all clean") || (rep.PushTitle == "") != rep.Clean {
-			t.Errorf("%s: %q (clean %v, push %q), want %q", name, rep.Title, rep.Clean, rep.PushTitle, want)
+		if !strings.EqualFold(rep.Summary, c.title) || rep.Clean != (c.title == "all clean") || (rep.PushTitle == "") != rep.Clean {
+			t.Errorf("%s: %q (clean %v, push %q), want %q", name, rep.Summary, rep.Clean, rep.PushTitle, c.title)
 		}
 		if !strings.Contains(rep.Body, c.body) {
 			t.Errorf("%s: the body lacks %q:\n%s", name, c.body, rep.Body)
 		}
+	}
+}
+
+// The subject starts with what matters, so a list that cuts it short still shows it.
+func TestTheSubjectSaysTheWeekAtAGlance(t *testing.T) {
+	run := state.Run{Task: "update", Applied: true, Started: t0, Status: state.StatusFailed, Items: []state.Item{{ID: "a", Outcome: state.ItemDone}, {ID: "b", Outcome: state.ItemDone},
+		{ID: "c", Outcome: state.ItemFailed, Error: "rolled-back: x"}}}
+	if got := render(History{Runs: []state.Run{run}, Problems: []string{"p", "q"}}); got.Title != "2026-12-07 (2⚠|1↺|2⟳) - Hermes Weekly Digest" || got.Summary != "2 issues · 1 rollback" {
+		t.Errorf("%q %q", got.Title, got.Summary)
+	}
+	if got := render(History{}); got.Title != "2026-12-07 (✓) - Hermes Weekly Digest" {
+		t.Errorf("%q", got.Title)
 	}
 }
 

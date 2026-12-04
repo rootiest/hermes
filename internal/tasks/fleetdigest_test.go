@@ -42,7 +42,7 @@ func newFleetRig(t *testing.T, mode string) *fleetRig {
 			}
 			return h, nil
 		},
-		Send: func(_ context.Context, route, _, title, _, _ string) error {
+		Send: func(_ context.Context, route, _, title, _, _ string, _ map[string]string) error {
 			if r.fail == nil {
 				r.sent = append(r.sent, route+" | "+title)
 			}
@@ -66,7 +66,7 @@ func (r *fleetRig) run(t *testing.T) *state.Run {
 
 func TestACleanWeekIsStillSentAndHasNoPush(t *testing.T) {
 	r := newFleetRig(t, manifest.ModeOn)
-	if run := r.run(t); run.Status != state.StatusOK || len(r.sent) != 1 || r.sent[0] != "digest | Hermes weekly digest, 2026-12-07: all clean" {
+	if run := r.run(t); run.Status != state.StatusOK || len(r.sent) != 1 || r.sent[0] != "digest | 2026-12-07 (✓) - Hermes Weekly Digest" {
 		t.Fatalf("%+v %v", run, r.sent)
 	}
 	if !r.since["atlas"].Equal(r.now.Add(-digestFirst)) {
@@ -79,7 +79,7 @@ func TestAnUnreachableHostIsCoveredNextTime(t *testing.T) {
 	first := r.now
 	r.down["atlas"] = true
 	r.run(t)
-	if len(r.sent) != 2 || !strings.Contains(r.sent[0], "1 host not reached") || !strings.HasPrefix(r.sent[1], "digest-push | ") {
+	if len(r.sent) != 2 || !strings.Contains(r.sent[0], "(1⚠)") || !strings.HasPrefix(r.sent[1], "digest-push | ") {
 		t.Fatalf("%v", r.sent)
 	}
 	r.down["atlas"], r.now = false, r.now.Add(7*24*time.Hour)

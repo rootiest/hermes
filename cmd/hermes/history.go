@@ -55,7 +55,7 @@ func currentProblems() func(context.Context) []string {
 
 // taskRouteSend sends a message on a named route through this host's notification engine; the daemon sets it once the engine is up (nil: the
 // digest cannot be sent, and its run says so).
-var taskRouteSend atomic.Pointer[func(ctx context.Context, route, severity, title, body, key string) error]
+var taskRouteSend atomic.Pointer[func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error]
 
 // newFleetDigest is the witness's weekly fleet digest (docs/digest.md): it asks each host for its history over the API, and itself directly.
 func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.View, db *state.DB, logf func(string, ...any)) *tasks.FleetDigest {
@@ -90,12 +90,12 @@ func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.Vie
 			}
 			return updates, icons
 		},
-		Send: func(ctx context.Context, route, severity, title, body, key string) error {
+		Send: func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error {
 			s := taskRouteSend.Load()
 			if s == nil {
 				return errors.New("this host's notification engine is not running")
 			}
-			return (*s)(ctx, route, severity, title, body, key)
+			return (*s)(ctx, route, severity, title, body, key, data)
 		},
 	}
 }

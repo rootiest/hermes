@@ -22,6 +22,8 @@ var emailStyle = map[string]string{
 	"page":  "margin:0;padding:16px;background:#f3f4f6;color:#1f2937;font:15px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif",
 	"card":  "max-width:680px;margin:0 auto;background:#ffffff;border-radius:6px;padding:20px 24px;border-top:4px solid ",
 	"h1":    "margin:0 0 12px;font-size:19px;line-height:1.35",
+	"date":  "padding:0 0 0 12px;text-align:right;vertical-align:baseline;white-space:nowrap;font-size:13px;color:#6b7280",
+	"sub":   "margin:2px 0 14px;color:#4b5563",
 	"h2":    "margin:22px 0 6px;font-size:15px",
 	"p":     "margin:8px 0",
 	"table": "width:100%;border-collapse:collapse",
@@ -34,7 +36,7 @@ var emailStyle = map[string]string{
 }
 
 const emailDark = `@media (prefers-color-scheme:dark){.page{background:#111827!important;color:#e5e7eb!important}.card{background:#1f2937!important}` +
-	`.th,.td{border-color:#374151!important}.bad{color:#fca5a5!important}.warn{color:#fcd34d!important}.foot{color:#9ca3af!important}}`
+	`.th,.td{border-color:#374151!important}.bad{color:#fca5a5!important}.warn{color:#fcd34d!important}.foot,.date,.sub{color:#9ca3af!important}}`
 
 func tag(name, class, extra string) string {
 	return "<" + name + ` class="` + class + `" style="` + emailStyle[class] + extra + `">`
@@ -50,7 +52,13 @@ func emailHTML(m Message, title string) string {
 	}
 	b.WriteString(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>` +
 		html.EscapeString(title) + "</title><style>" + emailDark + "</style></head>\n")
-	b.WriteString(tag("body", "page", "") + tag("div", "card", color) + "\n" + tag("h1", "h1", "") + html.EscapeString(title) + "</h1>\n")
+	b.WriteString(tag("body", "page", "") + tag("div", "card", color) + "\n")
+	if head := m.Data["heading"]; head != "" { // a message that says its header in fields: the name with the date beside it, and the summary below
+		b.WriteString(`<table role="presentation" style="width:100%;border-collapse:collapse"><tr><td style="padding:0">` + tag("h1", "h1", ";margin:0") + html.EscapeString(head) + "</h1></td>" +
+			tag("td", "date", "") + html.EscapeString(m.Data["date"]) + "</td></tr></table>\n" + tag("p", "sub", "") + html.EscapeString(m.Data["summary"]) + "</p>\n")
+	} else {
+		b.WriteString(tag("h1", "h1", "") + html.EscapeString(title) + "</h1>\n")
+	}
 	inTable, last := false, ""
 	end := func() {
 		if inTable {

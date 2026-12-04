@@ -231,6 +231,10 @@ func TestEmailHTML(t *testing.T) {
 			t.Errorf("lacks %q:\n%s", want, h)
 		}
 	}
+	withHead := emailHTML(Message{Body: "x", Data: map[string]string{"heading": "Weekly <b>", "date": "2026-12-07", "summary": "All clean"}}, "the subject")
+	if !strings.Contains(withHead, "Weekly &lt;b&gt;</h1>") || !strings.Contains(withHead, "2026-12-07</td>") || !strings.Contains(withHead, "All clean</p>") || strings.Contains(withHead, "the subject</h1>") {
+		t.Errorf("a header given in fields:\n%s", withHead)
+	}
 	if strings.Contains(h, "<script>") || strings.Contains(h, "javascript:") || strings.Count(h, ">atlas</th>") != 1 {
 		t.Errorf("markup from the message, or a repeated label:\n%s", h)
 	}

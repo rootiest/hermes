@@ -28,6 +28,8 @@ type FallbackSubject struct {
 	Name     string   // the owner's file name for it
 	Standby  string   // the old pull's copy on this host (absolute): what Hermes's copy is compared with
 	Volatile []string // tables whose differences are explained
+	// InstallIgnore names tables and columns (table.column) that do not make a new copy worth stopping a live service for.
+	InstallIgnore []string
 }
 
 // FallbackService is what this host does for one service whose live data is elsewhere.

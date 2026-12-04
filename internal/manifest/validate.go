@@ -858,6 +858,15 @@ func validateData(where string, d Data, add func(string, string, ...any)) {
 			add(where+".volatile", "not a table name: %q", t)
 		}
 	}
+	if len(d.InstallIgnore) > 0 && d.Kind != KindSQLite {
+		add(where+".install_ignore", "only valid for kind sqlite")
+	}
+	for _, n := range d.InstallIgnore {
+		table, column, dotted := strings.Cut(n, ".")
+		if !tableRE.MatchString(table) || dotted && !tableRE.MatchString(column) {
+			add(where+".install_ignore", "not a table or table.column: %q", n)
+		}
+	}
 	if d.Standby != "" {
 		if d.Kind == KindNone || d.Kind == KindPostgres || d.Kind == KindCouchDB {
 			add(where+".standby", "is for sqlite, boltdb and files, not %s", d.Kind)

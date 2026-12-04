@@ -203,7 +203,7 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 			switch {
 			case d.Kind == manifest.KindSQLite && !seen[name]:
 				seen[name] = true
-				svc.Subjects = append(svc.Subjects, replicate.FallbackSubject{Name: name, Standby: standby, Volatile: d.Volatile})
+				svc.Subjects = append(svc.Subjects, replicate.FallbackSubject{Name: name, Standby: standby, Volatile: d.Volatile, InstallIgnore: d.InstallIgnore})
 			case d.Kind == manifest.KindFiles && !seenTree[name]:
 				seenTree[name] = true
 				svc.Trees = append(svc.Trees, replicate.FallbackTree{Name: name, Standby: standby, Excludes: d.Exclude, IgnoreMode: d.IgnoreMode})

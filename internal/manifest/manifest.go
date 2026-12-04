@@ -469,6 +469,9 @@ type Data struct {
 	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
 	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
 	Volatile []string `yaml:"volatile,omitempty"`
+	// InstallIgnore (sqlite only) names the tables (usage) and columns (user_token.last_access) that change with mere use: a service that runs live on
+	// the standby host is not stopped to install a copy that differs only in these.
+	InstallIgnore []string `yaml:"install_ignore,omitempty"`
 	// IgnoreMode (files only) leaves permission bits out of the comparison with the old pull's copy, for one that does not preserve them (the bash snapshot copies
 	// with cp -r under a umask). Hermes's own copy keeps them either way.
 	IgnoreMode bool `yaml:"ignore_mode,omitempty"`

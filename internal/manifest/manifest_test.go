@@ -716,6 +716,7 @@ func TestVolumeAndVolatileData(t *testing.T) {
 		"a tree inside a volume":        `{kind: files, volume: kutt_custom, path: images}`,
 		"a boltdb in a volume":          `{kind: boltdb, volume: portainer_data, path: portainer.db}`,
 		"volatile tables":               `{path: x.db, kind: sqlite, volatile: [sessions, audit_log]}`,
+		"install_ignore":                `{path: x.db, kind: sqlite, install_ignore: [usage, user_token.last_access]}`,
 	} {
 		if err := parse(t, with(d)).Validate(); err != nil {
 			t.Errorf("%s should be valid: %v", name, err)
@@ -732,6 +733,9 @@ func TestVolumeAndVolatileData(t *testing.T) {
 		"files with no path, no volume":  {`{kind: files}`, "path"},
 		"volatile on files":              {`{kind: files, path: x, volatile: [t]}`, "volatile"},
 		"a volatile that is not a name":  {`{path: x.db, kind: sqlite, volatile: ["a; drop"]}`, "volatile"},
+		"install_ignore on files":        {`{kind: files, path: x, install_ignore: [t]}`, "install_ignore"},
+		"install_ignore of three parts":  {`{path: x.db, kind: sqlite, install_ignore: [a.b.c]}`, "install_ignore"},
+		"install_ignore with no column":  {`{path: x.db, kind: sqlite, install_ignore: ["a."]}`, "install_ignore"},
 	} {
 		err := parse(t, with(c.d)).Validate()
 		if err == nil || !strings.Contains(err.Error(), c.where) {

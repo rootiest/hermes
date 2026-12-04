@@ -33,6 +33,19 @@ On the witness, `hermes tasks run digest --apply` sends a digest of the last 7 d
 ntfy push. The weekly digest is not affected: it still goes out on its schedule and covers its whole week. `hermes tasks plan digest` shows what would
 be sent.
 
+### Tags
+
+Each issue, and each update that failed or was rolled back, starts with a tag, coloured in the email. Only **`[Broken]`** ones are counted in the subject, and a
+week without any is clean; the summary says how many are fixed and ignored.
+
+- **`[Broken]`**: the default. Nothing says it is fixed.
+- **`[Fixed]`**: Hermes knows that it no longer holds (a task's last run worked, the service was updated since, the failover group was moved home again, the standby
+  runs its home's images again), or you said so. If it happens again after you said so, it is broken again.
+- **`[Ignored]`**: you put it off, for 30 days unless you say how long. A critical issue cannot be ignored, and one that becomes critical is broken again.
+
+On the witness, `hermes issues` lists the last 7 days' issues with their IDs, and `hermes issues fixed ID`, `ignore [--days N] ID` and `broken ID` (takes
+back either) tag them. A warning that is told only once (the standby runs other images) and still holds stays in later digests, under "Needs attention now".
+
 ### Schedules with a time zone
 
 Schedules are UTC today. "Monday 10:00 Eastern" is 15:00 UTC in winter and 14:00 UTC in summer, so a fixed UTC time would move by an hour twice a year.
@@ -90,7 +103,7 @@ Sections, in this order, each left out when empty:
 7. **Drills**: failover drills, and what happened during them. They are not issues and not counted.
 8. **Notifications that did not arrive**: messages that failed or expired undelivered, by host; their being missed is the reason to read this.
 
-**Clean** means: every host answered, nothing in sections 2, 3 and 8, and nothing rolled back or failed in section 4. Updates that went well, holds,
+**Clean** means: every host answered, nothing broken (see "Tags") in sections 2, 3 and 8, and nothing rolled back or failed in section 4. Updates that went well, holds,
 newer versions, icons and drills do not make a week unclean: they are news, not problems.
 
 The text is plain, with light Markdown (`**bold**` headings, `- ` lists), so it reads as is in an email and renders in Mattermost. It is cut short,

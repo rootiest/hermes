@@ -75,29 +75,11 @@ func notifyCommonFlags(fs *flag.FlagSet) notifyCommon {
 // loadNotifyEngine reads the manifest and this host's secrets and builds the engine. The state database is opened (and returned, for the caller to close)
 // only when withState is true.
 func loadNotifyEngine(c notifyCommon, withState bool) (*notify.Engine, *state.DB, error) {
-	mp := *c.manifest
-	if mp == "" {
-		if mp = defaultManifestPath(); mp == "" {
-			return nil, nil, fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
-		}
-	}
-	m, err := loadManifest(mp)
-	if err == nil {
-		err = m.Validate()
-	}
+	m, self, err := manifestAndSelf(*c.manifest, *c.host)
 	if err != nil {
 		return nil, nil, err
 	}
-	self := *c.host
-	if self == "" {
-		if self = catalog.Self(m); self == "" {
-			return nil, nil, errors.New("this host's tailnet address is not in the manifest; use --host")
-		}
-	}
-	h, ok := m.Hosts[self]
-	if !ok {
-		return nil, nil, fmt.Errorf("host %q is not in the manifest", self)
-	}
+	h := m.Hosts[self]
 	home, _ := os.UserHomeDir()
 	secrets, err := loadHostSecrets(*c.secrets, h, home)
 	if err != nil {
@@ -292,4 +274,29 @@ func runNotifyLog(args []string, stdout, stderr io.Writer) int {
 	}
 	tw.Flush()
 	return 0
+}
+
+// manifestAndSelf reads the manifest (mp, or the default one) and finds this host in it (self, or by its tailnet address).
+func manifestAndSelf(mp, self string) (*manifest.Manifest, string, error) {
+	if mp == "" {
+		if mp = defaultManifestPath(); mp == "" {
+			return nil, "", fmt.Errorf("no manifest found (looked in %v); use --manifest", manifestSearch())
+		}
+	}
+	m, err := loadManifest(mp)
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if self == "" {
+		if self = catalog.Self(m); self == "" {
+			return nil, "", errors.New("this host's tailnet address is not in the manifest; use --host")
+		}
+	}
+	if _, ok := m.Hosts[self]; !ok {
+		return nil, "", fmt.Errorf("host %q is not in the manifest", self)
+	}
+	return m, self, nil
 }

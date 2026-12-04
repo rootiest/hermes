@@ -31,6 +31,7 @@ var completionCommands = []compCmd{
 	{"icons", "icons deployed on this host against rootiest-icons", []string{"check", "status", "refresh", "mark", "deploy"}},
 	{"manifest", "check, list, sign or verify a manifest", []string{"check", "hosts", "sign", "verify"}},
 	{"tasks", "the maintenance tasks on this host", []string{"list", "plan", "run", "history", "show"}},
+	{"issues", "the issues the weekly digest shows, and their tags", []string{"fixed", "ignore", "broken"}},
 	{"replicate", "checked copies of SQLite databases", []string{"snapshot", "digest", "compare", "manifest", "trees", "sync", "report"}},
 	{"job", "run a cron job and record that it ran", []string{"run", "list"}},
 	{"notify", "send a notification, check the notifiers, read the log", []string{"check", "log"}},

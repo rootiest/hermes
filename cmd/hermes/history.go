@@ -40,7 +40,37 @@ func collectHistory(ctx context.Context, path, self string, since, now time.Time
 		return nil, err
 	}
 	defer db.Close()
-	return digest.Collect(ctx, db, self, since, now, problems)
+	h, err := digest.Collect(ctx, db, self, since, now, problems)
+	markStanding(h)
+	return h, err
+}
+
+// standingAlerts says of warnings that are told once, by title, whether they hold now; the standby watch sets it.
+var standingAlerts atomic.Pointer[func() map[string]bool]
+
+// markStanding marks the warnings of a history that no longer hold as fixed, and adds one that still holds but was told before the window to what is
+// wrong now: it is not told again.
+func markStanding(h *digest.History) {
+	p := standingAlerts.Load()
+	if h == nil || p == nil {
+		return
+	}
+	holds := (*p)()
+	told := map[string]bool{}
+	for i, n := range h.Notifications {
+		if now, known := holds[n.Title]; known {
+			told[n.Title] = true
+			h.Notifications[i].Fixed = !now
+		}
+	}
+	var open []string
+	for title, now := range holds {
+		if now && !told[title] {
+			open = append(open, title)
+		}
+	}
+	sort.Strings(open)
+	h.Problems = append(h.Problems, open...)
 }
 
 // historyProblems is what /problems says on this host, once the heartbeat pages are up: the history this host gives (to others, and to its own
@@ -86,7 +116,9 @@ func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.Vie
 		Hosts: hosts, State: db, Logf: logf, OnDemand: local == nil,
 		Fetch: func(ctx context.Context, host string, since time.Time) (*digest.History, error) {
 			if host == self && local != nil {
-				return digest.Collect(ctx, db, self, since, time.Now(), currentProblems())
+				h, err := digest.Collect(ctx, db, self, since, time.Now(), currentProblems())
+				markStanding(h)
+				return h, err
 			}
 			return fetchHistory(ctx, client, "http://"+net.JoinHostPort(m.Hosts[host].Tailnet, strconv.Itoa(api.DefaultPort)), since)
 		},
@@ -126,6 +158,18 @@ func fetchHistory(ctx context.Context, client *http.Client, base string, since t
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusTooManyRequests { // a digest was just made (a plan before its run): once more when the host says
+		resp.Body.Close()
+		wait, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(min(max(wait, 1), 10)) * time.Second):
+		}
+		if resp, err = client.Do(req); err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

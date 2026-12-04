@@ -37,7 +37,8 @@ type History struct {
 	Notifications []Note                `json:"notifications"`
 	Failover      []state.FailoverEvent `json:"failover"`
 	Problems      []string              `json:"problems"`
-	Held          []string              `json:"held,omitempty"` // updates a check holds and newer versions outside the range, as the last update run saw them
+	Healthy       []string              `json:"healthy,omitempty"` // tasks with a failed run in Runs whose last run ended well
+	Held          []string              `json:"held,omitempty"`    // updates a check holds and newer versions outside the range, as the last update run saw them
 }
 
 // HeldKey is the state database key (the policy-state table) under which the update task keeps Held.
@@ -53,6 +54,7 @@ type Note struct {
 	Body            string    `json:"body,omitempty"`
 	Status          string    `json:"status"`
 	SuppressedCount int       `json:"suppressed_count,omitempty"`
+	Fixed           bool      `json:"fixed,omitempty"` // what it told of is known not to hold any more
 }
 
 // Collect builds this host's history from since to now from its state database; problems, when given, is what /problems says now.
@@ -66,6 +68,20 @@ func Collect(ctx context.Context, db *state.DB, self string, since, now time.Tim
 		return nil, err
 	}
 	h.Runs = append(h.Runs, runs...)
+	asked := map[string]bool{}
+	for _, r := range runs {
+		if r.Status == state.StatusOK || asked[r.Task] {
+			continue
+		}
+		asked[r.Task] = true
+		last, err := db.Last(ctx, r.Task)
+		if err != nil {
+			return nil, err
+		}
+		if last != nil && last.Status == state.StatusOK {
+			h.Healthy = append(h.Healthy, r.Task)
+		}
+	}
 	msgs, err := db.NotificationsBetween(ctx, h.Since, h.Until, []string{manifest.SeverityWarn, manifest.SeverityCritical}, 0)
 	if err != nil {
 		return nil, err

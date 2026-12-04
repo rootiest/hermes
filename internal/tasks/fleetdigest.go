@@ -22,6 +22,7 @@ const (
 	DigestPushRoute = "digest-push"
 	digestKey       = "fleet-digest"
 	digestMarksKey  = "task:digest:marks" // the state database key (the policy-state table) of where the last delivered digest left each host
+	digestTagsKey   = "task:digest:tags"  // what the owner said of issues (digest.Tag by issue ID)
 	digestFirst     = 7 * 24 * time.Hour  // the first digest's window, and a host never covered before
 	digestItems     = 100                 // most lines kept as items of the run: under the default max_objects (200), so a bad week is never refused
 )
@@ -89,7 +90,7 @@ func (d *FleetDigest) LastDone(ctx context.Context) time.Time { return d.marks(c
 func (d *FleetDigest) Plan(ctx context.Context) (Plan, error) {
 	now := d.now()
 	marks := d.marks(ctx)
-	in := digest.Input{Now: now, Hosts: d.Hosts}
+	in := digest.Input{Now: now, Hosts: d.Hosts, Tags: d.tags(ctx)}
 	until := map[string]time.Time{}
 	for _, h := range d.Hosts {
 		since, ok := marks.Hosts[h]
@@ -168,4 +169,60 @@ func (d *FleetDigest) Apply(ctx context.Context, p Plan) ([]Outcome, error) {
 		}
 	}
 	return out, nil
+}
+
+func (d *FleetDigest) tags(ctx context.Context) map[string]digest.Tag {
+	tags := map[string]digest.Tag{}
+	if d.State == nil {
+		return tags
+	}
+	if b, _, err := d.State.LoadShadow(ctx, digestTagsKey); err == nil && b != nil {
+		_ = json.Unmarshal(b, &tags)
+	}
+	if tags == nil {
+		tags = map[string]digest.Tag{}
+	}
+	return tags
+}
+
+// Issues are the issues the digest would show now, with their tags.
+func (d *FleetDigest) Issues(ctx context.Context) ([]digest.Line, error) {
+	if _, err := d.Plan(ctx); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []digest.Line
+	for _, l := range d.pending.report.Lines {
+		if l.ID != "" {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// Tag keeps what the owner says of an issue: digest.Fixed, digest.Ignored until a time, or digest.Broken, which takes back what was said.
+func (d *FleetDigest) Tag(ctx context.Context, l digest.Line, st string, until time.Time) error {
+	switch {
+	case st == digest.Ignored && l.Severity == "critical":
+		return errors.New("it is critical: it can be fixed, not ignored")
+	case st == digest.Fixed && l.Section == digest.SecNow:
+		return errors.New("its host still reports it now: it is shown as fixed once that ends")
+	case st == digest.Broken && l.State == digest.Fixed && d.tags(ctx)[l.ID].State != digest.Fixed:
+		return errors.New("Hermes sees that it no longer holds")
+	}
+	now := d.now()
+	tags := d.tags(ctx)
+	for id, t := range tags { // a tag outlives the longest window a digest can cover
+		if now.Sub(t.At) > 2*digest.MaxWindow && now.After(t.Until) {
+			delete(tags, id)
+		}
+	}
+	if st == digest.Broken {
+		delete(tags, l.ID)
+	} else {
+		tags[l.ID] = digest.Tag{State: st, At: now, Until: until}
+	}
+	b, _ := json.Marshal(tags)
+	return d.State.SaveShadow(ctx, digestTagsKey, b, now)
 }

@@ -168,6 +168,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			return err
 		}
 		taskNotice.Store(&sendTask)
+		sendRoute := func(ctx context.Context, route, severity, title, body, key string) error {
+			rc, err := notifier.Send(ctx, notify.Message{Source: self + "/digest", Route: route, Severity: severity, Title: title, Body: body, Key: key, NoDedupe: true})
+			if err == nil && rc.Status != state.NotifyDelivered && rc.Status != state.NotifyQueued {
+				err = fmt.Errorf("not delivered (%s): %s", rc.Status, rc.Error)
+			}
+			return err
+		}
+		taskRouteSend.Store(&sendRoute)
 	}
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {

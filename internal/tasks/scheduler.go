@@ -52,6 +52,11 @@ func (s *Scheduler) initialDue(ctx context.Context, e Entry, now time.Time) time
 		}
 		return due
 	}
+	if c, ok := e.Task.(CatchUpper); ok {
+		if last := c.LastDone(ctx); !last.IsZero() && e.Cfg.Schedule.Next(last).Before(now) {
+			return now.Add(StartDelay) // a calendar slot missed while Hermes was down, that this task wants caught up
+		}
+	}
 	return e.Cfg.Schedule.Next(now)
 }
 

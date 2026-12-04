@@ -264,3 +264,23 @@ func TestUpdateFindingsComeFromTheLastRun(t *testing.T) {
 		t.Errorf("only what is still not updated: %+v", d)
 	}
 }
+
+// While the weekly digest is on, only what needs a person is sent at once; the rest waits for the digest.
+func TestAQuietUpdateTaskTellsOnlyWhatNeedsAPerson(t *testing.T) {
+	g := newTaskRig(t)
+	g.t.quiet = true
+	g.outcomes = []updateOutcome{{Group: "a", Item: taskMemos, Result: updApplied}, {Item: taskJoplin, Result: updApplied}}
+	if _, err := g.runner(t, manifest.ModeOn).Run(context.Background(), "update", tasks.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.sent) != 0 {
+		t.Fatalf("successes are not sent: %v", g.sent)
+	}
+	g.outcomes[1] = updateOutcome{Item: taskJoplin, Result: updRolledBack, Detail: "not healthy"}
+	if _, err := g.runner(t, manifest.ModeOn).Run(context.Background(), "update", tasks.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.last(); !strings.HasPrefix(got, "warn | ") || !strings.Contains(got, "joplin") || strings.Contains(got, "memos") {
+		t.Errorf("a rollback is sent at once, alone: %q", got)
+	}
+}

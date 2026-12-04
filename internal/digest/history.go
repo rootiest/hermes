@@ -22,8 +22,9 @@ const maxNoteBody = 300
 // ItemsTask is the task whose runs are reported with their items, whether they ended ok or not.
 const ItemsTask = "update"
 
-// FailoverKinds are the failover events a digest reports: the ones that change something or ask the owner, not the routine checks and log lines.
-var FailoverKinds = map[string]bool{"ask": true, "promote": true, "failback": true, "status": true, "marker": true}
+// FailoverKinds are the failover events a digest reads: a request to the owner, a move, and drill mode opening or ending (which says which of the
+// others were a drill). The routine checks, log lines and markers are left out.
+var FailoverKinds = map[string]bool{"ask": true, "promote": true, "failback": true, "drill": true}
 
 // History is what one host recorded in a window: what GET /v1/history answers.
 type History struct {

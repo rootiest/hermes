@@ -124,6 +124,11 @@ Replaces the guard half of `maintain.sh` (which stopped the runner under 6 GB an
 
 **Where the line comes from.** `probe.Server.Extra` takes lines from every task that implements `Problemer`; M2d uses the same hook for failed and stale tasks.
 
+## `digest`
+
+The weekly fleet digest, on the witness only ([digest.md](digest.md)). Its plan asks every host for its week and is the digest, a line per item; a dry run sends nothing. Unlike other
+calendar tasks, a slot missed while Hermes was down is caught up at the next start. While it is `on` somewhere, the `update` task sends only rollbacks and failures at once.
+
 ## `icon-digest`
 
 The weekly push for icons that need attention ([icons.md](icons.md#the-weekly-digest)); the witness only. Its plan is the findings that would go in the message (one item each: the host, service and finding code, and the finding's text), its "apply" is one ntfy message, and a **dry-run records the plan and sends nothing**, so the first weeks can be read with `hermes tasks history icon-digest` and `hermes tasks show`. With nothing to report it sends nothing and the run says `every icon is current`. A message that cannot be sent (the env file is missing, ntfy refuses) fails the run, leaves the items `planned`, and shows as `task icon-digest failed ...` in `/problems` until a run succeeds. A host that could not be asked is named in the message, since its findings may be missing; that alone is never worth a push.

@@ -141,6 +141,14 @@ Watches free space and, under a low mark, stops the CI runners, so CI can never 
       disk-guard: {mode: on, schedule: "every 1m", low: 6GiB, stop: [runner-heracles]}
 ```
 
+### `digest`
+
+The weekly fleet digest ([digest.md](digest.md)): the witness only, with the settings every task takes. It needs the routes `digest` and `digest-push` in `notifications.routes`.
+
+```yaml
+      digest: {mode: dry-run, schedule: "mon 10:00 America/New_York"}
+```
+
 ### `icon-digest`
 
 A weekly ntfy message that lists the icons that are stale, unreadable or gone upstream, for the whole fleet ([icons.md](icons.md#the-weekly-digest)). **The witness only**, and the host needs a `notify` block. It takes only the settings every task takes (`mode`, `schedule`, ...); it sends nothing in `dry-run` and when there is nothing to report.

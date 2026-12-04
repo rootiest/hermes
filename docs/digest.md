@@ -1,6 +1,6 @@
 # The weekly fleet digest
 
-Status: **plan, agreed with the owner on 2026-12-04** (decisions 11 and 12 in [notify.md](notify.md), 2026-12-04). Nothing here is built yet; the decisions are at the end.
+Status: **plan, agreed with the owner on 2026-12-04** (decisions 11 and 12 in [notify.md](notify.md), 2026-12-04). Pieces 1 to 3 are built (off until a manifest has the task); the decisions are at the end.
 
 **Goal:** one message a week that says how the whole fleet did since the last one, instead of a push per host per night. Successful updates are only told
 here. Something that needs a person is still told the moment it happens, as today, **and** again in the digest, so the week reads in one place.
@@ -24,8 +24,7 @@ recorded but not sent, so it can be read for a week or two before it is switched
 hosts:
   heracles:
     maintenance:
-      tasks:
-        digest: {mode: on, schedule: "mon 10:00 America/New_York"}
+      digest: {mode: on, schedule: "mon 10:00 America/New_York"}
 ```
 
 ### Schedules with a time zone
@@ -46,7 +45,7 @@ through Hermes (never `sqlite3` on a live database) and answers, at most 14 days
 |---|---|---|
 | `runs` | `task_runs`, `task_items` | every task run that did not end `ok` (`failed`, `timeout`, `panic`), and every run of `update` with its items (what was updated from which version to which, what was rolled back and why, what failed) |
 | `notifications` | the notification log | every message at `warn` or `critical` this host sent, queued or dropped: time, severity, source, key, title, status (`delivered`, `queued`, `failed`, `expired`, `held`) and how many duplicates were suppressed |
-| `failover` | `failover_events` | the events that change something or ask the owner: `ask`, `promote`, `failback`, `status`, `marker` (the routine `checks` and `log` lines are left out) |
+| `failover` | `failover_events` | the events that change something or ask the owner: `ask`, `promote`, `failback`, and `drill` (drill mode opening and ending, which says which of the others were a drill) |
 | `problems` | `/problems` | what is wrong **now** (a digest that only looked back would call a week clean while a problem is still open) |
 | `covered` | | the time the answer runs to, which the witness keeps as where the next digest starts for this host |
 
@@ -63,7 +62,7 @@ last answer it got (in its state database). So:
 - The first digest covers the last 7 days.
 - History older than what a host keeps (14 days for notifications) is gone; when a window would reach past it, the digest says so instead of
   pretending the gap was quiet.
-- The witness's per-host marks move only after the digest was **delivered**, so a digest that could not be sent is said again in full next time.
+- The witness's per-host marks move only after the digest was **delivered** (or queued in the outbox, which retries it for 24 hours), so a digest that could not be sent is said again in full next time.
 
 ## What the digest says
 
@@ -74,8 +73,9 @@ Sections, in this order, each left out when empty:
 1. **Summary**: the period, the hosts covered, any host that could not be asked, and one line of counts.
 2. **Needs attention now**: each host's current `/problems`.
 3. **Issues this week**: the `warn` and `critical` notifications from every host, grouped by host and key (or title, for a message without a key),
-   with how many times, first and last; failed task runs; failover events. Already-told issues are included on purpose. The update task's own alerts
-   are shown under Updates, not repeated here.
+   with how many times, first and last; failed task runs; failover events. Already-told issues are included on purpose. The update task's own alert is
+   listed too, but not counted again when Updates already says what went wrong. The digest's own push is left out, or one bad week would make the
+   next one unclean.
 4. **Updates**: per host, what was updated (`gitea: 1.25.2 -> 1.25.3`), rolled back (with the reason) or failed.
 5. **Held and newer**: updates a check held, and newer versions outside the range, as each host's findings say now.
 6. **Icons**: the icon findings `icon-digest` sends today (once that task is folded in).
@@ -114,7 +114,7 @@ One pull request each, in this order:
 1. **Schedules with a zone** (`internal/schedule`, the scheduler, the manifest check, `time/tzdata`), with tests on the two nights the clocks change. *Built.*
 2. **`GET /v1/history`** and the state queries behind it, host-only, with tests. *Built.*
 3. **The `digest` task**: collect, render, the per-host marks, the clean rule, the two routes; the update task's quiet mode; tests on a fake fleet
-   (a clean week, a bad week, an unreachable host and the week after, a digest that could not be sent).
+   (a clean week, a bad week, an unreachable host and the week after, a digest that could not be sent). *Built.*
 4. **rootiest-infra**: the notifiers and routes (once #323 and #324 are deployed), the task in `dry-run` on Heracles, the secrets on every host.
 5. After a week or two of reading dry-run digests: the task `on`, then the icon section and `icon-digest` off.
 6. The HTML part of the email (decision 2).
@@ -123,6 +123,6 @@ One pull request each, in this order:
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | A Monday the witness misses | The `digest` task **catches up**: at the next start, when its last delivered digest is more than 7 days and 1 hour old, it runs a minute after Hermes starts (the window rule makes the late digest complete) |
+| 1 | A Monday the witness misses | The `digest` task **catches up**: at the next start, when a slot has passed since the last delivered digest, it runs shortly after Hermes starts. (First agreed as "more than 7 days and 1 hour old", which would have missed a witness that was down for only a few minutes at 10:00) (the window rule makes the late digest complete) |
 | 2 | An HTML part for the email | **Yes, long term.** Plain text with light Markdown first; an HTML part (a table per section, a colour per severity) follows as its own piece, with the plain text kept as the other part |
 | 3 | Drills | Listed under Issues like any other event, marked **drill**, and not counted against a clean week |

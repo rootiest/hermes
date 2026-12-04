@@ -47,7 +47,7 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 		"a real failover":                 {History{Failover: []state.FailoverEvent{drill("promote", "the promote plan is done")}}, "1 issue", "the promote plan is done"},
 		"a word like drill hides nothing": {History{Notifications: []Note{{Created: at, Severity: "warn", Title: "restore drill failed", Status: "delivered"}}}, "1 issue", "restore drill failed"},
 		"a drill": {History{Failover: []state.FailoverEvent{drill("drill", "drill mode: the checks see the home as down (until 15:04 UTC)"), drill("promote", "the promote plan is done")},
-			Notifications: []Note{{Created: at, Severity: "critical", Title: "DRILL: group a failover request", Status: "delivered"}}}, "all clean", "[drill]"},
+			Notifications: []Note{{Created: at, Severity: "critical", Title: "DRILL: group a failover request", Status: "delivered"}}}, "all clean", "**Drills**\n- atlas: group a failover request"},
 		"a move after the drill ended": {History{Failover: []state.FailoverEvent{drill("drill", "drill mode: the checks see the home as down (until 15:04 UTC)"),
 			drill("drill", "drill mode expired: the real checks judge the group again"), drill("promote", "the promote plan is done")}}, "1 issue", ""},
 	} {
@@ -80,5 +80,20 @@ func TestALongDigestIsCutShortAndSaysSo(t *testing.T) {
 	}
 	if rep := render(h); len(rep.Body) > 16<<10 || !strings.Contains(rep.Body, "more lines left out") {
 		t.Errorf("%d bytes", len(rep.Body))
+	}
+}
+
+func TestOnlyWhatCountsIsListedAsAnIssue(t *testing.T) {
+	run := state.Run{Task: "update", Applied: true, Started: t0, Status: state.StatusFailed, Items: []state.Item{{ID: "c", Outcome: state.ItemFailed, Error: "rolled-back: x"}}}
+	got := render(History{Runs: []state.Run{run}, Notifications: []Note{
+		{Created: t0, Source: "atlas/update", Severity: "warn", Title: "Updates on atlas: 1 rolled back", Status: "delivered"},
+		{Created: t0, Severity: "critical", Title: "DRILL: group a failover request", Status: "delivered"}}})
+	for _, l := range got.Lines {
+		if l.Section == SecIssues {
+			t.Errorf("listed as an issue, counted as none: %+v", l)
+		}
+	}
+	if got.Summary != "1 rollback" || !strings.Contains(got.Body, "Updates on atlas: 1 rolled back") {
+		t.Errorf("%q\n%s", got.Summary, got.Body)
 	}
 }

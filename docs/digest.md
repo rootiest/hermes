@@ -1,6 +1,6 @@
 # The weekly fleet digest
 
-Status: **plan, agreed with the owner on 2026-12-04** (decisions 11 and 12 in [notify.md](notify.md), 2026-12-04). Pieces 1 to 3 are built (off until a manifest has the task); the decisions are at the end.
+Status: **plan, agreed with the owner on 2026-12-04** (decisions 11 and 12 in [notify.md](notify.md), 2026-12-04). Built, and on since 2026-12-04; the decisions are at the end.
 
 **Goal:** one message a week that says how the whole fleet did since the last one, instead of a push per host per night. Successful updates are only told
 here. Something that needs a person is still told the moment it happens, as today, **and** again in the digest, so the week reads in one place.
@@ -66,7 +66,8 @@ last answer it got (in its state database). So:
 
 ## What the digest says
 
-Title: `Hermes weekly digest, 2026-12-07: all clean` or `Hermes weekly digest, 2026-12-07: 3 issues, 1 rollback`.
+Title, and the email's subject: `2026-12-07 (3⚠|1↺|9⟳) - Hermes Weekly Digest`, the counts first so a subject cut short still shows them: `⚠` issues (hosts not
+reached and lost notifications among them), `↺` rollbacks, `✗` failed updates, `⟳` updates, and `✓` for a clean week.
 
 Sections, in this order, each left out when empty:
 
@@ -78,15 +79,15 @@ Sections, in this order, each left out when empty:
    next one unclean.
 4. **Updates**: per host, what was updated (`gitea: 1.25.2 -> 1.25.3`), rolled back (with the reason) or failed.
 5. **Held and newer**: updates a check held, and newer versions outside the range, as each host's findings say now.
-6. **Icons**: the icon findings `icon-digest` sends today (once that task is folded in).
+6. **Icons**: the icon findings that need attention (what the `icon-digest` task sent).
 7. **Notifications that did not arrive**: messages that failed or expired undelivered, by host; their being missed is the reason to read this.
 
 **Clean** means: every host answered, nothing in sections 2, 3 and 7, and nothing rolled back or failed in section 4. Updates that went well, holds,
 newer versions and icons do not make a week unclean: they are news, not problems.
 
 The text is plain, with light Markdown (`**bold**` headings, `- ` lists), so it reads as is in an email and renders in Mattermost. It is cut short,
-with a line saying how much was left out, at the notification body's limit (16 KB); the email and the Mattermost post carry the same text. An HTML
-email part comes later (decision 2).
+with a line saying how much was left out, at the notification body's limit (16 KB); the email and the Mattermost post carry the same text. The
+email has an HTML part too (decision 2).
 
 ## Routes
 
@@ -116,8 +117,8 @@ One pull request each, in this order:
 3. **The `digest` task**: collect, render, the per-host marks, the clean rule, the two routes; the update task's quiet mode; tests on a fake fleet
    (a clean week, a bad week, an unreachable host and the week after, a digest that could not be sent). *Built.*
 4. **rootiest-infra**: the notifiers and routes (once #323 and #324 are deployed), the task in `dry-run` on Heracles, the secrets on every host.
-5. After a week or two of reading dry-run digests: the task `on`, then the icon section and `icon-digest` off.
-6. The HTML part of the email (decision 2).
+5. The task `on` (2026-12-04), then the icon section and `icon-digest` off. *Built.*
+6. The HTML part of the email (decision 2). *Built*, for every email Hermes sends ([notify.md](notify.md), "Email").
 
 ## Decisions (owner, 2026-12-04)
 

@@ -168,8 +168,12 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			return err
 		}
 		taskNotice.Store(&sendTask)
-		sendRoute := func(ctx context.Context, route, severity, title, body, key string) error {
-			rc, err := notifier.Send(ctx, notify.Message{Source: self + "/digest", Route: route, Severity: severity, Title: title, Body: body, Key: key, NoDedupe: true})
+		sendRoute := func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error {
+			msg := notify.Message{Source: self + "/digest", Route: route, Severity: severity, Title: title, Body: body, Key: key, NoDedupe: true}
+			if len(data) > 0 {
+				msg.Event, msg.Data = "digest.weekly", data
+			}
+			rc, err := notifier.Send(ctx, msg)
 			if err == nil && rc.Status != state.NotifyDelivered && rc.Status != state.NotifyQueued {
 				err = fmt.Errorf("not delivered (%s): %s", rc.Status, rc.Error)
 			}

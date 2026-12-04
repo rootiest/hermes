@@ -35,8 +35,8 @@ type FleetDigest struct {
 	Fetch func(ctx context.Context, host string, since time.Time) (*digest.History, error)
 	// Findings are the current held and newer updates (update-available) and icon findings of the fleet.
 	Findings func(ctx context.Context) (updates, icons []digest.Finding)
-	// Send sends a message on a route.
-	Send  func(ctx context.Context, route, severity, title, body, key string) error
+	// Send sends a message on a route; data, when given, is what an email lays out as its header.
+	Send  func(ctx context.Context, route, severity, title, body, key string, data map[string]string) error
 	State *state.DB
 	Now   func() time.Time
 	Logf  func(string, ...any)
@@ -134,11 +134,12 @@ func (d *FleetDigest) Apply(ctx context.Context, p Plan) ([]Outcome, error) {
 		return nil, errors.New("no digest was planned")
 	}
 	rep := pl.report
-	if err := d.Send(ctx, DigestRoute, manifest.SeverityNotice, rep.Title, rep.Body, digestKey); err != nil {
+	if err := d.Send(ctx, DigestRoute, manifest.SeverityNotice, rep.Title, rep.Body, digestKey,
+		map[string]string{"heading": digest.Heading, "summary": rep.Summary, "date": rep.Date}); err != nil {
 		return nil, fmt.Errorf("sending the digest: %w", err)
 	}
 	if !rep.Clean {
-		if err := d.Send(ctx, DigestPushRoute, manifest.SeverityWarn, rep.PushTitle, rep.PushBody, digestKey+"-push"); err != nil {
+		if err := d.Send(ctx, DigestPushRoute, manifest.SeverityWarn, rep.PushTitle, rep.PushBody, digestKey+"-push", nil); err != nil {
 			// the digest itself went out: the push is a convenience, so its failure is logged, not a reason to send the digest again
 			if d.Logf != nil {
 				d.Logf("task digest: the digest was sent, the push was not: %v", err)

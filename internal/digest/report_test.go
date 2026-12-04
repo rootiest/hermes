@@ -35,6 +35,8 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 		body  string
 	}{
 		"updates that went well": {History{Runs: []state.Run{upd(state.Item{ID: "memos", Reason: "1 -> 2", Outcome: state.ItemDone})}}, "all clean", "updated memos: 1 -> 2"},
+		"a tag rebuilt every night is one line": {History{Runs: []state.Run{upd(state.Item{ID: "molly", Reason: "a new image", Outcome: state.ItemDone}),
+			upd(state.Item{ID: "molly", Reason: "a new image", Outcome: state.ItemDone})}}, "all clean", "updated molly: a new image (2 times)"},
 		"a rollback is told once, not also as a failed run or by its alert": {History{Runs: []state.Run{bad}, Notifications: []Note{
 			{Created: at, Source: "atlas/update", Severity: "warn", Title: "Updates on atlas: 1 rolled back", Status: "delivered"}}}, "1 rollback", "ROLLED BACK gitea: 1 -> 2: unhealthy"},
 		"repeats are one issue": {History{Notifications: []Note{{Created: at, Severity: "warn", Key: "k", Title: "backup failed", Status: "delivered"},
@@ -50,12 +52,24 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 			drill("drill", "drill mode expired: the real checks judge the group again"), drill("promote", "the promote plan is done")}}, "1 issue", ""},
 	} {
 		rep := render(c.h)
-		if want := "Hermes weekly digest, 2026-12-07: " + c.title; rep.Title != want || rep.Clean != (c.title == "all clean") || (rep.PushTitle == "") != rep.Clean {
-			t.Errorf("%s: %q (clean %v, push %q), want %q", name, rep.Title, rep.Clean, rep.PushTitle, want)
+		if !strings.EqualFold(rep.Summary, c.title) || rep.Clean != (c.title == "all clean") || (rep.PushTitle == "") != rep.Clean {
+			t.Errorf("%s: %q (clean %v, push %q), want %q", name, rep.Summary, rep.Clean, rep.PushTitle, c.title)
 		}
 		if !strings.Contains(rep.Body, c.body) {
 			t.Errorf("%s: the body lacks %q:\n%s", name, c.body, rep.Body)
 		}
+	}
+}
+
+// The subject starts with what matters, so a list that cuts it short still shows it.
+func TestTheSubjectSaysTheWeekAtAGlance(t *testing.T) {
+	run := state.Run{Task: "update", Applied: true, Started: t0, Status: state.StatusFailed, Items: []state.Item{{ID: "a", Outcome: state.ItemDone}, {ID: "b", Outcome: state.ItemDone},
+		{ID: "c", Outcome: state.ItemFailed, Error: "rolled-back: x"}}}
+	if got := render(History{Runs: []state.Run{run}, Problems: []string{"p", "q"}}); got.Title != "2026-12-07 (2⚠|1↺|2⟳) - Hermes Weekly Digest" || got.Summary != "2 issues · 1 rollback" {
+		t.Errorf("%q %q", got.Title, got.Summary)
+	}
+	if got := render(History{}); got.Title != "2026-12-07 (✓) - Hermes Weekly Digest" {
+		t.Errorf("%q", got.Title)
 	}
 }
 

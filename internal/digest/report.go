@@ -24,6 +24,9 @@ type Finding struct {
 	Host, Service, Code, Message string
 }
 
+// Heading is what the digest is called.
+const Heading = "Hermes Weekly Digest"
+
 // Input is everything one digest is made of.
 type Input struct {
 	Now         time.Time
@@ -31,7 +34,7 @@ type Input struct {
 	Histories   []*History // what each host that answered recorded
 	Unreachable []string   // hosts that could not be asked
 	Updates     []Finding  // held and newer (code update-available)
-	Icons       []Finding  // icon findings (empty until icon-digest is folded in)
+	Icons       []Finding  // icon findings (what icon-digest sends where it still runs)
 }
 
 // Line is one line of the digest, in its section.
@@ -44,7 +47,9 @@ type Line struct {
 // Report is the rendered digest.
 type Report struct {
 	Clean     bool
-	Title     string
+	Title     string // the subject: the date and the counts first, so a cut-off subject still says how the week was
+	Summary   string // the counts in words
+	Date      string
 	Body      string
 	Lines     []Line
 	PushTitle string // the short push that goes with a week that was not clean
@@ -156,6 +161,8 @@ func Render(in Input) Report {
 			}
 			add(SecIssues, h.Host, text)
 		}
+		done := map[string]int{} // a moving tag is updated again and again to "a new image": one line, with how many times
+		var doneOrder []string
 		for _, r := range h.Runs {
 			if r.Status != state.StatusOK && !failedItems(r) {
 				add(SecIssues, h.Host, fmt.Sprintf("task %s %s: %s (%s)", r.Task, r.Status, oneLine(first(r.Error, r.Summary)), r.Started.Format("Mon 15:04")))
@@ -167,7 +174,11 @@ func Render(in Input) Report {
 			for _, it := range r.Items {
 				switch {
 				case it.Outcome == state.ItemDone:
-					add(SecUpdates, h.Host, fmt.Sprintf("updated %s: %s", it.ID, it.Reason))
+					text := fmt.Sprintf("updated %s: %s", it.ID, it.Reason)
+					if done[text] == 0 {
+						doneOrder = append(doneOrder, text)
+					}
+					done[text]++
 					updated++
 				case it.Outcome != state.ItemFailed:
 					// skipped (not updated now) or still planned: not news
@@ -178,6 +189,13 @@ func Render(in Input) Report {
 					add(SecUpdates, h.Host, fmt.Sprintf("FAILED %s: %s: %s", it.ID, it.Reason, it.Error))
 					failures++
 				}
+			}
+		}
+		for _, text := range doneOrder {
+			if n := done[text]; n > 1 {
+				add(SecUpdates, h.Host, fmt.Sprintf("%s (%d times)", text, n))
+			} else {
+				add(SecUpdates, h.Host, text)
 			}
 		}
 		if h.Clipped {
@@ -212,7 +230,23 @@ func Render(in Input) Report {
 		verdict = strings.Join(counts, ", ")
 	}
 	date := in.Now.Format("2006-01-02")
-	rep := Report{Clean: clean, Title: fmt.Sprintf("Hermes weekly digest, %s: %s", date, verdict), Lines: lines}
+	var glance []string
+	for _, c := range []struct {
+		n    int
+		sign string
+	}{{issues + lost + len(unreachable), "⚠"}, {rollbacks, "↺"}, {failures, "✗"}, {updated, "⟳"}} {
+		if c.n > 0 {
+			glance = append(glance, fmt.Sprintf("%d%s", c.n, c.sign))
+		}
+	}
+	if clean {
+		glance = append([]string{"✓"}, glance...)
+	}
+	rep := Report{Clean: clean, Date: date, Summary: strings.Join(counts, " · "), Lines: lines,
+		Title: fmt.Sprintf("%s (%s) - %s", date, strings.Join(glance, "|"), Heading)}
+	if clean {
+		rep.Summary = "All clean"
+	}
 
 	var b strings.Builder
 	if since.IsZero() {

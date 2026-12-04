@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
@@ -153,7 +155,7 @@ func (a *EmailAdapter) tlsConfig(host string) *tls.Config {
 // emailSubjectTags marks the subject of the messages that need a person, so an inbox shows them before it is opened.
 var emailSubjectTags = map[string]string{manifest.SeverityWarn: "[warn] ", manifest.SeverityCritical: "[CRITICAL] "}
 
-// compose builds the message: plain text in UTF-8, quoted-printable, with the title as the subject and a footer naming the source and the severity. An
+// compose builds the message: the text in UTF-8 and the same as HTML (emailHTML), with the title as the subject and a footer naming the source and the severity. An
 // action is a link to its confirmation page (email has no buttons, and a link never acts on GET).
 func (a *EmailAdapter) compose(m Message, from *mail.Address, to []*mail.Address) ([]byte, error) {
 	now := time.Now
@@ -184,8 +186,8 @@ func (a *EmailAdapter) compose(m Message, from *mail.Address, to []*mail.Address
 	header("Date", now().Format(time.RFC1123Z))
 	header("Message-ID", id)
 	header("MIME-Version", "1.0")
-	header("Content-Type", "text/plain; charset=utf-8")
-	header("Content-Transfer-Encoding", "quoted-printable")
+	parts := multipart.NewWriter(&h)
+	header("Content-Type", `multipart/alternative; boundary="`+parts.Boundary()+`"`)
 	header("Auto-Submitted", "auto-generated") // RFC 3834: vacation responders and the like do not answer it
 	if m.Severity != "" {
 		header("X-Hermes-Severity", oneLine(m.Severity))
@@ -211,11 +213,20 @@ func (a *EmailAdapter) compose(m Message, from *mail.Address, to []*mail.Address
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.Join(links, "\n")
 	}
 	text = strings.TrimRight(text, "\n") + "\n\n-- \n" + footer(m) + "\n"
-	qp := quotedprintable.NewWriter(&h)
-	if _, err := qp.Write([]byte(strings.ReplaceAll(text, "\r\n", "\n"))); err != nil {
-		return nil, err
+	for _, p := range []struct{ kind, text string }{{"text/plain", text}, {"text/html", emailHTML(m, title)}} { // the last part is the preferred one
+		w, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {p.kind + "; charset=utf-8"}, "Content-Transfer-Encoding": {"quoted-printable"}})
+		if err != nil {
+			return nil, err
+		}
+		qp := quotedprintable.NewWriter(w)
+		if _, err := qp.Write([]byte(strings.ReplaceAll(p.text, "\r\n", "\n"))); err != nil {
+			return nil, err
+		}
+		if err := qp.Close(); err != nil {
+			return nil, err
+		}
 	}
-	if err := qp.Close(); err != nil {
+	if err := parts.Close(); err != nil {
 		return nil, err
 	}
 	return h.Bytes(), nil

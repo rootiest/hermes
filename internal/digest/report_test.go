@@ -35,6 +35,8 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 		body  string
 	}{
 		"updates that went well": {History{Runs: []state.Run{upd(state.Item{ID: "memos", Reason: "1 -> 2", Outcome: state.ItemDone})}}, "all clean", "updated memos: 1 -> 2"},
+		"a tag rebuilt every night is one line": {History{Runs: []state.Run{upd(state.Item{ID: "molly", Reason: "a new image", Outcome: state.ItemDone}),
+			upd(state.Item{ID: "molly", Reason: "a new image", Outcome: state.ItemDone})}}, "all clean", "updated molly: a new image (2 times)"},
 		"a rollback is told once, not also as a failed run or by its alert": {History{Runs: []state.Run{bad}, Notifications: []Note{
 			{Created: at, Source: "atlas/update", Severity: "warn", Title: "Updates on atlas: 1 rolled back", Status: "delivered"}}}, "1 rollback", "ROLLED BACK gitea: 1 -> 2: unhealthy"},
 		"repeats are one issue": {History{Notifications: []Note{{Created: at, Severity: "warn", Key: "k", Title: "backup failed", Status: "delivered"},

@@ -79,12 +79,16 @@ func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.Vie
 					continue
 				}
 				for _, d := range e.View.Drift {
-					if d.Code == "update-available" {
-						updates = append(updates, digest.Finding{Host: e.Name, Service: d.Service, Code: d.Code, Message: d.Message})
+					f := digest.Finding{Host: e.Name, Service: d.Service, Code: d.Code, Message: d.Message}
+					switch {
+					case d.Code == "update-available":
+						updates = append(updates, f)
+					case tasks.IconNeedsAttention(d.Code):
+						icons = append(icons, f)
 					}
 				}
 			}
-			return updates, nil
+			return updates, icons
 		},
 		Send: func(ctx context.Context, route, severity, title, body, key string) error {
 			s := taskRouteSend.Load()

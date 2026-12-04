@@ -31,7 +31,7 @@ type Input struct {
 	Histories   []*History // what each host that answered recorded
 	Unreachable []string   // hosts that could not be asked
 	Updates     []Finding  // held and newer (code update-available)
-	Icons       []Finding  // icon findings (empty until icon-digest is folded in)
+	Icons       []Finding  // icon findings (what icon-digest sends where it still runs)
 }
 
 // Line is one line of the digest, in its section.
@@ -156,6 +156,8 @@ func Render(in Input) Report {
 			}
 			add(SecIssues, h.Host, text)
 		}
+		done := map[string]int{} // a moving tag is updated again and again to "a new image": one line, with how many times
+		var doneOrder []string
 		for _, r := range h.Runs {
 			if r.Status != state.StatusOK && !failedItems(r) {
 				add(SecIssues, h.Host, fmt.Sprintf("task %s %s: %s (%s)", r.Task, r.Status, oneLine(first(r.Error, r.Summary)), r.Started.Format("Mon 15:04")))
@@ -167,7 +169,11 @@ func Render(in Input) Report {
 			for _, it := range r.Items {
 				switch {
 				case it.Outcome == state.ItemDone:
-					add(SecUpdates, h.Host, fmt.Sprintf("updated %s: %s", it.ID, it.Reason))
+					text := fmt.Sprintf("updated %s: %s", it.ID, it.Reason)
+					if done[text] == 0 {
+						doneOrder = append(doneOrder, text)
+					}
+					done[text]++
 					updated++
 				case it.Outcome != state.ItemFailed:
 					// skipped (not updated now) or still planned: not news
@@ -178,6 +184,13 @@ func Render(in Input) Report {
 					add(SecUpdates, h.Host, fmt.Sprintf("FAILED %s: %s: %s", it.ID, it.Reason, it.Error))
 					failures++
 				}
+			}
+		}
+		for _, text := range doneOrder {
+			if n := done[text]; n > 1 {
+				add(SecUpdates, h.Host, fmt.Sprintf("%s (%d times)", text, n))
+			} else {
+				add(SecUpdates, h.Host, text)
 			}
 		}
 		if h.Clipped {

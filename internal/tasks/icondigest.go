@@ -20,6 +20,9 @@ type DigestFinding struct {
 // The drift codes the digest is about. Info-level ones (icon-unrecorded, icon-untracked) are for `hermes icons status`, not for a push.
 var digestCodes = map[string]int{"icon-missing-upstream": 0, "icon-stale": 1, "icon-unreadable": 2}
 
+// IconNeedsAttention says whether an icon finding is one a digest tells.
+func IconNeedsAttention(code string) bool { _, ok := digestCodes[code]; return ok }
+
 // maxDigestBody keeps the message well inside ntfy's 4 KB limit.
 const maxDigestBody = 3500
 

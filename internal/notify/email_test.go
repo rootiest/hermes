@@ -15,7 +15,7 @@ import (
 	"io"
 	"math/big"
 	"mime"
-	"mime/quotedprintable"
+	"mime/multipart"
 	"net"
 	"net/mail"
 	"net/textproto"
@@ -193,11 +193,47 @@ func readMail(t *testing.T, data string) (*mail.Message, string) {
 	if err != nil {
 		t.Fatalf("not a mail message: %v\n%s", err, data)
 	}
-	body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
+	return msg, mailParts(t, msg)["text/plain"]
+}
+
+// mailParts are the decoded parts of a message, by type.
+func mailParts(t *testing.T, msg *mail.Message) map[string]string {
+	t.Helper()
+	_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return msg, string(body)
+	out := map[string]string{}
+	for r := multipart.NewReader(msg.Body, params["boundary"]); ; {
+		p, err := r.NextPart() // decodes quoted-printable
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind, _, _ := strings.Cut(p.Header.Get("Content-Type"), ";")
+		out[kind] = strings.ReplaceAll(string(b), "\r\n", "\n")
+	}
+}
+
+// The HTML part says what the text says, as headings and tables, and nothing in a message becomes markup.
+func TestEmailHTML(t *testing.T) {
+	h := emailHTML(Message{Severity: manifest.SeverityNotice, Source: "heracles/digest", Body: "**Issues this week**\n- atlas: warn: <b>disk</b> & more\n- atlas: ROLLED BACK gitea\n- 3 issues\n\nplain <script>alert(1)</script>",
+		Rendered: []RenderedAction{{Label: "Allow", Confirm: "https://h/x?t=1&u=2"}, {Label: "Bad", Confirm: "javascript:alert(1)"}}}, "A <title>")
+	for _, want := range []string{"A &lt;title&gt;</h1>", "Issues this week</h2>", ">atlas</th>", ">warn</span>: &lt;b&gt;disk&lt;/b&gt; &amp; more", ">ROLLED BACK</span> gitea", `colspan="2"`,
+		"&lt;script&gt;", `href="https://h/x?t=1&amp;u=2"`, "heracles/digest · notice"} {
+		if !strings.Contains(h, want) {
+			t.Errorf("lacks %q:\n%s", want, h)
+		}
+	}
+	if strings.Contains(h, "<script>") || strings.Contains(h, "javascript:") || strings.Count(h, ">atlas</th>") != 1 {
+		t.Errorf("markup from the message, or a repeated label:\n%s", h)
+	}
 }
 
 func TestEmailOverImplicitTLS(t *testing.T) {
@@ -221,7 +257,7 @@ func TestEmailOverImplicitTLS(t *testing.T) {
 		t.Errorf("subject: %q", subject)
 	}
 	for k, want := range map[string]string{"Auto-Submitted": "auto-generated", "X-Hermes-Severity": "critical", "Importance": "high",
-		"Content-Type": "text/plain; charset=utf-8", "Date": t0.Format(time.RFC1123Z)} {
+		"Date": t0.Format(time.RFC1123Z)} {
 		if got := msg.Header.Get(k); got != want {
 			t.Errorf("%s: %q, want %q", k, got, want)
 		}

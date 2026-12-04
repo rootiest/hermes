@@ -101,7 +101,7 @@ func TestOneRouteCanCarryAllThreeKinds(t *testing.T) {
 			"mqtt": {Kind: manifest.NotifierMQTT, Topic: "t", Endpoints: []string{broker.endpoint()}},
 			"mm":   {Kind: manifest.NotifierMattermost, Endpoints: []string{mm.URL}, Secret: "mm-hook"},
 		},
-		Notifications: &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"critical": {Notifiers: []string{"ntfy", "mqtt", "mm"}}}}}
+		Notifications: &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"critical": {Notifiers: manifest.Steps("ntfy", "mqtt", "mm")}}}}
 	e, _ := New(Config{Manifest: m, Self: "h1", Secrets: &Secrets{Notifiers: map[string]string{"mm-hook": "webhookid-abcdef"}}, Store: db})
 	rc, err := e.Send(context.Background(), Message{Severity: "critical", Title: "down", Body: "x"})
 	if err != nil || rc.Status != state.NotifyDelivered || !ntfyHit || !mmHit || len(broker.pubs) != 1 || len(rc.Attempts) != 3 {
@@ -109,7 +109,7 @@ func TestOneRouteCanCarryAllThreeKinds(t *testing.T) {
 	}
 	// the old notices used a different route: with deliver "first" and the ntfy down, the next notifier takes over
 	n.Close()
-	m.Notifications.Routes["critical"] = manifest.NotifyRoute{Notifiers: []string{"ntfy", "mqtt", "mm"}, Deliver: "first"}
+	m.Notifications.Routes["critical"] = manifest.NotifyRoute{Notifiers: manifest.Steps("ntfy", "mqtt", "mm"), Deliver: "first"}
 	e, _ = New(Config{Manifest: m, Self: "h1", Secrets: &Secrets{Notifiers: map[string]string{"mm-hook": "webhookid-abcdef"}}, Store: db})
 	broker.pubs = nil
 	rc, _ = e.Send(context.Background(), Message{Severity: "critical", Title: "down 2", Body: "x", NoDedupe: true})

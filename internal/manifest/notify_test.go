@@ -156,9 +156,9 @@ notifications:
 		"mattermost no secret":    {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"]}"), "notifiers.n.secret"},
 		"mattermost topic":        {withNotify("notifiers:\n  n: {kind: mattermost, topic: t, endpoints: [\"https://c\"], secret: h}"), "notifiers.n.topic"},
 		"mattermost not http":     {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"mqtt://c:1\"], secret: h}"), "http or https"},
-		"user on ntfy":            {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], user: u}"), "belongs on an mqtt notifier"},
+		"user on ntfy":            {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], user: u}"), "belongs on an mqtt or email notifier"},
 		"payload on mattermost":   {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"], secret: h, payload: json}"), "belongs on an mqtt notifier"},
-		"unknown kind lists them": {withNotify("notifiers:\n  n: {kind: pager, topic: t, endpoints: [\"http://x\"]}"), "ntfy, mqtt or mattermost"},
+		"unknown kind lists them": {withNotify("notifiers:\n  n: {kind: pager, topic: t, endpoints: [\"http://x\"]}"), "ntfy, mqtt, mattermost or email"},
 	} {
 		err := parse(t, c.y).Validate()
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -334,6 +334,63 @@ func TestMattermostButtonsNeedTheirServerAndWhoMayPress(t *testing.T) {
 		"users on mqtt":        {withNotify("notifiers:\n  n: {kind: mqtt, topic: t, endpoints: [\"mqtt://h:1\"], users: {" + uid + ": r}}"), "belong on a mattermost notifier"},
 	} {
 		if err := parse(t, c.y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+func TestRouteStepsAreANameOrAFallbackGroup(t *testing.T) {
+	y := withNotify(`notifiers:
+  a: {kind: ntfy, topic: t, endpoints: ["http://a"]}
+  b: {kind: ntfy, topic: t, endpoints: ["http://b"]}
+  c: {kind: ntfy, topic: t, endpoints: ["http://c"]}
+notifications:
+  routes:
+    digest: {notifiers: [[a, b], c], deliver: all}`)
+	m := parse(t, y)
+	if err := m.Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	r := m.Notifications.Routes["digest"]
+	if len(r.Notifiers) != 2 || strings.Join(r.Notifiers[0], ",") != "a,b" || strings.Join(r.Notifiers[1], ",") != "c" || strings.Join(r.NotifierIDs(), ",") != "a,b,c" {
+		t.Fatalf("steps: %+v", r.Notifiers)
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"twice across groups": {strings.Replace(y, "[[a, b], c]", "[[a, b], a]", 1), "listed twice"},
+		"empty group":         {strings.Replace(y, "[[a, b], c]", "[[], c]", 1), "empty fallback group"},
+		"unknown in a group":  {strings.Replace(y, "[[a, b], c]", "[[a, ghost], c]", 1), "unknown notifier \"ghost\""},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+func TestEmailNotifier(t *testing.T) {
+	good := `notifiers:
+  mail: {kind: email, endpoints: ["smtps://mx.example.org:465", "smtp://mx2.example.org:587"], user: noreply@example.org, secret: mail-password, from: "Rootiest Hermes <noreply@example.org>", to: [a@example.org, "B <b@example.net>"]}`
+	if err := parse(t, withNotify(good)).Validate(); err != nil {
+		t.Fatalf("should be valid: %v", err)
+	}
+	swap := func(from, to string) string { return withNotify(strings.Replace(good, from, to, 1)) }
+	for name, c := range map[string]struct{ y, want string }{
+		"plain smtp port 25 url with path": {swap("smtp://mx2.example.org:587", "smtp://mx2.example.org:587/x"), "nothing after host:port"},
+		"http endpoint":                    {swap("smtps://mx.example.org:465", "https://mx.example.org"), "needs smtps://host:port"},
+		"no port":                          {swap("smtps://mx.example.org:465", "smtps://mx.example.org"), "needs a host and a port"},
+		"credentials in the url":           {swap("smtps://mx.example.org:465", "smtps://u:p@mx.example.org:465"), "credentials"},
+		"user without secret":              {swap(", secret: mail-password", ""), "needs both user and secret"},
+		"bad from":                         {swap(`"Rootiest Hermes <noreply@example.org>"`, "nobody"), "notifiers.mail.from"},
+		"no recipients":                    {swap(`[a@example.org, "B <b@example.net>"]`, "[]"), "at least one recipient"},
+		"bad recipient":                    {swap(`[a@example.org, "B <b@example.net>"]`, "[a@example.org, nope]"), "notifiers.mail.to[1]"},
+		"recipient twice":                  {swap(`[a@example.org, "B <b@example.net>"]`, "[a@example.org, A@example.org]"), "listed twice"},
+		"topic on email":                   {swap("kind: email,", "kind: email, topic: t,"), "not a topic"},
+		"payload on email":                 {swap("kind: email,", "kind: email, payload: json,"), "belongs on an mqtt notifier"},
+		"to on ntfy":                       {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], to: [a@example.org]}"), "belongs on an email notifier"},
+		"from on mattermost":               {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"], secret: hook, from: a@example.org}"), "belongs on an email notifier"},
+	} {
+		err := parse(t, c.y).Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
 		}
 	}

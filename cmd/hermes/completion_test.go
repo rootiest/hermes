@@ -117,6 +117,47 @@ func TestFishCompletions(t *testing.T) {
 	}
 }
 
+// fish offers this host's tasks after `tasks run`, and completes `task` as it does `tasks`.
+func TestFishCompletesTasks(t *testing.T) {
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skip("no fish")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var out bytes.Buffer
+	run([]string{"completion", "fish"}, &out, &out)
+	f := filepath.Join(home, "completions.fish")
+	os.WriteFile(f, out.Bytes(), 0o644)
+	stub := "#!/bin/sh\n[ \"$*\" = 'tasks list' ] || exit 1\n" +
+		"printf 'KILL SWITCH ON (x): tasks only plan\\n\\nTASK    MODE\\nprune   on\\nupdate  on\\n'\n"
+	os.WriteFile(filepath.Join(home, "hermes"), []byte(stub), 0o755)
+	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
+	for line, want := range map[string]string{
+		"hermes tasks run ":  "prune update",
+		"hermes task run p":  "prune",
+		"hermes task r":      "run",
+		"hermes tasks show ": "",
+	} {
+		b, err := exec.Command(fish, "--no-config", "-c", "source "+f+"; complete -C '"+line+"'").CombinedOutput()
+		var got []string
+		for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			name, _, _ := strings.Cut(l, "\t")
+			got = append(got, name)
+		}
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("%q: got %q, want %q (%v)", line, got, want, err)
+		}
+	}
+}
+
+func TestTaskIsTasks(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"task", "-h"}, &out, &out); code != 0 || out.String() != tasksUsage {
+		t.Errorf("hermes task -h: exit %d, %q", code, out.String())
+	}
+}
+
 func TestCompletionRefusesOtherShells(t *testing.T) {
 	var out bytes.Buffer
 	if code := run([]string{"completion", "zsh"}, &out, &out); code != 2 || !strings.Contains(out.String(), "completion fish") {

@@ -203,7 +203,7 @@ hermes drift                                        # run on the host: the same 
 Manual rollback: `ln -sfn "$(readlink ~/.local/share/hermes/previous)" ~/.local/share/hermes/current` then `systemctl --user restart hermes`.
 
 Shell completion (fish): `hermes completion fish > ~/.config/fish/completions/hermes.fish` writes completions for every command, subcommand and
-flag. The flags are read from each command's own `-h` when it runs (every command answers `-h` with its usage and does nothing else; a test
+flag, and for this host's task names after `hermes tasks run`, `plan` and `history`. The flags are read from each command's own `-h` when it runs (every command answers `-h` with its usage and does nothing else; a test
 holds them to it), so write the file again after updating Hermes.
 
 ## Tests

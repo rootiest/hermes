@@ -170,10 +170,11 @@ func writeFishCompletions(w io.Writer) {
 	fmt.Fprint(w, `# fish completions for hermes, written by `+"`hermes completion fish`"+` (`+"hermes "+version+`).
 # Write them again after updating hermes: hermes completion fish > ~/.config/fish/completions/hermes.fish
 
-# the words typed after "hermes", without the options
+# the words typed after "hermes", without the options ("task" is another name for "tasks")
 function __hermes_words
     set -l t (commandline -opc)
     set -e t[1]
+    test "$t[1]" = task; and set t[1] tasks
     for w in $t
         string match -q -- '-*' $w; or echo $w
     end
@@ -195,6 +196,11 @@ function __hermes_under
     for i in (seq (count $argv))
         test "$w[$i]" = "$argv[$i]"; or return 1
     end
+end
+
+# the names of this host's maintenance tasks (the rows of the list; its other lines start with a capital)
+function __hermes_tasks
+    command hermes tasks list 2>/dev/null | string match -rg '^([a-z][a-z0-9-]*)\s'
 end
 
 complete -c hermes -f
@@ -239,6 +245,10 @@ complete -c hermes -f
 			}
 		}
 	}
+	fmt.Fprint(w, `
+# arguments that are tasks
+complete -c hermes -n '__hermes_is tasks plan; or __hermes_is tasks run; or __hermes_is tasks history' -a '(__hermes_tasks)'
+`)
 	// arguments that are files
 	fmt.Fprint(w, `
 # arguments that are files

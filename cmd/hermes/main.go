@@ -36,7 +36,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runIcons(args[1:], stdout, stderr)
 	case "manifest":
 		return runManifest(args[1:], stdout, stderr)
-	case "tasks":
+	case "tasks", "task":
 		return runTasks(args[1:], stdout, stderr)
 	case "issues":
 		return runIssues(args[1:], stdout, stderr)

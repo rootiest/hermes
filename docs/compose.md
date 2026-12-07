@@ -82,7 +82,7 @@ sends no notice.
 | `K1` | error | An `environment` key that looks secret (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `SALT`, ...; not `..._URL`, `..._PATH`, `..._FILE`, ...) with a literal value |
 | `K2` | error | An env file other than `.env` and `.env.example`, or an env file (also in `.bak/`) readable by others than its owner and the host's `secret_readers` (through an ACL: the owning group and named groups get nothing) |
 | `D2` | error | A volume source under `/home/`, `~` or `$HOME` |
-| `D3` | warn | A named volume |
+| `D3` | warn | A named volume a service mounts, once the project's files are merged as Compose merges them (by container path; `!override` and `!reset` replace the list). A top-level declaration no service mounts (upstream's, its path pointed at a folder by `compose.override.yaml`) is not one |
 | `N2` | error | A published port bound to every interface, unless the port is in one of the project's services' `public_ports` |
 | `H1` | warn | `daemon.json` missing, a log driver other than `json-file` or `local`, no `max-size`/`max-file`, or `live-restore` off |
 

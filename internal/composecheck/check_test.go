@@ -4,6 +4,7 @@
 package composecheck
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -203,5 +204,67 @@ volumes:
 		case "C3", "H1", "C1":
 			t.Errorf("host-wide rule run for a single folder: %+v", f)
 		}
+	}
+}
+
+// D3 judges what the services mount once the files are merged by container path, not what the files declare.
+func TestNamedVolumesMounted(t *testing.T) {
+	home := t.TempDir()
+	d := filepath.Join(home, "docker")
+	head := "# x (manifest service %s).\nname: %s\n"
+	// Upstream's file mounts named volumes; the override points both paths at folders (LibreChat, Kutt).
+	write(t, filepath.Join(d, "moved", "compose.yaml"), fmt.Sprintf(head, "moved", "moved")+`include:
+  - path: [upstream.yml, compose.override.yaml]
+`, 0o644)
+	write(t, filepath.Join(d, "moved", "upstream.yml"), `services:
+  api:
+    volumes: [./logs:/app/logs, appdata:/app/data]
+  db:
+    volumes:
+      - {type: volume, source: pgdata, target: /var/lib/postgresql/data}
+volumes:
+  appdata:
+  pgdata:
+`, 0o644)
+	write(t, filepath.Join(d, "moved", "compose.override.yaml"), `services:
+  api:
+    volumes: [./app-data:/app/data]
+  db:
+    volumes: [./pgdata:/var/lib/postgresql/data]
+`, 0o644)
+	// One path moved, one still a named volume; a !override list replaces the earlier one whole.
+	write(t, filepath.Join(d, "partial", "compose.yaml"), fmt.Sprintf(head, "partial", "partial")+`services:
+  a:
+    volumes: [cache:/cache, keep:/keep]
+  b:
+    volumes: [gone:/gone]
+volumes: {cache: {}, keep: {}, gone: {}, unused: {}}
+`, 0o644)
+	write(t, filepath.Join(d, "partial", "compose.override.yaml"), `services:
+  a:
+    volumes: [./cache:/cache]
+  b:
+    volumes: !override [./other:/other]
+`, 0o644)
+	m := &manifest.Manifest{
+		Hosts: map[string]manifest.Host{"h": {}},
+		Services: map[string]manifest.Service{
+			"moved":   {Compose: "docker/moved", Home: "h"},
+			"partial": {Compose: "docker/partial", Home: "h"},
+		},
+	}
+	got, err := Check(Options{Home: home, Host: "h", Manifest: m, DaemonJSON: filepath.Join(home, "none.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d3 []string
+	for _, f := range got {
+		if f.Rule == "D3" {
+			d3 = append(d3, f.Project+": "+f.Detail)
+		}
+	}
+	want := []string{"partial: named volume keep (only throwaway caches may be named volumes)"}
+	if !slices.Equal(d3, want) {
+		t.Errorf("D3 findings = %q, want %q", d3, want)
 	}
 }

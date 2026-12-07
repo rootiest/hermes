@@ -60,13 +60,16 @@ func (p *project) check() {
 		files = append(files, filepath.Join(p.dir, inc))
 	}
 	files = append(files, main, filepath.Join(p.dir, "compose.override.yaml"))
-	services, volumes := map[string]map[string]any{}, map[string]bool{}
+	// mounts holds each service's volumes: merged across the files as Compose merges them, by container path, so an override that points
+	// a path at a folder replaces the named volume upstream's file mounts there.
+	services, mounts := map[string]map[string]any{}, map[string][]any{}
 	for _, f := range files {
 		var m map[string]any
 		b, err := os.ReadFile(f)
 		if err != nil || yaml.Unmarshal(b, &m) != nil {
 			continue
 		}
+		replace := volumesReplaced(b)
 		if _, ok := m["version"]; ok && !p.tracked[rel(p.dir, f)] {
 			p.add("F4", "", "%s has a version: key", rel(p.dir, f))
 		}
@@ -76,11 +79,21 @@ func (p *project) check() {
 				services[n] = map[string]any{}
 			}
 			for k, v := range sm {
-				services[n][k] = v // an override replaces a key whole; close enough for these rules
+				services[n][k] = v // an override replaces a key whole; close enough for these rules (volumes are merged below)
+			}
+			if v, ok := sm["volumes"]; ok {
+				mounts[n] = mergeMounts(mounts[n], list(v), replace[n])
 			}
 		}
-		for n := range asMap(m["volumes"]) {
-			volumes[n] = true
+	}
+	// D3 is about what a service mounts: a top-level declaration no service uses (upstream's, left in its own file) holds no data.
+	volumes := map[string]bool{}
+	for n, l := range mounts {
+		services[n]["volumes"] = l
+		for _, v := range l {
+			if isNamedVolume(v) {
+				volumes[volumeSource(v)] = true
+			}
 		}
 	}
 	for _, n := range sortedKeys(services) {
@@ -233,6 +246,43 @@ func rel(dir, f string) string {
 		return r
 	}
 	return f
+}
+
+// volumesReplaced reads which services of a Compose file tag their volumes: with !override or !reset, which replace the list the earlier
+// files built instead of merging into it.
+func volumesReplaced(b []byte) map[string]bool {
+	var doc struct {
+		Services map[string]struct {
+			Volumes yaml.Node `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	out := map[string]bool{}
+	if yaml.Unmarshal(b, &doc) != nil {
+		return out
+	}
+	for n, s := range doc.Services {
+		out[n] = s.Volumes.Tag == "!override" || s.Volumes.Tag == "!reset"
+	}
+	return out
+}
+
+// mergeMounts adds a file's volumes for a service to those of the files before it, as Compose does: an entry replaces the one mounted at the
+// same container path, others are added; replace starts over.
+func mergeMounts(old, add []any, replace bool) []any {
+	if replace {
+		old = nil
+	}
+	out := slices.Clone(old)
+	for _, v := range add {
+		t := volumeTarget(v)
+		i := slices.IndexFunc(out, func(o any) bool { return t != "" && volumeTarget(o) == t })
+		if i >= 0 {
+			out[i] = v
+		} else {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func asMap(v any) map[string]any {

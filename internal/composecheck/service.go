@@ -140,6 +140,34 @@ func volumeSource(v any) string {
 	return ""
 }
 
+// volumeTarget is the container path of a volumes: entry: the second field of the short syntax (the only one for an anonymous volume), or
+// target: in the long one.
+func volumeTarget(v any) string {
+	switch x := v.(type) {
+	case string:
+		f := strings.Split(x, ":")
+		if len(f) == 1 {
+			return f[0]
+		}
+		return f[1]
+	case map[string]any:
+		s, _ := x["target"].(string)
+		return s
+	}
+	return ""
+}
+
+// isNamedVolume says whether a volumes: entry mounts a named volume: its source is a name, not a path (or, in the long syntax, its type is volume).
+func isNamedVolume(v any) bool {
+	if m, ok := v.(map[string]any); ok {
+		if t, _ := m["type"].(string); t != "" && t != "volume" {
+			return false
+		}
+	}
+	src := volumeSource(v)
+	return src != "" && !strings.ContainsAny(src[:1], "/.~$")
+}
+
 // publishes reads a ports: entry: the host port (0 when Docker picks one or it cannot be read) and whether it binds every interface.
 func publishes(v any) (hostPort int, all bool) {
 	switch x := v.(type) {

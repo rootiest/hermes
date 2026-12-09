@@ -230,3 +230,28 @@ func TestChecksCache(t *testing.T) {
 		t.Errorf("results older than five minutes are not served: %q", got)
 	}
 }
+
+func TestChecksMatterWithoutDocker(t *testing.T) {
+	spec := []CheckSpec{{ID: "ct-matter", Kind: "matter", Target: "core_matter_server:5580"}}
+	get := map[string]getResult{"http://127.0.0.1:5580/": {status: 200, took: 3 * time.Millisecond}}
+	env := fakeEnv{get: get}.env()
+	env.Docker = nil
+	env.MatterNodes = func(_ context.Context, port string) (int, error) {
+		if port != "5580" {
+			t.Errorf("port %q", port)
+		}
+		return 1, nil
+	}
+	if got := RunChecks(context.Background(), spec, env)[0]; got != "ct-matter up 3ms 1 node" {
+		t.Errorf("one node: %q", got)
+	}
+	env.MatterNodes = func(context.Context, string) (int, error) { return 0, errors.New("refused") }
+	if got := RunChecks(context.Background(), spec, env)[0]; got != "ct-matter up 3ms ? nodes" {
+		t.Errorf("API not answering: %q", got)
+	}
+	env = fakeEnv{}.env()
+	env.Docker = nil
+	if got := RunChecks(context.Background(), spec, env)[0]; got != "ct-matter down server not answering on 5580" {
+		t.Errorf("port closed: %q", got)
+	}
+}

@@ -63,7 +63,7 @@ func ReadVitals(proc, sys, root string) Vitals {
 	sort.Strings(hw)
 	for _, h := range hw {
 		switch strings.TrimSpace(readFile(filepath.Join(h, "name"))) {
-		case "coretemp", "k10temp", "zenpower":
+		case "coretemp", "k10temp", "zenpower", "cpu_thermal": // cpu_thermal: a Raspberry Pi's SoC
 			if m, err := strconv.Atoi(strings.TrimSpace(readFile(filepath.Join(h, "temp1_input")))); err == nil {
 				t := m / 1000
 				v.Temp = &t

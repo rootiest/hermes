@@ -473,3 +473,20 @@ func TestHealth(t *testing.T) {
 		t.Errorf("Health =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestVitalsReadARaspberryPisSoC(t *testing.T) {
+	d := t.TempDir()
+	for p, content := range map[string]string{"sys/class/hwmon/hwmon0/name": "cpu_thermal\n", "sys/class/hwmon/hwmon0/temp1_input": "31641\n",
+		"sys/class/hwmon/hwmon1/name": "rpi_volt\n"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(d, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, p), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := ReadVitals(filepath.Join(d, "proc"), filepath.Join(d, "sys"), "/")
+	if v.Temp == nil || *v.Temp != 31 {
+		t.Errorf("temp = %v, want 31", v.Temp)
+	}
+}

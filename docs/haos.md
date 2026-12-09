@@ -9,7 +9,7 @@ Hermes runs there as a Home Assistant add-on instead. The manifest marks such a 
 |---|---|
 | Heartbeat pages (`/`, `/problems`, `/vitals`, `/checks`, `/net.json`, ...) | yes, at `heartbeat_port`, which is required |
 | Vitals | yes, from `/proc` and `/sys` as on every host |
-| Checks | `otbr` and `mqtt` only. `z2m` and `matter` need Docker |
+| Checks | `otbr`, `mqtt` and `matter`. `z2m` needs Docker. A `matter` check skips the container test, and counts the nodes through the Matter server's WebSocket API (`/ws`, `get_nodes`) on the target's port, so its line is the one a Docker host writes: `ct-matter up 4ms 1 node` |
 | Notifications | yes, without buttons, since a press is answered through the API |
 | Connectivity probe | yes, when `netprobe` lists the host |
 | `/healthz` | yes, beside the heartbeat pages: what a deploy reads to confirm the version and manifest |
@@ -40,7 +40,7 @@ The host's `role` must be `standalone`. These fields are refused:
 - `units`, `backups`, `backup_job`, `backup_reports`, `maintenance` and `jobs`
 - `promoted_marker` and `maintenance_pages`
 - `support_dirs`, `secret_readers` and `compose_exceptions`
-- `z2m` and `matter` checks
+- `z2m` checks
 
 No service may be homed on the host or fall back to it, and the host may not be in a failover group, on the status page's hosts or in a DNS target.
 

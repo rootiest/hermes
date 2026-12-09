@@ -32,6 +32,16 @@ type Env struct {
 	Docker func(ctx context.Context, args ...string) (string, error)
 	// Get fetches a URL with a 5 s limit and returns the body, the status and how long it took.
 	Get func(ctx context.Context, url string) (body []byte, status int, took time.Duration, err error)
+	// MatterNodes counts a Matter server's nodes through its API, where Docker is nil (a Home Assistant OS host, docs/haos.md).
+	MatterNodes func(ctx context.Context, port string) (int, error)
+}
+
+// HAOSEnv is the environment of a Home Assistant OS host, which gives Hermes no Docker: net/http, and the Matter server's API for its nodes.
+func HAOSEnv() Env {
+	e := DefaultEnv()
+	e.Docker = nil
+	e.MatterNodes = MatterNodes
+	return e
 }
 
 // DefaultEnv uses the docker CLI and net/http.
@@ -172,6 +182,19 @@ func checkOTBR(ctx context.Context, env Env, s CheckSpec) string {
 func checkMatter(ctx context.Context, env Env, s CheckSpec) string {
 	i := strings.LastIndex(s.Target, ":")
 	container, port := s.Target[:i], s.Target[i+1:]
+	if env.Docker == nil { // no Docker (Home Assistant OS): the server's port, and its API for the nodes
+		_, status, took, err := env.Get(ctx, "http://127.0.0.1:"+port+"/")
+		if err != nil || status != 200 {
+			return s.ID + " down server not answering on " + port
+		}
+		n := ""
+		if env.MatterNodes != nil {
+			if c, err := env.MatterNodes(ctx, port); err == nil {
+				n = strconv.Itoa(c)
+			}
+		}
+		return fmt.Sprintf("%s up %dms %s", s.ID, ms(took), plural(n, "node"))
+	}
 	if ok, why := containerOK(ctx, env, container); !ok {
 		return s.ID + " down " + why
 	}

@@ -53,7 +53,7 @@ func (m *Manifest) validatePlatform(add func(path, format string, args ...any)) 
 		refuse("secret_readers", len(h.SecretReaders) > 0)
 		refuse("compose_exceptions", len(h.ComposeExceptions) > 0)
 		for _, id := range sortedKeys(h.Checks) {
-			if k := h.Checks[id].Kind; k == CheckZ2M || k == CheckMatter {
+			if k := h.Checks[id].Kind; k == CheckZ2M { // matter is checked through the server's API there (docs/haos.md)
 				add(where+".checks."+id+".kind", "%s needs Docker, which a %s host does not give Hermes", k, PlatformHAOS)
 			}
 		}

@@ -17,7 +17,7 @@ func TestPlatformValidation(t *testing.T) {
 		"worker":       {haosBase + "  t: {tailnet: 100.64.0.9, role: worker, platform: haos}\nservices: {}\n", "hosts.t.role: a haos host must be standalone"},
 		"units":        {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, units: [x.service]}\nservices: {}\n", "hosts.t.units: not on a haos host"},
 		"maintenance":  {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, maintenance: {}}\nservices: {}\n", "hosts.t.maintenance: not on a haos host"},
-		"docker check": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, checks: {m: {kind: matter, target: \"matter:5580\"}}}\nservices: {}\n", "matter needs Docker"},
+		"docker check": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, checks: {z: {kind: z2m, target: zigbee2mqtt}}}\nservices: {}\n", "z2m needs Docker"},
 		"service home": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos}\nservices:\n  s: {compose: s, home: t}\n", "services.s: cannot run on t"},
 		"status page":  {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos}\nservices: {}\nstatus_page: {hosts: [a, t], secret: s}\n", "status_page.hosts: cannot include t"},
 	} {

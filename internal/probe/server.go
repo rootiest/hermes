@@ -51,12 +51,26 @@ type Server struct {
 	// Notices supplies the lines of /notices: what the status page shows without alerting (a scheduled job that is due, within its grace);
 	// nil: the page is empty.
 	Notices func(context.Context) []string
-	Now     func() time.Time
+	// Net supplies /net.json: the connectivity probe's last measurement (docs/netprobe.md), nil before the first; a nil Net (a host that does not run
+	// the probe) answers 404.
+	Net func() []byte
+	Now func() time.Time
 }
 
-// Handler returns the handler for /, /problems, /notices, /vitals, /health, /checks, /maintenance and /backup/.
+// Handler returns the handler for /, /problems, /notices, /vitals, /health, /checks, /maintenance, /net.json and /backup/.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /net.json", func(w http.ResponseWriter, r *http.Request) {
+		if s.Net == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if b := s.Net(); b != nil {
+			_, _ = w.Write(b)
+		}
+	})
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /problems", s.problems)

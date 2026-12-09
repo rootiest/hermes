@@ -17,6 +17,7 @@ the source and regenerate.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
 - [ship-it.md](ship-it.md): the rules for pull requests, merging and deploying, step by step.
 - [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
+- [netprobe.md](netprobe.md): the connectivity probe: each host's public IP, latency to a few anchors, boot time and a speed test now and then, at `/net.json` and over MQTT with a presence topic the broker marks offline.
 - [m1.md](m1.md): the heartbeat milestone (done): what the hub reads and how the cutover went.
 - [tasks.md](tasks.md): the maintenance tasks on each host: state, schedules, modes and how to stop them.
 - [backup.md](backup.md): the restic job on each host (`deploy/restic`): what it backs up, the B2 repositories, the weekly restore check and restoring.

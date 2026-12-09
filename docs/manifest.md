@@ -22,6 +22,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `access` | Optional. `tag` (the ACL tag every host carries), `owner` (the login whose devices may read the API) and `device_tags` (optional: ACL tags whose nodes may read it as devices too): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
 | `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
+| `netprobe` | Optional: the connectivity probe, which hosts run it and where it publishes ([below](#netprobe), [netprobe.md](netprobe.md)) |
 | `deploy_order` | Optional list of host names: the order `make deploy` takes the hosts in, the first being the canary ([deploy.md](deploy.md)). Each must be a host, listed once. Hosts it leaves out are deployed after the listed ones, by name, with a warning, and `manifest check` notes each. Needs a Hermes that knows the field on every host before the manifest uses it |
 | `tooling_images` | Images that must never be removed even though no container or compose file names them: the restic, standby and failback helpers. Each entry is a repository (`restic-backup`, which protects every tag) or `repository:tag`, either with `path.Match` wildcards (`restic-*`). Not nothing but wildcards. Used by the maintenance tasks as a second guard (below) |
 
@@ -194,6 +195,24 @@ status_page:
 ```
 
 `command_secret` needs a mattermost notifier with `server` and `users`, which say who may use the command.
+
+### `netprobe`
+
+The connectivity probe ([netprobe.md](netprobe.md)): which hosts measure their public IP, their latency to a few anchors and, optionally, their speed, and
+where they publish it. Optional.
+
+```yaml
+netprobe:
+  hosts: [heracles, atlas]                    # the hosts that run it; each a host of this manifest, listed once
+  every: 1m                                   # a Go duration between 30s and 1h (default 1m)
+  anchors: ["1.1.1.1:443", "8.8.8.8:443", gateway]   # host:port = a timed TCP connect, an IP alone = ICMP, gateway = ICMP to the default gateway (these are the default)
+  ip_sources: ["https://1.1.1.1/cdn-cgi/trace"]      # https URLs answering with an ip= line, tried in turn (default 1.1.1.1's, then 1.0.0.1's)
+  mqtt: {notifier: ha-mqtt, topic: "rootiest/hosts/{host}"}   # publish to an mqtt notifier's brokers with its user and secret; topic is the prefix (this is the default)
+  speed: {every: 6h, download_mb: 25, upload_mb: 10, url: "https://speed.cloudflare.com"}   # a speed test: every 1h to 168h, at most 500 MB down and 200 MB up (these are the defaults)
+```
+
+Anchors are listed once each. The topic prefix must be a plain topic: no `+`, `#`, spaces, leading `$`, or slashes at either end, and not the notifier's
+own topic. Without `mqtt` the probe only serves `/net.json`; without `speed` it runs no speed test.
 
 ### `notifiers` and `notifications`
 

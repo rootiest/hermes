@@ -27,7 +27,7 @@ var completionCommands = []compCmd{
 	{"run", "serve this host's catalog and the fleet view (the daemon)", nil},
 	{"catalog", "what runs on this host now", nil},
 	{"drift", "differences between the manifest and what runs", nil},
-	{"probe", "the heartbeat pages Hermes would serve", []string{"show"}},
+	{"probe", "the heartbeat pages Hermes would serve, and the connectivity probe", []string{"show", "net"}},
 	{"icons", "icons deployed on this host against rootiest-icons", []string{"check", "status", "refresh", "mark", "deploy"}},
 	{"manifest", "check, list, sign or verify a manifest", []string{"check", "hosts", "sign", "verify"}},
 	{"tasks", "the maintenance tasks on this host", []string{"list", "plan", "run", "history", "show"}},

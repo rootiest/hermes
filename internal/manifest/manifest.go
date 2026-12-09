@@ -64,6 +64,9 @@ type Manifest struct {
 	Notifications *Notifications      `yaml:"notifications,omitempty"`
 	// StatusPage is where the status page runs, for posting on its Recent events list (docs/status-messages.md).
 	StatusPage *StatusPage `yaml:"status_page,omitempty"`
+	// NetProbe is the connectivity probe: which hosts measure their public IP and their latency to a few anchors, and where they publish it
+	// (docs/netprobe.md).
+	NetProbe *NetProbe `yaml:"netprobe,omitempty"`
 	// ToolingImages are images that no container or compose file names but that must never be removed (the restic, standby and failback helpers):
 	// each is a repository (restic-backup, which protects every tag) or repository:tag, either with path.Match wildcards. See docs/tasks.md.
 	ToolingImages []string `yaml:"tooling_images,omitempty"`

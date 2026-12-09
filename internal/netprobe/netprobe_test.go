@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -160,23 +161,33 @@ func TestSpeedTest(t *testing.T) {
 func TestLoopNeverMeasuresDuringASpeedTest(t *testing.T) {
 	var inSpeed, overlap, measures atomic.Int32
 	speed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		inSpeed.Store(1)
-		defer inSpeed.Store(0)
 		time.Sleep(60 * time.Millisecond)
 		w.Write([]byte("xx"))
 	}))
 	defer speed.Close()
+	// a speed test lasts, as the loop sees it, from sending a request to closing its body: marked on the client's side, since the server's handler
+	// can still be returning after the client has read the body and the loop has moved on
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		inSpeed.Add(1)
+		resp, err := http.DefaultTransport.RoundTrip(r)
+		if err != nil {
+			inSpeed.Add(-1)
+			return nil, err
+		}
+		resp.Body = &onClose{ReadCloser: resp.Body, done: func() { inSpeed.Add(-1) }}
+		return resp, nil
+	})}
 	p := &Prober{Anchors: []string{"a:1"}, Samples: 1, IPSources: []string{"http://127.0.0.1:1/"},
 		DialTCP: func(ctx context.Context, addr string) error {
 			measures.Add(1)
-			if inSpeed.Load() == 1 {
+			if inSpeed.Load() > 0 {
 				overlap.Add(1)
 			}
 			return nil
 		},
 		BootTime: func() (time.Time, error) { return time.Time{}, errors.New("none") }}
 	var published atomic.Int32
-	l := &Loop{Prober: p, Every: 20 * time.Millisecond, First: time.Millisecond, Speed: &SpeedTester{Base: speed.URL, DownBytes: 2, UpBytes: 2},
+	l := &Loop{Prober: p, Every: 20 * time.Millisecond, First: time.Millisecond, Speed: &SpeedTester{Base: speed.URL, DownBytes: 2, UpBytes: 2, HTTP: client},
 		SpeedEvery: 100 * time.Millisecond, Publish: func(b []byte) { published.Add(1) }}
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
@@ -190,4 +201,21 @@ func TestLoopNeverMeasuresDuringASpeedTest(t *testing.T) {
 	if r := l.Latest(); r == nil || r.Speed == nil {
 		t.Errorf("the last measurement carries the last speed test: %+v", r)
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// onClose calls done once, when the body is first closed.
+type onClose struct {
+	io.ReadCloser
+	once sync.Once
+	done func()
+}
+
+func (b *onClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.once.Do(b.done)
+	return err
 }

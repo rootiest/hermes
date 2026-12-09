@@ -109,7 +109,7 @@ func probesFor(m *manifest.Manifest, name, self, home string) *failover.Probes {
 		p.Account = m.Cloudflare.Account
 	}
 	for h := range m.Hosts {
-		if h != g.Home && h != self {
+		if h != g.Home && h != self && m.Hosts[h].ServesAPI() {
 			p.Witnesses = append(p.Witnesses, h)
 		}
 	}

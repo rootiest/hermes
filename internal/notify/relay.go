@@ -43,7 +43,7 @@ func (e *Engine) expireAfter() time.Duration {
 func (e *Engine) peers() []string {
 	var out []string
 	for name, h := range e.Manifest.Hosts {
-		if name != e.Self && h.Tailnet != "" {
+		if name != e.Self && h.Tailnet != "" && h.ServesAPI() {
 			out = append(out, name)
 		}
 	}

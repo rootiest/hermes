@@ -69,8 +69,10 @@ func (f *Fleet) Collect(ctx context.Context) []HostEntry {
 	}
 
 	names := make([]string, 0, len(f.Manifest.Hosts))
-	for n := range f.Manifest.Hosts {
-		names = append(names, n)
+	for n, h := range f.Manifest.Hosts {
+		if n == f.Self || h.ServesAPI() { // a host with no API has no view to give
+			names = append(names, n)
+		}
 	}
 	sort.Strings(names)
 

@@ -7,7 +7,8 @@ cutover are in `m1.md`; this page is what exists.
 ## The pages
 
 When a host sets `heartbeat_port` in the [manifest](manifest.md), the daemon serves these on its tailnet address, unauthenticated and tailnet-only like the
-heartbeat they replace (it logs `heartbeat pages on <addr>`):
+heartbeat they replace (it logs `heartbeat pages on <addr>`). A Home Assistant OS host (`platform: haos`) serves them on every address instead and
+answers tailnet and loopback callers only ([haos.md](haos.md)):
 
 | Page | Content |
 |---|---|

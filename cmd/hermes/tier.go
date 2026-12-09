@@ -74,7 +74,7 @@ func liveTierProbes(m *manifest.Manifest, group, home string) tierProbes {
 func (p tierProbes) canAct(ctx context.Context, m *manifest.Manifest, group, self, host string) bool {
 	var witnesses []string
 	for h := range m.Hosts {
-		if h != self && h != host && h != m.FailoverGroups[group].Home {
+		if h != self && h != host && h != m.FailoverGroups[group].Home && m.Hosts[h].ServesAPI() {
 			witnesses = append(witnesses, h)
 		}
 	}

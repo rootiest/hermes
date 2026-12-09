@@ -98,6 +98,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if err != nil {
 		return err
 	}
+	if m.Hosts[self].HAOS() { // a Home Assistant OS add-on: heartbeat pages, notify and the netprobe only (docs/haos.md)
+		return runHAOS(ctx, m, self, home, haosOptions{listen: o.listen, interval: o.interval, signed: signed, sha256: manifestSHA, ready: ready})
+	}
 	addr := o.listen
 	if addr == "" {
 		addr = net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(api.DefaultPort))

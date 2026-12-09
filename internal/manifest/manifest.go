@@ -102,8 +102,10 @@ type Host struct {
 	Public string   `yaml:"public,omitempty"` // public address, if any
 	SSH    []string `yaml:"ssh,omitempty"`    // SSH config aliases
 	Role   string   `yaml:"role"`
-	Edge   bool     `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
-	RAMMB  int      `yaml:"ram_mb,omitempty"`
+	// Platform is where this host's Hermes runs: unset for a systemd user service beside Docker, haos for a Home Assistant OS add-on (docs/haos.md).
+	Platform string `yaml:"platform,omitempty"`
+	Edge     bool   `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
+	RAMMB    int    `yaml:"ram_mb,omitempty"`
 	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
 	HeartbeatPort  int              `yaml:"heartbeat_port,omitempty"`  // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
 	PromotedMarker string           `yaml:"promoted_marker,omitempty"` // a file whose existence means this host is serving its standby copies (until the controller exists)

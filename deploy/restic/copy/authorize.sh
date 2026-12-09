@@ -3,18 +3,22 @@
 # workstation, as yourself (it logs in with your usual key: one touch per host). Run it again after remote.sh changes, or to move the key to
 # a new workstation address.
 #
-# The key, ~/.ssh/id_restic_copy, is made here when it is missing, without a passphrase: the timer runs with nobody there to touch a key.
-# Each host gets remote.sh as ~/.local/share/restic-copy/remote.sh and one authorized_keys line for the key, replacing any earlier line
-# for it: restrict (no shell, pty or forwarding), from= the workstation's tailnet address, command= remote.sh (with "record" on the record
-# host only).
+# The keys, ~/.ssh/id_restic_copy (ed25519) and ~/.ssh/id_restic_copy_pq (ML-DSA-44+Ed25519 hybrid), are made here when missing, without
+# a passphrase: the timer runs with nobody there to touch a key. The hosts ask two keys of every login as rootiest (one post-quantum), so
+# the job presents both. Each host gets remote.sh as ~/.local/share/restic-copy/remote.sh and one authorized_keys line per key, replacing
+# any earlier line for it: restrict (no shell, pty or forwarding), from= the workstation's tailnet address, command= remote.sh (with
+# "record" on the record host only).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 key=${COPY_SSH_KEY:-$HOME/.ssh/id_restic_copy}
+pq_key=${COPY_SSH_PQ_KEY:-${key}_pq}
 record_host=${RECORD_HOST:-heracles}
 from=${COPY_SSH_FROM:-$(tailscale ip -4 | head -n 1)}
 [ -n "$from" ] || { echo "no tailnet address for from= (set COPY_SSH_FROM)"; exit 1; }
 [ -f "$key" ] || ssh-keygen -q -t ed25519 -N '' -C "restic-copy@$(hostname)" -f "$key"
+[ -f "$pq_key" ] || ssh-keygen -q -t mldsa44-ed25519 -N '' -C "restic-copy-pq@$(hostname)" -f "$pq_key"
 read -r ktype kblob _ < "$key.pub"
+read -r pqtype pqblob _ < "$pq_key.pub"
 remote_b64=$(base64 -w 0 "$here/remote.sh")
 hosts=("$@")
 [ ${#hosts[@]} -gt 0 ] || hosts=(hestia atlas heracles prometheus)
@@ -30,9 +34,11 @@ mkdir -p ~/.local/share/restic-copy ~/.local/share/hermes ~/.ssh
 echo '$remote_b64' | base64 -d > ~/.local/share/restic-copy/remote.sh.new
 chmod 755 ~/.local/share/restic-copy/remote.sh.new
 mv -f ~/.local/share/restic-copy/remote.sh.new ~/.local/share/restic-copy/remote.sh
-line="restrict,from=\"$from\",command=\"\$HOME/.local/share/restic-copy/remote.sh$extra\" $ktype $kblob restic-copy"
+opts="restrict,from=\"$from\",command=\"\$HOME/.local/share/restic-copy/remote.sh$extra\""
+line="\$opts $ktype $kblob restic-copy"
+pqline="\$opts $pqtype $pqblob restic-copy-pq"
 touch ~/.ssh/authorized_keys
-{ grep -vF " $kblob" ~/.ssh/authorized_keys || true; printf '%s\n' "\$line"; } > ~/.ssh/authorized_keys.new
+{ grep -vF -e " $kblob" -e " $pqblob" ~/.ssh/authorized_keys || true; printf '%s\n' "\$line" "\$pqline"; } > ~/.ssh/authorized_keys.new
 chmod 600 ~/.ssh/authorized_keys.new
 mv -f ~/.ssh/authorized_keys.new ~/.ssh/authorized_keys
 echo "authorized: \$line" | cut -c 1-120

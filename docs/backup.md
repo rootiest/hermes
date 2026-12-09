@@ -205,17 +205,19 @@ write, and restic needs it to remove its lock files), and the lifecycle rule wou
 in step 4 fails as soon as packs are hidden, which leaves at least two runs to notice and unhide them with the master key.
 
 **Its ssh key.** The job reaches the hosts over ssh three times: for a host's services list before its restore check, to note the copy time,
-and to record the run on Heracles. The timer runs with nobody there to touch a security key, so the job has its own key,
-`~/.ssh/id_restic_copy` (ed25519, no passphrase), and `copy.sh` uses only that one, without reading the ssh config (it takes the address
-and host key alias from it). On each host the key is held to `deploy/restic/copy/remote.sh` by its `authorized_keys` line:
+and to record the run on Heracles. The timer runs with nobody there to touch a security key, so the job has its own keys,
+`~/.ssh/id_restic_copy` (ed25519) and `~/.ssh/id_restic_copy_pq` (ML-DSA-44+Ed25519 hybrid), both without a passphrase. The hosts ask two
+different keys of every login as `rootiest`, one of them post-quantum, so the job presents both. `copy.sh` uses only these two, without
+reading the ssh config (it takes the address and host key alias from it). On each host each key is held to
+`deploy/restic/copy/remote.sh` by its `authorized_keys` line:
 `restrict,from="<the workstation's tailnet address>",command="~/.local/share/restic-copy/remote.sh"`. That script answers `services`
 (prints `~/docker/restic/stage/job/services`), `noted` (writes `restic-copy.json` from stdin, if it is a copy time and nothing else) and,
 only where the command ends in ` record` (Heracles), `record <0-255>`. A stolen key can read the services lists and set a wrong copy
-time or job result: it reaches no shell, file or port. `deploy/restic/copy/authorize.sh` makes the key and installs both on the hosts,
-logging in as you (one touch each); run it again when `remote.sh` changes or the workstation's tailnet address does. To take the key
-away, delete the `restic-copy` line from each host's `~/.ssh/authorized_keys`.
+time or job result: it reaches no shell, file or port. `deploy/restic/copy/authorize.sh` makes the keys and installs them and the script on the hosts,
+logging in as you (one touch each); run it again when `remote.sh` changes or the workstation's tailnet address does. To take the keys
+away, delete the `restic-copy` and `restic-copy-pq` lines from each host's `~/.ssh/authorized_keys`.
 
-**Install or update** on the workstation, after the key files exist and `authorize.sh` has run: `deploy/restic/copy/install.sh` (copies
+**Install or update** on the workstation, after both key files exist and `authorize.sh` has run: `deploy/restic/copy/install.sh` (copies
 the scripts to `~/.local/share/restic-copy`, builds the image, enables the timer). By hand:
 
 ```sh

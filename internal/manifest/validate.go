@@ -234,6 +234,7 @@ func (m *Manifest) Validate() error {
 	}
 	m.validateNotify(add)
 	m.validateStatusPage(add)
+	m.validateNetProbe(add)
 	m.validateHostKeys(add)
 
 	seenBackup := map[string]string{}

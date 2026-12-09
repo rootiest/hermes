@@ -244,6 +244,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	defer closeLive()
 	closeEdgeLive := startEdgeLive(ctx, m, self, home, notifier)
 	defer closeEdgeLive()
+	netLatest, closeNetProbe := startNetProbe(ctx, m, self, home) // the connectivity probe (docs/netprobe.md)
+	defer closeNetProbe()
 	closeFence := startFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)
 	defer closeFence()
 	closeSelfFence := startSelfFence(ctx, m, self, home, dockeract.New(dockeract.DefaultSocket), notifier)
@@ -324,7 +326,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
 		hostProblems = pages.Problems
 		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}

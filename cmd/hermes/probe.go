@@ -16,8 +16,11 @@ import (
 )
 
 func runProbe(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "net" {
+		return runProbeNet(args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "show" {
-		fmt.Fprintln(stderr, "usage: hermes probe show [scan flags]")
+		fmt.Fprintln(stderr, "usage: hermes probe show [scan flags] | hermes probe net [--json] [--speed]")
 		return 2
 	}
 	var f scanFlags

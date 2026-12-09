@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/mqttc"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -76,7 +77,7 @@ func readStr(p []byte) (string, []byte) {
 func (b *fakeBroker) serve(c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	typ, body, err := mqttRead(c)
+	typ, body, err := mqttc.Read(c)
 	if err != nil || typ != 1 {
 		return
 	}
@@ -282,22 +283,6 @@ func TestMQTTFailuresAreErrorsNotSilence(t *testing.T) {
 	}
 	if err := (&MQTTAdapter{Topic: "t"}).Send(ctx, "http://x:1", "", msg); err == nil || len(ok.connects) != 0 {
 		t.Error("not an mqtt endpoint")
-	}
-}
-
-func TestMQTTPacketFraming(t *testing.T) {
-	for n, want := range map[int][]byte{0: {0}, 127: {0x7f}, 128: {0x80, 0x01}, 16383: {0xff, 0x7f}, 16384: {0x80, 0x80, 0x01}} {
-		got := mqttPacket(0x30, make([]byte, n))
-		if got[0] != 0x30 || string(got[1:1+len(want)]) != string(want) || len(got) != 1+len(want)+n {
-			t.Errorf("remaining length %d: % x", n, got[:1+len(want)])
-		}
-	}
-	// a length that never ends is refused
-	if _, _, err := mqttRead(strings.NewReader("\x20\xff\xff\xff\xff\x01")); err == nil || !strings.Contains(err.Error(), "bad length") {
-		t.Errorf("a five-byte length: %v", err)
-	}
-	if _, _, err := mqttRead(strings.NewReader("\x20\xff\xff\xff\x7f")); err == nil || !strings.Contains(err.Error(), "too long") {
-		t.Errorf("a four-byte length that is huge: %v", err)
 	}
 }
 

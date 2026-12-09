@@ -4,24 +4,21 @@
 package notify
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"strings"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/mqttc"
 )
 
-// MQTTAdapter publishes to an MQTT 3.1.1 broker at QoS 1 and waits for the broker's acknowledgement. It speaks the few packets this needs (CONNECT, PUBLISH,
-// DISCONNECT) so Hermes does not take a dependency for a message of a few hundred bytes. Brokers here run on the tailnet without TLS, as the bash alerts'
-// mosquitto_pub does.
+// MQTTAdapter publishes to an MQTT 3.1.1 broker at QoS 1 and waits for the broker's acknowledgement (through internal/mqttc, so Hermes does not take a
+// dependency for a message of a few hundred bytes). Brokers here run on the tailnet without TLS, as the bash alerts' mosquitto_pub does.
 type MQTTAdapter struct {
 	Topic   string
 	User    string
@@ -30,7 +27,7 @@ type MQTTAdapter struct {
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-const maxMQTTPayload = 64 << 10
+const maxMQTTPayload = mqttc.MaxPayload
 
 // Send publishes m to the topic of the broker at endpoint (mqtt://host:port) with the password in secret.
 func (a *MQTTAdapter) Send(ctx context.Context, endpoint, secret string, m Message) error {
@@ -68,13 +65,13 @@ func (a *MQTTAdapter) Send(ctx context.Context, endpoint, secret string, m Messa
 	if a.Self == "" {
 		clientID = "hermes"
 	}
-	if err := mqttConnect(conn, clientID, a.User, secret); err != nil {
+	if err := mqttc.Connect(conn, mqttc.ConnectOptions{ClientID: clientID, User: a.User, Password: secret, KeepAlive: 30}); err != nil {
 		return fmt.Errorf("mqtt %s: %w", u.Host, err)
 	}
-	if err := mqttPublish(conn, a.Topic, payload, 1); err != nil {
+	if err := mqttc.Publish(conn, a.Topic, payload, 1, false); err != nil {
 		return fmt.Errorf("mqtt %s: %w", u.Host, err)
 	}
-	_, _ = conn.Write([]byte{0xE0, 0x00}) // DISCONNECT; the message is already acknowledged
+	_ = mqttc.Disconnect(conn) // the message is already acknowledged
 	return nil
 }
 
@@ -145,139 +142,4 @@ func (a *MQTTAdapter) payload(m Message) ([]byte, error) {
 		return nil, fmt.Errorf("mqtt: the message is %d bytes, at most %d", len(b), maxMQTTPayload)
 	}
 	return b, nil
-}
-
-const (
-	mqttConnectType = 0x10
-	mqttConnack     = 2
-	mqttPublishQoS1 = 0x32
-	mqttPuback      = 4
-)
-
-func mqttString(b *bytes.Buffer, s string) {
-	_ = binary.Write(b, binary.BigEndian, uint16(len(s)))
-	b.WriteString(s)
-}
-
-// mqttPacket frames a packet: the first byte, the remaining length (1 to 4 bytes, 7 bits each) and the body.
-func mqttPacket(first byte, body []byte) []byte {
-	var out bytes.Buffer
-	out.WriteByte(first)
-	for n := len(body); ; {
-		d := byte(n % 128)
-		n /= 128
-		if n > 0 {
-			d |= 0x80
-		}
-		out.WriteByte(d)
-		if n == 0 {
-			break
-		}
-	}
-	out.Write(body)
-	return out.Bytes()
-}
-
-// mqttRead reads one packet: its type (the high nibble of the first byte) and its body.
-func mqttRead(r io.Reader) (typ int, body []byte, err error) {
-	var first [1]byte
-	if _, err = io.ReadFull(r, first[:]); err != nil {
-		return 0, nil, err
-	}
-	n, mult := 0, 1
-	for i := 0; ; i++ {
-		var d [1]byte
-		if _, err = io.ReadFull(r, d[:]); err != nil {
-			return 0, nil, err
-		}
-		n += int(d[0]&0x7f) * mult
-		if d[0]&0x80 == 0 {
-			break
-		}
-		if i == 3 {
-			return 0, nil, errors.New("a packet with a bad length")
-		}
-		mult *= 128
-	}
-	if n > maxMQTTPayload*2 {
-		return 0, nil, errors.New("a packet that is too long")
-	}
-	body = make([]byte, n)
-	if _, err = io.ReadFull(r, body); err != nil {
-		return 0, nil, err
-	}
-	return int(first[0] >> 4), body, nil
-}
-
-func mqttConnect(rw io.ReadWriter, clientID, user, password string) error {
-	var b bytes.Buffer
-	mqttString(&b, "MQTT")
-	b.WriteByte(4) // protocol level 4: MQTT 3.1.1
-	flags := byte(0x02)
-	if user != "" {
-		flags |= 0x80
-		if password != "" {
-			flags |= 0x40
-		}
-	}
-	b.WriteByte(flags)
-	_ = binary.Write(&b, binary.BigEndian, uint16(30)) // keep alive
-	mqttString(&b, clientID)
-	if user != "" {
-		mqttString(&b, user)
-		if password != "" {
-			mqttString(&b, password)
-		}
-	}
-	if _, err := rw.Write(mqttPacket(mqttConnectType, b.Bytes())); err != nil {
-		return err
-	}
-	typ, body, err := mqttRead(rw)
-	if err != nil {
-		return fmt.Errorf("waiting for the broker's answer to CONNECT: %w", err)
-	}
-	if typ != mqttConnack || len(body) != 2 {
-		return fmt.Errorf("the broker answered CONNECT with packet type %d", typ)
-	}
-	if body[1] != 0 {
-		return fmt.Errorf("the broker refused the connection: %s", connackReason(body[1]))
-	}
-	return nil
-}
-
-func connackReason(code byte) string {
-	switch code {
-	case 1:
-		return "unacceptable protocol version"
-	case 2:
-		return "client id rejected"
-	case 3:
-		return "server unavailable"
-	case 4:
-		return "bad user name or password"
-	case 5:
-		return "not authorized"
-	}
-	return fmt.Sprintf("code %d", code)
-}
-
-func mqttPublish(rw io.ReadWriter, topic string, payload []byte, id uint16) error {
-	var b bytes.Buffer
-	mqttString(&b, topic)
-	_ = binary.Write(&b, binary.BigEndian, id)
-	b.Write(payload)
-	if _, err := rw.Write(mqttPacket(mqttPublishQoS1, b.Bytes())); err != nil {
-		return err
-	}
-	typ, body, err := mqttRead(rw)
-	if err != nil {
-		return fmt.Errorf("waiting for the broker to acknowledge the message: %w", err)
-	}
-	if typ != mqttPuback || len(body) != 2 {
-		return fmt.Errorf("the broker answered PUBLISH with packet type %d", typ)
-	}
-	if got := binary.BigEndian.Uint16(body); got != id {
-		return fmt.Errorf("the broker acknowledged packet %d, not %d", got, id)
-	}
-	return nil
 }

@@ -199,19 +199,27 @@ func (s *Server) placement(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
-	v := s.Watcher.Latest()
-	if v == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "version": s.Version, "error": "no scan yet"})
-		return
+	Healthz(s.Self, s.Version, s.Watcher.Latest)(w, r)
+}
+
+// Healthz answers /healthz from the latest scan: ok, the version, the host, the scan's age and the manifest in use. It is unauthenticated: a deploy
+// reads it to confirm a host took the release, and a Home Assistant OS host (docs/haos.md), which serves no API, serves it beside its heartbeat pages.
+func Healthz(self, version string, latest func() *catalog.View) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v := latest()
+		if v == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "version": version, "error": "no scan yet"})
+			return
+		}
+		body := map[string]any{
+			"ok": true, "version": version, "host": self, "scan_age_seconds": int64(time.Since(v.Snapshot.TakenAt).Seconds()),
+		}
+		// the manifest in use, as the 12 characters of its SHA-256 that a deploy prints: a deploy confirms each host took the one it shipped
+		if sum := v.Snapshot.Host.ManifestSHA256; len(sum) >= manifestSumLen {
+			body["manifest"] = sum[:manifestSumLen]
+		}
+		writeJSON(w, http.StatusOK, body)
 	}
-	body := map[string]any{
-		"ok": true, "version": s.Version, "host": s.Self, "scan_age_seconds": int64(time.Since(v.Snapshot.TakenAt).Seconds()),
-	}
-	// the manifest in use, as the 12 characters of its SHA-256 that a deploy prints: a deploy confirms each host took the one it shipped
-	if sum := v.Snapshot.Host.ManifestSHA256; len(sum) >= manifestSumLen {
-		body["manifest"] = sum[:manifestSumLen]
-	}
-	writeJSON(w, http.StatusOK, body)
 }
 
 // manifestSumLen is how much of the manifest's SHA-256 /healthz reports (docs/deploy.md).

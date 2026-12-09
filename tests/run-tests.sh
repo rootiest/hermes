@@ -15,9 +15,11 @@ go build -o /dev/null ./cmd/hermes
 bash -n tests/run-tests.sh
 bash -n deploy/deploy.sh
 bash -n deploy/install-on-host.sh
-if command -v shellcheck >/dev/null 2>&1; then shellcheck deploy/*.sh tests/*.sh scripts/vendor-yk-key.sh; fi
+bash -n deploy/haos/install-haos.sh
+if command -v shellcheck >/dev/null 2>&1; then shellcheck deploy/*.sh deploy/haos/*.sh tests/*.sh scripts/vendor-yk-key.sh; fi
 scripts/vendor-yk-key.sh --check
 bash tests/test-deploy.sh
+bash tests/test-install-haos.sh
 # the restic job (deploy/restic, hermes docs/m5.md; moved here from rootiest-hub for M5e): checked at warning level, its tests use `a && ok || bad`
 if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning deploy/restic/*.sh tests/restic/*.sh; fi
 for t in tests/restic/test-*.sh; do bash "$t"; done

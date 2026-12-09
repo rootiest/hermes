@@ -7,14 +7,27 @@
 #
 #   env: TAILNET (for /healthz; empty skips the check), PORT (8421), HEALTH_WAIT (40 s), DRY
 #   paths (overridable for tests): HERMES_ROOT ~/.local/share/hermes, HERMES_CONFIG ~/.config/hermes, SYSTEMCTL, CURL, JOURNALCTL
+#
+# On a Home Assistant OS host (docs/haos.md; HERMES_HAOS=1, or found: /addon_configs and the ha CLI) it runs in the SSH add-on: the files are in the
+# Hermes add-on's home (HAOS_HOME, /addon_configs/local_hermes), the add-on is restarted with `ha apps restart` (HA), and /healthz is read on
+# 127.0.0.1 at HEARTBEAT_PORT.
 set -euo pipefail
 
 unset CDPATH
 STAGE=$(cd -- "$(dirname -- "$0")" && pwd)
 TAILNET=${TAILNET:-}
 PORT=${PORT:-8421}
-ROOT=${HERMES_ROOT:-$HOME/.local/share/hermes}
-CONFIG=${HERMES_CONFIG:-$HOME/.config/hermes}
+HAOS=0
+if [ "${HERMES_HAOS:-}" = 1 ] || { [ -z "${HERMES_HAOS:-}" ] && [ -d /addon_configs ] && command -v ha >/dev/null 2>&1; }; then HAOS=1; fi
+HOMEDIR=$HOME
+if [ "$HAOS" = 1 ]; then
+  HOMEDIR=${HAOS_HOME:-/addon_configs/local_hermes}
+  TAILNET=127.0.0.1
+  PORT=${HEARTBEAT_PORT:?HEARTBEAT_PORT is required on a Home Assistant OS host: its /healthz is served there}
+fi
+HA=${HA:-ha}
+ROOT=${HERMES_ROOT:-$HOMEDIR/.local/share/hermes}
+CONFIG=${HERMES_CONFIG:-$HOMEDIR/.config/hermes}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
 CURL=${CURL:-curl}
 JOURNALCTL=${JOURNALCTL:-journalctl}
@@ -23,7 +36,9 @@ DRY=${DRY:-0}
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'pin: %s\n' "$*" >&2; exit 1; }
-sctl() { "$SYSTEMCTL" --user "$@"; }
+sctl() {
+  if [ "$HAOS" = 1 ]; then "$HA" apps "$1" local_hermes >/dev/null; else "$SYSTEMCTL" --user "$@"; fi
+}
 
 HERMES=$ROOT/current/hermes
 KEYS=$STAGE/owner.keys
@@ -86,5 +101,9 @@ fi
 [ -n "$TAILNET" ] || say "pin: no TAILNET given, so the health check was skipped"
 say "pin: owner keys pinned at $PIN"
 # the daemon's own word for it; a journal that cannot be read is not a failure, /healthz already answered
-line=$("$JOURNALCTL" --user -u hermes --since "$since" -o cat 2>/dev/null | grep -m1 'the manifest is signed by' || true)
+if [ "$HAOS" = 1 ]; then
+  line=$("$HA" apps logs local_hermes 2>/dev/null | grep 'the manifest is signed by' | tail -n 1 || true)
+else
+  line=$("$JOURNALCTL" --user -u hermes --since "$since" -o cat 2>/dev/null | grep -m1 'the manifest is signed by' || true)
+fi
 if [ -n "$line" ]; then say "pin: hermes: $line"; else say "pin: warning: the daemon's log does not show 'the manifest is signed by' yet"; fi

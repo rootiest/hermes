@@ -11,6 +11,9 @@ sudo loginctl enable-linger rootiest
 Without lingering, the user's service manager stops when the last login ends and does not start at boot. The installer notices and prints this
 command (`ACTION NEEDED`) when it is missing; `deploy.sh` repeats it at the end.
 
+A Home Assistant OS host (`platform: haos`, Talos) runs Hermes as an add-on instead. It needs no lingering, but has its own one-time setup:
+[haos.md](haos.md), "Setting up a host".
+
 ## Deploy
 
 From a checkout of `hermes` with `rootiest-infra` next to it (any branch: what ships is `origin/main`, see below):
@@ -161,7 +164,8 @@ down, or cut off from every peer, raises none (its other alerts do). A peer that
 
 ## What the installer does on a host
 
-`deploy/install-on-host.sh` (it can be run by hand from a staged directory too):
+`deploy/install-on-host.sh` (it can be run by hand from a staged directory too). On a Home Assistant OS host, `deploy/haos/install-haos.sh` does
+the same through the Supervisor: [haos.md](haos.md), "Deploying".
 
 1. Verifies the binary's SHA-256, that it reports the expected version, that the manifest passes `hermes manifest check`, and (when the host pins owner keys)
    that the owner signed it and not before the manifest in use. Any failure here changes nothing.

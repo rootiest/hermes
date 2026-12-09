@@ -38,7 +38,8 @@ func runManifest(args []string, stdout, stderr io.Writer) int {
 	}
 	if args[0] == "hosts" {
 		// One line per host for scripts, in deploy order (deploy_order, then the rest by name): name, SSH alias, tailnet address, role, heartbeat
-		// port (- when the host serves no heartbeat pages), its place in deploy_order (1 for the first; - when it is not listed).
+		// port (- when the host serves no heartbeat pages), its place in deploy_order (1 for the first; - when it is not listed), its platform (- for
+		// the usual systemd service, haos for a Home Assistant OS add-on: docs/haos.md).
 		names, listed := m.HostOrder()
 		for i, n := range names {
 			h := m.Hosts[n]
@@ -54,7 +55,11 @@ func runManifest(args []string, stdout, stderr io.Writer) int {
 			if h.HeartbeatPort != 0 {
 				hb = strconv.Itoa(h.HeartbeatPort)
 			}
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\t%s\n", n, alias, h.Tailnet, h.Role, hb, pos)
+			platform := "-"
+			if h.Platform != "" {
+				platform = h.Platform
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", n, alias, h.Tailnet, h.Role, hb, pos, platform)
 		}
 		return 0
 	}

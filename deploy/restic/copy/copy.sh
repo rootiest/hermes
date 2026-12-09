@@ -26,6 +26,7 @@ source_bucket=${SOURCE_B2_BUCKET:-rootiest-backups}
 source_endpoint=${SOURCE_B2_S3_ENDPOINT:-https://s3.us-east-005.backblazeb2.com}
 record_host=${RECORD_HOST:-heracles}
 ssh_key=${COPY_SSH_KEY:-$HOME/.ssh/id_restic_copy} # authorize.sh: its own key, which the hosts let run remote.sh and nothing else
+ssh_pq_key=${COPY_SSH_PQ_KEY:-${ssh_key}_pq}       # its post-quantum second key: the hosts ask two keys per login (same restriction)
 image=${COPY_IMAGE:-restic-copy}
 t_copy=${RESTIC_TIMEOUT_COPY:-86400} t_forget=${RESTIC_TIMEOUT_PRUNE:-7200}
 
@@ -73,7 +74,7 @@ rs() {
   shift
   read -r hn ka port < <(env -u ROOTIEST_AGENT ssh -G "$h" 2> /dev/null |
     awk '$1 == "hostname" {n = $2} $1 == "hostkeyalias" {a = $2} $1 == "port" {p = $2} END {print n, (a ? a : n), p}')
-  ssh -F /dev/null -o HostName="$hn" -o HostKeyAlias="$ka" -o Port="${port:-22}" -o User=rootiest -o IdentityFile="$ssh_key" \
+  ssh -F /dev/null -o HostName="$hn" -o HostKeyAlias="$ka" -o Port="${port:-22}" -o User=rootiest -o IdentityFile="$ssh_key" -o IdentityFile="$ssh_pq_key" \
     -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes "$h" "$@"
 }
 

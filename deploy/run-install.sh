@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# run-install.sh: runs install-on-host.sh on THIS host detached from the SSH session that started it, so a dropped connection cannot stop an
-# install halfway (after the `current` swap and before its health check or roll-back). deploy.sh copies it into the stage with install.env.
+# run-install.sh: runs install-on-host.sh (install-haos.sh on a Home Assistant OS host) on THIS host detached from the SSH session that started
+# it, so a dropped connection cannot stop an install halfway (after the `current` swap and before its health check or roll-back). deploy.sh
+# copies it into the stage with install.env.
 #
 #   run-install.sh start    start the install in the background unless it has run or is running; prints the status
 #   run-install.sh again    start it again after it finished with a failure (a later round of the deploy)
@@ -13,7 +14,14 @@
 set -euo pipefail
 unset CDPATH
 STAGE=$(cd -- "$(dirname -- "$0")" && pwd)
-ROOT=${HERMES_ROOT:-$HOME/.local/share/hermes}
+# A Home Assistant OS host (docs/haos.md): this runs in its SSH add-on, and Hermes's files are in the Hermes add-on's config folder.
+INSTALLER=install-on-host.sh
+DEFAULT_ROOT=$HOME/.local/share/hermes
+if [ "${HERMES_HAOS:-}" = 1 ] || { [ -z "${HERMES_HAOS:-}" ] && [ -d /addon_configs ] && command -v ha >/dev/null 2>&1; }; then # HERMES_HAOS=0/1 overrides
+  INSTALLER=install-haos.sh
+  DEFAULT_ROOT=${HAOS_HOME:-/addon_configs/local_hermes}/.local/share/hermes
+fi
+ROOT=${HERMES_ROOT:-$DEFAULT_ROOT}
 LOCK=$ROOT/install.lock
 
 status() {
@@ -52,7 +60,7 @@ case ${1:-} in
     rc=0
     exec 9>"$LOCK"
     flock 9
-    bash "$STAGE/install-on-host.sh" >"$STAGE/install.log" 2>&1 || rc=$?
+    bash "$STAGE/$INSTALLER" >"$STAGE/install.log" 2>&1 || rc=$?
     echo "$rc" >"$STAGE/install.rc.tmp"
     mv -f "$STAGE/install.rc.tmp" "$STAGE/install.rc"
     ;;

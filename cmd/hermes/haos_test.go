@@ -68,6 +68,9 @@ func TestAHAOSHostServesTheHeartbeatPagesAndNoAPI(t *testing.T) {
 	if code, body := get("/problems"); code != http.StatusOK || strings.TrimSpace(body) != "" {
 		t.Errorf("/problems = %d %q, want 200 and nothing wrong (no containers to miss)", code, body)
 	}
+	if code, body := get("/healthz"); code != http.StatusOK || !strings.Contains(body, `"ok": true`) || !strings.Contains(body, `"host": "talos"`) || !strings.Contains(body, `"manifest": "`) {
+		t.Errorf("/healthz = %d %q, want ok with the host and the manifest in use", code, body)
+	}
 	if code, _ := get("/v1/fleet"); code != http.StatusNotFound {
 		t.Errorf("/v1/fleet = %d, want 404: the API is not served", code)
 	}

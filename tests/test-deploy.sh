@@ -513,6 +513,64 @@ rm -rf "$D/hosts"
 out=$(deploy -n) && r=0 || r=$?
 check "deploy: a manifest without deploy_order warns about no host" test "$r $(grep -c 'warning: h[123] ' <<<"$out")" = "0 0"
 
+# ---- deploy.sh to a Home Assistant OS host (docs/haos.md): the add-on's files, as root, through install-haos.sh ------------------------------
+# A host whose alias starts with "ha" is one: the fake ssh tells run-install.sh so, with a stub `ha` keeping the add-on's version and state under
+# the host's directory and a curl that answers /healthz as the add-on would. HERMES_HAOS_ARCH=amd64, so the add-on's build runs here.
+cat > "$D/bin/ha" <<EOF
+#!/bin/sh
+S=\$HOME/sup; mkdir -p "\$S"
+case "\$1 \$2" in
+  "apps info") if [ -f "\$S/version" ]; then printf '{"data":{"version":"%s","state":"%s"}}\n' "\$(cat "\$S/version")" "\$(cat "\$S/state")"; else echo '{"data":{}}'; fi ;;
+  "apps install"|"apps update") sed -n 's/^version: "\(.*\)"\$/\1/p' "\$HOME/addons/hermes/config.yaml" > "\$S/version"; echo stopped > "\$S/state" ;;
+  "apps start"|"apps restart") echo started > "\$S/state" ;;
+esac
+exit 0
+EOF
+cat > "$D/bin/curl-haos" <<EOF
+#!/bin/sh
+[ "\$(cat "\$HOME/sup/state" 2>/dev/null)" = started ] || exit 7
+printf '{\n  "ok": true,\n  "version": "%s",\n  "manifest": "%s"\n}\n' "\$(cat "\$HOME/sup/version")" "\$(sha256sum "\$HOME/home/.config/hermes/manifest.yaml" | cut -c1-12)"
+EOF
+cp "$D/bin/ssh" "$D/bin/ssh.plain"
+cat > "$D/bin/ssh" <<EOF
+#!/usr/bin/env bash
+args=("\$@"); opts=(); while [ "\${1:-}" = -o ]; do opts+=("\$2"); shift 2; done
+case \$1 in
+  ha*) printf '%s\\n' "\${opts[@]}" >> "$D/ssh-opts.log"; h=$D/hosts/\$1; shift; mkdir -p "\$h"; cd "\$h" || exit 255
+    exec env HOME="\$h" HERMES_HAOS=1 HA=$D/bin/ha CURL=$D/bin/curl-haos HAOS_ADDON_DIR="\$h/addons/hermes" HAOS_HOME="\$h/home" HEALTH_WAIT=6 "\$@" ;;
+esac
+exec "$D/bin/ssh.plain" "\${args[@]}"
+EOF
+chmod +x "$D/bin/ha" "$D/bin/curl-haos" "$D/bin/ssh"
+cat > "$D/fleet-haos.yaml" <<'EOF'
+version: 1
+hosts:
+  h1: {tailnet: 100.64.0.1, role: witness, ssh: [a1]}
+  t1: {tailnet: 100.64.0.9, role: standalone, platform: haos, heartbeat_port: 8098, ssh: [ha1]}
+EOF
+deploy_haos() {
+  HERMES_HAOS_ARCH=amd64 DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 HERMES_SIGN_KEY='' HERMES_YK_KEY='' \
+    HERMES_SIGN_KEY_DIR=$D/nokeys timeout 120 bash deploy/deploy.sh -w -m "$D/fleet-haos.yaml" "$@" 2>&1
+}
+rm -rf "$D/hosts" "$D/ssh-opts.log"
+mkdir -p "$D/nokeys"
+out=$(deploy_haos) && r=0 || r=$?
+hsum=$(sha256sum "$D/fleet-haos.yaml" | cut -c1-12)
+check "deploy haos: the deploy succeeds" test "$r" = 0
+check "deploy haos: it builds for the add-on's architecture" grep -q "^deploy: hermes $V for amd64 .* on: t1$" <<<"$out"
+check "deploy haos: the add-on folder holds the release" test "$("$D/hosts/ha1/addons/hermes/hermes" version 2>/dev/null)" = "hermes $V"
+check "deploy haos: with the version in config.yaml" grep -q "^version: \"$V\"\$" "$D/hosts/ha1/addons/hermes/config.yaml"
+check "deploy haos: the manifest is in the add-on's home" cmp -s "$D/fleet-haos.yaml" "$D/hosts/ha1/home/.config/hermes/manifest.yaml"
+check "deploy haos: and no systemd service was installed there" test ! -e "$D/hosts/ha1/.config/systemd"
+check "deploy haos: the other host got the usual install" test "$(hv a1)" = "$V"
+check "deploy haos: the add-on host is reached as root, the others as rootiest" \
+  test "$(grep '^User=' "$D/ssh-opts.log" | sort -u | tr '\n' ' ')" = "User=root User=rootiest "
+check "deploy haos: both report the manifest in use" grep -q "in use: h1=$hsum t1=$hsum" <<<"$out"
+out=$(deploy_haos -M t1) && r=0 || r=$?
+check "deploy haos: a manifest-only deploy asks the add-on's Hermes, which accepts it" test "$r $(grep -c "t1: hermes $V accepts it" <<<"$out")" = "0 1"
+mv "$D/bin/ssh.plain" "$D/bin/ssh"
+rm -rf "$D/hosts"
+
 # ---- deploy.sh finds the signing key: the inserted YubiKey (HERMES_YK_KEY), else the first pinned key file that signs ---------------------
 K=$D/keys; mkdir -p "$K" "$D/nokeys"
 ssh-keygen -q -t ed25519 -N '' -C owner -f "$K/owner"

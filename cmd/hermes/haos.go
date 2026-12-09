@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
@@ -87,13 +88,16 @@ func runHAOS(ctx context.Context, m *manifest.Manifest, self, home string, o hao
 	if err != nil {
 		return err
 	}
-	log.Printf("hermes %s: host %s (%s), heartbeat pages on %s for tailnet callers; no API", version, self, manifest.PlatformHAOS, ln.Addr())
+	log.Printf("hermes %s: host %s (%s), heartbeat pages and /healthz on %s for tailnet callers; no API", version, self, manifest.PlatformHAOS, ln.Addr())
 	if o.ready != nil {
 		o.ready <- ln.Addr().String()
 	}
 	pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get,
 		Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: notifyProblems, Net: netLatest}
-	hs := &http.Server{Handler: probe.TailnetOnly(pages.Handler()), ReadHeaderTimeout: 10 * time.Second}
+	mux := http.NewServeMux()
+	mux.Handle("/", pages.Handler())
+	mux.HandleFunc("GET /healthz", api.Healthz(self, version, w.Latest)) // what a deploy reads to confirm the release and manifest (docs/haos.md)
+	hs := &http.Server{Handler: probe.TailnetOnly(mux), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()
 	select {

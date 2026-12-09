@@ -60,16 +60,19 @@ ssh-keygen -l -f "$keys" | sed 's/^/pin:   /'
 echo "pin: to: ${want[*]} (canary: ${want[0]})$([ "$DRY" = 1 ] && echo ', dry run')"
 
 # As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=${HERMES_DEPLOY_USER:-rootiest}")
+# A Home Assistant OS host (docs/haos.md) is reached as $HERMES_HAOS_USER (default root) in its SSH add-on, and its /healthz is on its heartbeat port.
 for h in "${want[@]}"; do
-  IFS=$'\t' read -r _ alias tailnet _ _ _ < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
+  IFS=$'\t' read -r _ alias tailnet _ hbport _ platform < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
+  user=${HERMES_DEPLOY_USER:-rootiest}
+  [ "${platform:-}" != haos ] || user=${HERMES_HAOS_USER:-root}
+  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user")
   stage=".local/share/hermes/staging/pin"
   echo "== $h ($alias)"
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env, bash).
   ssh "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage"
   scp -q "${SSH_OPTS[@]}" "$keys" deploy/pin-on-host.sh "${alias}:$stage/"
   # shellcheck disable=SC2029  # the remote command is meant to be built here, on the client
-  if out=$(ssh "${SSH_OPTS[@]}" "$alias" env "TAILNET=$tailnet" "DRY=$DRY" bash "$stage/pin-on-host.sh" 2>&1); then
+  if out=$(ssh "${SSH_OPTS[@]}" "$alias" env "TAILNET=$tailnet" "HEARTBEAT_PORT=${hbport#-}" "DRY=$DRY" bash "$stage/pin-on-host.sh" 2>&1); then
     printf '%s\n' "$out" | sed 's/^/   /'
   else
     printf '%s\n' "$out" | sed 's/^/   /' >&2

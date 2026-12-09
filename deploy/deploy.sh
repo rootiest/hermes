@@ -46,6 +46,9 @@
 #
 # Every host is reached as $HERMES_DEPLOY_USER (default rootiest), whatever ~/.ssh/config would pick: Hermes belongs to that account, and an
 # agent session's SSH config logs in as `agents`, where a deploy would install a second Hermes beside the real one.
+#
+# A Home Assistant OS host (platform: haos, docs/haos.md) is reached as $HERMES_HAOS_USER (default root) in its SSH add-on, and gets a build for
+# $HERMES_HAOS_ARCH (default arm64) with the add-on's files (deploy/haos); install-haos.sh there has the Supervisor build and run the add-on.
 set -euo pipefail
 unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
 cd -- "$(dirname -- "$0")/.." || exit 1
@@ -149,7 +152,7 @@ else
 fi
 
 # host table, in deploy order: name <TAB> ssh alias <TAB> tailnet address <TAB> role <TAB> heartbeat port (- for none) <TAB> place in
-# deploy_order (- when not listed). unlisted: the manifest has a deploy_order and leaves this host out (a manifest without one, or a hermes
+# deploy_order (- when not listed) <TAB> platform (- or haos; absent from a hermes older than it). unlisted: the manifest has a deploy_order and leaves this host out (a manifest without one, or a hermes
 # older than deploy_order, which prints no such column, warns about no host).
 table=$("$BIN" manifest hosts "$MANIFEST")
 unlisted() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$6 ~ /^[0-9]+$/ { order = 1 } $1 == h && $6 == "-" { out = 1 } END { exit !(order && out) }'; }
@@ -178,7 +181,28 @@ done
 SSH=${DEPLOY_SSH:-ssh}
 SCP=${DEPLOY_SCP:-scp}
 DEPLOY_USER=${HERMES_DEPLOY_USER:-rootiest}
+HAOS_USER=${HERMES_HAOS_USER:-root}
+HAOS_ARCH=${HERMES_HAOS_ARCH:-arm64}
+# platform HOST: the host's platform from the table (- for the usual systemd service)
+platform() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$1 == h { print ($7 == "" ? "-" : $7) }'; }
+# host_opts HOST: sets SSH_OPTS for reaching HOST (as the deploy user, or as root in a Home Assistant OS host's SSH add-on)
+host_opts() {
+  local user=$DEPLOY_USER
+  [ "$(platform "$1")" != haos ] || user=$HAOS_USER
+  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user")
+}
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER")
+
+# A Home Assistant OS host runs a build for its own architecture (a Raspberry Pi: arm64), built here beside the usual one.
+haos_hosts=()
+for h in "${want[@]}"; do [ "$(platform "$h")" != haos ] || haos_hosts+=("$h"); done
+BIN_HAOS="" SHA256_HAOS=""
+if [ ${#haos_hosts[@]} -gt 0 ] && [ "$MANIFEST_ONLY" != 1 ]; then
+  BIN_HAOS=bin/hermes-linux-$HAOS_ARCH
+  CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_HAOS" ./cmd/hermes
+  SHA256_HAOS=$(sha256sum "$BIN_HAOS" | cut -d' ' -f1)
+  echo "deploy: hermes $VERSION for $HAOS_ARCH (sha256 ${SHA256_HAOS:0:12}...) for the Home Assistant OS add-on on: ${haos_hosts[*]}"
+fi
 
 # fingerprint FILE: the SHA256 fingerprint of a public key file, empty if it is not one.
 fingerprint() { ssh-keygen -lf "$1" 2>/dev/null | awk '{print $2}' | head -1; }
@@ -187,7 +211,10 @@ fingerprint() { ssh-keygen -lf "$1" 2>/dev/null | awk '{print $2}' | head -1; }
 pinned_keys() {
   local alias keys
   alias=$(printf '%s\n' "$table" | awk -F'\t' -v h="${want[0]}" '$1 == h { print $2 }')
-  if ! keys=$("$SSH" "${SSH_OPTS[@]}" "$alias" cat .config/hermes/owner.keys 2>/dev/null </dev/null) && ! "$SSH" "${SSH_OPTS[@]}" "$alias" true </dev/null 2>/dev/null; then
+  local keyfile=.config/hermes/owner.keys
+  [ "$(platform "${want[0]}")" != haos ] || keyfile=/addon_configs/local_hermes/.config/hermes/owner.keys
+  host_opts "${want[0]}"
+  if ! keys=$("$SSH" "${SSH_OPTS[@]}" "$alias" cat "$keyfile" 2>/dev/null </dev/null) && ! "$SSH" "${SSH_OPTS[@]}" "$alias" true </dev/null 2>/dev/null; then
     echo unknown; return
   fi
   [ -n "$keys" ] || return 0
@@ -249,6 +276,7 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
   refused=()
   for h in "${want[@]}"; do
     alias=$(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h { print $2 }')
+    host_opts "$h"
     stage=$(stage_dir)
     ans=""
     if "$SSH" "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage" </dev/null 2>/dev/null &&
@@ -317,8 +345,10 @@ in_use=() # host=manifest each host reports in use after its install
 # 1 when the host refused it, 2 when it could not be reached or its install could not be started, 3 when its install is running but did not
 # finish in time (2 and 3: tried again next round).
 attempt() {
-  local h=$1 alias tailnet hbport stage st out
+  local h=$1 alias tailnet hbport stage st out plat
   IFS=$'\t' read -r _ alias tailnet _ hbport _ < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
+  plat=$(platform "$h")
+  host_opts "$h"
   stage=$(stage_dir)
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env bash). `env bash`, not `bash`: fish may
   # shadow bash with a function (fish-config's, which on some hosts loses bash's exit status), and env runs the real one. Nothing here trusts a
@@ -331,7 +361,21 @@ attempt() {
   esac
   if [ "$st" = none ]; then
     "$SSH" "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage" || return 2
-    if [ "$MANIFEST_ONLY" = 1 ]; then
+    if [ "$plat" = haos ]; then
+      # the Hermes add-on (docs/haos.md): run-install.sh runs install-haos.sh there
+      local hbin=() hfiles=()
+      if [ "$MANIFEST_ONLY" = 1 ]; then
+        printf 'MANIFEST_ONLY=1\nHEARTBEAT_PORT=%s\n' "${hbport#-}" >"$envfile"
+      else
+        printf 'VERSION=%s\nSHA256=%s\nHEARTBEAT_PORT=%s\n' "$VERSION" "$SHA256_HAOS" "${hbport#-}" >"$envfile"
+        hbin=("$BIN_HAOS")
+        hfiles=(deploy/haos/config.yaml deploy/haos/Dockerfile)
+      fi
+      { [ ${#hbin[@]} -eq 0 ] || "$SCP" -q "${SSH_OPTS[@]}" "${hbin[0]}" "${alias}:$stage/hermes"; } &&
+        "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
+        { [ -z "$SIG" ] || "$SCP" -q "${SSH_OPTS[@]}" "$SIG" "${alias}:$stage/manifest.yaml.sig"; } &&
+        "$SCP" -q "${SSH_OPTS[@]}" "${hfiles[@]+"${hfiles[@]}"}" deploy/haos/install-haos.sh deploy/run-install.sh "$envfile" "${alias}:$stage/" || return 2
+    elif [ "$MANIFEST_ONLY" = 1 ]; then
       printf 'MANIFEST_ONLY=1\nTAILNET=%s\nHEARTBEAT_PORT=%s\n' "$tailnet" "${hbport#-}" >"$envfile"
       "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
         { [ -z "$SIG" ] || "$SCP" -q "${SSH_OPTS[@]}" "$SIG" "${alias}:$stage/manifest.yaml.sig"; } &&

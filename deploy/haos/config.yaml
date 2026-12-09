@@ -1,0 +1,20 @@
+# The Home Assistant add-on that runs Hermes on a Home Assistant OS host (docs/haos.md). deploy.sh copies this into /addons/hermes with the
+# release's version and the host's heartbeat port in place of the two placeholders; the Supervisor builds it there from the Dockerfile.
+name: Hermes
+version: "@VERSION@"
+slug: hermes
+description: Heartbeat pages, notifications and the connectivity probe for the Rootiest servers
+url: https://git.rootiest.dev/rootiest/hermes
+arch: [aarch64, amd64]
+init: false
+startup: services
+boot: auto
+# the tailnet address lives on the host's network; the pages answer tailnet and loopback callers only
+host_network: true
+# Home Assistant backups do not stop it
+backup: hot
+# its config folder (/addon_configs/local_hermes on the host) is Hermes's home: manifest, signature, owner keys, secrets and state.db
+map:
+  - type: addon_config
+    read_only: false
+watchdog: "tcp://[HOST]:@PORT@"

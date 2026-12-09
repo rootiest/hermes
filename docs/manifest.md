@@ -35,6 +35,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `public` | Public IP address, if any |
 | `ssh` | SSH config aliases |
 | `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
+| `platform` | Where Hermes runs on the host. Unset means a systemd user service beside Docker. `haos` means a Home Assistant OS add-on: a `standalone` host that serves the heartbeat pages, sends notifications and runs the netprobe, with no API and nothing that needs Docker ([haos.md](haos.md)) |
 | `edge` | `true` if the host serves public traffic through Caddy (not allowed on a standalone host) |
 | `ram_mb` | Memory, for the capacity check |
 | `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [heartbeat.md](heartbeat.md) |

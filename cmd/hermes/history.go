@@ -107,8 +107,10 @@ var taskRouteSend atomic.Pointer[func(ctx context.Context, route, severity, titl
 // command line (no local view) it is the digest on demand, and asks this host's daemon like any other: only the daemon knows what is wrong now.
 func newFleetDigest(m *manifest.Manifest, self string, local func() *catalog.View, db *state.DB, logf func(string, ...any)) *tasks.FleetDigest {
 	hosts := make([]string, 0, len(m.Hosts))
-	for h := range m.Hosts {
-		hosts = append(hosts, h)
+	for h, hh := range m.Hosts {
+		if h == self || hh.ServesAPI() { // its history is asked for over the API
+			hosts = append(hosts, h)
+		}
 	}
 	sort.Strings(hosts)
 	client := &http.Client{Timeout: 30 * time.Second}

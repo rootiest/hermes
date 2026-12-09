@@ -307,3 +307,17 @@ func TestPlacementEndpoint(t *testing.T) {
 		t.Errorf("an error: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestFleetLeavesOutHostsWithNoAPI(t *testing.T) {
+	m := testMan(t)
+	h := m.Hosts["beta"]
+	h.Platform = manifest.PlatformHAOS
+	m.Hosts["beta"] = h
+	asked := false
+	f := &Fleet{Self: "alpha", Manifest: m, Local: func() *catalog.View { return nil },
+		PeerURL: func(manifest.Host) string { asked = true; return "http://127.0.0.1:1" }}
+	hosts := f.Collect(context.Background())
+	if len(hosts) != 1 || hosts[0].Name != "alpha" || asked {
+		t.Errorf("hosts %+v, asked %v: want alpha alone and nobody asked", hosts, asked)
+	}
+}

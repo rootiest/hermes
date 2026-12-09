@@ -60,7 +60,7 @@ type edgeView struct {
 func edgeLook(m *manifest.Manifest, t manifest.DNSTarget, self string) func(ctx context.Context) map[string]edgeView {
 	var witnesses []string
 	for h := range m.Hosts {
-		if h != self && !slices.Contains(t.Hosts, h) {
+		if h != self && !slices.Contains(t.Hosts, h) && m.Hosts[h].ServesAPI() {
 			witnesses = append(witnesses, h)
 		}
 	}

@@ -117,6 +117,9 @@ func docsSources(m *manifest.Manifest, from string) ([]string, error) {
 	}
 	var order, rest []string
 	for _, h := range sortedHostNames(m) {
+		if !m.Hosts[h].ServesAPI() {
+			continue // it has no fleet view to give
+		}
 		if m.Hosts[h].Role == manifest.RoleWitness {
 			order = append(order, h)
 		} else {

@@ -37,6 +37,15 @@ Every host is reached as `rootiest` (`$HERMES_DEPLOY_USER`), whatever `~/.ssh/co
 `agents`, and a deploy there would install a second Hermes beside the real one (it happened once, 2026-11-25). `pin-owner-keys.sh` and
 `restic/install.sh` do the same.
 
+From an agent session (`ROOTIEST_AGENT` set), `~/.ssh/config` offers only the agent's keys, and the hosts do not take them for `rootiest`.
+`AS_OWNER=1` (`deploy.sh -o`) runs the deploy's ssh and scp without that flag, so they log in with the owner's keys: the hardware token and
+the post-quantum key. Each host gets one connection of the deploy's own, in a private directory under `$XDG_RUNTIME_DIR`, closed when the deploy
+ends. The token asks for one touch per host, and no connection is left open for anything else to use:
+
+```sh
+cd ~/projects/hermes && make deploy MANIFEST_ONLY=1 AS_OWNER=1
+```
+
 A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)). Without `SIGN_KEY` or `$HERMES_SIGN_KEY`, the
 deploy finds the key before it touches any host: it reads the owner keys the canary pins, then signs with the inserted YubiKey's SSH key when the
 pinned `yk-key` (or `$HERMES_YK_KEY`, a command that prints a key file) names one the canary pins, and otherwise tries each pinned

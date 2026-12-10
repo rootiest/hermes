@@ -18,9 +18,9 @@ test:
 deploy:
 	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(CANARY),-c $(CANARY)) $(if $(AS_OWNER),-o) $(if $(DRY),-n) $(HOSTS)
 
-# make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=... as for deploy
+# make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=..., AS_OWNER=1 as for deploy
 pin:
-	deploy/pin-owner-keys.sh $(if $(MANIFEST),-m $(MANIFEST)) $(foreach k,$(OWNER_KEYS),-k $(k)) $(if $(DRY),-n) $(HOSTS)
+	deploy/pin-owner-keys.sh $(if $(MANIFEST),-m $(MANIFEST)) $(foreach k,$(OWNER_KEYS),-k $(k)) $(if $(AS_OWNER),-o) $(if $(DRY),-n) $(HOSTS)
 
 # make vendor-yk-key YK_KEY_TAG=v1.0.0   pin third_party/yk-key/yk-key (deploy.sh's YubiKey lookup) to that yk-key release
 vendor-yk-key:

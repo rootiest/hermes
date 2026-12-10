@@ -459,6 +459,19 @@ out=$(ROOTIEST_AGENT=1 deploy) && r=0 || r=$?
 check "deploy without -o: leaves the session's flag and ssh config alone" \
   test "$r $(sort -u "$D/ssh-env.log") $(grep -c '^Control' "$D/ssh-opts.log")" = "0 agent=1 0"
 rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
+
+# owner-ssh.sh, which -o in deploy.sh, pin-owner-keys.sh and restic/install.sh share
+out=$(XDG_RUNTIME_DIR=$T ROOTIEST_AGENT=1 bash -c '
+  . deploy/owner-ssh.sh
+  owner_ssh_end; echo "end before begin: $?"
+  owner_ssh_begin
+  echo "agent=${ROOTIEST_AGENT:-} dir=$([ -d "$OWNER_SSH_DIR" ] && stat -c %a "$OWNER_SSH_DIR") opts=${OWNER_SSH_OPTS[*]}"
+  d=$OWNER_SSH_DIR; owner_ssh_end; owner_ssh_end
+  echo "after end: $([ -e "$d" ] && echo left || echo gone)"')
+check "owner-ssh: ending before it began does nothing" grep -qx 'end before begin: 0' <<<"$out"
+check "owner-ssh: begin drops the agent flag and makes a private directory for its connections" \
+  grep -q "^agent= dir=700 opts=-o ControlMaster=auto -o ControlPath=$T/hermes-owner-ssh\..*/%C -o ControlPersist=yes$" <<<"$out"
+check "owner-ssh: end removes the directory, and can run twice" grep -qx 'after end: gone' <<<"$out"
 out=$(HERMES_DEPLOY_USER=someone deploy h1) || true
 check "deploy: HERMES_DEPLOY_USER picks another account" test "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=someone"
 

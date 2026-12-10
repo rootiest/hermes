@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # pin-owner-keys.sh: pin the owner keys on hosts, one at a time, canary first. From then on a host runs and installs only a manifest they signed.
 #
-#   deploy/pin-owner-keys.sh [-m MANIFEST] -k KEY.pub [-k KEY.pub ...] [-n] [host ...]
+#   deploy/pin-owner-keys.sh [-m MANIFEST] -k KEY.pub [-k KEY.pub ...] [-o] [-n] [host ...]
 #
 #   -m MANIFEST   the manifest whose host list is used (default: $HERMES_MANIFEST, else ../rootiest-infra/manifest/manifest.yaml)
 #   -k KEY.pub    an owner public key (an authorized_keys line: sk-ssh-ed25519@openssh.com or ssh-ed25519); 1 to 4, a token and a backup
+#   -o            log in with the owner's keys even from an agent session, over connections of its own closed at the end (make pin AS_OWNER=1)
 #   -n            dry run: check on every host that its installed manifest verifies with the keys, change nothing
 #   host ...      manifest host names; default is every host. The first one named (else the first by name) is the canary.
 #
@@ -17,13 +18,15 @@ cd -- "$(dirname -- "$0")/.." || exit 1
 
 MANIFEST=${HERMES_MANIFEST:-../rootiest-infra/manifest/manifest.yaml}
 DRY=0
+AS_OWNER=0
 pubs=()
-while getopts "m:k:n" opt; do
+while getopts "m:k:on" opt; do
   case $opt in
     m) MANIFEST=$OPTARG ;;
     k) pubs+=("$OPTARG") ;;
+    o) AS_OWNER=1 ;;
     n) DRY=1 ;;
-    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
@@ -31,8 +34,10 @@ shift $((OPTIND - 1))
 [ -f "$MANIFEST" ] || { echo "pin: no manifest at $MANIFEST (use -m)" >&2; exit 1; }
 if [ ${#pubs[@]} -lt 1 ] || [ ${#pubs[@]} -gt 4 ]; then echo "pin: give 1 to 4 owner keys with -k (a token and a backup)" >&2; exit 2; fi
 
+# shellcheck source=deploy/owner-ssh.sh
+. deploy/owner-ssh.sh
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'owner_ssh_end; rm -rf "$work"' EXIT
 keys=$work/owner.keys
 for p in "${pubs[@]}"; do
   [ -f "$p" ] || { echo "pin: no key at $p" >&2; exit 1; }
@@ -57,6 +62,8 @@ done
 
 echo "pin: owner keys:"
 ssh-keygen -l -f "$keys" | sed 's/^/pin:   /'
+# -o: the owner's keys from an agent session, over connections of this run's own (deploy/owner-ssh.sh)
+[ "$AS_OWNER" != 1 ] || owner_ssh_begin
 echo "pin: to: ${want[*]} (canary: ${want[0]})$([ "$DRY" = 1 ] && echo ', dry run')"
 
 # As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.
@@ -65,7 +72,7 @@ for h in "${want[@]}"; do
   IFS=$'\t' read -r _ alias tailnet _ hbport _ platform < <(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h')
   user=${HERMES_DEPLOY_USER:-rootiest}
   [ "${platform:-}" != haos ] || user=${HERMES_HAOS_USER:-root}
-  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user")
+  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user" ${OWNER_SSH_OPTS[@]+"${OWNER_SSH_OPTS[@]}"})
   stage=".local/share/hermes/staging/pin"
   echo "== $h ($alias)"
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env, bash).

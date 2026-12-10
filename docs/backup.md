@@ -102,7 +102,8 @@ into a directory, and copy it over `state.db` with Hermes stopped.
 
 ## How it works
 
-`deploy/restic`, installed per host from the workstation with `deploy/restic/install.sh <host>`:
+`deploy/restic`, installed per host from the workstation with `deploy/restic/install.sh <host>` (from an agent session, `install.sh -o <host>`
+logs in with the owner's keys: [deploy.md](deploy.md)):
 
 - `hosts/<host>/job.env`: SSH name, directory, schedules, memory cap.
 - **What is backed up is the manifest's** ([manifest.md](manifest.md), `backup_job` and each backup's `paths` and `dumps`; [m5.md](m5.md),

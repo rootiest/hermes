@@ -46,6 +46,8 @@ ends. The token asks for one touch per host, and no connection is left open for 
 cd ~/projects/hermes && make deploy MANIFEST_ONLY=1 AS_OWNER=1
 ```
 
+`pin-owner-keys.sh` (`make pin AS_OWNER=1`) and `restic/install.sh -o <host>` take the same option. All three share `deploy/owner-ssh.sh`.
+
 A host that pins owner keys installs only a manifest one of them signed ([security.md](security.md)). Without `SIGN_KEY` or `$HERMES_SIGN_KEY`, the
 deploy finds the key before it touches any host: it reads the owner keys the canary pins, then signs with the inserted YubiKey's SSH key when the
 pinned `yk-key` (or `$HERMES_YK_KEY`, a command that prints a key file) names one the canary pins, and otherwise tries each pinned

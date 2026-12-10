@@ -82,12 +82,10 @@ shift $((OPTIND - 1))
 REPO=$PWD
 tmp=$(mktemp -d)
 src=""
-cm=""   # -o: the directory holding this deploy's own SSH connections
+# shellcheck source=deploy/owner-ssh.sh
+. deploy/owner-ssh.sh   # -o: the owner's keys over this deploy's own connections
 cleanup() {
-  if [ -n "$cm" ]; then
-    for s in "$cm"/*; do [ -S "$s" ] && "$SSH" -o "ControlPath=$s" -O exit deploy >/dev/null 2>&1 || true; done
-    rm -rf "$cm"
-  fi
+  owner_ssh_end "$SSH"
   [ -z "$src" ] || git -C "$REPO" worktree remove --force "$src" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
@@ -198,18 +196,11 @@ platform() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$1 == h { print ($7 
 host_opts() {
   local user=$DEPLOY_USER
   [ "$(platform "$1")" != haos ] || user=$HAOS_USER
-  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user" ${CM_OPTS[@]+"${CM_OPTS[@]}"})
+  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user" ${OWNER_SSH_OPTS[@]+"${OWNER_SSH_OPTS[@]}"})
 }
-# -o: an agent session (ROOTIEST_AGENT) offers only the agent's keys, which the hosts do not take for the deploy user, and shares no
-# connections. With ROOTIEST_AGENT unset ~/.ssh/config picks the owner's keys; the connections are this deploy's own, in a private directory, closed
-# at exit, so the token asks once per host and nothing is left open for anything else to use.
-CM_OPTS=()
-if [ "$AS_OWNER" = 1 ]; then
-  unset ROOTIEST_AGENT
-  cm=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hermes-deploy-cm.XXXXXX")
-  CM_OPTS=(-o ControlMaster=auto -o "ControlPath=$cm/%C" -o ControlPersist=yes)
-fi
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER" ${CM_OPTS[@]+"${CM_OPTS[@]}"})
+# -o: the owner's keys from an agent session, over connections of this deploy's own (deploy/owner-ssh.sh)
+[ "$AS_OWNER" != 1 ] || owner_ssh_begin
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER" ${OWNER_SSH_OPTS[@]+"${OWNER_SSH_OPTS[@]}"})
 
 # A Home Assistant OS host runs a build for its own architecture (a Raspberry Pi: arm64), built here beside the usual one.
 haos_hosts=()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy.sh: build Hermes, check the manifest, and install both on hosts, one at a time, canary first.
 #
-#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-k KEY] [-c HOST] [-n] [host ...]
+#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-k KEY] [-c HOST] [-o] [-n] [host ...]
 #
 #   -M            manifest only: ship the manifest (signed, checked and rolled back as always) to the Hermes each host already runs; nothing is built
 #                 or installed but the manifest, and each daemon restarts to take it up (one that already runs it does not). Before it signs,
@@ -13,6 +13,8 @@
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
 #   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy CANARY=...)
+#   -o            log in with the owner's keys (the hardware token and the post-quantum key) even from an agent session, over one connection
+#                 per host that this deploy opens and closes: one touch per host, and no connection outlives the deploy (make deploy AS_OWNER=1)
 #   -n            dry run: build and check, print the plan, change nothing
 #   host ...      manifest host names; default is every host, in the manifest's deploy_order (hosts it leaves out come after, by name, each
 #                 with a warning). The first one named (else the first in deploy order) is the canary.
@@ -61,13 +63,15 @@ DRY=0
 LOCAL=0
 MANIFEST_ONLY=0
 CANARY=""
-while getopts "Mm:wk:c:nh" opt; do
+AS_OWNER=0
+while getopts "Mm:wk:c:onh" opt; do
   case $opt in
     M) MANIFEST_ONLY=1 ;;
     m) MANIFEST=$OPTARG ;;
     w) LOCAL=1 ;;
     k) SIGN_KEY=$OPTARG ;;
     c) CANARY=$OPTARG ;;
+    o) AS_OWNER=1 ;;
     n) DRY=1 ;;
     h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
@@ -78,7 +82,12 @@ shift $((OPTIND - 1))
 REPO=$PWD
 tmp=$(mktemp -d)
 src=""
+cm=""   # -o: the directory holding this deploy's own SSH connections
 cleanup() {
+  if [ -n "$cm" ]; then
+    for s in "$cm"/*; do [ -S "$s" ] && "$SSH" -o "ControlPath=$s" -O exit deploy >/dev/null 2>&1 || true; done
+    rm -rf "$cm"
+  fi
   [ -z "$src" ] || git -C "$REPO" worktree remove --force "$src" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
@@ -189,9 +198,18 @@ platform() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$1 == h { print ($7 
 host_opts() {
   local user=$DEPLOY_USER
   [ "$(platform "$1")" != haos ] || user=$HAOS_USER
-  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user")
+  SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user" ${CM_OPTS[@]+"${CM_OPTS[@]}"})
 }
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER")
+# -o: an agent session (ROOTIEST_AGENT) offers only the agent's keys, which the hosts do not take for the deploy user, and shares no
+# connections. With ROOTIEST_AGENT unset ~/.ssh/config picks the owner's keys; the connections are this deploy's own, in a private directory, closed
+# at exit, so the token asks once per host and nothing is left open for anything else to use.
+CM_OPTS=()
+if [ "$AS_OWNER" = 1 ]; then
+  unset ROOTIEST_AGENT
+  cm=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hermes-deploy-cm.XXXXXX")
+  CM_OPTS=(-o ControlMaster=auto -o "ControlPath=$cm/%C" -o ControlPersist=yes)
+fi
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER" ${CM_OPTS[@]+"${CM_OPTS[@]}"})
 
 # A Home Assistant OS host runs a build for its own architecture (a Raspberry Pi: arm64), built here beside the usual one.
 haos_hosts=()

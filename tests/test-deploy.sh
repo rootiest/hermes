@@ -394,6 +394,7 @@ EOF
 cat > "$D/bin/ssh" <<EOF
 #!/usr/bin/env bash
 while [ "\${1:-}" = -o ]; do echo "\$2" >> "$D/ssh-opts.log"; shift 2; done
+echo "agent=\${ROOTIEST_AGENT:-}" >> "$D/ssh-env.log"
 h=$D/hosts/\$1; shift
 mkdir -p "\$h"
 if [ "\$1" = mkdir ] && [ -f "\$h/down" ]; then n=\$(cat "\$h/down"); if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "\$h/down"; exit 255; fi; fi
@@ -443,6 +444,21 @@ check "deploy: every connection logs in as rootiest, whatever the ssh config say
   test "$(grep -c '^User=' "$D/ssh-opts.log") $(grep -vc '^User=rootiest$' <(grep '^User=' "$D/ssh-opts.log"))" != "0 0" -a \
   "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=rootiest"
 rm -f "$D/ssh-opts.log"
+
+# -o: the owner's keys from an agent session, over connections of the deploy's own that end with it
+rm -f "$D/ssh-env.log"
+out=$(ROOTIEST_AGENT=1 deploy -o) && r=0 || r=$?
+check "deploy -o: ssh runs without the agent session's flag" test "$r $(sort -u "$D/ssh-env.log")" = "0 agent="
+check "deploy -o: every connection shares the deploy's own control socket" \
+  test "$(grep -c '^ControlPath=' "$D/ssh-opts.log") $(grep '^ControlPath=' "$D/ssh-opts.log" | sed 's|/[^/]*$||' | sort -u | wc -l)" = \
+  "$(grep -c '^User=' "$D/ssh-opts.log") 1"
+cmdir=$(grep -m1 '^ControlPath=' "$D/ssh-opts.log" | sed 's|^ControlPath=||; s|/[^/]*$||')
+check "deploy -o: and its directory is gone after the deploy" test ! -e "$cmdir"
+rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
+out=$(ROOTIEST_AGENT=1 deploy) && r=0 || r=$?
+check "deploy without -o: leaves the session's flag and ssh config alone" \
+  test "$r $(sort -u "$D/ssh-env.log") $(grep -c '^Control' "$D/ssh-opts.log")" = "0 agent=1 0"
+rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
 out=$(HERMES_DEPLOY_USER=someone deploy h1) || true
 check "deploy: HERMES_DEPLOY_USER picks another account" test "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=someone"
 

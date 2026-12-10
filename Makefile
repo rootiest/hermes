@@ -13,9 +13,10 @@ test:
 #                                  working tree instead of origin/main (docs/deploy.md);
 #                                  SIGN_KEY=~/.ssh/<key> signs the manifest (default $HERMES_SIGN_KEY, else a pinned key it finds);
 #                                  MANIFEST_ONLY=1 ships only the manifest to the Hermes each host runs: no build, no new release;
-#                                  CANARY=heracles takes that host as the canary for this deploy (the rest keep their order)
+#                                  CANARY=heracles takes that host as the canary for this deploy (the rest keep their order);
+#                                  AS_OWNER=1 logs in with the owner's keys from an agent session (one touch per host)
 deploy:
-	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(CANARY),-c $(CANARY)) $(if $(DRY),-n) $(HOSTS)
+	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(CANARY),-c $(CANARY)) $(if $(AS_OWNER),-o) $(if $(DRY),-n) $(HOSTS)
 
 # make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=... as for deploy
 pin:

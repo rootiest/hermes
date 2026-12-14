@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,7 +61,8 @@ func newIconWorld(t *testing.T) *iconWorld {
 			b, _ := io.ReadAll(f)
 			w.uploads = append(w.uploads, r.Method+" "+key+" key="+r.Header.Get("X-API-KEY")+" file="+h.Filename)
 			if !w.ignore {
-				w.pocket[key] = b
+				// v3 takes an image under /api/admin and serves it without (v2 paths have no admin part)
+				w.pocket[strings.Replace(key, "/api/admin/", "/api/", 1)] = b
 			}
 			rw.WriteHeader(http.StatusNoContent)
 		}
@@ -331,6 +333,57 @@ func TestDeployPocketID(t *testing.T) {
 	}
 }
 
+// TestDeployPocketIDV3: v3 serves a client's logo at /api/clients/<id>/logo and an application image at /api/application-assets/<kind>,
+// and takes new ones under /api/admin; the read-back is at the target's own URL.
+func TestDeployPocketIDV3(t *testing.T) {
+	w := newIconWorld(t)
+	host := strings.TrimPrefix(w.srv.URL, "https://")
+	m := iconManifest(strings.Split(host, ":")[0])
+	ps := m.Services["pocket-id"]
+	for i := range ps.IconTargets {
+		u := strings.Replace(ps.IconTargets[i].Verify.URL, strings.Split(host, ":")[0], host, 1)
+		u = strings.Replace(u, "/api/oidc/clients/", "/api/clients/", 1)
+		ps.IconTargets[i].Verify.URL = strings.Replace(u, "/api/application-images/", "/api/application-assets/", 1)
+	}
+	m.Services["pocket-id"] = ps
+	w.published["color/rootiest-notes.svg"] = []byte("<svg>notes</svg>")
+	w.published["color/raster/rootiest-id/favicon.ico"] = []byte("id ico, new")
+	w.pocket["/api/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=true"] = []byte("<svg>old notes</svg>")
+	w.pocket["/api/application-assets/favicon?"] = []byte("id ico")
+	d := w.deployer(m, "", t.TempDir(), nil)
+	d.PocketIDKey = "secret"
+	run, err := d.Deploy(context.Background(), "pocket-id", "", true, false)
+	if err != nil {
+		t.Fatalf("%v %+v", err, run)
+	}
+	st := steps(run)
+	if st["color/rootiest-notes.svg"].Result != "ok" || st["color/raster/rootiest-id/favicon.ico"].Result != "ok" {
+		t.Errorf("%+v", run.Steps)
+	}
+	slices.Sort(w.uploads)
+	want := []string{
+		"POST /api/admin/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=true key=secret file=rootiest-notes.svg",
+		"PUT /api/admin/application-assets/favicon? key=secret file=favicon.ico",
+	}
+	if !slices.Equal(w.uploads, want) {
+		t.Errorf("uploads: %q", w.uploads)
+	}
+}
+
+func TestPocketIDUpload(t *testing.T) {
+	for u, want := range map[string]string{
+		"https://auth.example/api/oidc/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=false": "POST https://auth.example/api/oidc/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=false",
+		"https://auth.example/api/application-images/logo?light=true":                                 "PUT https://auth.example/api/application-images/logo?light=true",
+		"https://auth.example/api/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=false":      "POST https://auth.example/api/admin/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=false",
+		"https://auth.example/api/application-assets/favicon":                                         "PUT https://auth.example/api/admin/application-assets/favicon",
+	} {
+		m, target, err := pocketIDUpload(u)
+		if err != nil || m+" "+target != want {
+			t.Errorf("%s: %s %s %v", u, m, target, err)
+		}
+	}
+}
+
 func TestPocketIDURLs(t *testing.T) {
 	d := &Deployer{M: iconManifest("auth.example")}
 	for u, want := range map[string]bool{
@@ -338,6 +391,11 @@ func TestPocketIDURLs(t *testing.T) {
 		"https://auth.example/api/application-images/logo?light=true":                                 true,
 		"https://auth.example/api/application-images/background":                                      true,
 		"https://auth.example/api/application-images/other":                                           false,
+		"https://auth.example/api/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo?light=true":       true,
+		"https://auth.example/api/application-assets/favicon":                                         true,
+		"https://auth.example/api/application-assets/font":                                            false,
+		"https://auth.example/api/admin/application-assets/logo":                                      false,
+		"https://auth.example/api/admin/clients/a50ba880-c3a4-45d4-be5e-ba3ffeee1d21/logo":            false,
 		"https://other.example/api/application-images/logo":                                           false,
 		"http://auth.example/api/application-images/logo":                                             false,
 		"https://auth.example/logo.svg":                                                               false,

@@ -45,8 +45,10 @@ const (
 	ActionRefused = "refused" // cannot be deployed from here, or now; Reason says why
 )
 
-// pocketIDPath is a Pocket ID API path that both serves an image and takes a new one: a client's logo (POST) or an application image (PUT).
-var pocketIDPath = regexp.MustCompile(`^/api/(oidc/clients/[0-9a-f-]{36}/logo|application-images/(logo|favicon|background))$`)
+// pocketIDPath is the Pocket ID API path that serves an image: a client's logo or an application image. v2 takes a new one at the same
+// path (/api/oidc/clients/<id>/logo, /api/application-images/<kind>); v3 serves them at /api/clients/<id>/logo and
+// /api/application-assets/<kind> and takes them under /api/admin (rootiest-infra #350). pocketIDUpload maps one to the other.
+var pocketIDPath = regexp.MustCompile(`^/api/((oidc/)?clients/[0-9a-f-]{36}/logo|application-(images|assets)/(logo|favicon|background))$`)
 
 // BindFinder maps a path in a container to the host path behind it (dockeract's Client and Fake).
 type BindFinder interface {
@@ -348,8 +350,29 @@ func writeFile(p string, b []byte) error {
 	return os.Rename(tmp.Name(), p)
 }
 
-// upload sends a new image to Pocket ID as rid.sh does: multipart "file", POST for a client's logo, PUT for an application image.
+// pocketIDUpload is where a new image for the target read at u goes, and how: POST for a client's logo, PUT for an application image.
+// A v2 path takes it where it is read; a v3 path takes it under /api/admin.
+func pocketIDUpload(u string) (method, target string, err error) {
+	pu, err := url.Parse(u)
+	if err != nil {
+		return "", "", err
+	}
+	method = http.MethodPut
+	if strings.Contains(pu.Path, "/clients/") {
+		method = http.MethodPost
+	}
+	if strings.HasPrefix(pu.Path, "/api/clients/") || strings.HasPrefix(pu.Path, "/api/application-assets/") {
+		pu.Path = "/api/admin/" + strings.TrimPrefix(pu.Path, "/api/")
+	}
+	return method, pu.String(), nil
+}
+
+// upload sends a new image to Pocket ID as rid.sh does: multipart "file", to the path pocketIDUpload gives for the target read at u.
 func (d *Deployer) upload(ctx context.Context, u, name string, b []byte) error {
+	method, target, err := pocketIDUpload(u)
+	if err != nil {
+		return err
+	}
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
 	fw, err := mw.CreateFormFile("file", name)
@@ -362,11 +385,7 @@ func (d *Deployer) upload(ctx context.Context, u, name string, b []byte) error {
 	if err := mw.Close(); err != nil {
 		return err
 	}
-	method := http.MethodPut
-	if strings.Contains(u, "/api/oidc/clients/") {
-		method = http.MethodPost
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, &body)
+	req, err := http.NewRequestWithContext(ctx, method, target, &body)
 	if err != nil {
 		return err
 	}
@@ -380,7 +399,7 @@ func (d *Deployer) upload(ctx context.Context, u, name string, b []byte) error {
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("%s %s: %s %s", method, u, resp.Status, strings.TrimSpace(string(msg)))
+		return fmt.Errorf("%s %s: %s %s", method, target, resp.Status, strings.TrimSpace(string(msg)))
 	}
 	return nil
 }

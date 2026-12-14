@@ -86,7 +86,7 @@ nothing. With it, each stale target (each one, with `--force`) is:
 |---|---|---|
 | `file` | written in place through a temporary file (the old file's mode is kept; its folder must exist) | on the target's host |
 | `container` | the path is mapped to the container's bind mount and written there (Kutt's `custom/`); no bind mount: refused | on the target's host |
-| `url` on Pocket ID's API (`/api/oidc/clients/<id>/logo`, `/api/application-images/<kind>`, on a `pocket-id` hostname) | uploaded as `rid.sh` does: POST for a client's logo, PUT for an application image | wherever `ROOTIEST_ID_API_KEY` is set: the workstation, with `--manifest` |
+| `url` on Pocket ID's API, on a `pocket-id` hostname: v2's `/api/oidc/clients/<id>/logo` and `/api/application-images/<kind>`, or v3's `/api/clients/<id>/logo` and `/api/application-assets/<kind>` | uploaded as `rid.sh` does: POST for a client's logo, PUT for an application image; v2 takes it at the URL it is read at, v3 under `/api/admin/` (`/api/admin/clients/<id>/logo`, `/api/admin/application-assets/<kind>`). The manifest names the read URL of the version that runs (rootiest-infra #350) | wherever `ROOTIEST_ID_API_KEY` is set: the workstation, with `--manifest` |
 | any other `url` (the hub's images) | none: a release of its own (rootiest-hub `docs/deploy.md`) | verified only |
 
 A file or container target of a service in a failover group is written only on the host that serves the group now (`hermes placement`): a

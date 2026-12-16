@@ -5,7 +5,7 @@ name: ha-tailnet
 
 services:
   ts:
-    image: tailscale/tailscale:v1.104.4
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
     container_name: ha-tailnet
     hostname: hestia-ha
     restart: unless-stopped
@@ -24,8 +24,14 @@ services:
     cap_add: [NET_ADMIN]
     ports:
       - "127.0.0.1:8431:8431"          # the relay, for Home Assistant on this host only
+    healthcheck:
+      test: ["CMD", "tailscale", "status", "--peers=false"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
   relay:
-    image: nginx:1.30.6-alpine
+    image: nginx:1.31.11-alpine
     container_name: ha-tailnet-relay
     restart: unless-stopped
     network_mode: service:ts
@@ -33,3 +39,11 @@ services:
     volumes:
       - ./relay.conf:/etc/nginx/conf.d/default.conf:ro
       - ./relay-key.conf:/etc/nginx/conf.d/relay-key.conf:ro
+    # the relay's port, and ts's tailnet address: when ts is recreated without the relay, the relay keeps the old, empty network, where its own
+    # port still answers but nothing reaches it. `docker compose up -d` puts it back in ts's network.
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 8431 && ip addr show dev tailscale0 | grep -q 'inet '"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

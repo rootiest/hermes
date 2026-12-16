@@ -68,6 +68,7 @@ automation:
                   sticky: "true"
                   persistent: true
                   actions: "{{ buttons }}"
+              note: "The phone's legacy notify service, named after its device; the companion app re-registers and renames it, so it is looked up from notify.chris_s_pixel_2's device each run."
             - wait_for_trigger:
                 - trigger: event
                   event_type: mobile_app_notification_action
@@ -107,6 +108,7 @@ automation:
                   sticky: "false"
                   persistent: false
                   timeout: 600
+              note: "The phone's legacy notify service, named after its device; the companion app re-registers and renames it, so it is looked up from notify.chris_s_pixel_2's device each run."
         - conditions: "{{ m.type == 'event' and m.event == 'failover.status' and m.data.tag is defined }}"
           sequence:
             - action: "{{ phone }}"
@@ -119,6 +121,7 @@ automation:
                   sticky: "false"
                   persistent: false
                   timeout: 600
+              note: "The phone's legacy notify service, named after its device; the companion app re-registers and renames it, so it is looked up from notify.chris_s_pixel_2's device each run."
         - conditions: "{{ m.type == 'alert' }}"
           sequence:
             - action: "{{ phone }}"
@@ -131,3 +134,4 @@ automation:
                   importance: "{{ 'high' if loud else 'default' }}"
                   priority: "{{ 'high' if loud else 'normal' }}"
                   ttl: 0
+              note: "The phone's legacy notify service, named after its device; the companion app re-registers and renames it, so it is looked up from notify.chris_s_pixel_2's device each run."

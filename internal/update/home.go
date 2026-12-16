@@ -66,7 +66,8 @@ type HomeItem struct {
 	Health    string   `json:"health,omitempty"` // "docker", the URL of the manifest's health.http, or "tcp:" and the host:port of its health.tcp
 	Paths     []string `json:"paths,omitempty"`  // the data archived before the update (relative to the home directory)
 	// With are the other compose services of its project that run, stopped with it while its data is archived and started again after (its
-	// database sidecar among them): the archive is a copy of data nothing writes. Only when the update archives data.
+	// database sidecar among them): the archive is a copy of data nothing writes. When the update archives no data, only those that share its
+	// network (network_mode: service:<it>), which its recreation would leave in the old container's network.
 	With []string `json:"with,omitempty"`
 	// Wait are the containers of With that have a Docker healthcheck: each must be healthy again before the update is committed.
 	Wait []string `json:"wait,omitempty"`
@@ -449,7 +450,8 @@ func IsRunner(ref string) bool {
 // project adds what the rest of the service's compose project means for its update (hermes #276): each database in it (a sidecar, or the
 // service itself) has its data folder archived with the service's data, and when the update archives anything every other compose service of the
 // project that runs is stopped with it, so that the archive is a copy of data nothing writes (a Postgres sidecar left running would be archived
-// live, and its copy could not be restored). A database whose data an update cannot archive (a Docker volume, a folder outside the home directory)
+// live, and its copy could not be restored). When it archives nothing, only the compose services that share the updated one's network
+// (sharesNetwork) are stopped and started with it. A database whose data an update cannot archive (a Docker volume, a folder outside the home directory)
 // makes the item NOBACKUP; ok is false then, or when the project cannot be read. hasDB says whether the project has a database.
 func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) (ok, hasDB bool) {
 	cfg, err := h.Compose(ctx, u.Dir)
@@ -462,7 +464,7 @@ func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) 
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	var with, wait []string
+	var with, wait, netWith, netWait []string
 	for _, n := range names {
 		s := cfg.Services[n]
 		if IsDatabase(s.Image) {
@@ -489,12 +491,36 @@ func (h *HomePlanner) project(ctx context.Context, u standby.Use, it *HomeItem) 
 			if run.Healthy {
 				wait = append(wait, run.Container)
 			}
+			if sharesNetwork(cfg, n, u.Compose) {
+				netWith = append(netWith, n)
+				if run.Healthy {
+					netWait = append(netWait, run.Container)
+				}
+			}
 		}
 	}
+	it.With, it.Wait = netWith, netWait
 	if len(it.Paths) > 0 {
 		it.With, it.Wait = with, wait
 	}
 	return true, hasDB
+}
+
+// sharesNetwork says whether compose service n runs in of's network (network_mode: service:<of>), directly or through another that does.
+// Docker ties such a container to the container that owned the network when it was made: when of alone is recreated, n stays in the old one's
+// network, where nothing reaches it, until it is recreated too. Named in the same `docker compose up -d`, it is.
+func sharesNetwork(cfg standby.Compose, n, of string) bool {
+	for range cfg.Services { // a chain is never longer than the project: a loop ends
+		owner, ok := strings.CutPrefix(cfg.Services[n].NetworkMode, "service:")
+		if !ok {
+			return false
+		}
+		if owner == of {
+			return true
+		}
+		n = owner
+	}
+	return false
 }
 
 // IsDatabase says whether an image is a database server whose data folder must be archived with the service it serves: Postgres (and its

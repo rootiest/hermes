@@ -42,8 +42,9 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 				Context    string `json:"context"`
 				Dockerfile string `json:"dockerfile"`
 			} `json:"build"`
-			Networks map[string]json.RawMessage `json:"networks"`
-			Volumes  []struct {
+			NetworkMode string                     `json:"network_mode"`
+			Networks    map[string]json.RawMessage `json:"networks"`
+			Volumes     []struct {
 				Type   string `json:"type"`
 				Source string `json:"source"`
 				Target string `json:"target"`
@@ -65,7 +66,7 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 	}
 	c := Compose{Project: raw.Name, Services: map[string]ComposeService{}, Networks: map[string]ComposeNetwork{}, Hashes: Hashes(whole.Services)}
 	for name, s := range raw.Services {
-		cs := ComposeService{Image: s.Image}
+		cs := ComposeService{Image: s.Image, NetworkMode: s.NetworkMode}
 		if s.Build != nil {
 			cs.Build = &ComposeBuild{Context: s.Build.Context, Dockerfile: s.Build.Dockerfile}
 		}

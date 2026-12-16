@@ -114,6 +114,8 @@ type ComposeService struct {
 	Build    *ComposeBuild
 	Networks []string        // the keys of the networks it joins
 	Volumes  []ComposeVolume // what it mounts, as compose resolved it
+	// NetworkMode is its network_mode: "service:<name>" runs it in another compose service's network ("" when it has none).
+	NetworkMode string
 }
 
 // ComposeVolume is one mount of a compose service: Type "bind" (Source an absolute host path), "volume" (Source a volume's name, "" for an

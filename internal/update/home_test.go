@@ -515,6 +515,58 @@ func TestAnUpdateStopsTheProjectAndArchivesItsDatabase(t *testing.T) {
 	}
 }
 
+// An update that archives nothing still recreates the containers in the updated one's network, directly or through another: left running, they keep
+// the old container's network, where nothing reaches them (ha-tailnet's relay on Hestia, 2026-12-16). Updating one of them leaves the owner alone.
+func TestAnUpdateRecreatesWhatSharesItsNetwork(t *testing.T) {
+	cfg, err := standby.ParseComposeJSON([]byte(`{"name":"ha-tailnet","services":{
+		"ts":{"image":"tailscale/tailscale:v1"},
+		"relay":{"image":"nginx:1","network_mode":"service:ts"},
+		"exporter":{"image":"exporter:1","network_mode":"service:relay"},
+		"stopped":{"image":"busybox:1","network_mode":"service:ts"},
+		"host":{"image":"busybox:1","network_mode":"host"},
+		"loop-a":{"image":"busybox:1","network_mode":"service:loop-b"},
+		"loop-b":{"image":"busybox:1","network_mode":"service:loop-a"},
+		"other":{"image":"alpine:3"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &HomePlanner{Self: "hestia", HomeDir: "/home/u",
+		Uses: func(context.Context) ([]standby.Use, []standby.Result, error) {
+			var uses []standby.Use
+			for _, c := range []string{"ts", "relay", "other"} {
+				uses = append(uses, standby.Use{Service: "ha-tailnet", Compose: c, Dir: "/home/u/docker/ha-tailnet", Ref: cfg.Services[c].Image})
+			}
+			return uses, nil, nil
+		},
+		Running: func(_ context.Context, _, c string) (Running, error) {
+			r := Running{Container: "c-" + c, ImageID: "sha256:old", Digests: []string{"x@sha256:old"}, Healthy: c != "exporter", State: "running"}
+			if c == "stopped" {
+				r.State = "exited"
+			}
+			return r, nil
+		},
+		Remote:     func(_ context.Context, ref string) (string, error) { return imageRepoAt(ref, "new"), nil },
+		Locked:     func(string) string { return "" },
+		HealthHTTP: func(string) string { return "" },
+		Paths:      func(string) []string { return nil },
+		Compose:    func(context.Context, string) (standby.Compose, error) { return cfg, nil },
+	}
+	p, err := h.Plan(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct{ with, wait string }{
+		{"exporter,relay", "c-relay"}, // ts: what runs in its network, the stopped one and the rest of the project left alone
+		{"exporter", ""},              // relay: what runs in its network through it, not ts, which owns it
+		{"", ""},
+	} {
+		it := p.Items[i]
+		if it.Action != HomeUpdate || strings.Join(it.With, ",") != want.with || strings.Join(it.Wait, ",") != want.wait || len(it.Paths) != 0 {
+			t.Errorf("%s: want with %q and wait %q: %+v", it.Compose, want.with, want.wait, it)
+		}
+	}
+}
+
 func imageRepoAt(ref, digest string) string {
 	return strings.SplitN(ref, ":", 2)[0] + "@sha256:" + digest
 }

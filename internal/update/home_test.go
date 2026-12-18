@@ -91,6 +91,27 @@ func TestTheHomesPlanSaysWhatEachServiceGets(t *testing.T) {
 	if len(got["pocket-id"].Paths) != 1 || got["pocket-id"].OldID != "sha256:p1" {
 		t.Errorf("and what it rolls back to: %+v", got["pocket-id"])
 	}
+	// the manifest's update.archive limits what is archived, and so what a rollback restores (hermes #349); the others keep their data entries
+	h.Archive = func(s string) []string {
+		if s == "pocket-id" {
+			return []string{"docker/pocket-id/data/pocket-id.db", "docker/pocket-id/data/conf/"}
+		}
+		return nil
+	}
+	p, err = h.Plan(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range p.Items {
+		got[it.Service] = it
+	}
+	if it := got["pocket-id"]; strings.Join(it.Paths, ",") != "docker/pocket-id/data/pocket-id.db,docker/pocket-id/data/conf" || !it.Scoped {
+		t.Errorf("update.archive: %+v", it)
+	}
+	if it := got["memos"]; strings.Join(it.Paths, ",") != "docker/memos/data" || it.Scoped {
+		t.Errorf("without update.archive: %+v", it)
+	}
+	h.Archive = nil
 	// named, a locked service is updated within its tag; naming limits the plan
 	p, err = h.Plan(context.Background(), []string{"gitea"})
 	if err != nil || len(p.Items) != 1 || p.Items[0].Action != HomeUpdate {
@@ -512,6 +533,20 @@ func TestAnUpdateStopsTheProjectAndArchivesItsDatabase(t *testing.T) {
 	}
 	if it := got["caddy"]; it.Action != HomeUpdate || len(it.With) != 0 || len(it.Paths) != 0 {
 		t.Errorf("an update that archives nothing stops its own compose service alone: %+v", it)
+	}
+	// update.archive limits the service's own data, never its database's
+	h.Archive = func(s string) []string {
+		if s == "joplin" {
+			return []string{"docker/joplin/data/conf"}
+		}
+		return nil
+	}
+	if p, err = h.Plan(context.Background(), []string{"joplin"}); err != nil || len(p.Items) != 1 {
+		t.Fatalf("joplin named: %v %+v", err, p.Items)
+	}
+	if it := p.Items[0]; strings.Join(it.Paths, ",") != "docker/joplin/data/conf,docker/joplin/data/postgres" || !it.Scoped ||
+		strings.Join(it.With, ",") != "joplin-db" {
+		t.Errorf("joplin's database is archived beside its update.archive: %+v", it)
 	}
 }
 

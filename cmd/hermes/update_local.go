@@ -357,6 +357,7 @@ func localPlanner(m *manifest.Manifest, self, home string, ids []string) *update
 			}
 			return out
 		},
+		Archive: func(s string) []string { return m.Services[s].Update.Archive },
 		Compose: standby.ComposeCLI, HomeDir: home,
 		Jobs:   func(ctx context.Context) ([]string, error) { return ciJobs(ctx, d) },
 		Live:   func(s string) []string { return update.LiveElsewhere(m, self, s) },

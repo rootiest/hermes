@@ -65,6 +65,8 @@ type HomeItem struct {
 	From      string   `json:"from,omitempty"`   // the registry's repository@sha256 for the tag now
 	Health    string   `json:"health,omitempty"` // "docker", the URL of the manifest's health.http, or "tcp:" and the host:port of its health.tcp
 	Paths     []string `json:"paths,omitempty"`  // the data archived before the update (relative to the home directory)
+	// Scoped says Paths start from the manifest's update.archive, not the service's data entries (hermes #349): a rollback restores only those.
+	Scoped bool `json:"archive_scoped,omitempty"`
 	// With are the other compose services of its project that run, stopped with it while its data is archived and started again after (its
 	// database sidecar among them): the archive is a copy of data nothing writes. When the update archives no data, only those that share its
 	// network (network_mode: service:<it>), which its recreation would leave in the old container's network.
@@ -130,6 +132,9 @@ type HomePlanner struct {
 	// HealthTCP is the manifest's health.tcp with {host} made this host's tailnet address ("" when it has none; nil: not asked).
 	HealthTCP func(service string) string
 	Paths     func(service string) []string
+	// Archive is the manifest's update.archive of a service (nil, or none: Paths): when it names paths, the update archives those instead of Paths,
+	// and a rollback restores only those (hermes #349). A database of its compose project is still archived with them.
+	Archive func(service string) []string
 	// Compose is the compose project in a directory (nil: an update stops and archives its compose service alone, as before #276). With it the
 	// update stops the project's other running services too, and archives its databases' data folders (HomeDir is what the paths are relative to).
 	Compose func(ctx context.Context, dir string) (standby.Compose, error)
@@ -408,6 +413,14 @@ func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it 
 		return
 	}
 	it.Paths = h.Paths(u.Service)
+	if h.Archive != nil {
+		if a := h.Archive(u.Service); len(a) > 0 {
+			it.Paths, it.Scoped = nil, true
+			for _, p := range a {
+				it.Paths = addPath(it.Paths, filepath.Clean(p))
+			}
+		}
+	}
 	hasDB := IsDatabase(u.Ref)
 	if h.Compose != nil {
 		ok, db := h.project(ctx, u, it)

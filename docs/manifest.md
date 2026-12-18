@@ -322,6 +322,27 @@ A map gives a compose service a range of its own, and `default` the range of the
     update: {default: patch, postgres: minor}
 ```
 
+`archive`, in the map, is what the update archives of the service's own data before it stops it, and so all a rollback restores, instead of its
+`data` entries (hermes #349). Without it the update archives every `data` path that is not in a Docker volume and not inside a `files` tree, so a
+database inside a tree goes with the whole tree, and the tree's `exclude` does not apply: Gitea's update archived its whole 6 GB data folder and
+kept Gitea down for six minutes. Use it for a service whose data is large and mostly left alone by a new version (Gitea's repositories, which the
+replica and the backup hold anyway): name the database and the configuration.
+
+```yaml
+  gitea:
+    update: {default: minor, archive: [docker/gitea/data/gitea/gitea.db, docker/gitea/data/gitea/conf]}
+```
+
+Each path is relative to the home directory and inside one of the service's `data` entries, and every `sqlite` or `boltdb` entry must be in
+one of them (a rollback onto a schema the new version migrated would not start); `hermes manifest check` says so otherwise. A SQLite
+database's `-wal` and `-shm` go with it. A database in the service's compose project (a Postgres sidecar) is still archived with the list. The
+rollback moves aside and restores only these paths; everything else stays as the new version left it. The plan (`hermes update --dry-run`,
+`hermes update services --home`) lists what each update archives, marked `(update.archive)` when the list is this one.
+
+The `files` entry's `exclude` is not applied to the archive by itself: the rollback moves the whole archived folder aside and unpacks the
+archive in its place, so what the archive left out (Gitea's `ssh` host keys, its queues) would be gone after a rollback, not kept. Name what to
+keep in `archive` instead.
+
 In a failover group the home moves its compose file's tag only when every backup's compose file names the same image and can move with it; each backup moves its own as it follows the update (otherwise the plan says `NOFOLLOW`).
 
 `changelog` is where the service's release notes are, an http(s) URL in which `{version}` is replaced with a version's tag. The plan links each

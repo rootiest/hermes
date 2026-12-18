@@ -237,3 +237,14 @@ func TestRenderNotesHostsWithoutHash(t *testing.T) {
 		t.Errorf("notes = %q", notes)
 	}
 }
+
+// A parked standby container shows the image its compose file pins, then its own (hermes #350).
+func TestImageCell(t *testing.T) {
+	if got := imageCell(catalog.Container{Image: "gitea/gitea:28.5.0"}); got != "`gitea/gitea:28.5.0`" {
+		t.Errorf("plain: %s", got)
+	}
+	got := imageCell(catalog.Container{Image: "gitea/gitea:28.5.0", ContainerImage: "gitea/gitea:28.3.0"})
+	if got != "`gitea/gitea:28.5.0` (parked container: `gitea/gitea:28.3.0`)" {
+		t.Errorf("parked: %s", got)
+	}
+}

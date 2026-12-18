@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
 // Options configure a scan.
@@ -36,6 +37,8 @@ type Options struct {
 const (
 	labelProject = "com.docker.compose.project"
 	labelDir     = "com.docker.compose.project.working_dir"
+	labelService = "com.docker.compose.service"
+	labelFiles   = "com.docker.compose.project.config_files"
 )
 
 // A CI job container or a one-off helper: it comes and goes and is never part of an inventory.
@@ -111,12 +114,14 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 	digests, _ := d.RepoDigests(ctx) // best effort: without them a peer cannot pull exactly this image, and says so
 	byKey := map[string]*Service{}
 	var order []string
+	inspOf := map[string]*dockerInspect{} // by container name, to find a parked container's compose service and files
 	for _, r := range results {
 		if r.insp == nil {
 			continue
 		}
 		c := toContainer(r.insp, r.mem)
 		c.ImageDigests = digests[c.ImageID]
+		inspOf[c.Name] = r.insp
 		key, svc := serviceFor(r.insp)
 		s, ok := byKey[key]
 		if !ok {
@@ -131,6 +136,9 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 		s := byKey[key]
 		sort.Slice(s.Containers, func(i, j int) bool { return s.Containers[i].Name < s.Containers[j].Name })
 		mergeManifest(s, o)
+		if s.Role == RoleStandby {
+			pinParked(s, inspOf)
+		}
 		snap.Services = append(snap.Services, *s)
 	}
 	sort.Slice(snap.Services, func(i, j int) bool { return snap.Services[i].ID < snap.Services[j].ID })
@@ -176,6 +184,35 @@ func mergeManifest(s *Service, o Options) {
 		s.Hostnames = best.Edge.Hostnames
 	}
 	s.Logo, s.Icons = best.Logo, best.Icons
+}
+
+// pinParked reports, for each stopped container of a standby, the image its compose file pins rather than the container's own (hermes #350): the
+// parked container was created once and is not recreated while it is stopped, but a promotion's compose up recreates it from the file, so its
+// own image is only what it was created with. The container's own image is kept in ContainerImage when the two differ. A compose file that
+// cannot be read, or names the image through a variable, leaves the container's image as it is.
+func pinParked(s *Service, inspOf map[string]*dockerInspect) {
+	for i := range s.Containers {
+		c := &s.Containers[i]
+		insp := inspOf[c.Name]
+		if c.Running() || c.Ephemeral || insp == nil {
+			continue
+		}
+		svc := insp.Config.Labels[labelService]
+		if svc == "" || s.Dir == "" {
+			continue
+		}
+		var files []string
+		for _, f := range strings.Split(insp.Config.Labels[labelFiles], ",") {
+			if f = strings.TrimSpace(f); f != "" {
+				files = append(files, f)
+			}
+		}
+		_, pinned, err := update.ImageAt(s.Dir, svc, files)
+		if err != nil || pinned == "" || pinned == c.Image {
+			continue
+		}
+		c.ContainerImage, c.Image = c.Image, pinned
+	}
 }
 
 // composePath resolves a manifest Compose directory: absolute paths stand, relative ones are under the home directory.

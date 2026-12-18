@@ -85,7 +85,7 @@ func Drifts(snap *Snapshot, m *manifest.Manifest, self string) []Drift {
 					}
 				}
 				if !ok {
-					add(Warn, "image-lock", s.ID, "", "image is %s, but the manifest pins %s so a standby matches the owner", live[0].Image, ms.VersionLock.Image)
+					add(Warn, "image-lock", s.ID, "", "image is %s, but the manifest pins %s so a standby matches the owner", live[0].OwnImage(), ms.VersionLock.Image)
 				}
 			}
 		}
@@ -203,7 +203,7 @@ func nonlocalBindDrift(snap *Snapshot) (Drift, bool) {
 // lockHolds says whether a container runs what a version_lock pins: the same reference, or, for a lock on a digest (repository@sha256:...), an
 // image that was pulled as that digest (the container names its tag; hermes update services converges on the digest).
 func lockHolds(c Container, lock string) bool {
-	if c.Image == lock {
+	if c.OwnImage() == lock { // the container's own image, also for a parked standby (the pinned one is the compose file's: hermes #350)
 		return true
 	}
 	digest := imageref.Digest(lock) // repository@sha256:..., or repository:tag@sha256:...

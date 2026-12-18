@@ -34,7 +34,7 @@ not help, and an untagged or differently owned machine cannot read anything. The
 |---|---|
 | `GET /healthz` | `200` with version, scan age and `manifest` (the first 12 characters of the SHA-256 of the manifest in use) once a scan has succeeded, `503` before |
 | `GET /v1/host` | This host's facts |
-| `GET /v1/services` | Compose and declared services on this host. `?all=1` adds lone containers (CI job containers are only ever in the full snapshot) |
+| `GET /v1/services` | Compose and declared services on this host. `?all=1` adds lone containers (CI job containers are only ever in the full snapshot). A stopped container on a standby reports as `image` the image its compose file pins, and its own as `container_image` when that differs ([catalog.md](catalog.md#a-standbys-parked-container), hermes #350); the same holds in `/v1/snapshot` and `/v1/fleet` |
 | `GET /v1/services/{id}` | One service, `404` if it is not on this host |
 | `GET /v1/drift` | Findings from [catalog.md](catalog.md). `?all=1` adds the info-level ones |
 | `GET /v1/snapshot` | This host's whole view (snapshot plus drift): what peers fetch |

@@ -403,6 +403,7 @@ func (m *Manifest) Validate() error {
 				add(w, "must be patch, minor or none, got %q", r.Range)
 			}
 		}
+		validateUpdateArchive(where+".update."+UpdateArchiveKey, s, add)
 	}
 	// one copier per old pull: the services it fills are installed by Hermes all together, or none
 	for _, stamp := range sortedKeys(byPull) {
@@ -980,6 +981,51 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 	}
 	if real == 0 {
 		add(w, "has no data to replicate: list sqlite, boltdb or files data on the service")
+	}
+}
+
+// validateUpdateArchive checks a service's update.archive (hermes #349): each path is a clean path under the home directory inside one of the
+// service's data entries (what it limits is the archive of its data), and every database entry of its data (sqlite, boltdb) is in one of them:
+// the database is what a new version migrates, and a rollback onto the new schema would not start.
+func validateUpdateArchive(where string, s Service, add func(string, string, ...any)) {
+	a := s.Update.Archive
+	if a == nil {
+		return
+	}
+	if len(a) == 0 {
+		add(where, "must name at least one path (leave it out and the update archives the service's data entries)")
+		return
+	}
+	in := func(p, dir string) bool { return p == dir || strings.HasPrefix(p, dir+"/") }
+	for i, p := range a {
+		w := fmt.Sprintf("%s[%d]", where, i)
+		if err := checkRelPath(p); err != nil {
+			add(w, "%v", err)
+			continue
+		}
+		ok := false
+		for _, d := range s.Data {
+			if d.Path != "" && d.Volume == "" && in(p, d.Path) {
+				ok = true
+			}
+		}
+		if !ok {
+			add(w, "%s is in none of the service's data entries (under the home directory, not in a volume)", p)
+		}
+	}
+	for i, d := range s.Data {
+		if (d.Kind != KindSQLite && d.Kind != KindBoltDB) || d.Path == "" || d.Volume != "" {
+			continue
+		}
+		covered := false
+		for _, p := range a {
+			if in(d.Path, p) {
+				covered = true
+			}
+		}
+		if !covered {
+			add(where, "leaves out the database %s (data[%d]): a rollback could not put back the schema a new version migrated", d.Path, i)
+		}
 	}
 }
 

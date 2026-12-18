@@ -4,6 +4,7 @@
 package manifest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -140,6 +141,45 @@ func TestUpdateRanges(t *testing.T) {
 	}
 	if _, err := Parse(strings.NewReader(base + "    update: [patch]\n")); err == nil || !strings.Contains(err.Error(), "a range (patch, minor, none) or a map") {
 		t.Errorf("a list: %v", err)
+	}
+}
+
+func TestUpdateArchive(t *testing.T) {
+	data := "    data:\n      - {path: docker/svc/data/app.db, kind: sqlite}\n      - {path: docker/svc/data, kind: files, exclude: [\"app.db*\", cache]}\n"
+	m := parse(t, base+data+"    update: {default: minor, archive: [docker/svc/data/app.db, docker/svc/data/conf]}\n")
+	if err := m.Validate(); err != nil {
+		t.Fatalf("an archive list: %v", err)
+	}
+	u := m.Services["svc"].Update
+	if u.Default != "minor" || len(u.ByCompose) != 0 || !slices.Equal(u.Archive, []string{"docker/svc/data/app.db", "docker/svc/data/conf"}) {
+		t.Errorf("archive is not a compose service: %+v", u)
+	}
+	if u.For("archive") != "minor" {
+		t.Errorf("a compose service named archive takes the default: %q", u.For("archive"))
+	}
+	// the archive alone: no range, the tag is kept
+	if u := parse(t, base+data+"    update: {archive: [docker/svc/data]}\n").Services["svc"].Update; !u.IsZero() || len(u.Archive) != 1 {
+		t.Errorf("an archive without a range: %+v", u)
+	}
+	if u := parse(t, base+data+"    update: minor\n").Services["svc"].Update; u.Archive != nil {
+		t.Errorf("unset: %+v", u.Archive)
+	}
+	for _, c := range []struct{ update, want string }{
+		{"{archive: []}", "must name at least one path"},
+		{"{archive: [/srv/x]}", "must be relative"},
+		{"{archive: [docker/svc/../x]}", "clean path"},
+		{"{archive: [docker/other, docker/svc/data/app.db]}", "docker/other is in none of the service's data entries"},
+		{"{archive: [docker/svc/data/conf]}", "leaves out the database docker/svc/data/app.db"},
+	} {
+		err := parse(t, base+data+"    update: "+c.update+"\n").Validate()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("update: %s: want %q, got %v", c.update, c.want, err)
+		}
+	}
+	for _, y := range []string{"{archive: docker/svc/data}", "{default: [minor]}"} {
+		if _, err := Parse(strings.NewReader(base + data + "    update: " + y + "\n")); err == nil {
+			t.Errorf("update: %s must be refused", y)
+		}
 	}
 }
 

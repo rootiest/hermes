@@ -159,31 +159,56 @@ func (p *JobPath) UnmarshalYAML(n *yaml.Node) error {
 
 // UpdateRange is a service's update range: one for all its compose services (`update: patch`), or one per compose service with a default for
 // the rest (`update: {default: patch, postgres: minor}`), so that a database whose minor releases are fixes only (Postgres) can take them while
-// its app keeps to patch releases. A compose service that is not named, with no default, has no range.
+// its app keeps to patch releases. A compose service that is not named, with no default, has no range. The map form may also say what the update
+// archives before it recreates the service (Archive), which is not a compose service's name.
 type UpdateRange struct {
 	Default   string
 	ByCompose map[string]string
+	// Archive, when set, is all the update archives of the service's own data before it stops it (relative to the home directory), and so all a
+	// rollback restores, instead of its data entries (`update: {default: minor, archive: [docker/gitea/data/gitea/gitea.db,
+	// docker/gitea/data/gitea/conf]}`): for a service whose data folder is large and mostly left alone by a new version (Gitea's repositories),
+	// where archiving it whole keeps the service down for minutes. A database in its compose project is still archived with it (hermes #349).
+	Archive []string
 }
 
-// UnmarshalYAML reads a plain range, or a map of compose services (and default) to ranges.
+// UpdateArchiveKey is the key of the update map that holds Archive.
+const UpdateArchiveKey = "archive"
+
+// UnmarshalYAML reads a plain range, or a map of compose services (and default) to ranges, with the archive list under UpdateArchiveKey.
 func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
 	*u = UpdateRange{}
 	if n.Kind == yaml.ScalarNode {
 		return n.Decode(&u.Default)
 	}
-	var m map[string]string
+	var m map[string]yaml.Node
 	if err := n.Decode(&m); err != nil {
 		return fmt.Errorf("update is a range (patch, minor, none) or a map of compose services to ranges: %w", err)
 	}
 	for k, v := range m {
+		if k == UpdateArchiveKey {
+			if err := v.Decode(&u.Archive); err != nil {
+				return fmt.Errorf("update.%s is a list of paths under the home directory: %w", UpdateArchiveKey, err)
+			}
+			if u.Archive == nil {
+				u.Archive = []string{}
+			}
+			continue
+		}
+		var r string
+		if v.Kind != yaml.ScalarNode {
+			return fmt.Errorf("update is a range (patch, minor, none) or a map of compose services to ranges: update.%s is not a range", k)
+		}
+		if err := v.Decode(&r); err != nil {
+			return fmt.Errorf("update is a range (patch, minor, none) or a map of compose services to ranges: %w", err)
+		}
 		if k == "default" {
-			u.Default = v
+			u.Default = r
 			continue
 		}
 		if u.ByCompose == nil {
 			u.ByCompose = map[string]string{}
 		}
-		u.ByCompose[k] = v
+		u.ByCompose[k] = r
 	}
 	return nil
 }

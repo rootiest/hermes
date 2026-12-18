@@ -222,6 +222,9 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	if len(items) > 1 {
 		fmt.Fprintf(stdout, "  together, in one plan: one stop, one archive, one rollback for all %d\n", len(items))
 	}
+	if len(paths) > 0 {
+		fmt.Fprintf(stdout, "  archives %s\n", strings.Join(paths, ", "))
+	}
 	// the data from before, as the events name it: the archive exists only when there was data to archive
 	before := "there was no data to keep"
 	if len(paths) > 0 {
@@ -552,6 +555,7 @@ func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePla
 		HealthHTTP: func(s string) string { return m.Services[s].Health.HTTP },
 		HealthTCP:  healthTCP(m, self),
 		Paths:      func(s string) []string { return failback.ServiceArchivePaths(m, group, s) },
+		Archive:    func(s string) []string { return m.Services[s].Update.Archive },
 		Compose:    standby.ComposeCLI, HomeDir: home,
 	}
 	withVersions(h, m)
@@ -778,6 +782,14 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	if len(notes) > 0 {
 		fmt.Fprintf(w, "\nversions not read:\n%s\n", strings.Join(notes, "\n"))
 	}
+	if lines := archiveLines(p.Items); len(lines) > 0 {
+		fmt.Fprintf(w, "\narchived before the update (the service is down meanwhile), and all a rollback restores:\n")
+		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		for _, l := range lines {
+			fmt.Fprintln(tw, l)
+		}
+		tw.Flush()
+	}
 	parts := []string{fmt.Sprintf("%d to update", p.Count(update.HomeUpdate)), fmt.Sprintf("%d current", p.Count(update.HomeCurrent))}
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
@@ -788,6 +800,34 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 		}
 	}
 	fmt.Fprintf(w, "\n%d services: %s.\n", len(p.Items), strings.Join(parts, ", "))
+}
+
+// archiveLines are what each update of the plan archives (hermes #349), one line per plan (update.Batches: the images of one project share one
+// archive), so that the downtime can be judged before --apply: "nothing" when it archives no data, and "(update.archive)" when the manifest
+// limits it.
+func archiveLines(items []update.HomeItem) []string {
+	var out []string
+	for _, b := range update.Batches(items) {
+		var paths []string
+		scoped := false
+		for _, it := range b {
+			for _, d := range it.Paths {
+				if !slices.Contains(paths, d) {
+					paths = append(paths, d)
+				}
+			}
+			scoped = scoped || it.Scoped
+		}
+		what := "nothing"
+		if len(paths) > 0 {
+			what = strings.Join(paths, ", ")
+		}
+		if scoped {
+			what += "\t(update.archive)"
+		}
+		out = append(out, "  "+b[0].Service+"\t"+what)
+	}
+	return out
 }
 
 // versionShown is an item's version as the plan prints it: the version that runs (from the tag list, else "-"), and the version it would take or

@@ -221,6 +221,37 @@ func TestThePlanPrintsVersionsAndWhatWasLeftOut(t *testing.T) {
 	}
 }
 
+// The plan names what each update archives, so that the downtime can be judged before --apply, and marks a list the manifest limits (hermes #349).
+func TestThePlanNamesWhatEachUpdateArchives(t *testing.T) {
+	p := update.HomePlan{Group: "c", Home: "prometheus", Items: []update.HomeItem{
+		{Service: "gitea", Compose: "gitea", Dir: "/h/docker/gitea", Ref: "gitea/gitea:28.3.0", Action: update.HomeUpdate, Scoped: true,
+			Paths: []string{"docker/gitea/data/gitea/gitea.db", "docker/gitea/data/gitea/conf"}},
+		{Service: "immich", Compose: "immich-server", Dir: "/h/docker/immich", Ref: "ghcr.io/immich-app/immich-server:v3", Action: update.HomeUpdate,
+			Paths: []string{"docker/immich/postgres"}},
+		{Service: "immich", Compose: "immich-machine-learning", Dir: "/h/docker/immich", Ref: "ghcr.io/immich-app/immich-machine-learning:v3",
+			Action: update.HomeUpdate, Paths: []string{"docker/immich/postgres"}},
+		{Service: "caddy", Compose: "caddy", Dir: "/h/docker/caddy", Ref: "caddy:2", Action: update.HomeUpdate},
+		{Service: "pds", Compose: "pds", Ref: "ghcr.io/bluesky-social/pds:0.4", Action: update.HomeCurrent, Paths: []string{"docker/pds"}},
+	}}
+	var b bytes.Buffer
+	printHomePlan(&b, p)
+	s := b.String()
+	_, after, ok := strings.Cut(s, "and all a rollback restores:\n")
+	if !ok {
+		t.Fatalf("no archive section:\n%s", s)
+	}
+	lines := strings.Split(strings.TrimSpace(strings.Split(after, "\n\n")[0]), "\n")
+	want := []string{"gitea docker/gitea/data/gitea/gitea.db, docker/gitea/data/gitea/conf (update.archive)", "immich docker/immich/postgres", "caddy nothing"}
+	if len(lines) != len(want) {
+		t.Fatalf("one line per update plan, none for pds: %q", lines)
+	}
+	for i, l := range lines {
+		if got := strings.Join(strings.Fields(l), " "); got != want[i] {
+			t.Errorf("line %d: %q, want %q", i, got, want[i])
+		}
+	}
+}
+
 // A Docker that cannot ask the registry (Iolaus's) falls back to the registry's API; a failure there keeps the service UNKNOWN, never BUILT.
 func TestRemoteOrAsksTheRegistryWhenDockerCannot(t *testing.T) {
 	cannot := func(context.Context, string) (string, error) {

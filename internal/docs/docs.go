@@ -388,7 +388,7 @@ func (e *estate) services() []byte {
 				if c.Ephemeral {
 					continue
 				}
-				fmt.Fprintf(&b, "%s `%s` | `%s` | %s | %s |\n", lead, c.Name, cell(c.Image), orDash(c.Restart), ports(c.Ports))
+				fmt.Fprintf(&b, "%s `%s` | %s | %s | %s |\n", lead, c.Name, imageCell(c), orDash(c.Restart), ports(c.Ports))
 			}
 		}
 	}
@@ -486,14 +486,14 @@ func (e *estate) containers() []byte {
 			}
 			for _, c := range svc.Containers {
 				if !c.Ephemeral {
-					rows = append(rows, row{c.Name, sid, role, c.Image})
+					rows = append(rows, row{c.Name, sid, role, imageCell(c)})
 				}
 			}
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
 		fmt.Fprintf(&b, "\n## %s (`%s`)\n\n| Container | Service | Role | Image |\n|---|---|---|---|\n", cell(e.name(h)), h)
 		for _, r := range rows {
-			fmt.Fprintf(&b, "| `%s` | %s | %s | `%s` |\n", r.name, r.service, r.role, cell(r.image))
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", r.name, r.service, r.role, r.image)
 		}
 	}
 	return []byte(b.String())
@@ -536,6 +536,15 @@ func orDash(s string) string {
 }
 
 // cell keeps a value inside its table cell.
+// imageCell is a container's image as a table cell, with a parked standby container's own image after the one its compose file pins (hermes #350).
+func imageCell(c catalog.Container) string {
+	out := "`" + cell(c.Image) + "`"
+	if c.ContainerImage != "" {
+		out += " (parked container: `" + cell(c.ContainerImage) + "`)"
+	}
+	return out
+}
+
 func cell(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "|", `\|`), "\n", " ") }
 
 func sortedKeys[V any](m map[string]V) []string {

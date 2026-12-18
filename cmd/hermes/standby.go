@@ -175,8 +175,9 @@ func homeImageSet(m *manifest.Manifest, home, group string) func(context.Context
 				continue
 			}
 			for _, ct := range s.Containers {
-				if ct.Image != "" && ct.ImageID != "" && !strings.HasPrefix(ct.Image, "sha256:") { // a container started by image ID has no reference to compare
-					out[standby.Normalize(ct.Image)] = update.HomeImage{ID: ct.ImageID, Digests: ct.ImageDigests}
+				// the container's own image, which its ID and digests are of (a parked standby's image is its compose file's: hermes #350)
+				if ref := ct.OwnImage(); ref != "" && ct.ImageID != "" && !strings.HasPrefix(ref, "sha256:") { // a container started by image ID has no reference to compare
+					out[standby.Normalize(ref)] = update.HomeImage{ID: ct.ImageID, Digests: ct.ImageDigests}
 				}
 			}
 		}

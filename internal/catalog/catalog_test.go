@@ -321,3 +321,101 @@ func TestCollectSaysWhenTheManifestWasSigned(t *testing.T) {
 		t.Error("unsigned: absent")
 	}
 }
+
+// parked is a stopped container of compose service svc (created and never started, as a standby's is).
+func parked(name, image, project, dir, svc string, files ...string) map[string]any {
+	c := container(name, image, project, dir, "unless-stopped", nil)
+	c["State"] = map[string]any{"Status": "created", "StartedAt": "0001-01-01T00:00:00Z"}
+	labels := c["Config"].(map[string]any)["Labels"].(map[string]string)
+	labels["com.docker.compose.service"] = svc
+	if len(files) > 0 {
+		labels["com.docker.compose.project.config_files"] = strings.Join(files, ",")
+	}
+	return c
+}
+
+// A standby's parked container reports the image its compose file pins, and its own only when the two differ (hermes #350).
+func TestCollectReportsAStandbysPinnedImage(t *testing.T) {
+	const pinned = "gitea/gitea:28.5.0@sha256:619803f3"
+	home := t.TempDir()
+	dir := filepath.Join(home, "docker", "git")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	main := write("compose.yaml", "services:\n  server:\n    image: "+pinned+"\n  db:\n    image: postgres:${PG_TAG}\n  cache:\n    image: valkey/valkey:9.0\n")
+	scan := func(self string, cs ...map[string]any) map[string]Container {
+		t.Helper()
+		snap, err := Collect(context.Background(), fakeDocker(t, cs...), Options{Self: self, Home: home, Manifest: testMan(t), Proc: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]Container{}
+		for _, s := range snap.Services {
+			for _, c := range s.Containers {
+				out[c.Name] = c
+			}
+		}
+		return out
+	}
+	cs := []map[string]any{
+		parked("gitea", "gitea/gitea:28.3.0@sha256:8967", "git", dir, "server", main),
+		parked("git-db", "postgres:17", "git", dir, "db", main),             // a variable: left as it is
+		parked("git-cache", "valkey/valkey:9.0", "git", dir, "cache", main), // the same image: nothing to add
+	}
+
+	// alpha is a fallback of git: its parked containers report what a promotion would run.
+	got := scan("alpha", cs...)
+	if c := got["gitea"]; c.Image != pinned || c.ContainerImage != "gitea/gitea:28.3.0@sha256:8967" || c.ImageID != "sha256:gitea" {
+		t.Errorf("parked gitea: image %q, container image %q, id %q", c.Image, c.ContainerImage, c.ImageID)
+	}
+	if c := got["git-db"]; c.Image != "postgres:17" || c.ContainerImage != "" {
+		t.Errorf("an image through a variable keeps the container's: %+v", c)
+	}
+	if c := got["git-cache"]; c.Image != "valkey/valkey:9.0" || c.ContainerImage != "" {
+		t.Errorf("the same image adds nothing: %+v", c)
+	}
+	if c := got["gitea"]; c.OwnImage() != "gitea/gitea:28.3.0@sha256:8967" {
+		t.Errorf("own image = %q", c.OwnImage())
+	}
+
+	// Without the files label, the default compose file in the directory is read.
+	if c := scan("alpha", parked("gitea", "gitea/gitea:28.3.0", "git", dir, "server"))["gitea"]; c.Image != pinned || c.ContainerImage != "gitea/gitea:28.3.0" {
+		t.Errorf("default compose file: %+v", c)
+	}
+
+	// A running standby copy (promoted) is reported as it runs.
+	run := container("gitea", "gitea/gitea:28.3.0", "git", dir, "unless-stopped", nil)
+	run["Config"].(map[string]any)["Labels"].(map[string]string)["com.docker.compose.service"] = "server"
+	if c := scan("alpha", run)["gitea"]; c.Image != "gitea/gitea:28.3.0" || c.ContainerImage != "" {
+		t.Errorf("a running container keeps its own image: %+v", c)
+	}
+
+	// On the owner a stopped container is not a standby's: it would be started as it is, so its own image stands.
+	if c := scan("gamma", cs...)["gitea"]; c.Image != "gitea/gitea:28.3.0@sha256:8967" || c.ContainerImage != "" {
+		t.Errorf("owner's stopped container: %+v", c)
+	}
+
+	// The image-lock finding still looks at the parked container's own image (drift is unchanged).
+	snap, err := Collect(context.Background(), fakeDocker(t, parked("gitea", "gitea/gitea:28.0.0", "git", dir, "server", main)),
+		Options{Self: "alpha", Home: home, Manifest: testMan(t), Proc: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lock string
+	for _, d := range Drifts(snap, testMan(t), "alpha") {
+		if d.Code == "image-lock" {
+			lock = d.Message
+		}
+	}
+	if !strings.Contains(lock, "image is gitea/gitea:28.0.0,") {
+		t.Errorf("image-lock should name the parked container's own image: %q", lock)
+	}
+}

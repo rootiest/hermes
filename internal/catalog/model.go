@@ -65,24 +65,29 @@ type Service struct {
 
 // Container is the observed state of one container.
 type Container struct {
-	Name         string     `json:"name"`
-	Image        string     `json:"image"`
-	ImageID      string     `json:"image_id"`
-	ImageDigests []string   `json:"image_digests,omitempty"` // the repository@sha256 references its image was pulled as (none: built or loaded here)
-	State        string     `json:"state"`                   // running, exited, ...
-	Health       string     `json:"health,omitempty"`        // healthy, unhealthy, starting
-	Restart      string     `json:"restart"`                 // restart policy
-	StartedAt    *time.Time `json:"started_at,omitempty"`
-	MemBytes     uint64     `json:"mem_bytes,omitempty"`
-	MemLimit     uint64     `json:"mem_limit,omitempty"` // 0 = none
-	Ports        []Port     `json:"ports,omitempty"`
-	Networks     []string   `json:"networks,omitempty"`
-	Privileged   bool       `json:"privileged,omitempty"`
-	DockerSocket bool       `json:"docker_socket,omitempty"` // the host's Docker socket is mounted into it
-	Ephemeral    bool       `json:"ephemeral,omitempty"`     // a CI job container or a one-off job
-	ExitCode     int        `json:"exit_code,omitempty"`     // of the last run, when it is not running
-	NetworkMode  string     `json:"network_mode,omitempty"`  // default, host, none, container:<name>, or a network name
-	Heartbeat    string     `json:"heartbeat,omitempty"`     // the rootiest.heartbeat label: "watch" or "ignore" (the only label besides Compose's that is read)
+	Name string `json:"name"`
+	// Image is the image reference the container runs, or, for a stopped container of a standby, the one its compose file pins (hermes #350): a
+	// promotion's compose up recreates it from the file, so the parked container's own image says nothing about what would run.
+	Image string `json:"image"`
+	// ContainerImage is the parked container's own image reference, set only when it differs from Image (an image_id and image_digests are
+	// always of the container's own image).
+	ContainerImage string     `json:"container_image,omitempty"`
+	ImageID        string     `json:"image_id"`
+	ImageDigests   []string   `json:"image_digests,omitempty"` // the repository@sha256 references its image was pulled as (none: built or loaded here)
+	State          string     `json:"state"`                   // running, exited, ...
+	Health         string     `json:"health,omitempty"`        // healthy, unhealthy, starting
+	Restart        string     `json:"restart"`                 // restart policy
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	MemBytes       uint64     `json:"mem_bytes,omitempty"`
+	MemLimit       uint64     `json:"mem_limit,omitempty"` // 0 = none
+	Ports          []Port     `json:"ports,omitempty"`
+	Networks       []string   `json:"networks,omitempty"`
+	Privileged     bool       `json:"privileged,omitempty"`
+	DockerSocket   bool       `json:"docker_socket,omitempty"` // the host's Docker socket is mounted into it
+	Ephemeral      bool       `json:"ephemeral,omitempty"`     // a CI job container or a one-off job
+	ExitCode       int        `json:"exit_code,omitempty"`     // of the last run, when it is not running
+	NetworkMode    string     `json:"network_mode,omitempty"`  // default, host, none, container:<name>, or a network name
+	Heartbeat      string     `json:"heartbeat,omitempty"`     // the rootiest.heartbeat label: "watch" or "ignore" (the only label besides Compose's that is read)
 }
 
 // Port is a published port.
@@ -96,3 +101,11 @@ type Port struct {
 
 // Running reports whether the container is running.
 func (c Container) Running() bool { return c.State == "running" }
+
+// OwnImage is the image reference the container itself was created from: ContainerImage when Image is a standby's pinned image, else Image.
+func (c Container) OwnImage() string {
+	if c.ContainerImage != "" {
+		return c.ContainerImage
+	}
+	return c.Image
+}

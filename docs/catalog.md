@@ -23,7 +23,19 @@ address they bind, networks, whether the container is privileged or has the host
 load, uptime, kernel, Docker version, `ip_nonlocal_bind`).
 
 Never recorded: environment values, labels other than the Compose project and directory, command lines, file contents. The Docker client
-decodes only the fields it needs, and a test checks that an environment value does not appear in the output.
+decodes only the fields it needs, and a test checks that an environment value does not appear in the output. (A container's Compose service and
+config files labels are read to find a parked standby's pinned image, below, and are not recorded either.)
+
+### A standby's parked container
+
+A standby keeps its copy of a service stopped: its containers were created once and are not recreated while they are stopped, so a parked
+container still names the image it was created with, perhaps releases ago. That is not what a promotion would run: its `compose up` recreates
+the container from the compose file. So for a stopped container of a service this host is a `standby` for, `image` is the image the compose
+file pins (read from the project's files, as the container's config files label lists them), and `container_image` is the parked container's
+own image, present only when the two differ. `image_id` and `image_digests` stay those of the container's own image. A compose file that
+cannot be read, or names the image through a variable, leaves `image` as the container's. A running container, and any container on an owner
+or a live host, reports its own image. The `image-lock` finding looks at the container's own image, as before; `hermes update services
+--sync-standby c` compares the pinned images with the home's.
 
 ## Roles
 
@@ -42,7 +54,7 @@ Health and exposure findings (`unhealthy`, `public-bind`, `docker-socket`, `priv
 | `unexpected-host` | warn | A declared service runs on a host that is neither its home, a fallback nor a live host |
 | `standby-running` | warn | A standby copy is running (expected stopped unless the service has been promoted here) |
 | `restart-always` | warn | A service with fallbacks has restart policy `always`: a stopped standby copy starts again when Docker restarts (use `unless-stopped`) |
-| `image-lock` | warn | The running image differs from the manifest's `version_lock` |
+| `image-lock` | warn | The running image differs from the manifest's `version_lock` (for a parked standby, its container's own image) |
 | `public-bind` | warn (info for lone containers) | A port is published on every interface and is not in the service's `public_ports` |
 | `compose:<rule>` | warn (an error of the standard), info (a warning) | A Compose project breaks a rule of the compose standard: `hermes compose check`, run by the daemon every 10 minutes ([compose.md](compose.md)) |
 | `catalog:<id>` | warn (an entry is off), info (a service no entry checks) | The status page's catalog (rootiest-hub `config/catalog.json`) does not match the manifest: see [The status page's catalog](#the-status-pages-catalog) |

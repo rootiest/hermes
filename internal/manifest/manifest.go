@@ -398,7 +398,7 @@ type Backup struct {
 	Paths []string `yaml:"paths,omitempty"`
 	Stays bool     `yaml:"stays,omitempty"`
 	// Dumps are the database dumps that belong to the backup, file names under the job's stage/dumps (dumps.sh names them after their
-	// container: wakapi-db.sql, chat-mongodb.archive). On a host with backup_job, Paths is required and holds where the data is on this host
+	// container: wakapi-db.sql, librechat-mongodb.archive). On a host with backup_job, Paths is required and holds where the data is on this host
 	// (docs/m5.md, M5e).
 	Dumps []string `yaml:"dumps,omitempty"`
 }

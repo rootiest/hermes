@@ -266,8 +266,8 @@ The files land in `stage/restore/<original path>`. Databases are restored from t
   put that back as above.
 - Postgres: `/stage/dumps/<container>.sql` (`pg_dumpall`). Start the database container on an empty data directory,
   then `docker exec -i <container> psql -U <user> -d postgres < <container>.sql`.
-- Mongo (LibreChat): `/stage/dumps/chat-mongodb.archive`, restored with
-  `docker exec -i chat-mongodb mongorestore --archive --drop < chat-mongodb.archive`.
+- Mongo (LibreChat): `/stage/dumps/librechat-mongodb.archive`, restored with
+  `docker exec -i librechat-mongodb mongorestore --archive --drop < librechat-mongodb.archive`.
 - Home Assistant: stop it (`ha core stop`), restore `/var/lib/homeassistant/homeassistant` and `apps`, put the
   database copy back as `home-assistant_v2.db`, then start it.
 

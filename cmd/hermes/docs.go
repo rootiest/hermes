@@ -28,8 +28,8 @@ const docsUsage = `Usage: hermes docs --manifest file --out dir [--from host] [-
 
 Writes the estate's reference files (hosts.md, services.md, containers.md) into dir, from the manifest and the fleet view of one host's API
 (docs/m6.md, M6a). Run it where the API answers a device: the workstation. It reads the fleet from --from, or else from the witness and then each
-other host in turn, and refuses to write when a host's view is missing or old, when the hosts run different manifests, or when the manifest given
-is not the one they run. --check writes nothing and exits 1 when a file in dir differs from what would be written.
+other host in turn, and refuses to write when a host's view is missing or old (a Home Assistant OS host has none, and is described from the
+manifest), when the hosts run different manifests, or when the manifest given is not the one they run. --check writes nothing and exits 1 when a file in dir differs from what would be written.
 `
 
 // fleetURL is where a host's fleet view is read (tests point it elsewhere).

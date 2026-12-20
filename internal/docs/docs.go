@@ -64,6 +64,8 @@ func check(in Input) (*estate, []string, error) {
 	for _, h := range sortedKeys(m.Hosts) {
 		e, ok := byName[h]
 		switch {
+		case !ok && m.Hosts[h].HAOS():
+			// a Home Assistant OS host has no API, so it is never in the fleet view (docs/haos.md): its files come from the manifest alone
 		case !ok:
 			problems = append(problems, h+" is not in the fleet view")
 		case e.Stale || e.View == nil || e.View.Snapshot == nil:
@@ -159,7 +161,7 @@ func (e *estate) hosts() []byte {
 		fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s | %s |\n", cell(e.name(h)), h, role(mh), orDash(mh.Tailnet), orDash(mh.Public), codes(mh.SSH))
 	}
 	for _, h := range sortedKeys(e.m.Hosts) {
-		mh, hf := e.m.Hosts[h], e.snaps[h].Host
+		mh, snap := e.m.Hosts[h], e.snaps[h]
 		fmt.Fprintf(&b, "\n## %s (`%s`)\n\n", cell(e.name(h)), h)
 		b.WriteString("| | |\n|---|---|\n")
 		row := func(k, v string) {
@@ -170,8 +172,12 @@ func (e *estate) hosts() []byte {
 		row("Role", role(mh))
 		row("Addresses", addresses(mh))
 		row("SSH", strings.Join(mh.SSH, ", "))
-		row("Hardware", hardware(hf))
-		row("Software", software(hf))
+		if snap != nil {
+			row("Hardware", hardware(snap.Host))
+			row("Software", software(snap.Host))
+		} else if mh.HAOS() {
+			row("Hermes", "a Home Assistant OS add-on, with no API: not in the fleet view (hermes docs/haos.md)")
+		}
 		if mh.HeartbeatPort != 0 {
 			row("Heartbeat", fmt.Sprintf("%s:%d", mh.Tailnet, mh.HeartbeatPort))
 		}
@@ -451,9 +457,13 @@ func (e *estate) membership(id string) string {
 
 // found is the declared service id on host, as the host scanned it.
 func (e *estate) found(host, id string) *catalog.Service {
-	for i, svc := range e.snaps[host].Services {
+	snap := e.snaps[host]
+	if snap == nil {
+		return nil
+	}
+	for i, svc := range snap.Services {
 		if svc.Declared && svc.ID == id {
-			return &e.snaps[host].Services[i]
+			return &snap.Services[i]
 		}
 	}
 	return nil

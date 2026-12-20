@@ -48,6 +48,12 @@ hosts:
     tailnet: 100.64.0.3
     role: standalone
     units: [tool.service]
+  delta:
+    nickname: Delta
+    tailnet: 100.64.0.4
+    role: standalone
+    platform: haos
+    heartbeat_port: 8098
 services:
   web:
     name: Web | site

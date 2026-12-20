@@ -183,13 +183,29 @@ func (s *Session) call(cmd string, fields map[string]any) (json.RawMessage, erro
 	}
 }
 
-// Issue is one entry of the Repairs list.
+// Issue is one entry of the Repairs list. Home Assistant lists only active issues and leaves the active flag out of each row, so Active is true
+// unless a row says otherwise.
 type Issue struct {
 	Domain   string `json:"domain"`
 	IssueID  string `json:"issue_id"`
-	Active   bool   `json:"active"`
+	Active   bool   `json:"-"`
 	Ignored  bool   `json:"ignored"`
 	Severity string `json:"severity"`
+}
+
+// UnmarshalJSON reads a row, taking a missing active flag as true.
+func (i *Issue) UnmarshalJSON(b []byte) error {
+	type row Issue
+	var r struct {
+		row
+		Active *bool `json:"active"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	*i = Issue(r.row)
+	i.Active = r.Active == nil || *r.Active
+	return nil
 }
 
 // Key is the issue's domain/issue_id.

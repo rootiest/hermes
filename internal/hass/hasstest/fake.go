@@ -15,11 +15,12 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/wsframe"
 )
 
-// Issue is one Repairs entry of the fake.
+// Issue is one Repairs entry of the fake. Active is the fake's own state: as Home Assistant does, repairs/list_issues lists only the active
+// issues and sends no active flag.
 type Issue struct {
 	Domain   string `json:"domain"`
 	IssueID  string `json:"issue_id"`
-	Active   bool   `json:"active"`
+	Active   bool   `json:"-"`
 	Ignored  bool   `json:"ignored"`
 	Severity string `json:"severity"`
 }
@@ -139,7 +140,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			fail("unknown_command", "Unknown command.")
 		case m.Type == "repairs/list_issues":
 			s.mu.Lock()
-			issues := append([]Issue{}, s.issues...)
+			var issues []Issue
+			for _, is := range s.issues {
+				if is.Active {
+					issues = append(issues, is)
+				}
+			}
 			s.mu.Unlock()
 			send(map[string]any{"id": m.ID, "type": "result", "success": true, "result": map[string]any{"issues": issues}})
 		case m.Type == "repairs/ignore_issue":

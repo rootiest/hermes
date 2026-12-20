@@ -57,7 +57,7 @@ table=$("$BIN" manifest hosts "$MANIFEST")
 want=("$@")
 if [ ${#want[@]} -eq 0 ]; then mapfile -t want < <(printf '%s\n' "$table" | cut -f1); fi
 for h in "${want[@]}"; do
-  printf '%s\n' "$table" | cut -f1 | grep -qx "$h" || { echo "pin: $h is not a host in the manifest" >&2; exit 1; }
+  grep -qx -- "$h" < <(cut -f1 <<<"$table") || { echo "pin: $h is not a host in the manifest" >&2; exit 1; }
 done
 
 echo "pin: owner keys:"

@@ -166,7 +166,7 @@ unlisted() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$6 ~ /^[0-9]+$/ { or
 want=("$@")
 if [ ${#want[@]} -eq 0 ]; then mapfile -t want < <(printf '%s\n' "$table" | cut -f1); fi
 for h in "${want[@]}"; do
-  printf '%s\n' "$table" | cut -f1 | grep -qx "$h" || { echo "deploy: $h is not a host in the manifest" >&2; exit 1; }
+  grep -qx -- "$h" < <(cut -f1 <<<"$table") || { echo "deploy: $h is not a host in the manifest" >&2; exit 1; }
 done
 if [ -n "$CANARY" ]; then
   # The named canary goes first; the rest keep their order. It must be one of the hosts this deploy takes.
@@ -418,7 +418,7 @@ attempt() {
   [ -n "$out" ] || out="(its log could not be read)"
   if [ "$st" = "done 0" ]; then
     printf '%s\n' "$out" | sed 's/^/   /'
-    if printf '%s\n' "$out" | grep -q '^ACTION NEEDED'; then linger_notes+=("$h"); fi
+    if grep -q '^ACTION NEEDED' <<<"$out"; then linger_notes+=("$h"); fi
     local m
     m=$(printf '%s\n' "$out" | sed -n 's/^install: hermes .* reports manifest \([0-9a-f]*\) in use$/\1/p' | tail -1)
     in_use+=("$h ${m:-?}")

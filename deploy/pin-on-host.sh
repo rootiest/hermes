@@ -104,6 +104,6 @@ say "pin: owner keys pinned at $PIN"
 if [ "$HAOS" = 1 ]; then
   line=$("$HA" apps logs local_hermes 2>/dev/null | grep 'the manifest is signed by' | tail -n 1 || true)
 else
-  line=$("$JOURNALCTL" --user -u hermes --since "$since" -o cat 2>/dev/null | grep -m1 'the manifest is signed by' || true)
+  line=$(grep -m1 'the manifest is signed by' < <("$JOURNALCTL" --user -u hermes --since "$since" -o cat 2>/dev/null) || true)
 fi
 if [ -n "$line" ]; then say "pin: hermes: $line"; else say "pin: warning: the daemon's log does not show 'the manifest is signed by' yet"; fi

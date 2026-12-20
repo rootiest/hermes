@@ -309,6 +309,9 @@ func tasks(mt *manifest.Maintenance) []string {
 	if mt.CIVolumes != nil {
 		add("ci-volumes", &mt.CIVolumes.TaskConfig)
 	}
+	if mt.Digest != nil {
+		add("digest", mt.Digest)
+	}
 	if mt.DiskGuard != nil {
 		add("disk-guard", &mt.DiskGuard.TaskConfig)
 	}
@@ -317,7 +320,6 @@ func tasks(mt *manifest.Maintenance) []string {
 	}
 	if mt.IconDigest != nil {
 		add("icon-digest", mt.IconDigest)
-		add("digest", mt.Digest)
 	}
 	if mt.Prune != nil {
 		add("prune", &mt.Prune.TaskConfig)

@@ -173,6 +173,9 @@ func (m *Manifest) Validate() error {
 				m.validateDiskGuard(where+".maintenance.disk-guard", name, c, add)
 			}
 			validateTask(where+".maintenance.update", mt.Update, add)
+			if c := mt.HARepairs; c != nil {
+				validateHARepairs(where+".maintenance.ha-repairs", c, add)
+			}
 			if c := mt.Digest; c != nil {
 				validateTask(where+".maintenance.digest", c, add)
 				switch {
@@ -605,6 +608,46 @@ func (m *Manifest) validateDiskGuard(where, host string, c *DiskGuardConfig, add
 	}
 	if len(c.Stop) == 0 && c.AutoResume {
 		add(where+".auto_resume", "has nothing to resume: stop is empty")
+	}
+}
+
+// haRepairsIgnoreRE is what ha-repairs may ignore: Supervisor's "unsupported system" notices, which it raises again after every restart on a host
+// it does not support (a Supervised install on Debian 13). Nothing broader: no wildcards, no other domain.
+var haRepairsIgnoreRE = regexp.MustCompile(`^hassio/unsupported_system_[a-z0-9_]+$`)
+
+func validateHARepairs(where string, c *HARepairsConfig, add func(string, string, ...any)) {
+	validateTask(where, &c.TaskConfig, add)
+	if c.URL != "" {
+		u, err := url.Parse(c.URL)
+		switch {
+		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "":
+			add(where+".url", "must be Home Assistant's http(s) URL, got %q", c.URL)
+		case u.User != nil:
+			add(where+".url", "must not carry credentials (the token is read from token_file)")
+		case (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "":
+			add(where+".url", "must be the base URL only, without a path, got %q", c.URL)
+		}
+	}
+	if c.TokenFile != "" {
+		if err := checkDirPath(c.TokenFile); err != nil {
+			add(where+".token_file", "%v", err)
+		} else if c.TokenFile == ".." || strings.HasPrefix(c.TokenFile, "../") || strings.Contains(c.TokenFile, "/../") || strings.HasSuffix(c.TokenFile, "/..") {
+			add(where+".token_file", "must not contain .., got %q", c.TokenFile)
+		}
+	}
+	if len(c.Ignore) == 0 {
+		add(where+".ignore", "is required: the Repairs issues to ignore, as domain/issue_id (for example hassio/unsupported_system_os)")
+	}
+	seen := map[string]bool{}
+	for i, id := range c.Ignore {
+		w := fmt.Sprintf("%s.ignore[%d]", where, i)
+		switch {
+		case !haRepairsIgnoreRE.MatchString(id):
+			add(w, "must be hassio/unsupported_system_<name> (no wildcards, nothing else), got %q", id)
+		case seen[id]:
+			add(w, "%q is listed twice", id)
+		}
+		seen[id] = true
 	}
 }
 

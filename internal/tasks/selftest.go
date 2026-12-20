@@ -126,6 +126,13 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 		}
 		out = append(out, Entry{Task: d.Update(), Cfg: cfg})
 	}
+	if c := mt.HARepairs; c != nil {
+		cfg, err := ConfigFrom(c.TaskConfig)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Entry{Task: HARepairsFrom(*c, d.Home), Cfg: cfg})
+	}
 	if c := mt.DiskGuard; c != nil {
 		if d.State == nil {
 			return nil, errors.New("disk-guard needs the state database")

@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"git.rootiest.dev/rootiest/hermes/internal/wsframe"
 )
 
 // fakeMatter is a Matter server's /ws: it greets, sends an event, pings, then answers get_nodes in two fragments.
@@ -44,7 +46,7 @@ func fakeMatter(t *testing.T, nodes int, errorCode bool) string {
 		}
 		frame(0x1, true, []byte(`{"fabric_id":2,"schema_version":14}`))
 		_ = rw.Flush()
-		msg, err := readWSText(bufio.NewReader(rw))
+		msg, err := wsframe.ReadText(bufio.NewReader(rw), 1<<20)
 		if err != nil {
 			t.Error(err)
 			return

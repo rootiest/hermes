@@ -312,6 +312,9 @@ func tasks(mt *manifest.Maintenance) []string {
 	if mt.DiskGuard != nil {
 		add("disk-guard", &mt.DiskGuard.TaskConfig)
 	}
+	if mt.HARepairs != nil {
+		add("ha-repairs", &mt.HARepairs.TaskConfig)
+	}
 	if mt.IconDigest != nil {
 		add("icon-digest", mt.IconDigest)
 		add("digest", mt.Digest)

@@ -81,7 +81,7 @@ hosts:
 
 ## Maintenance
 
-Tasks run inside the daemon on a schedule (design: [m2.md](m2.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest` and `update`.
+Tasks run inside the daemon on a schedule (design: [m2.md](m2.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest`, `update` and `ha-repairs`.
 Every task takes:
 
 | Field | |
@@ -170,6 +170,25 @@ Applies the in-range updates of the services this host updates, one at a time, a
     atlas:
       maintenance:
         update: {mode: dry-run, schedule: "daily 03:30"}
+```
+
+### `ha-repairs`
+
+Re-ignores the Home Assistant Repairs notices that Supervisor raises again after every restart on a host it does not support ([tasks.md](tasks.md#ha-repairs)). Besides the settings every task takes (`schedule` is required):
+
+| Field | |
+|---|---|
+| `url` | Home Assistant's base URL, `http` or `https`, without a path, query or credentials. Default `http://127.0.0.1:8123` |
+| `token_file` | A file holding a long-lived access token of an administrator, alone on one line, mode `0600`. Relative to the home directory, or a clean absolute path; no `..`. Default `.config/hermes/ha-token`. It is read on every run, so a new token needs no restart. The token never goes in the manifest |
+| `ignore` | Required, not empty. The issues to ignore, as `domain/issue_id`, each matching `hassio/unsupported_system_<name>` (lowercase letters, digits and `_`). No wildcards, no other domain, no duplicates |
+
+```yaml
+    ma:
+      maintenance:
+        ha-repairs:
+          mode: dry-run
+          schedule: "every 5m"
+          ignore: [hassio/unsupported_system_os, hassio/unsupported_system_software, hassio/unsupported_system_job_conditions]
 ```
 
 ### `keys`

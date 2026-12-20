@@ -293,6 +293,23 @@ type Maintenance struct {
 	// Update applies the in-range updates of the services this host updates (hermes update all: its own, and the groups it is the home of), one at a
 	// time, and sends one digest per run: applied, rolled back, held, and newer versions outside the range not announced before (hermes #278).
 	Update *TaskConfig `yaml:"update,omitempty"`
+	// HARepairs re-ignores the Home Assistant Repairs notices listed in Ignore that Supervisor raises again after every restart (docs/tasks.md).
+	HARepairs *HARepairsConfig `yaml:"ha-repairs,omitempty"`
+}
+
+// Defaults of the ha-repairs task.
+const (
+	DefaultHARepairsURL       = "http://127.0.0.1:8123"
+	DefaultHARepairsTokenFile = ".config/hermes/ha-token"
+)
+
+// HARepairsConfig is the ha-repairs task: each run it lists Home Assistant's Repairs issues and ignores the active ones named in Ignore that are not
+// ignored yet. It touches nothing else in Repairs. The access token is read from TokenFile on every run; it is never in the manifest.
+type HARepairsConfig struct {
+	TaskConfig `yaml:",inline"`
+	URL        string   `yaml:"url,omitempty"`        // Home Assistant's base URL, http or https, no path (default http://127.0.0.1:8123)
+	TokenFile  string   `yaml:"token_file,omitempty"` // a long-lived admin token, mode 0600, one line; relative to the home directory or absolute (default .config/hermes/ha-token)
+	Ignore     []string `yaml:"ignore"`               // required: domain/issue_id of each issue to ignore, each hassio/unsupported_system_*
 }
 
 // Defaults of the prune and ci-volumes tasks.

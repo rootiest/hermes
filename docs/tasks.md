@@ -143,6 +143,18 @@ After every **scheduled** run, dry or not, it sends **one digest** through the h
 
 The task's last run is also the `update-available` info finding, one per service it would update or did not (it replaces the homes' daily report-only check). Use `dry-run` first: the digest says what `on` would do.
 
+## `ha-repairs`
+
+Keeps Home Assistant's Repairs list free of the notices Supervisor raises again after every restart on a host it does not support: MA is a Supervised install on Debian 13, and Supervisor brings back `hassio/unsupported_system_os` and `hassio/unsupported_system_software` each time it starts, even after they were ignored. Settings are in the [manifest](manifest.md#ha-repairs).
+
+**What it does.** Each run signs in to Home Assistant's WebSocket API (`/api/websocket`) with the long-lived token in `token_file`, asks for the Repairs list (`repairs/list_issues`), and ignores (`repairs/ignore_issue`, `ignore: true`) every issue that is **active, not ignored yet, and named in `ignore`**. Its plan is those issues, one item each (`hassio/unsupported_system_os`). Nothing else in Repairs is touched: an issue that is not listed, already ignored or no longer active is left as it is, and the list in the manifest accepts only `hassio/unsupported_system_*` names, without wildcards. Applying lists the issues again first; one that was ignored or went away in between is `skipped`.
+
+**The trigger is the schedule.** There is no event from Supervisor to wait for, so the task looks every few minutes (`every 5m` is the sensible schedule): a notice raised by a restart is ignored again within one interval.
+
+**When it fails.** Home Assistant not answering (down, restarting, or still starting, so the Repairs commands are not loaded yet) is a note on the run, not a failure: the next run catches up. A token Home Assistant refuses, a token file that is missing, open to others (not `0600`) or not one line, and an ignore Home Assistant refuses fail the run, which shows as `task ha-repairs failed ...` in `/problems` until a run succeeds.
+
+**Setting it up.** In Home Assistant, as an administrator, create a long-lived access token (the user's profile, Security). Put it alone on one line in `~/.config/hermes/ha-token` on the host (or the `token_file` you set) and `chmod 600` it. Start in `dry-run`: `hermes tasks history ha-repairs` and `hermes tasks show` then say which issues it would ignore. When that is right, set `mode: on`.
+
 ## Cron jobs
 
 The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...) can be seen without changing their scripts. The status page then says when one fails or stops running, which no script can do for itself (a cron line lost in an edit, cron not started after a reboot). A job is declared under the host's `jobs` in the [manifest](manifest.md#jobs) with a `max_age` (or a `schedule` and `grace`, below), and is seen in one of two ways:

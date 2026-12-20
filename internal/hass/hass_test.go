@@ -5,6 +5,7 @@ package hass_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -38,6 +39,19 @@ func TestListAndIgnore(t *testing.T) {
 	var ce *hass.CommandError
 	if !errors.As(err, &ce) || ce.Code != "not_found" || hass.Unreachable(err) {
 		t.Fatalf("err = %v, want a refused command", err)
+	}
+}
+
+// A row as Home Assistant 2026.12 sends it: no active flag (only active issues are listed), and ignored computed from dismissed_version.
+func TestIssueWithoutActiveFlagIsActive(t *testing.T) {
+	var is hass.Issue
+	row := `{"issue_id":"unsupported_system_os","domain":"hassio","severity":"warning","translation_key":"unsupported_os","ignored":false,` +
+		`"dismissed_version":null,"is_fixable":false,"breaks_in_ha_version":null,"created":"2026-12-18T13:34:14.407747+00:00","issue_domain":null}`
+	if err := json.Unmarshal([]byte(row), &is); err != nil || !is.Active || is.Ignored || is.Key() != "hassio/unsupported_system_os" || is.Severity != "warning" {
+		t.Fatalf("%+v %v", is, err)
+	}
+	if err := json.Unmarshal([]byte(`{"domain":"hassio","issue_id":"x","active":false}`), &is); err != nil || is.Active {
+		t.Fatalf("an explicit active: false must hold: %+v %v", is, err)
 	}
 }
 

@@ -20,7 +20,7 @@ func TestFromTailnet(t *testing.T) {
 		"[::ffff:100.100.1.1]:80": true,
 		"100.128.0.1:1":           false,
 		"192.168.1.20:5000":       false,
-		"203.0.113.48:443":       false,
+		"203.0.113.48:443":        false,
 		"[2001:db8::1]:80":        false,
 		"not an address":          false,
 	} {

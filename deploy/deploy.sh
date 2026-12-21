@@ -38,6 +38,9 @@
 # before any host has taken it: that is a bad build or manifest, and trying again would only restart Hermes everywhere each round. Signing
 # happens once, before any host: a signing that fails stops the deploy with nothing changed.
 #
+# Once every host has the release, deploy.sh installs it on this workstation too, as $HERMES_LOCAL_BIN (default ~/.local/bin/hermes; empty
+# turns this off), so the local hermes is never older than the fleet. A manifest-only deploy leaves it alone.
+#
 # Without -k or $HERMES_SIGN_KEY, deploy.sh finds the key. It reads the owner keys the canary pins (~/.config/hermes/owner.keys), then signs with
 #   1. the inserted YubiKey's SSH key, as $HERMES_YK_KEY prints it (default: the pinned yk-key in third_party/yk-key,
 #      `yk-key current --ssh-key --silent`; empty turns this off), if that key is pinned; an inserted key that is not pinned stops the deploy,
@@ -507,4 +510,24 @@ echo "deploy: manifest $SUM shipped; in use: ${summary[*]}"
 [ ${#other[@]} -eq 0 ] || echo "deploy: not confirmed by its Hermes (it reports no manifest, or another): ${other[*]}"
 if [ ${#linger_notes[@]} -gt 0 ]; then
   echo "deploy: lingering is off on: ${linger_notes[*]}. Run once on each: sudo loginctl enable-linger rootiest"
+fi
+
+# This workstation's own hermes (manifest check, docs, the Pocket ID icon deploys) becomes the release just shipped, so it never lags the
+# fleet and refuses a manifest the hosts take. $HERMES_LOCAL_BIN names it (default ~/.local/bin/hermes; empty: leave it alone). A link there
+# (a host's, to its current release) is left as it is. A failure here only warns: every host already has the release.
+if [ "$MANIFEST_ONLY" != 1 ]; then
+  LOCAL_BIN=${HERMES_LOCAL_BIN-$HOME/.local/bin/hermes}
+  if [ -z "$LOCAL_BIN" ]; then
+    :
+  elif [ -L "$LOCAL_BIN" ]; then
+    echo "deploy: note: $LOCAL_BIN is a link (to $(readlink "$LOCAL_BIN")); left as it is"
+  else
+    was=$("$LOCAL_BIN" version 2>/dev/null | cut -d' ' -f2) || was=""
+    if mkdir -p -- "$(dirname -- "$LOCAL_BIN")" && install -m 755 "$BIN" "$LOCAL_BIN.new" && mv -f -- "$LOCAL_BIN.new" "$LOCAL_BIN"; then
+      echo "deploy: this workstation's hermes ($LOCAL_BIN): ${was:-none} -> $VERSION"
+    else
+      rm -f -- "$LOCAL_BIN.new"
+      echo "deploy: warning: could not install $VERSION as $LOCAL_BIN; it still runs ${was:-nothing}" >&2
+    fi
+  fi
 fi

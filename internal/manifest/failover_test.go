@@ -299,7 +299,7 @@ services:
 	}
 }
 
-// The bash watchers are retired (docs/m4e-retirement.md, Phase 3): a group's watcher key is refused, as any unknown field is, so a manifest that
+// The bash watchers are retired (docs/rollout/bash-failover-retirement.md, Phase 3): a group's watcher key is refused, as any unknown field is, so a manifest that
 // still names one is caught by `hermes manifest check` and the deploy, not silently ignored.
 func TestAGroupsBashWatcherIsRetired(t *testing.T) {
 	const fleet = `version: 1
@@ -369,7 +369,7 @@ services:
 	}
 }
 
-// docs/m4f.md, P1: a group member may keep a copy on more hosts than the group's backups (a planned move's target), after them.
+// docs/rollout/gitea-move.md, P1: a group member may keep a copy on more hosts than the group's backups (a planned move's target), after them.
 func TestAnExtraFallbackAfterTheGroupsBackups(t *testing.T) {
 	y := strings.Replace(fleet, "memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}",
 		"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles, prometheus], failover: a}", 1)
@@ -381,8 +381,8 @@ func TestAnExtraFallbackAfterTheGroupsBackups(t *testing.T) {
 	}
 }
 
-// A group may name its own decider (docs/m4f.md): one of its backups, when the witness is none of them (the rule gives the witness, heracles). It can
-// name no other host: a live decider is a backup, where the plans run (docs/m4g.md: any of them, which then decides first).
+// A group may name its own decider (docs/rollout/gitea-move.md): one of its backups, when the witness is none of them (the rule gives the witness, heracles). It can
+// name no other host: a live decider is a backup, where the plans run (docs/rollout/second-backup.md: any of them, which then decides first).
 func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
 	const c = "  c: {home: atlas, backups: [prometheus], marker: docker/failover/PROMOTED-C%s}\n"
 	with := func(extra string) string {
@@ -414,7 +414,7 @@ func TestAGroupMayNameItsFirstBackupAsItsDecider(t *testing.T) {
 	}
 }
 
-// A group's second backup (docs/m4g.md): its deciders are its decider, then its other backups in order; it needs a marker of its own, kept on every
+// A group's second backup (docs/rollout/second-backup.md): its deciders are its decider, then its other backups in order; it needs a marker of its own, kept on every
 // backup, which no other group uses on any of them.
 func TestASecondBackup(t *testing.T) {
 	with := func(c string) string {

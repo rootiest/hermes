@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// StandbySyncer is a first backup's side of a home's update (docs/m4.md, "Updating the home"): it pulls the images the home of group runs now, as
+// StandbySyncer is a first backup's side of a home's update (docs/rollout/failover.md, "Updating the home"): it pulls the images the home of group runs now, as
 // `hermes update services --sync-standby` does, and answers with what it did. ErrNotAllowed when caller is not the group's home or this host not its
 // first backup; another error when the sync must not run now (the group is not idle, the kill switch) or could not.
 //

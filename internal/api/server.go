@@ -32,35 +32,35 @@ type Server struct {
 	History   func(ctx context.Context, since time.Time) (any, error)
 	historyMu sync.Mutex
 	historyAt time.Time
-	// Reach pings a host for GET /v1/reach, the second opinion (docs/m4.md, M4d); nil: this host gives none.
+	// Reach pings a host for GET /v1/reach, the second opinion (docs/rollout/failover.md, M4d); nil: this host gives none.
 	Reach Reacher
 	// EdgeCheck fetches a live target's check at an edge for GET /v1/edge, a witness's view (docs/flip.md, step 2); nil: this host gives none.
 	EdgeCheck EdgeChecker
 	// GroupCheck fetches a failover group's check at its home for GET /v1/edge?group=, a witness's view (docs/flip.md, step 4); nil: none.
 	GroupCheck EdgeChecker
-	// Placement reports who serves each failover group (docs/m4.md, M4a); nil on a host whose manifest has no groups.
+	// Placement reports who serves each failover group (docs/rollout/failover.md, M4a); nil on a host whose manifest has no groups.
 	Placement func(context.Context) (any, error)
-	// Icons reports the host's icon targets and what is wrong with them (docs/m2.md, M2e); nil if the host does not track icons.
+	// Icons reports the host's icon targets and what is wrong with them (docs/rollout/tasks-and-icons.md, M2e); nil if the host does not track icons.
 	Icons func() any
-	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/m3.md); nil on a host that has none.
+	// Replica serves this host's snapshots to the fallbacks of the services it holds the live data of (docs/rollout/replication.md); nil on a host that has none.
 	Replica ReplicaSource
-	// Snapshot takes a generation of a replicated service now, for POST /v1/replica/{service}/now (docs/m4f.md); nil: this host takes none.
+	// Snapshot takes a generation of a replicated service now, for POST /v1/replica/{service}/now (docs/rollout/gitea-move.md); nil: this host takes none.
 	Snapshot Snapshotter
-	// Lend serves a failback's lending window at /v1/lend (docs/m4.md, M4d E3); nil: this host lends nothing.
+	// Lend serves a failback's lending window at /v1/lend (docs/rollout/failover.md, M4d E3); nil: this host lends nothing.
 	Lend ReplicaSource
-	// Receive runs this host's receive of a failback when it is a group's home (docs/m4.md, M4d E3c); nil: it receives nothing.
+	// Receive runs this host's receive of a failback when it is a group's home (docs/rollout/failover.md, M4d E3c); nil: it receives nothing.
 	Receive Receiver
-	// Quiesce stops and starts this host's services for a drill of a group it is the home of (docs/m4.md, M4e); nil: it does neither.
+	// Quiesce stops and starts this host's services for a drill of a group it is the home of (docs/rollout/failover.md, M4e); nil: it does neither.
 	Quiesce Quiescer
-	// Holds keeps this host's holds of the failover groups it decides, for the other deciders (docs/m4g.md, "A hold on every decider"); nil: it
+	// Holds keeps this host's holds of the failover groups it decides, for the other deciders (docs/rollout/second-backup.md, "A hold on every decider"); nil: it
 	// decides no group.
 	Holds Holder
-	// ComposeHashes answers GET /v1/compose/{service} for the backups' drift check (docs/m4g.md, "Compose drift"); nil: none.
+	// ComposeHashes answers GET /v1/compose/{service} for the backups' drift check (docs/rollout/second-backup.md, "Compose drift"); nil: none.
 	ComposeHashes ComposeHasher
-	// Sync pulls a group's images here as its home runs them, when the home asks after an update (docs/m4.md, "Updating the home"); nil: this host
+	// Sync pulls a group's images here as its home runs them, when the home asks after an update (docs/rollout/failover.md, "Updating the home"); nil: this host
 	// is no group's first backup.
 	Sync StandbySyncer
-	// Pair does this host's part of a live pair's update, for the host that runs it (docs/m4.md, "Updating a live pair"); nil: this host runs no
+	// Pair does this host's part of a live pair's update, for the host that runs it (docs/rollout/failover.md, "Updating a live pair"); nil: this host runs no
 	// copy of a pair.
 	Pair PairAgent
 	// Act checks and runs the tokens of notification buttons (POST /v1/act, GET /v1/act/confirm, POST /v1/act/mattermost); nil: no button leads here.
@@ -108,7 +108,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/replica/{service}/{gen}/{name}", s.replicaFile(ownReplicas))
 	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}", s.replicaTree(ownReplicas))
 	mux.HandleFunc("GET /v1/replica/{service}/tree/{name}/file", s.replicaTreeFile(ownReplicas))
-	// a failback's lending window (docs/m4.md, M4d E3): the same answers, from the backup's standby copies, for the home only
+	// a failback's lending window (docs/rollout/failover.md, M4d E3): the same answers, from the backup's standby copies, for the home only
 	mux.HandleFunc("GET /v1/lend/{service}", s.replicaIndex(lent))
 	mux.HandleFunc("GET /v1/lend/{service}/{gen}/{name}", s.replicaFile(lent))
 	mux.HandleFunc("GET /v1/lend/{service}/tree/{name}", s.replicaTree(lent))

@@ -40,9 +40,9 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `ram_mb` | Memory, for the capacity check |
 | `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [heartbeat.md](heartbeat.md) |
 | `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
-| `maintenance_pages` | The folder of this host's Caddy maintenance switch (relative to the home directory, or absolute): a file named after a site's `import errors <name>` puts up its maintenance page. An update of a service here (`hermes update`, or `hermes update services --home --apply` for a group's, [m4.md](m4.md), "Updating the home" and "Updating every service") puts up the page named after the service while it is stopped and recreated. Absent: no page |
-| `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of. A backup of a service in a failover group **moves with the group** ([m5.md](m5.md), M5d): while the group is served away from this host, the serving host backs the data up and publishes the report, and this host's job writes none (`hermes backup job` tells each job which). `paths` are the directories that hold the data on the serving host (relative to the home directory; default: the service's compose directory there); `stays: true` keeps the backup here whatever the group does (the hub's status history), and needs `service`. On a host with `backup_job`, `paths` is required (where the data is here; under one of the job's paths, written the same way) and `dumps` names the backup's database dumps, files in the job's `stage/dumps` (`wakapi-db.sql`); a moving backup's `paths` are used on every host of its group, so its service must keep the same directory on all of them |
-| `backup_job` | What this host's restic job (`deploy/restic`, [backup.md](backup.md)) backs up ([m5.md](m5.md), M5e): `paths`, the directories it backs up and mounts into its container at their own paths (relative to the home directory, or absolute; a plain path, or `{path, ro: true}` to mount it read-only), and `excludes`, restic exclude patterns as restic reads them. `hermes backup job --files <dir>` writes them, with each backup's `paths` and `dumps`, as the job's `paths`, `mounts`, `excludes` and `services` files at the start of every run |
+| `maintenance_pages` | The folder of this host's Caddy maintenance switch (relative to the home directory, or absolute): a file named after a site's `import errors <name>` puts up its maintenance page. An update of a service here (`hermes update`, or `hermes update services --home --apply` for a group's, [rollout/failover.md](rollout/failover.md), "Updating the home" and "Updating every service") puts up the page named after the service while it is stopped and recreated. Absent: no page |
+| `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of. A backup of a service in a failover group **moves with the group** ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5d): while the group is served away from this host, the serving host backs the data up and publishes the report, and this host's job writes none (`hermes backup job` tells each job which). `paths` are the directories that hold the data on the serving host (relative to the home directory; default: the service's compose directory there); `stays: true` keeps the backup here whatever the group does (the hub's status history), and needs `service`. On a host with `backup_job`, `paths` is required (where the data is here; under one of the job's paths, written the same way) and `dumps` names the backup's database dumps, files in the job's `stage/dumps` (`wakapi-db.sql`); a moving backup's `paths` are used on every host of its group, so its service must keep the same directory on all of them |
+| `backup_job` | What this host's restic job (`deploy/restic`, [backup.md](backup.md)) backs up ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5e): `paths`, the directories it backs up and mounts into its container at their own paths (relative to the home directory, or absolute; a plain path, or `{path, ro: true}` to mount it read-only), and `excludes`, restic exclude patterns as restic reads them. `hermes backup job --files <dir>` writes them, with each backup's `paths` and `dumps`, as the job's `paths`, `mounts`, `excludes` and `services` files at the start of every run |
 | `backup_reports` | The folder where this host's restic job writes its reports (relative to the home directory). A backup of a failover group also publishes, from there, the group's moving backups listed by other hosts, so the status page finds the report of a run made while it served the group |
 | `checks` | Component checks for things with no hostname of their own, served at `/checks`: a map of id to `{kind, target}`. Kinds: `z2m` (a Zigbee2MQTT container: running, not unhealthy, web frontend answering; target is the container name), `otbr` (a Thread border router: its REST API's `/node` says leader, router or child; target is its base URL), `matter` (a Matter server: container running and not unhealthy, port answering; target is `container:port`; on a `haos` host the container is not tested and the nodes are counted through the server's API, [haos.md](haos.md)), `mqtt` (an MQTT broker: it answers a CONNECT with a CONNACK, so a broker that refuses a client without credentials is up and one that only accepts the TCP connection is not; target is `host:port`; the broker logs one refused connection per check). They run every minute |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
@@ -81,7 +81,7 @@ hosts:
 
 ## Maintenance
 
-Tasks run inside the daemon on a schedule (design: [m2.md](m2.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest`, `update` and `ha-repairs`.
+Tasks run inside the daemon on a schedule (design: [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest`, `update` and `ha-repairs`.
 Every task takes:
 
 | Field | |
@@ -102,7 +102,7 @@ An unknown task name is rejected, like any unknown field.
 
 ### `prune`
 
-Removes only these kinds of object, and nothing else (m2.md, rule 1). There is no "everything unused" setting.
+Removes only these kinds of object, and nothing else (rollout/tasks-and-icons.md, rule 1). There is no "everything unused" setting.
 
 | Field | |
 |---|---|
@@ -261,11 +261,11 @@ notifications:
 
 ### `replica`
 
-Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([m3.md](m3.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`, which is also the most a run of a tree copy transfers, default 2; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull) and:
+Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([rollout/replication.md](rollout/replication.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`, which is also the most a run of a tree copy transfers, default 2; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull) and:
 
 | Field | |
 |---|---|
-| `from` | The host that holds the live data. Default: the service's `home`. Required for a service that runs on several hosts at once (the hub's support desk, ntfy). For such a live pair it is also the order of its update: the `to` hosts first, `from` last, and `from` is the pair's lead ([m4.md](m4.md), "Updating a live pair") |
+| `from` | The host that holds the live data. Default: the service's `home`. Required for a service that runs on several hosts at once (the hub's support desk, ntfy). For such a live pair it is also the order of its update: the `to` hosts first, `from` last, and `from` is the pair's lead ([rollout/failover.md](rollout/failover.md), "Updating a live pair") |
 | `to` | The hosts that keep a copy. Default: the service's `fallbacks`. Required without them; never the `from` host, and each must carry the service |
 | `stamp` | A file on the `from` host (relative to its home) that the old snapshot job writes when it has finished. When it changes Hermes snapshots at once, so its copy is seconds from the old one. Without it, Hermes snapshots at the schedule's interval |
 | `installed_stamp` | The same stamp as the old pull left it on a `to` host, once it had installed that snapshot. Hermes compares only when the two are equal. Needs `stamp` |
@@ -289,17 +289,17 @@ CNAME to a target; only the targets' A records change.
 ## Failover groups
 
 A failover group is a home host and its ordered backups whose services move together; the owner allows or rejects the move of the whole group
-([m4.md](m4.md)). Until the M4 cutover the bash watchers decide, and Hermes only describes the placement.
+([rollout/failover.md](rollout/failover.md)). Until the M4 cutover the bash watchers decide, and Hermes only describes the placement.
 
 | Field | Meaning |
 |---|---|
 | `home` | The host the group's services normally run on. Not standalone |
-| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted. A second backup needs the group's own `marker` ([m4g.md](m4g.md)) |
-| `decider` | The host that judges the group first, when it is not the one the rule gives (the witness, unless the witness is the group's home: then the first backup). A live decider must be one of the group's backups, where the plans run, so a group none of whose backups is the witness names one here ([m4f.md](m4f.md)), and it can name no other host. The group's other backups decide after it, in order ([m4g.md](m4g.md)) |
+| `backups` | The hosts that take over, in order; at least one, never the home, not standalone. The first needs a `promoted_marker` (how the group is known to be promoted), and can be the first backup of no other group, since its one marker could not say which is promoted. A second backup needs the group's own `marker` ([rollout/second-backup.md](rollout/second-backup.md)) |
+| `decider` | The host that judges the group first, when it is not the one the rule gives (the witness, unless the witness is the group's home: then the first backup). A live decider must be one of the group's backups, where the plans run, so a group none of whose backups is the witness names one here ([rollout/gitea-move.md](rollout/gitea-move.md)), and it can name no other host. The group's other backups decide after it, in order ([rollout/second-backup.md](rollout/second-backup.md)) |
 | `marker` | The group's own promoted marker, a file relative to the home directory (or absolute), the same path on every backup: it exists on the backup that holds the group. Without it the group uses its first backup's `promoted_marker`. Required with a second backup; no other group may use the same file on any of the group's backups, and it is no host's `promoted_marker` |
-| `promote` | `stop`: services a backup stops while it serves the group (Heracles's CI runner), started again by the failback once the old DNS answers for the group's target have expired (its TTL and 30 s, hermes #189). Each must run on one of the group's backups, and each backup stops only its own ([m4g.md](m4g.md)) |
-| `fence` | What the group's home does when its backup holds the group and its own copies run (docs/m4.md, "Fencing and the boot guard"): `dry-run` (the default: says what it would stop, stops nothing), `on` (stops them, tells the owner at critical) or `off`. `hermes failover fence <group>` shows what it sees. A drill group has none |
-| `self_fence` | What the group's home does when it sees neither the internet nor its decider (docs/m4.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
+| `promote` | `stop`: services a backup stops while it serves the group (Heracles's CI runner), started again by the failback once the old DNS answers for the group's target have expired (its TTL and 30 s, hermes #189). Each must run on one of the group's backups, and each backup stops only its own ([rollout/second-backup.md](rollout/second-backup.md)) |
+| `fence` | What the group's home does when its backup holds the group and its own copies run (docs/rollout/failover.md, "Fencing and the boot guard"): `dry-run` (the default: says what it would stop, stops nothing), `on` (stops them, tells the owner at critical) or `off`. `hermes failover fence <group>` shows what it sees. A drill group has none |
+| `self_fence` | What the group's home does when it sees neither the internet nor its decider (docs/rollout/failover.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
 | `notes` | Free text |
 
 A service joins a group with `failover: <group>`:
@@ -310,19 +310,19 @@ A service joins a group with `failover: <group>`:
 - `compose_differs` lists the keys of a home service's compose that a backup's may differ in from the home's, because the backup needs them
   (`gitea.networks.hooks_net`, `gitea.environment.GITEA__security__ALLOWED_HOST_LIST`: `<compose service>.<field>`, with the environment and
   networks one key per variable or network). `hermes failover check-standby` compares a backup's compose with the home's by hashed keys
-  (`GET /v1/compose/<service>` on the home, never a value) and warns of any other difference ([m4g.md](m4g.md), "Compose drift").
+  (`GET /v1/compose/<service>` on the home, never a value) and warns of any other difference ([rollout/second-backup.md](rollout/second-backup.md), "Compose drift").
 - **Unset**, a service is adopted by the group with the most members whose home is its home (a tie goes to the group name that sorts first), if its
   `fallbacks` include that group's first backup. If they do not, it has no copy there and is **uncovered**: it is not promoted. Either way
   `hermes manifest check` prints a note, so that it gets a group or `none`. Live services and services on a standalone host are never adopted.
 
 The **decider** of a group is the witness, unless the witness is the group's home (it cannot judge its own outage); then it is the group's first backup. Its **deciders** are the decider, then the group's other backups in order: one after the first judges a promotion only while every one
-before it cannot act ([m4g.md](m4g.md); built in steps, not yet live).
+before it cannot act ([rollout/second-backup.md](rollout/second-backup.md); built in steps, not yet live).
 
 `hermes placement` (and `GET /v1/placement`, [api.md](api.md)) shows who serves each group now, its decider and members.
 
 ## Updates
 
-A service's `update` is the range `hermes update` may move its images in (design: [m4.md](m4.md), "Newer versions"). The versions come from the
+A service's `update` is the range `hermes update` may move its images in (design: [rollout/failover.md](rollout/failover.md), "Newer versions"). The versions come from the
 registry's tag list, never from the image's version label.
 
 | Value | |
@@ -384,7 +384,7 @@ by hand elsewhere). How staleness of deployed icons is tracked and how they are 
 
 ### Icon targets
 
-A service lists the places it shows an icon. Each target names the upstream file it should be a copy of and how to look at the deployed one (design: [m2.md](m2.md), M2e):
+A service lists the places it shows an icon. Each target names the upstream file it should be a copy of and how to look at the deployed one (design: [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), M2e):
 
 | Field | |
 |---|---|

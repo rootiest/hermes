@@ -49,7 +49,7 @@ type localUpdate struct {
 	pairs *pairRun
 }
 
-// updateLocal is `hermes update [--dry-run] all | <service>` (hermes #276; docs/m4.md, "Updating every service"): every service on this host within
+// updateLocal is `hermes update [--dry-run] all | <service>` (hermes #276; docs/rollout/failover.md, "Updating every service"): every service on this host within
 // the tag its compose file names, one at a time, with the same plan, archive, health check and rollback as the home of a failover group, without
 // the standby step. A failover group's service goes through its home's update, so that the standby still follows.
 func updateLocal(args []string, stdout, stderr io.Writer) int {

@@ -19,7 +19,7 @@ import (
 
 const iconsDeployUsage = `usage: hermes icons deploy SERVICE [--target SOURCE] [--apply] [--force] [--backup-dir DIR] [--manifest FILE] [--host H] [--state FILE]
 
-Replaces the service's icon targets with their file as published at pages.rootiest.fyi/icons (docs/m5.md, M5f). Without --apply it prints
+Replaces the service's icon targets with their file as published at pages.rootiest.fyi/icons (docs/rollout/backups-and-icon-deploys.md, M5f). Without --apply it prints
 the plan and changes nothing. With it, each stale target (each target, with --force) is backed up, written and read back; the run's folder
 under --backup-dir holds the old files and deploy.json, the deployment record.
 

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package probe produces the pages the status page reads from each host's heartbeat (docs/m1.md): /problems, /vitals and the
+// Package probe produces the pages the status page reads from each host's heartbeat (docs/rollout/heartbeat.md): /problems, /vitals and the
 // internet check behind /, in the formats the bash heartbeat used, from the catalog's snapshot.
 package probe
 

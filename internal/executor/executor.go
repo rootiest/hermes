@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package executor runs promotions and failbacks as plans (docs/m4.md, M4d; rule 5: every action is a plan first): ordered steps, each recorded
+// Package executor runs promotions and failbacks as plans (docs/rollout/failover.md, M4d; rule 5: every action is a plan first): ordered steps, each recorded
 // in state.db when it completes, so that a plan a crash interrupted is finished from the record and never guessed from the markers.
 //
 // A step that fails undoes the steps before it, newest first, the way the bash scripts start the services again where they were serving, so the
@@ -34,7 +34,7 @@ type Step struct {
 	Undo func(context.Context) error
 	// Commit marks the point of no return: once it has succeeded, a later failure undoes nothing.
 	Commit bool
-	// Optional marks a step that may fail without ending the plan once the point of no return has passed (docs/m4.md, "A degraded promotion"): the
+	// Optional marks a step that may fail without ending the plan once the point of no return has passed (docs/rollout/failover.md, "A degraded promotion"): the
 	// failure is recorded in the plan, the steps after it still run, and the plan ends done with the list of what failed. One service that cannot
 	// start must not keep the services behind it down (found 2026-10-22: kutt failed and vaultwarden stayed down 14 minutes). Before the point of
 	// no return it changes nothing: a failure undoes the plan as for any step. A NoReturn error is never optional.
@@ -300,7 +300,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 	return r.end(ctx, p, len(p.Steps), state.PlanDone, nil)
 }
 
-// Continue is how the decider carries out a decision of the policy (docs/m4.md, E4c): a plan of the group a crash left running is resumed; when
+// Continue is how the decider carries out a decision of the policy (docs/rollout/failover.md, E4c): a plan of the group a crash left running is resumed; when
 // the group's last plan of this kind failed past its point of no return, it is carried on from the step that failed, never started again (the
 // simulator showed a failback started afresh after the home served moves stale data over it); when that plan failed short of it (an undo
 // failed), ErrNeedsPerson; otherwise the plan is new. p is built afresh each time; its ID is ignored.
@@ -344,7 +344,7 @@ func (r *Runner) Continue(ctx context.Context, p Plan) (Result, error) {
 // ErrNothingToRepair is Repair's answer when the group's last plan of the kind is not a done plan with failed optional steps.
 var ErrNothingToRepair = errors.New("the last plan has no failed optional steps")
 
-// Repair runs again only the optional steps the group's last plan of p's kind failed (a degraded promotion: docs/m4.md), in the plan's order. A step
+// Repair runs again only the optional steps the group's last plan of p's kind failed (a degraded promotion: docs/rollout/failover.md), in the plan's order. A step
 // that succeeds leaves the list; one that fails again stays, with its new error. When none is left the plan is no longer degraded. p is built
 // afresh from the manifest and must have the steps the record has, as for a resume. Every step is safe to run twice, so a repair that is
 // interrupted is simply run again.

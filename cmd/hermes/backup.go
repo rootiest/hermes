@@ -17,7 +17,7 @@ import (
 
 const backupUsage = `Usage: hermes backup job [--files dir] [--manifest file] [--host name] [--state file]
 
-What this host's restic job adds to its run and writes no report for, because of where the failover groups are served (docs/m5.md, M5d), as
+What this host's restic job adds to its run and writes no report for, because of where the failover groups are served (docs/rollout/backups-and-icon-deploys.md, M5d), as
 the job's run.sh reads it at its start. One line each:
 
   add <id> <dir>...   back up these directories (this host serves the group) and report them as <id>
@@ -25,7 +25,7 @@ the job's run.sh reads it at its start. One line each:
 
 Nothing is printed while every group is served by its home, or when a group's owner is not known.
 
---files dir also writes the job's lists from the manifest's backup_job and backups (docs/m5.md, M5e) into dir, one entry per line: paths,
+--files dir also writes the job's lists from the manifest's backup_job and backups (docs/rollout/backups-and-icon-deploys.md, M5e) into dir, one entry per line: paths,
 mounts (path, or path:ro), excludes, and services (<id> <path>... /stage/dumps/<dump>...). Each file is replaced whole, or not at all.
 
 Exit 1 when the manifest, the host or the placement cannot be read, or the files cannot be written: the job then runs on what it had.
@@ -81,7 +81,7 @@ func writeJobFiles(m *manifest.Manifest, self, home, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	head := "# written by hermes backup job --files from the manifest (docs/m5.md, M5e); edit the manifest, not this file\n"
+	head := "# written by hermes backup job --files from the manifest (docs/rollout/backups-and-icon-deploys.md, M5e); edit the manifest, not this file\n"
 	for _, file := range []struct {
 		name  string
 		lines []string

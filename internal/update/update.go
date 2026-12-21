@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package update keeps a failover group's standby on the images its home runs (hermes #139; docs/m4.md, "Keeping the standby on the home's
+// Package update keeps a failover group's standby on the images its home runs (hermes #139; docs/rollout/failover.md, "Keeping the standby on the home's
 // images"). The home is the reference: it is never moved, the standby follows it. A standby that runs a newer image than the home's can migrate the
 // group's data forward while it serves, so that the home cannot read it back (group A's first drill, 2026-10-22: Pocket ID); one that runs an older
 // image may not read the home's data at all. Following the home exactly avoids both.

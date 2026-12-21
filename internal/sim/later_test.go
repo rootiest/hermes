@@ -3,7 +3,7 @@
 
 package sim
 
-// A group's second backup (docs/m4g.md), on group C's shape: home prometheus, backup heracles (which decides first), atlas after it. Atlas
+// A group's second backup (docs/rollout/second-backup.md), on group C's shape: home prometheus, backup heracles (which decides first), atlas after it. Atlas
 // decides a promotion only while heracles cannot act (D1), from a copy no more than CopyLag behind the home or else only when allowed (D2), and
 // decides its own failback, straight home.
 
@@ -215,7 +215,7 @@ func TestTheRaceOfTwoPromotionsTheNewerWinsAndTheOlderIsSuperseded(t *testing.T)
 	}
 }
 
-// A hold on every decider (docs/m4g.md): a person holds group C on heracles, which tells atlas; then heracles is lost, and the home with it.
+// A hold on every decider (docs/rollout/second-backup.md): a person holds group C on heracles, which tells atlas; then heracles is lost, and the home with it.
 // Atlas, which can no longer hear heracles, holds as it last heard it: it asks nothing and promotes nothing. Released on atlas, it decides again;
 // the hold reset its count of the outage, so its copy reads as behind since the home went down (D2) and it promotes only when allowed.
 func TestAHoldOnHeraclesHoldsAtlasWhenHeraclesIsLostWithTheHome(t *testing.T) {

@@ -175,7 +175,7 @@ func TestProblemsJudgeStandbyCopiesByTheirOwnGroup(t *testing.T) {
 	if GroupPromotedFunc(m, "atlas", home)("a") || GroupPromotedFunc(m, "heracles", home)("nope") {
 		t.Fatal("promoted only on the group's backups, and only for a group that exists")
 	}
-	// ...any of them (docs/m4g.md): a later backup with the group's marker serves it
+	// ...any of them (docs/rollout/second-backup.md): a later backup with the group's marker serves it
 	two := *m
 	two.FailoverGroups = map[string]manifest.FailoverGroup{"c": {Home: "prometheus", Backups: []string{"heracles", "atlas"}, Marker: "docker/failover/PROMOTED-C"}}
 	if GroupPromotedFunc(&two, "atlas", home)("c") {

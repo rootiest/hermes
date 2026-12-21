@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// removeShadowCopies removes what the shadow comparison kept for a service that Hermes now installs (docs/m3.md, the cutover): the kept database copies
+// removeShadowCopies removes what the shadow comparison kept for a service that Hermes now installs (docs/rollout/replication.md, the cutover): the kept database copies
 // (<Dir>/<service>/<subject>) and the file trees (<Dir>/<service>/tree-<name>, also one whose tree has since left the manifest). Installing writes into
 // the standby paths and keeps nothing here but its lock and the temporary file of a fetch, so these copies are never read again and only take the disk
 // (Gitea's tree was 6.5 GB on Heracles and 6.9 GB on Prometheus, a month after the cutover). Nothing else in the directory is touched. It reports what

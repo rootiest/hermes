@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// A group's deciders are in order (docs/m4g.md): the decider, then the group's other backups. Each runs the same policy; Tier says when one must
+// A group's deciders are in order (docs/rollout/second-backup.md): the decider, then the group's other backups. Each runs the same policy; Tier says when one must
 // leave it held, as a hold file would. It is a pure function, used by the daemon and the simulator.
 
 // Ahead is a decider before this one in the group's order, as this one sees it now.
@@ -31,7 +31,7 @@ type TierFacts struct {
 	Internet bool
 	// Drill: drill mode, whose checks are made up: the deciders before this one are taken as unable to act, the internet as there.
 	Drill bool
-	// Superseded names the backup whose newer promotion superseded this host's own (its marker says so, docs/m4g.md D3): this host holds nothing,
+	// Superseded names the backup whose newer promotion superseded this host's own (its marker says so, docs/rollout/second-backup.md D3): this host holds nothing,
 	// whatever its state says, until a person reconciles its writes and removes the marker.
 	Superseded string
 }

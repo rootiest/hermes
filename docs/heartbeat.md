@@ -2,7 +2,7 @@
 
 Hermes serves what the old bash heartbeat served, in the same formats, so the status page needed no change. The bash heartbeat (`rootiest-hub/deploy/heartbeat`: `report.sh`,
 `install.sh`, `compose.yaml`) was retired on 2026-10-16 and removed from that repository (it is in git history; only Talos's variant remains). The plan, the parity rules and the
-cutover are in `m1.md`; this page is what exists.
+cutover are in `rollout/heartbeat.md`; this page is what exists.
 
 ## The pages
 
@@ -20,7 +20,7 @@ answers tailnet and loopback callers only ([haos.md](haos.md)):
 | `/checks` | the host's `checks` (Zigbee2MQTT, Thread border router, Matter server), one line each: `<id> up <n>ms <detail>` (the response time, rounded up to at least 1, which the status page charts) or `<id> down <why>`; empty when there are none or the results are over five minutes old |
 | `/maintenance` | what is planned on this host, for the status page to hold its alerts for: [below](#what-maintenance-reports). Empty when nothing is |
 | `/net.json` | the connectivity probe's last measurement (public IP, anchor latency, boot time, last speed test) on a host the manifest's `netprobe` lists: [netprobe.md](netprobe.md). Empty before the first measurement; 404 on a host that does not run the probe |
-| `/backup/<id>.json` | the backup reports in the host's `backups`, passed on as they are (with the second copy's time added, below); on a backup of a failover group with `backup_reports`, also the group's moving backups from that folder ([m5.md](m5.md), M5d) |
+| `/backup/<id>.json` | the backup reports in the host's `backups`, passed on as they are (with the second copy's time added, below); on a backup of a failover group with `backup_reports`, also the group's moving backups from that folder ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5d) |
 
 A backup report is accepted when it is JSON with a numeric `last_backup_epoch`. A file that is missing or being rewritten is replaced by the last good copy, so a stopped backup job goes stale on the status page instead of vanishing; an id that was never readable answers 404. When `~/.local/share/hermes/restic-copy.json` is there (written by the second copy's run, [backup.md](backup.md#the-second-copy)), its `last_copy` and `last_copy_epoch` are added to every report served, from its last good version while it is being rewritten.
 

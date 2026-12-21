@@ -24,9 +24,9 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-const moveUsage = "usage: hermes failover move [--plan] <group>   (on the group's first backup: move the group here, docs/m4f.md)"
+const moveUsage = "usage: hermes failover move [--plan] <group>   (on the group's first backup: move the group here, docs/rollout/gitea-move.md)"
 
-// failoverMove is `hermes failover move <group>`: a planned move of the group to this host, its first backup (docs/m4f.md, P2). The owner's
+// failoverMove is `hermes failover move <group>`: a planned move of the group to this host, its first backup (docs/rollout/gitea-move.md, P2). The owner's
 // command: the home stops the group's services, their last copy is taken and installed here, they start here, and the group's DNS target is
 // pointed here. --plan lists the steps and runs none.
 func failoverMove(args []string, stdout, stderr io.Writer) int {
@@ -101,7 +101,7 @@ func failoverMove(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "hermes: the move: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "group %s runs here now. Next: the manifest's group %s gets home %s (docs/m4f.md, P3), and a deploy.\n", group, group, self)
+	fmt.Fprintf(stdout, "group %s runs here now. Next: the manifest's group %s gets home %s (docs/rollout/gitea-move.md, P3), and a deploy.\n", group, group, self)
 	return 0
 }
 

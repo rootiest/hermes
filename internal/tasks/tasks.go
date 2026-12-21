@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package tasks is Hermes's maintenance framework: tasks that look at a host, build a plan of what they would change, and, only when
-// allowed, apply it (docs/m2.md has the rules this package enforces; docs/tasks.md says how to operate it).
+// allowed, apply it (docs/rollout/tasks-and-icons.md has the rules this package enforces; docs/tasks.md says how to operate it).
 //
 // A task never decides whether it may act. It only plans and, when asked, applies. The Runner decides: a mode per task, a kill switch,
 // bounds on how much one run may remove, a timeout, isolation from panics, and a record of every run and every object in the state database.

@@ -33,7 +33,7 @@ const replicateUsage = `usage:
   hermes replicate trees    [--exclude P]... [--moving D] A B   byte-level comparison of two trees; files changed in the last D (default 0: none) are "moving"
   hermes replicate report   [--days N] [--manifest FILE] [--host H] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean window per subject, 3 days by default; with the manifest, what this host compares and when each will be ready)
   hermes replicate sync     [--apply] [--large] [--owner URL] SERVICE TREE   compare (and with --apply copy) one tree now, by hand: the first big copy needs --large
-Local only: nothing is transferred and nothing but DST is written (docs/m3.md).
+Local only: nothing is transferred and nothing but DST is written (docs/rollout/replication.md).
 `
 
 func runReplicate(args []string, stdout, stderr io.Writer) int {

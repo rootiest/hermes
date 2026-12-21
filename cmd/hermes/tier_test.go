@@ -20,7 +20,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// group C with a second backup (docs/m4g.md): home prometheus, heracles (the witness, the first decider), then atlas; hestia a witness host.
+// group C with a second backup (docs/rollout/second-backup.md): home prometheus, heracles (the witness, the first decider), then atlas; hestia a witness host.
 const tierManifest = `
 version: 1
 hosts:

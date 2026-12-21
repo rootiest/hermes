@@ -20,7 +20,7 @@ var ErrCannotAsk = errors.New("this host's Docker cannot ask the registry (docke
 // resolveBudget is how many tags of a moving tag's family are asked for their digest, newest first, to tell which version an image is.
 const resolveBudget = 20
 
-// Newer is a newer version an update did not take, and why (docs/m4.md, "Newer versions").
+// Newer is a newer version an update did not take, and why (docs/rollout/failover.md, "Newer versions").
 type Newer struct {
 	Version string `json:"version"`
 	Level   string `json:"level"` // patch, minor or major, from the version that runs

@@ -11,8 +11,8 @@ name; anything left out uses that step's defaults.
 ## doc-it
 - `docs/` is the documentation root. `docs/README.md` lists every document under Contents; add
   a line there for a new one.
-- Milestone work is recorded in its milestone document (`m1.md` to `m6.md`, `m4e-retirement.md`,
-  `m4f.md`, `m4g.md`) and in `design.md` section 12. Update the one the change belongs to.
+- Milestone work is recorded in its milestone document (`rollout/heartbeat.md` to `rollout/generated-docs.md`, `rollout/bash-failover-retirement.md`,
+  `rollout/gitea-move.md`, `rollout/second-backup.md`) and in `design.md` section 12. Update the one the change belongs to.
 - Servers have one name each, Greek (Atlas, Heracles, Hestia, Iolaus, Prometheus, Talos): in prose, config,
   commands and tests alike. The old provider-style names are retired.
 - `hermes docs` writes the generated infra reference in `rootiest-ai-private`. When a change

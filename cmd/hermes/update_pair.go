@@ -29,7 +29,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
-// A live pair's update (hermes #310; docs/m4.md, "Updating a live pair"). The host that runs `hermes update <service>` (or the pair's lead, the
+// A live pair's update (hermes #310; docs/rollout/failover.md, "Updating a live pair"). The host that runs `hermes update <service>` (or the pair's lead, the
 // replica's source, in the scheduled run) coordinates it; every copy, its own included, does its part as a pairAgent, asked over the signed
 // POST /v1/update/pair, the channel a group's home already uses to have its backups follow an update (POST /v1/update/sync). Each host runs the
 // steps on its own Docker with its own state database, kill switch, pending file and maintenance window, as for any update of it.

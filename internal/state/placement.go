@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Placement is the stored owner of one failover group (docs/m4.md, M4a).
+// Placement is the stored owner of one failover group (docs/rollout/failover.md, M4a).
 type Placement struct {
 	Group  string
 	Owner  string
@@ -25,7 +25,7 @@ type Marker struct {
 	Seen    time.Time
 }
 
-// GroupMarker is what a backup of a group last said about the group's promoted marker (docs/m4f.md, docs/m4g.md): a host that backs up two groups
+// GroupMarker is what a backup of a group last said about the group's promoted marker (docs/rollout/gitea-move.md, docs/rollout/second-backup.md): a host that backs up two groups
 // has a marker for each, and a group with two backups a marker on each, so the word is kept per group and backup.
 type GroupMarker struct {
 	Group string

@@ -133,7 +133,7 @@ func TestTheSelfFenceRemembersAcrossARestart(t *testing.T) {
 	}
 }
 
-// The self-fence reads the decider's marker for the group asked about (docs/m4g.md): atlas's single marker is group b's, and would be read as group
+// The self-fence reads the decider's marker for the group asked about (docs/rollout/second-backup.md): atlas's single marker is group b's, and would be read as group
 // c's once atlas decides c. A build with only the single marker is read by that, as before.
 func TestTheDecidersMarkerIsReadByGroup(t *testing.T) {
 	v := placement.View{Host: "atlas", Marker: &placement.Marker{Path: "docker/failover/PROMOTED-REV", Present: true},

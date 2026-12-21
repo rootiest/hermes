@@ -206,7 +206,7 @@ func TestMaintenancePage(t *testing.T) {
 	}
 }
 
-// A drill's scope covers every backup of the group (docs/m4g.md): a later backup's copies are the group's too.
+// A drill's scope covers every backup of the group (docs/rollout/second-backup.md): a later backup's copies are the group's too.
 func TestPlannedScopeCoversEveryBackup(t *testing.T) {
 	e := newPlannedEnv(t, "heracles")
 	y := strings.NewReplacer("  heracles: {tailnet: 100.64.0.2", "  iolaus: {tailnet: 100.64.0.5, role: worker}\n  heracles: {tailnet: 100.64.0.2",

@@ -65,7 +65,7 @@ func TestUpgradeFrom8AddsPlacement(t *testing.T) {
 	}
 }
 
-// docs/m4f.md: a host that is the first backup of two groups has a marker for each, so the word is kept per group. They live in the same table as
+// docs/rollout/gitea-move.md: a host that is the first backup of two groups has a marker for each, so the word is kept per group. They live in the same table as
 // the host rows (a new table would have bumped the schema, and a rolled-back Hermes refuses a schema it does not know), apart from them.
 func TestGroupMarkersLiveBesideTheHostMarkers(t *testing.T) {
 	d, _ := open(t)
@@ -90,7 +90,7 @@ func TestGroupMarkersLiveBesideTheHostMarkers(t *testing.T) {
 	}
 }
 
-// docs/m4g.md: a group's later backup has a word of its own beside the first backup's, and a word keeps the promotion's time in the present column
+// docs/rollout/second-backup.md: a group's later backup has a word of its own beside the first backup's, and a word keeps the promotion's time in the present column
 // (non-zero is present to a build that knows only present or not).
 func TestAWordPerBackupWithThePromotionsTime(t *testing.T) {
 	d, _ := open(t)

@@ -1,6 +1,6 @@
-# M1: heartbeat parity
+# Heartbeat parity (M1)
 
-Status: **done (2026-10-16)** on every host except Talos, which cannot run Hermes and keeps the old heartbeat. Hermes serves the pages on 8098 and the status page reads 8098; see "What happened" below. Part of [design.md](design.md), section 12.
+Status: **done (2026-10-16)** on every host except Talos, which cannot run Hermes and keeps the old heartbeat. Hermes serves the pages on 8098 and the status page reads 8098; see "What happened" below. Part of [design.md](../design.md), section 12.
 
 **Goal:** Hermes takes over what the bash heartbeat (`rootiest-hub/deploy/heartbeat`) does, host by host, so the hub and the status page change
 **nothing** while the busybox container and the per-minute `report.sh` cron job retire. **Exit:** on every host Hermes has served the same pages as the old

@@ -46,7 +46,7 @@ Non-goals
 Hermes is the thing that must keep working during an outage, so these are rules the code enforces and the tests prove.
 
 1. **Fail static.** If Hermes crashes, hangs or loses contact, services keep running and nothing is stopped automatically. A missing
-   heartbeat raises an alert; it never triggers a failover. The one exception is the **self-fence** (m4.md, M4d): a home that sees neither the
+   heartbeat raises an alert; it never triggers a failover. The one exception is the **self-fence** (rollout/failover.md, M4d): a home that sees neither the
    internet nor its decider for longer than the time before its group could first be promoted stops its own copies of that group, because the
    rest of the fleet may be about to move them; it starts them again only when it can tell the group has not moved.
 2. **Never two writers.** A service is started on a host only when the placement record names that host with the current epoch, and a host
@@ -191,7 +191,7 @@ mechanism, what gets recorded is the same:
 - Deployments that are byte-identical copies at a known path (Opengist's `logo.svg`, the Caddy static files) can later be verified by
   hashing the deployed file itself, with no record at all.
 
-*Refined 2026-10-16 (see [m2.md](m2.md), M2e):* each host fetches upstream for the icons its own services declare (the witness only sends the digest). A service lists its icon **targets**, each naming the upstream file in
+*Refined 2026-10-16 (see [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), M2e):* each host fetches upstream for the icons its own services declare (the witness only sends the digest). A service lists its icon **targets**, each naming the upstream file in
 rootiest-icons it should equal (an SVG or one of the pre-rendered rasters) and how to read the deployed one: a file on the host, a file in a container, or the URL the service serves (which also covers logos set from a UI). The deployed bytes are hashed and compared with
 the upstream file's, so no record is needed and nothing can be forgotten. Deployment records (the source hash at deploy time) remain only for what cannot be read back, such as an API-only logo or a custom render that is not a copy of an upstream file.
 
@@ -365,16 +365,16 @@ Each stage ends in a state where the old scripts still work and can be switched 
 | Milestone | Delivers | Exit criteria |
 |---|---|---|
 | **M0** (done 2026-10-16) | Repo scaffold, manifest schema and `manifest check`, `hermes catalog` and the read-only API on every host (user service), `just deploy`, CI. No actions | Catalog matches `docker ps` on all five hosts; drift report understood; deploy and rollback exercised |
-| **M1** (done 2026-10-16, see [m1.md](m1.md)) | Heartbeat parity, status page reads the heartbeat pages | Outputs match the bash heartbeat on each host; old script retired host by host. Talos keeps the old heartbeat (HAOS cannot run Hermes) |
-| **M2** (done 2026-10-17, see [m2.md](m2.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
-| **M3** (done: Hermes's copies replaced the bash pulls at the replication cutover, 2026-10-22, see [m3.md](m3.md)) | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
+| **M1** (done 2026-10-16, see [rollout/heartbeat.md](rollout/heartbeat.md)) | Heartbeat parity, status page reads the heartbeat pages | Outputs match the bash heartbeat on each host; old script retired host by host. Talos keeps the old heartbeat (HAOS cannot run Hermes) |
+| **M2** (done 2026-10-17, see [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
+| **M3** (done: Hermes's copies replaced the bash pulls at the replication cutover, 2026-10-22, see [rollout/replication.md](rollout/replication.md)) | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
 | **M3.5** (built in slices M3.5a to d, see [notify.md](notify.md); its action buttons went live with M4) | One notification function in the binary: notifiers (ntfy, MQTT, Mattermost) and severity routes in the manifest with endpoint and channel failover, `hermes notify`, `POST /v1/notify`, a key on every host | Every existing alert goes through it; a drill with the first ntfy endpoint blocked still delivers; the M4 simulator can assert on a fake notifier |
-| **M4** (done 2026-10-26: groups A and B taken over 2026-10-22 and the bash failover retired 2026-10-23, the DNS flip, Gitea's group C; see [m4.md](m4.md), [flip.md](flip.md), [m4g.md](m4g.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
-| **M5** (done 2026-10-27, see [m5.md](m5.md)) | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
-| **M6** (done 2026-10-28, see [m6.md](m6.md)) | Docs generated from the catalog; infra skills use the API. Iolaus stays for now (the owner, 2026-10-27; its retirement is decided later) | `rootiest-ai-private` facts reduced to narrative |
+| **M4** (done 2026-10-26: groups A and B taken over 2026-10-22 and the bash failover retired 2026-10-23, the DNS flip, Gitea's group C; see [rollout/failover.md](rollout/failover.md), [flip.md](flip.md), [rollout/second-backup.md](rollout/second-backup.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
+| **M5** (done 2026-10-27, see [rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md)) | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
+| **M6** (done 2026-10-28, see [rollout/generated-docs.md](rollout/generated-docs.md)) | Docs generated from the catalog; infra skills use the API. Iolaus stays for now (the owner, 2026-10-27; its retirement is decided later) | `rootiest-ai-private` facts reduced to narrative |
 
 The Gitea move (issue #55 in `rootiest-ai-private`) became the pilot of M4, so the group C bash scripts were never written: Gitea moved to
-Prometheus on 2026-10-24 as group C ([m4f.md](m4f.md)).
+Prometheus on 2026-10-24 as group C ([rollout/gitea-move.md](rollout/gitea-move.md)).
 
 ## 13. Decisions and open questions
 
@@ -397,6 +397,6 @@ Still open (reviewed 2026-10-28, after M6):
    port `8421`, tag `tag:hermes` for hosts and `device_tags: [tag:server]` in the manifest's `access` block. Settled in practice;
    [api.md](api.md) still calls the port a placeholder, so changing it is a decision of its own.
 2. **Witness adoption by button**, with the witness-silence time and the approval wording per host in the manifest. Not built
-   ([m4.md](m4.md), "Not in M4").
+   ([rollout/failover.md](rollout/failover.md), "Not in M4").
 3. **The status page and the catalog.** Since M1 the status page reads each host's heartbeat pages, not `/v1/fleet`, so no cache on the witness
-   was needed. Reading Hermes's catalog instead of rootiest-hub's `config/catalog.json` is later work ([m6.md](m6.md), "Not in M6").
+   was needed. Reading Hermes's catalog instead of rootiest-hub's `config/catalog.json` is later work ([rollout/generated-docs.md](rollout/generated-docs.md), "Not in M6").

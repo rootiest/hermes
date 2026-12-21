@@ -247,7 +247,7 @@ func TestTheFenceFollowsTheKillSwitchLive(t *testing.T) {
 	}
 }
 
-// The fence reads the group's marker as the backup last said it (docs/m4f.md: a host that backs up two groups has one each). A row kept by host, from
+// The fence reads the group's marker as the backup last said it (docs/rollout/gitea-move.md: a host that backs up two groups has one each). A row kept by host, from
 // before group markers, is one word for every group the host backs up, and is not read: no word about the group is not heard.
 func TestTheFenceReadsTheGroupsOwnMarker(t *testing.T) {
 	ctx := context.Background()
@@ -281,7 +281,7 @@ func TestTheFenceReadsTheGroupsOwnMarker(t *testing.T) {
 	}
 }
 
-// docs/m4g.md: with two backups the fence reads the owner's word, which for a later backup is kept under the group and host. The first backup's word
+// docs/rollout/second-backup.md: with two backups the fence reads the owner's word, which for a later backup is kept under the group and host. The first backup's word
 // says nothing of a promotion to the second, and the fence names the owner.
 func TestTheFenceReadsTheOwnersWord(t *testing.T) {
 	r := newRig(t)
@@ -290,7 +290,7 @@ func TestTheFenceReadsTheOwnersWord(t *testing.T) {
 	if err := r.db.SetPlacement(ctx, state.Placement{Group: "b", Owner: "iolaus", Epoch: 2, Since: r.now.Add(-5 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	// the first backup's word that it has the marker (a race, docs/m4g.md D3) is not the owner's
+	// the first backup's word that it has the marker (a race, docs/rollout/second-backup.md D3) is not the owner's
 	if err := r.db.SetGroupMarker(ctx, state.GroupMarker{Group: "b", Present: true, Seen: r.now}); err != nil {
 		t.Fatal(err)
 	}

@@ -238,17 +238,17 @@ func MakeReadable(root executor.Root, homeDir string, paths []string, uid, gid i
 type Backup struct {
 	M       *manifest.Manifest
 	Group   string
-	Self    string // the backup the plans run on: any of the group's (docs/m4g.md)
+	Self    string // the backup the plans run on: any of the group's (docs/rollout/second-backup.md)
 	HomeDir string
 	Steps   *executor.Steps
 	Lender  *replicate.Lender
 	Asker   Asker
-	// StandbyReport makes the standby readiness check and records and tells what it found (docs/m4.md). It is the promotion's first step and it never
+	// StandbyReport makes the standby readiness check and records and tells what it found (docs/rollout/failover.md). It is the promotion's first step and it never
 	// stops the promotion: a promotion with a known gap (a service that cannot start) beats none. nil: no such step.
 	StandbyReport func(ctx context.Context)
-	// Quiet asks the home to stop (and, undone, start) the group's services: a move's first change (docs/m4f.md). HTTPAsker.
+	// Quiet asks the home to stop (and, undone, start) the group's services: a move's first change (docs/rollout/gitea-move.md). HTTPAsker.
 	Quiet Quiescer
-	// LastCopy takes the stopped home's last copy of a service's data and installs it here: a move's (docs/m4f.md).
+	// LastCopy takes the stopped home's last copy of a service's data and installs it here: a move's (docs/rollout/gitea-move.md).
 	LastCopy func(ctx context.Context, service string) error
 	UID      int // Hermes's user, for MakeReadable
 	GID      int
@@ -314,7 +314,7 @@ func (b Backup) group() (manifest.FailoverGroup, error) {
 }
 
 // stopHere are the group's promote.stop services that run on this backup: the list names them for every backup, and each stops and starts only
-// its own (docs/m4g.md; the compose directory alone could be another host's service of the same name).
+// its own (docs/rollout/second-backup.md; the compose directory alone could be another host's service of the same name).
 func (b Backup) stopHere(g manifest.FailoverGroup) []string {
 	var out []string
 	if g.Promote != nil {
@@ -423,7 +423,7 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps}, nil
 }
 
-// MovePlan is a planned move of the group to its first backup (docs/m4f.md, P2): the owner's command, not a decision, and a promotion's steps but
+// MovePlan is a planned move of the group to its first backup (docs/rollout/gitea-move.md, P2): the owner's command, not a decision, and a promotion's steps but
 // for two things. The home stops the group's services first, so nothing writes there any more; and each service's data is the stopped home's last
 // copy, taken and installed now, not the standby's last scheduled one. The promoted marker is set before that copy, so that this host's own
 // replica keeps away from what it installs (and, once the copies run, never installs over them). Before the first copy is healthy, any failure

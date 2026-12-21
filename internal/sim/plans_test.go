@@ -123,7 +123,7 @@ func TestACrashAtEveryStepOfTheFailback(t *testing.T) {
 }
 
 // A service that cannot start (its image is missing on the backup: 2026-10-22, kutt) costs only itself: the promotion is done and the group is
-// promoted, the others serve, and the failure is retried every minute (docs/m4.md, "A degraded promotion").
+// promoted, the others serve, and the failure is retried every minute (docs/rollout/failover.md, "A degraded promotion").
 func TestAServiceThatCannotStartCostsOnlyItself(t *testing.T) {
 	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
 	w.BrokenStep = "vaultwarden"

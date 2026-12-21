@@ -180,7 +180,7 @@ func TestAHostIsNamedByItsNickname(t *testing.T) {
 	}
 }
 
-// A later backup's copy in use (docs/m4g.md): atlas, group c's second backup, holds the group, and the replica that keeps its copy current must
+// A later backup's copy in use (docs/rollout/second-backup.md): atlas, group c's second backup, holds the group, and the replica that keeps its copy current must
 // not install over it. Before, only the first backup's marker was watched, and atlas would have been installed over while it served.
 func TestALaterBackupsMarkerHoldsTheInstall(t *testing.T) {
 	home := t.TempDir()

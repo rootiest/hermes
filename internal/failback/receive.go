@@ -30,7 +30,7 @@ func ReceiveID(group, ref string) (string, error) {
 	return group + "-" + KindReceive + "-" + ref, nil
 }
 
-// The home's plans for a drill of a real group (docs/m4.md, M4e): stop the group's writers here before the drill, so the home and the promoted
+// The home's plans for a drill of a real group (docs/rollout/failover.md, M4e): stop the group's writers here before the drill, so the home and the promoted
 // backup never write at once, and start them again if the drill ends without a failback.
 const (
 	KindQuiesce   = "quiesce"
@@ -98,7 +98,7 @@ func ServiceArchivePaths(m *manifest.Manifest, group, id string) []string {
 	return out
 }
 
-// ReceivePlan is the home's receive of a group's data from its backup (docs/m4.md, M4d, E3c), the Go form of failback-recv-*.sh: clear an
+// ReceivePlan is the home's receive of a group's data from its backup (docs/rollout/failover.md, M4d, E3c), the Go form of failback-recv-*.sh: clear an
 // earlier failback's leftovers, stop the group's services here (their undo starts nothing: until the data is in, the backup's copies are the
 // ones to run, and the backup starts them again when this plan is undone), pause the jobs that read the data, archive it, stage the backup's
 // copy, install it, start the services that go first and wait until they are healthy (the point of no return: from then on the home serves),

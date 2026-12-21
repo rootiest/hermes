@@ -997,12 +997,12 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 		}
 		for i, d := range s.Data {
 			if d.Kind == KindBoltDB && !coveredByTree(s.Data, d) {
-				add(fmt.Sprintf("%s.data[%d]", where, i), "is a BoltDB file: it is installed as part of a files tree that holds it and does not exclude it (docs/m3.md)")
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is a BoltDB file: it is installed as part of a files tree that holds it and does not exclude it (docs/rollout/replication.md)")
 			} else if d.Kind != KindSQLite && d.Kind != KindFiles && d.Kind != KindBoltDB && d.Kind != KindNone {
 				add(fmt.Sprintf("%s.data[%d]", where, i), "is %s: only SQLite databases, file trees and BoltDB inside one are installed so far", d.Kind)
 			}
 			if d.Volume != "" && d.Kind != KindNone {
-				add(fmt.Sprintf("%s.data[%d]", where, i), "is in a volume (%s): installing into a volume comes later (docs/m3.md)", d.Volume)
+				add(fmt.Sprintf("%s.data[%d]", where, i), "is in a volume (%s): installing into a volume comes later (docs/rollout/replication.md)", d.Volume)
 			}
 		}
 	}
@@ -1019,7 +1019,7 @@ func (m *Manifest) validateReplica(where string, s Service, add func(string, str
 			real++
 		case KindNone:
 		default:
-			add(fmt.Sprintf("%s.data[%d].kind", where, i), "%s cannot be replicated in M3 (docs/m3.md)", d.Kind)
+			add(fmt.Sprintf("%s.data[%d].kind", where, i), "%s cannot be replicated in M3 (docs/rollout/replication.md)", d.Kind)
 		}
 	}
 	if real == 0 {

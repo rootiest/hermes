@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package placement says which host serves each failover group (docs/m4.md, M4a). Placement is derived: a group is served by its home, unless one
-// of its backups has the group's promoted marker (the file a promotion writes); of two that have it, the one whose promotion is newer (docs/m4g.md,
+// Package placement says which host serves each failover group (docs/rollout/failover.md, M4a). Placement is derived: a group is served by its home, unless one
+// of its backups has the group's promoted marker (the file a promotion writes); of two that have it, the one whose promotion is newer (docs/rollout/second-backup.md,
 // D3). Every host asks each group's backups about their markers and keeps the last answers, so a host that stops answering is remembered as it was
 // (fail static).
 package placement
@@ -28,7 +28,7 @@ const StaleAfter = 5 * time.Minute
 // Service is a member of a group.
 type Service struct {
 	ID      string `json:"id"`
-	Adopted bool   `json:"adopted,omitempty"` // it names no group; the adoption rule put it here (docs/m4.md, decision 1)
+	Adopted bool   `json:"adopted,omitempty"` // it names no group; the adoption rule put it here (docs/rollout/failover.md, decision 1)
 }
 
 // Group is one failover group and who serves it.
@@ -78,7 +78,7 @@ type GroupMarker struct {
 	Path    string    `json:"path"`
 	Present bool      `json:"present"`
 	Since   time.Time `json:"since,omitzero"` // when the promotion began, as the marker says (zero: it does not)
-	// Superseded names the backup whose newer promotion superseded this one (docs/m4g.md, D3): the file is there, but it is no owner's, and it is
+	// Superseded names the backup whose newer promotion superseded this one (docs/rollout/second-backup.md, D3): the file is there, but it is no owner's, and it is
 	// answered as not present.
 	Superseded string `json:"superseded,omitempty"`
 }

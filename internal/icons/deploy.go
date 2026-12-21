@@ -25,7 +25,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
-// Deploying (docs/m5.md, M5f; the procedures of rootiest-icons docs/deployments.md): `hermes icons deploy` replaces a service's targets with
+// Deploying (docs/rollout/backups-and-icon-deploys.md, M5f; the procedures of rootiest-icons docs/deployments.md): `hermes icons deploy` replaces a service's targets with
 // their published upstream file. Each replaced file is backed up first, written by the adapter its verify names, and read back; a run's backup
 // folder holds the old files and deploy.json, which is the deployment record.
 
@@ -67,7 +67,7 @@ type Deployer struct {
 	// ServedBy is the host that serves a failover group now ("" when not known). A file of a group's service is written only where the group
 	// is served: one written on a host the group has left would be replaced by the failback.
 	ServedBy func(group string) string
-	// PocketIDKey is Pocket ID's admin API key (ROOTIEST_ID_API_KEY, on the workstation only: docs/m5.md, decision 5); "" refuses its targets.
+	// PocketIDKey is Pocket ID's admin API key (ROOTIEST_ID_API_KEY, on the workstation only: docs/rollout/backups-and-icon-deploys.md, decision 5); "" refuses its targets.
 	PocketIDKey string
 	BackupDir   string // where each applied run's folder is made
 	Now         func() time.Time

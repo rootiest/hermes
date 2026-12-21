@@ -47,7 +47,7 @@ type Staged struct {
 	Bytes                   int64 // fetched, databases included
 }
 
-// Stager fetches a backup's lent copies into a staging folder on the home (docs/m4.md, M4d, E3b), with every hash checked. A tree starts as hard
+// Stager fetches a backup's lent copies into a staging folder on the home (docs/rollout/failover.md, M4d, E3b), with every hash checked. A tree starts as hard
 // links to the home's own files (on the same filesystem; a copy where a link is not allowed, nothing where a file cannot be read), and only what
 // differs from the backup's manifest is fetched, each file under a temporary name renamed into place: a hard-linked file is replaced, never written,
 // so the home's own files are never touched. The staging copy is then walked again and must be the backup's manifest exactly.

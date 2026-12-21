@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package jobs lets Hermes see the cron jobs that stay bash (docs/m2.md, M2d). A crontab line is wrapped, `hermes job run <name> -- <command>`: the command
+// Package jobs lets Hermes see the cron jobs that stay bash (docs/rollout/tasks-and-icons.md, M2d). A crontab line is wrapped, `hermes job run <name> -- <command>`: the command
 // runs unchanged, with its input, output and exit code passed through, and the wrapper records when it started and finished and how it exited.
 //
 // The wrapper must never make a job worse. Whatever goes wrong with the recording (no state database, a read-only disk, a locked file) is a warning on

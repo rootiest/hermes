@@ -34,7 +34,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
-// shadowGroups are the groups this host decides and can check (docs/m4.md, M4c), by name.
+// shadowGroups are the groups this host decides and can check (docs/rollout/failover.md, M4c), by name.
 func shadowGroups(m *manifest.Manifest, self string) []string {
 	var out []string
 	for name, g := range m.FailoverGroups {
@@ -218,22 +218,22 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
        hermes failover check-standby [--json] <group>   whether this backup can start the group's services: compose files, external networks, images and
                                        build contexts, version skew against the home, standby data, disk, prune (read-only; exit 1 on a failure)
-       hermes failover takeover [--check] <group>   Hermes decides the group from now on (docs/m4.md, M4e): the takeover file on, once the live
+       hermes failover takeover [--check] <group>   Hermes decides the group from now on (docs/rollout/failover.md, M4e): the takeover file on, once the live
                                        decider runs, the home is healthy, the plans build and the standby is ready. --check only says whether it can be done now.
        hermes failover drill [--for 60m] start|home|end <group>   drill mode, on the group's decider: its home seen as down, then healthy again;
-                                       the real requests and plans follow (docs/m4.md, M4d E4e). A real group must be taken over first, and "start"
+                                       the real requests and plans follow (docs/rollout/failover.md, M4d E4e). A real group must be taken over first, and "start"
                                        has its home stop its services. It ends on its own after an hour.
        hermes failover fence <group>          what the home's fence sees and would do now: the backup's marker, how fresh, the copies running here
                                        (read-only; the daemon's fence is failover_groups.<g>.fence: off, dry-run (default) or on)
        hermes failover self-fence <group>     what the home's self-fence sees now: the internet, its decider (and what it says of the group),
                                        the pool when fenced, and what it would decide (read-only)
-       hermes failover move [--plan] <group>  a planned move of the group to this host, its first backup (docs/m4f.md): the home stops the
+       hermes failover move [--plan] <group>  a planned move of the group to this host, its first backup (docs/rollout/gitea-move.md): the home stops the
                                        group's services, their last copy is installed here, they start here, the group's DNS target is pointed here
        hermes failover hold <group> <why...>  a person is in charge of the group (on any of its deciders, which tells the others): nothing is
                                        promoted or failed back until hermes failover release <group>; the hold file takes the disabled
-                                       pool's place (docs/flip.md, step 4; docs/m4g.md, "A hold on every decider")
+                                       pool's place (docs/flip.md, step 4; docs/rollout/second-backup.md, "A hold on every decider")
 
-The shadow decider (docs/m4.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
+The shadow decider (docs/rollout/failover.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
 nothing.
 `
 
@@ -432,7 +432,7 @@ func failoverStatus(ctx context.Context, db *state.DB, dataDir string, asJSON bo
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Group, decider, where, since, req, lastChecks[s.Group], lastRun)
 	}
 	tw.Flush()
-	// a promotion that is done but could not start some services (docs/m4.md, "A degraded promotion"): said under the table, since it is the thing
+	// a promotion that is done but could not start some services (docs/rollout/failover.md, "A degraded promotion"): said under the table, since it is the thing
 	// a person has to act on
 	for _, s := range out {
 		var st failover.State
@@ -622,7 +622,7 @@ func firstNonEmpty(vs ...string) string {
 	return ""
 }
 
-// newLender is the lending window of a host that is a backup of some group (docs/m4.md, M4d E3), nil on any other. What a crashed run left is
+// newLender is the lending window of a host that is a backup of some group (docs/rollout/failover.md, M4d E3), nil on any other. What a crashed run left is
 // removed first: a window never survives a restart, the plan that opened it opens it again.
 func newLender(m *manifest.Manifest, self string) *replicate.Lender {
 	for _, g := range m.FailoverGroups {
@@ -635,7 +635,7 @@ func newLender(m *manifest.Manifest, self string) *replicate.Lender {
 	return nil
 }
 
-// failoverInstallRoot carries out a failback's install spec (docs/m4.md, M4d, E3c). It is what the receive plan runs as root in the helper
+// failoverInstallRoot carries out a failback's install spec (docs/rollout/failover.md, M4d, E3c). It is what the receive plan runs as root in the helper
 // container, not a command for a person: the plan writes the spec, mounts the home directory and this binary, and runs it.
 func failoverInstallRoot(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("failover install-root", flag.ContinueOnError)
@@ -672,7 +672,7 @@ func failoverInstallRoot(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// failoverPlan prints a group's plan as this host would run it (docs/m4.md, M4d, E4): its steps in order, the point of no return marked. It
+// failoverPlan prints a group's plan as this host would run it (docs/rollout/failover.md, M4d, E4): its steps in order, the point of no return marked. It
 // builds the plan and runs nothing.
 func failoverPlan(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("failover plan", flag.ContinueOnError)
@@ -758,7 +758,7 @@ func failoverPlan(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout, "↺: undone, newest first, when a later step fails before the point of no return")
 	for _, st := range p.Steps {
 		if st.Optional {
-			fmt.Fprintln(stdout, "After the point of no return a step that fails is recorded and the plan goes on; it ends done, promoted, with the services that did not start named and tried again (docs/m4.md, \"A degraded promotion\").")
+			fmt.Fprintln(stdout, "After the point of no return a step that fails is recorded and the plan goes on; it ends done, promoted, with the services that did not start named and tried again (docs/rollout/failover.md, \"A degraded promotion\").")
 			break
 		}
 	}
@@ -816,7 +816,7 @@ func shadowPlan(m *manifest.Manifest, group, self, home string) func(failover.Ki
 	}
 }
 
-// roomSteps are the steps of a promotion on host self, with its room check (docs/m4.md, E4c: budgets against memory less a margin) when the
+// roomSteps are the steps of a promotion on host self, with its room check (docs/rollout/failover.md, E4c: budgets against memory less a margin) when the
 // manifest gives the host's memory.
 func roomSteps(m *manifest.Manifest, group, self, home string) *executor.Steps {
 	st := &executor.Steps{Home: home}

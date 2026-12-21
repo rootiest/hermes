@@ -456,7 +456,7 @@ func TestAnUnreadableCrontabIsAWarningInAShellAndNotInTheDaemon(t *testing.T) {
 	}
 }
 
-// A group's second backup runs the same check (docs/m4g.md): with iolaus after heracles, the check runs there as on heracles, and its report is
+// A group's second backup runs the same check (docs/rollout/second-backup.md): with iolaus after heracles, the check runs there as on heracles, and its report is
 // about iolaus.
 func TestASecondBackupMayCheck(t *testing.T) {
 	c := readyHost(t)

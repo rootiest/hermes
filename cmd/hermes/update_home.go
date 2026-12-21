@@ -57,7 +57,7 @@ func (p pendingUpdate) all() []update.HomeItem {
 func pendingPath(group string) string { return filepath.Join(dataDir(), "update-"+group+".json") }
 
 // updateHome is `hermes update services --home <group>` on the group's home: what the registry has for its services now, and with --apply the
-// update of each, one at a time (docs/m4.md, "Updating the home").
+// update of each, one at a time (docs/rollout/failover.md, "Updating the home").
 func updateHome(m *manifest.Manifest, group, self, statePath string, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
 	db, err := state.Open(statePath)
 	if err != nil {
@@ -401,7 +401,7 @@ func checkMoves(ctx context.Context, plan *update.HomePlan, backups []string, ch
 // followUpdate asks every backup of the group to follow the update of it (img is the image it runs now; nil when it could not be read), and
 // judges each answer: the backup must hold the new image afterwards. An image of it that the backup left UNKNOWN (it took the home to run no
 // container of it: the home's catalog still listed the old one, hermes #259), SHIP, or did not plan at all is a failure, as a failed pull is.
-// Each backup is asked even when one before it did not follow (docs/m4g.md): a later backup left behind would promote an old image. Non-zero when
+// Each backup is asked even when one before it did not follow (docs/rollout/second-backup.md): a later backup left behind would promote an old image. Non-zero when
 // one did not follow.
 func followUpdate(ctx context.Context, backups []string, group, self string, it update.HomeItem, img *api.SyncImage,
 	ask func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error), record func(string), stdout, stderr io.Writer) int {

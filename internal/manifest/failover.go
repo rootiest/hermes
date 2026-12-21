@@ -11,37 +11,37 @@ import (
 	"slices"
 )
 
-// FailoverGroup is the unit that fails over and back (docs/m4.md): a home host and its ordered backups. Its services move together, and a person allows
+// FailoverGroup is the unit that fails over and back (docs/rollout/failover.md): a home host and its ordered backups. Its services move together, and a person allows
 // or rejects the move of the whole group.
 type FailoverGroup struct {
 	Home    string      `yaml:"home"`
 	Backups []string    `yaml:"backups"`
 	Notes   string      `yaml:"notes,omitempty"`
 	Check   *GroupCheck `yaml:"check,omitempty"` // how the decider tells that the home is down; without it the group is not judged
-	// Receive is how the home takes its data back in a failback (docs/m4.md, M4d, E3c); without it the group cannot fail back through Hermes.
+	// Receive is how the home takes its data back in a failback (docs/rollout/failover.md, M4d, E3c); without it the group cannot fail back through Hermes.
 	Receive *GroupReceive `yaml:"receive,omitempty"`
-	// Promote and Failback are the backups' part (docs/m4.md, M4d, E4): what a backup stops while it serves (each its own), and how a failback is
+	// Promote and Failback are the backups' part (docs/rollout/failover.md, M4d, E4): what a backup stops while it serves (each its own), and how a failback is
 	// checked.
 	Promote  *GroupPromote  `yaml:"promote,omitempty"`
 	Failback *GroupFailback `yaml:"failback,omitempty"`
-	// Drill marks a group that exists only to be drilled (docs/m4.md, M4d E4e): its services are throwaway, Hermes promotes and fails it back for
+	// Drill marks a group that exists only to be drilled (docs/rollout/failover.md, M4d E4e): its services are throwaway, Hermes promotes and fails it back for
 	// real but only in drill mode, on simulated checks, and the shadow and the placement leave it alone. It needs its own Marker, so the bash
 	// scripts' promoted marker on the first backup is never touched, and may have no check (or a check with no pool: nothing is pinned).
 	Drill bool `yaml:"drill,omitempty"`
-	// Fence is what the group's home does when the backup holds the group and its own copies run (docs/m4.md, "The fence"): "dry-run" (the default)
+	// Fence is what the group's home does when the backup holds the group and its own copies run (docs/rollout/failover.md, "The fence"): "dry-run" (the default)
 	// says what it would stop, "on" stops them, "off" does nothing. A drill group has no fence.
 	Fence string `yaml:"fence,omitempty"`
-	// SelfFence is what the group's home does when it sees neither the internet nor its decider (docs/m4.md, "The self-fence"): "on" stops its
+	// SelfFence is what the group's home does when it sees neither the internet nor its decider (docs/rollout/failover.md, "The self-fence"): "on" stops its
 	// copies one minute before the earliest possible promotion and starts them again once it can tell the group has not moved, "dry-run" (the
 	// default) says what it would do, "off" does nothing. A drill group has none.
 	SelfFence string `yaml:"self_fence,omitempty"`
 	// Decider is the host that judges this group first, when it is not the one the rule gives (the witness, unless the witness is the group's home:
 	// then the first backup). A live decider must be one of the backups, where the plans run (asking another host to run them is not built), so a
-	// group none of whose backups is the witness names one here (group C of the Gitea pilot, docs/m4f.md). The group's other backups decide after
-	// it, in order (Deciders, docs/m4g.md).
+	// group none of whose backups is the witness names one here (group C of the Gitea pilot, docs/rollout/gitea-move.md). The group's other backups decide after
+	// it, in order (Deciders, docs/rollout/second-backup.md).
 	Decider string `yaml:"decider,omitempty"`
 	// Marker is the group's own promoted marker, the same path on every backup (a path like a host's promoted_marker); without it the group uses its
-	// first backup's promoted_marker, which can then speak for that one group only. A group with a second backup needs one (docs/m4g.md).
+	// first backup's promoted_marker, which can then speak for that one group only. A group with a second backup needs one (docs/rollout/second-backup.md).
 	Marker string `yaml:"marker,omitempty"`
 }
 
@@ -99,7 +99,7 @@ type StartFirst struct {
 	Healthy string `yaml:"healthy"`
 }
 
-// GroupCheck is what the decider probes (the three checks of docs/m4.md): URL over HTTPS at the home's public address (any HTTP answer, a 5xx too,
+// GroupCheck is what the decider probes (the three checks of docs/rollout/failover.md): URL over HTTPS at the home's public address (any HTTP answer, a 5xx too,
 // means alive), the home's tailnet address with tailscale ping, and the home's Cloudflare load balancer Pool.
 type GroupCheck struct {
 	URL  string `yaml:"url"`
@@ -121,7 +121,7 @@ const NoFailover = "none"
 // Membership is how a service belongs to a failover group.
 type Membership struct {
 	Group string // "" when it is in none
-	// Adopted is true when the service names no group and the adoption rule put it in this one (docs/m4.md, decision 1).
+	// Adopted is true when the service names no group and the adoption rule put it in this one (docs/rollout/failover.md, decision 1).
 	Adopted bool
 	// Uncovered is set (with Group "") when the service names no group, would be adopted by Candidate, but has no copy on its first backup: it is not
 	// promoted.
@@ -147,7 +147,7 @@ func (m *Manifest) Decider(group string) string {
 	return g.Backups[0]
 }
 
-// Deciders are the hosts that judge a group, in order (docs/m4g.md): its Decider, then the group's other backups as listed. A decider after the
+// Deciders are the hosts that judge a group, in order (docs/rollout/second-backup.md): its Decider, then the group's other backups as listed. A decider after the
 // first judges a promotion only while every one before it cannot act.
 func (m *Manifest) Deciders(group string) []string {
 	d := m.Decider(group)
@@ -445,7 +445,7 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 		switch {
 		case s.Home != "":
 			// a home service: the group's home, and its fallbacks start with the group's backups in the same order (they say where its copy is
-			// kept). More after them are copies the group never promotes to: a planned move's target (docs/m4f.md, P1)
+			// kept). More after them are copies the group never promotes to: a planned move's target (docs/rollout/gitea-move.md, P1)
 			if s.Home != g.Home {
 				add(where, "group %s's home is %s, the service's is %s", s.Failover, g.Home, s.Home)
 			} else if len(s.Fallbacks) < len(g.Backups) || !slices.Equal(s.Fallbacks[:len(g.Backups)], g.Backups) {

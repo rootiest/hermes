@@ -27,7 +27,7 @@ type Source interface {
 	ScanStatus() (attempt, ok time.Time, err error)
 }
 
-// Server serves the heartbeat pages the status page reads (docs/m1.md). It is unauthenticated, like the heartbeat it replaces, and is
+// Server serves the heartbeat pages the status page reads (docs/rollout/heartbeat.md). It is unauthenticated, like the heartbeat it replaces, and is
 // meant to be bound to the host's tailnet address only.
 type Server struct {
 	Source   Source

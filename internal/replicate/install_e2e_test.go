@@ -249,7 +249,7 @@ func TestReplaceFileCreatesAMissingStandby(t *testing.T) {
 	}
 }
 
-// docs/m4f.md P2, a planned move: the stopped home takes its last generation now (TakeNow), and the target installs it at once (InstallNow), only
+// docs/rollout/gitea-move.md P2, a planned move: the stopped home takes its last generation now (TakeNow), and the target installs it at once (InstallNow), only
 // a generation taken after the stop, never while the copy runs here, with no wait for the schedule.
 func TestAMovesLastCopyIsTakenAndInstalledNow(t *testing.T) {
 	w, in := installWorld(t)

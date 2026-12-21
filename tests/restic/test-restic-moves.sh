@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests deploy/restic/backup.sh with the move files run.sh writes from `hermes backup job` (hermes docs/m5.md, M5d): a directory of a failover
+# Tests deploy/restic/backup.sh with the move files run.sh writes from `hermes backup job` (hermes docs/rollout/backups-and-icon-deploys.md, M5d): a directory of a failover
 # group served here is backed up and reported even where an exclude names it; a report of a group served elsewhere is not written; with no
 # move files the run is as before.
 set -u

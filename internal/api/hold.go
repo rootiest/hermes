@@ -13,7 +13,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 )
 
-// Holder keeps this host's holds of the failover groups it decides (docs/m4g.md, "A hold on every decider").
+// Holder keeps this host's holds of the failover groups it decides (docs/rollout/second-backup.md, "A hold on every decider").
 type Holder interface {
 	// Hold is this host's hold of group, as its hold file says.
 	Hold(group string) (failover.HoldWord, error)

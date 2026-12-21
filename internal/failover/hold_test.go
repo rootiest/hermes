@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Group C's deciders, heracles then atlas, each holding as it heard the other (docs/m4g.md, "A hold on every decider").
+// Group C's deciders, heracles then atlas, each holding as it heard the other (docs/rollout/second-backup.md, "A hold on every decider").
 func TestSyncHold(t *testing.T) {
 	none := HoldWord{}
 	onH := HoldWord{Held: true, Why: "disks", By: "heracles"}

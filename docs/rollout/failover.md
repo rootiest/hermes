@@ -1,6 +1,6 @@
-# M4: the controller, the flip and failover proven in a simulator
+# The controller, the flip and failover proven in a simulator (M4)
 
-Status: **plan, decisions made by the owner on 2026-10-18** (at the end). Part of [design.md](design.md), sections 3, 6, 7.3 to 7.6, 10 and 12.
+Status: **plan, decisions made by the owner on 2026-10-18** (at the end). Part of [design.md](../design.md), sections 3, 6, 7.3 to 7.6, 10 and 12.
 
 **Goal.** Hermes takes over failover and failback from the bash watchers in `rootiest-hub/deploy/failover/`, with the same policy, and proves it in a
 simulator before it is trusted with a live service. **Exit** (design.md section 12): all simulator scenarios pass, a live drill per service class, and
@@ -66,7 +66,7 @@ requests; Tailscale identity on the API; the kill switch and `mode: off | dry-ru
 - **The policy** (`internal/failover`): `core.sh` as a pure state machine, `Step(state, observation, now) -> (state, []Action)`, on a fake clock. No
   IO. Its tests are the 18 bash scenarios translated one to one (the golden tests), plus the cases the bash cannot express.
 - **The checks**: the three probes (public HTTPS with a forced resolve, `tailscale ping`, and the third) and the blind counter. The third was the
-  Cloudflare pool's state, read with a token on each decider; since the flip ([flip.md](flip.md), step 5, 2026-10-26) it is the witnesses' view
+  Cloudflare pool's state, read with a token on each decider; since the flip ([flip.md](../flip.md), step 5, 2026-10-26) it is the witnesses' view
   of the home's check URL, and the plans point the group's DNS target with the decider's DNS token where they pinned and unpinned the pool. A
   pool is still accepted in the manifest (`check.pool` with the `cloudflare` block), and no group has one.
 - **Approvals**: the request goes out through `hermes notify` with signed buttons (Allow, Reject) instead of the `failover-reply` topic, and to MQTT as
@@ -76,10 +76,10 @@ requests; Tailscale identity on the API; the kill switch and `mode: off | dry-ru
   stop, move the data home, check, unpin, clear), each with its undo. The data move on failback replaces the forced-command SSH keys with the Hermes
   API and the helper container of M3 (Portainer's root-owned files included), backed up first as today.
 - **Fencing and the boot guard** (`internal/fence`, built): each real group's home runs a fence that looks every 30 seconds. It is what `boot-guard.sh`
-  did once at boot (retired 2026-10-23, docs/m4e-retirement.md Phase 2), done continuously, and it only ever **stops**: it has no way to start anything. The policy is one pure function, `fence.Decide`,
+  did once at boot (retired 2026-10-23, docs/rollout/bash-failover-retirement.md Phase 2), done continuously, and it only ever **stops**: it has no way to start anything. The policy is one pure function, `fence.Decide`,
   which the daemon and the simulator both call, so what the simulator proves is what runs. It stops the home's copies of the group's services only when
   all of these hold:
-  - the placement names another owner, and that owner's marker was heard **within 2 minutes** (with two backups, the one that holds it: [m4g.md](m4g.md)) (fail static: a home that cannot hear the backup changes
+  - the placement names another owner, and that owner's marker was heard **within 2 minutes** (with two backups, the one that holds it: [second-backup.md](second-backup.md)) (fail static: a home that cannot hear the backup changes
     nothing, as before);
   - the promotion has been the placement for **a minute** (a marker set a moment ago may not be a promotion under way);
   - the kill switch is off; and
@@ -95,8 +95,8 @@ requests; Tailscale identity on the API; the kill switch and `mode: off | dry-ru
   `hermes failover fence <group>` shows, read-only and whatever the mode, what the fence sees (the marker, how fresh, the receive, the copies running
   here) and what it would do. Self-fencing (a home that sees neither the internet nor its decider) is separate and not yet in the daemon.
 - **The flip** (design.md 7.5): for groups A and B the flip was the Cloudflare pool pin; since 2026-10-23 it is a DNS target Hermes points
-  ([flip.md](flip.md)), and since 2026-10-26 there are no pools (step 5: groups A and B drilled without them, the load balancers deleted). The Gitea pilot needs no Caddy upstream snippet or SSH shim on the edges: Prometheus serves it
-  behind a target of its own ([m4f.md](m4f.md)).
+  ([flip.md](../flip.md)), and since 2026-10-26 there are no pools (step 5: groups A and B drilled without them, the load balancers deleted). The Gitea pilot needs no Caddy upstream snippet or SSH shim on the edges: Prometheus serves it
+  behind a target of its own ([gitea-move.md](gitea-move.md)).
 - **The simulator** (`internal/sim`): virtual hosts, each with a fake Docker, file system, clock and network (partitions, crashes, a hung service, a
   dead Cloudflare), running the real policy and executor against fakes of the probes and the notifier. The invariants of design.md section 3 are
   checked after every step of every scenario.
@@ -220,7 +220,7 @@ skew, `hermes failover check-standby`), and the promoted marker is absent. It is
 
 Both real groups were taken over from their bash watchers on 2026-10-22 (group B at 03:30 UTC, group A at 03:59 UTC). Then the takeover also
 commented out the watcher's cron line under the watcher's own lock (`failover_groups.<g>.watcher: {script, lock}` in the manifest), and
-`hermes failover handback` was its reverse. Once the bash failover was retired (docs/m4e-retirement.md), `handback` had nothing to hand back to
+`hermes failover handback` was its reverse. Once the bash failover was retired (docs/rollout/bash-failover-retirement.md), `handback` had nothing to hand back to
 and was removed with the `watcher` key; a takeover now only switches Hermes on, as it would for a new group. To stop Hermes deciding a group, remove
 its takeover file (the live decider then does nothing for it) or set the kill switch.
 
@@ -399,7 +399,7 @@ the scheduled run is #278):
 - *The plan* is the home's (`UPDATE`, `CURRENT`, `LOCKED`, `BUILT`, `STOPPED`, `NOHEALTH`, `NOBACKUP`, `UNKNOWN`), one line per compose service
   (`immich/immich-server`), every compose service its own item even when two run the same image, plus two actions of its own below (`BUSY`,
   `PAIRED`). The data archived is the service's `data` paths (not in a Docker volume), or its `update.archive` when the manifest sets one
-  ([manifest.md](manifest.md#updates)), and its databases' data folders, with its compose project stopped (above). The plan lists what each
+  ([manifest.md](../manifest.md#updates)), and its databases' data folders, with its compose project stopped (above). The plan lists what each
   update archives, so the downtime can be judged before it is applied, and `--apply` says it again as each update starts. `--dry-run` changes nothing; `--json` (with `--dry-run`) prints `{"groups": [...], "local": {...}, "elsewhere": {...}}`. A
   service `version_lock` holds is updated within its tag only when it is named.
 - *Apply* (without `--dry-run`) updates each `UPDATE` item in turn, the images of one project together (above), as an `update` plan
@@ -436,7 +436,7 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
   `16.16-alpine` moves to `16.17-alpine`, never to `16.17` or `17-alpine`. A **pre-release** (a suffix part `rc1`, `beta`, `alpha.2`, `dev`,
   `nightly`, `snapshot`, `canary`, `edge`, `preview`, ...) is never a candidate. A tag is **moving** when it is not a version (`latest`, `stable`)
   or when more precise releases extend it (`v3` while `v3.4.1` exists, `postgres:16` while `16.16` exists); otherwise it **pins** a version.
-- *The range* is the manifest's `update` ([manifest.md](manifest.md#updates)): `patch` (the same major and minor), `minor` (the same major) or
+- *The range* is the manifest's `update` ([manifest.md](../manifest.md#updates)): `patch` (the same major and minor), `minor` (the same major) or
   `none` (updated by hand: nothing is applied, not even a new image for the same tag; the plan says `MANUAL` and what it would have taken).
   Unset, nothing changes from #276: the compose file's tag is kept and newer versions are reported. The numbers are read as major.minor.patch in
   the order written: a two-number version (`postgres:16.16`) has no patch level, so `patch` allows nothing newer and `minor` allows `16.17`.
@@ -506,7 +506,7 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
   instead, for the same index digest Docker pulls by. A registry that has no such image reads a bare name as built there (`BUILT`); any other
   failure leaves the service `UNKNOWN` with both reasons, never `BUILT` (an image with a bare name, `eclipse-mosquitto`, was once misread so).
 
-**The scheduled update (#278, 2026-11-23).** The host's `update` task (`maintenance.update`, [tasks.md](tasks.md#update)) runs
+**The scheduled update (#278, 2026-11-23).** The host's `update` task (`maintenance.update`, [tasks.md](../tasks.md#update)) runs
 `hermes update --dry-run all` as its plan and `hermes update all` as its apply, on its schedule (a night slot), with `mode: off | dry-run | on` and the kill
 switch. It applies the in-range updates one service at a time, with every rule of the command (runners idle, live pairs together on their
 lead, backups that must follow, the window, the rollback), and stops at the first service that does not end well. After each scheduled run it sends **one digest**:
@@ -559,7 +559,7 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
      stay until their time is up.
   5. **Release** every copy: the claim, the hold and the window end, and the replica's next install (within its schedule) carries the source's
      data, now of the new version, to the receivers.
-- *The channel* is the signed `POST /v1/update/pair` ([api.md](api.md)), the request a group's home already makes to have its backups follow an
+- *The channel* is the signed `POST /v1/update/pair` ([api.md](../api.md)), the request a group's home already makes to have its backups follow an
   update (`POST /v1/update/sync`), not SSH. The scheduled run happens in the daemon on the lead, unattended: Hermes holds a host key on every host
   and each verifies the others' signatures against the keys the owner signed into the manifest, while SSH between the servers is the owner's
   (deploy runs it from the workstation, with a key that needs a touch) and no host has a login on another. Each copy also runs its part as
@@ -705,7 +705,7 @@ home's receive: the invariants hold every minute and the group ends where it sho
   afresh after the home had served moved stale data over it: writes lost); a plan that failed short of it (an undo failed) stops every new plan of
   its kind until a person has looked (`ErrNeedsPerson`). A named plan asked again (the home's receive) carries on the same way.
 - *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`).
-- *The fence* (docs/m4.md's continuous boot guard, `internal/fence`) leaves a home alone once its receive of the current promotion's
+- *The fence* (docs/rollout/failover.md's continuous boot guard, `internal/fence`) leaves a home alone once its receive of the current promotion's
   data has begun (`ReceiveHolds`): the backup's marker is still there until the failback clears it, and fencing then would stop the copies that
   serve.
 
@@ -807,7 +807,7 @@ forced-command keys are retired.
 
 *Done (2026-10-23).* Group B was taken over on 2026-10-22 at 03:30 UTC and group A at 03:59 UTC, each drilled both ways (group A twice, once
 with a real reboot of Atlas mid-promotion for the fence), and watched for 24 hours. The bash failover was then retired in three phases
-(docs/m4e-retirement.md, hermes #143): the watchers, pulls, their keys, broker user, Cloudflare tokens and Home Assistant automations (Phase 1);
+(docs/rollout/bash-failover-retirement.md, hermes #143): the watchers, pulls, their keys, broker user, Cloudflare tokens and Home Assistant automations (Phase 1);
 the boot guards and their sync keys (Phase 2); the scripts in rootiest-hub, `handback`, the manifest's `watcher` keys and `installed_stamp`
 guards (Phase 3).
 
@@ -839,20 +839,20 @@ written during the drill is on the home afterwards, and ntfy's `user.db` comes b
 
 *The watch is shorter than first planned.* It was 72 hours of `hermes failover report` exiting 0 with a drill; the report has no bash decisions to
 compare once the watcher is off, so the gate after takeover is the drill and then **24 hours** with the live runner's checks agreeing with
-`watch-*.sh --check` run by hand and no alert, shortened by the owner on 2026-10-22 as the replication window was (docs/m3.md, "The window").
+`watch-*.sh --check` run by hand and no alert, shortened by the owner on 2026-10-22 as the replication window was (docs/rollout/replication.md, "The window").
 
 *Not a blocker for group B:* the self-fence and continuous boot guard were not built in Hermes then (the simulator models them). The bash
 `boot-guard.sh` kept running until the fence was built, drilled on both groups and set `on`; the boot guards were retired on 2026-10-23
-(docs/m4e-retirement.md, Phase 2). The self-fence was built on 2026-10-23 (above, "Closing the split-tailnet gap"). The split-tailnet gap stays
+(docs/rollout/bash-failover-retirement.md, Phase 2). The self-fence was built on 2026-10-23 (above, "Closing the split-tailnet gap"). The split-tailnet gap stays
 as closed as the second opinion makes it, which is better than the bash watchers.
 
 ### M4f: the Gitea pilot (M)
 A planned move of Gitea to Prometheus as a group of one, the capacity check (design.md 7.3), then the move itself through the same code as a failover
-with a different trigger. Plan: [m4f.md](m4f.md) (2026-10-23). Since the DNS flip ([flip.md](flip.md)) Prometheus serves Gitea itself behind a
+with a different trigger. Plan: [gitea-move.md](gitea-move.md) (2026-10-23). Since the DNS flip ([flip.md](../flip.md)) Prometheus serves Gitea itself behind a
 group target of its own, so the Caddy upstream snippet and SSH shim on the edges that this milestone first named are not needed.
 
 ### M4g: a third tier, for an outage of the provider (M to L)
-Done for group C (Atlas its second backup, drilled 2026-10-26): [m4g.md](m4g.md).
+Done for group C (Atlas its second backup, drilled 2026-10-26): [second-backup.md](second-backup.md).
 For a service that must survive both RackNerd hosts going down at once (Atlas and Heracles share a provider): a group with a second backup on another
 provider, `backups: [heracles, prometheus]`. The manifest already takes the list; failover goes to the first backup that is healthy, holds a fresh
 copy and has room. It comes after M4e (Hermes keeps the placement itself, so the second backup needs no bash marker) and the Gitea pilot (Prometheus
@@ -888,7 +888,7 @@ per-service moves other than the pilot, witness adoption by button and its epoch
      Joplin on Atlas today) is **not** promoted, because starting an empty copy is worse than leaving it down; the notice says it is uncovered.
    - Never adopted: services on a standalone host, `live` services (they run everywhere), and services marked `failover: none` (deliberately left
      where they are; no notice). (The manifest's fields are `failover_groups` and a service's `failover`, because `group` already joins Compose
-     projects into one stack; see [manifest.md](manifest.md).)
+     projects into one stack; see [manifest.md](../manifest.md).)
    - Said at deploy time (`hermes manifest check` notes each adopted or uncovered service) and once by the decider when it loads a manifest with one
      (a `warn` notification naming the services and the group, not repeated until the manifest changes). `hermes placement` marks them `adopted`.
 2. **The decider** is the witness, unless the witness is the group's home; then it is the group's first backup (today's arrangement: Heracles decides
@@ -898,7 +898,7 @@ per-service moves other than the pilot, witness adoption by button and its epoch
 4. **Approvals move to signed Hermes buttons**, MQTT kept; the old `failover-reply` topic is read only during the hand-over.
 5. **Group B is cut over before group A.**
 6. **Takeover is a command and local state**, not a manifest flag (2026-10-22): it has to happen between requests, with the watcher's cron line, and
-   `hermes failover handback` reversed it the same way (until 2026-10-23: removed with the bash side, docs/m4e-retirement.md Phase 3).
+   `hermes failover handback` reversed it the same way (until 2026-10-23: removed with the bash side, docs/rollout/bash-failover-retirement.md Phase 3).
 7. **A drill of a real group is stopped and started by Hermes**, through a signed request to the home (2026-10-22).
 8. **The fence is not a blocker for takeover;** it landed before the bash boot guards are retired (2026-10-22), as a dry run first.
 9. **The watch after takeover is 24 hours** with the drill, not 72 (2026-10-22), as the replication window was shortened.

@@ -25,7 +25,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// receiver runs this host's receive plans (docs/m4.md, M4d, E3c): a backup of a group this host is the home of asks, with a signed request, and
+// receiver runs this host's receive plans (docs/rollout/failover.md, M4d, E3c): a backup of a group this host is the home of asks, with a signed request, and
 // the plan runs in the background; the backup asks again for its status, which also resumes a plan a restart interrupted.
 type receiver struct {
 	ctx     context.Context
@@ -167,7 +167,7 @@ func (r *receiver) quiesceID(group, caller, ref string, start bool) (string, err
 	return failback.QuiesceID(group, kind, ref)
 }
 
-// Quiesce stops this host's services of the group (or starts them again) for a drill (docs/m4.md, M4e).
+// Quiesce stops this host's services of the group (or starts them again) for a drill (docs/rollout/failover.md, M4e).
 func (r *receiver) Quiesce(group, caller, ref string, start bool) (api.ReceiveStatus, error) {
 	id, err := r.quiesceID(group, caller, ref, start)
 	if err != nil {

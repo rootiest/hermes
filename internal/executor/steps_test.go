@@ -92,7 +92,7 @@ func TestMarkers(t *testing.T) {
 	if !there() {
 		t.Error("clear undone")
 	}
-	// the marker says when the promotion began (docs/m4g.md), and setting it again keeps that time: a resumed promotion is the same one
+	// the marker says when the promotion began (docs/rollout/second-backup.md), and setting it again keeps that time: a resumed promotion is the same one
 	at := time.Date(2026, 10, 26, 1, 2, 3, 0, time.UTC)
 	set.Undo(ctx)
 	s.Now = func() time.Time { return at }
@@ -287,7 +287,7 @@ func TestPointTargetReadsBackAndUndoesToTheHome(t *testing.T) {
 	}
 }
 
-// D3 (docs/m4g.md): a marker superseded by another backup's newer promotion keeps its time and says by whom; done twice, it says it once.
+// D3 (docs/rollout/second-backup.md): a marker superseded by another backup's newer promotion keeps its time and says by whom; done twice, it says it once.
 func TestASupersededMarker(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "PROMOTED-C")
 	at := time.Date(2026, 10, 26, 1, 0, 0, 0, time.UTC)

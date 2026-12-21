@@ -1,6 +1,6 @@
-# M5: backups and icon deploys
+# Backups and icon deploys (M5)
 
-Status: **plan, decided by the owner on 2026-10-26** (decisions at the end). Part of [design.md](design.md), section 12. **Progress
+Status: **plan, decided by the owner on 2026-10-26** (decisions at the end). Part of [design.md](../design.md), section 12. **Progress
 (2026-10-27):** every milestone done (below, "As it ran"; M5c is a wrapped cron job, not a task); the group B and group A drills passed
 (M5d). M5 is done.
 
@@ -18,7 +18,7 @@ half of M5 is `hermes icons deploy`: the icon changes that `rootiest-icons/docs/
 
 ## What exists today (surveyed 2026-10-26, read-only)
 
-The job code is in rootiest-hub, `deploy/restic/` ([its docs/backup.md](../../rootiest-hub/docs/backup.md)), installed per host from the
+The job code is in rootiest-hub, `deploy/restic/` ([its docs/backup.md](../../../rootiest-hub/docs/backup.md)), installed per host from the
 workstation by `install.sh <host>`. On each host, cron runs `run.sh`:
 1. `dumps.sh` on the host dumps every running Postgres and Mongo container (found by image).
 2. `backup.sh`, in the `restic-backup` image (restic 0.19.1, sqlite3, jq), copies every SQLite file with `VACUUM INTO` and runs
@@ -40,7 +40,7 @@ exclusive mode; documented and accepted). Retention is the last 6 snapshots, the
 
 **What Hermes does today.** It only passes the reports on. The host's `backups` in the manifest map each report file to a catalog service, and
 the heartbeat serves them as `/backup/<id>.json`. The status page rows warn after 26 hours without a backup. On Prometheus and Hestia the job
-is also declared under `jobs`, judged by the age of one report file (an "artifact" job, [tasks.md](tasks.md#cron-jobs)). Neither the
+is also declared under `jobs`, judged by the age of one report file (an "artifact" job, [tasks.md](../tasks.md#cron-jobs)). Neither the
 schedule nor the run is Hermes's.
 
 ## Findings

@@ -26,7 +26,7 @@ func Serves(ctx context.Context, check, public string) (bool, string) {
 }
 
 // Answers fetches a group's check URL at its home's public address and says whether anything answered at all, a 5xx too: the failover checks'
-// http (a home that answers is alive; docs/m4.md, "The checks"), seen from a witness.
+// http (a home that answers is alive; docs/rollout/failover.md, "The checks"), seen from a witness.
 func Answers(ctx context.Context, check, public string) (bool, string) {
 	code, status := fetch(ctx, check, public)
 	return code > 0, status

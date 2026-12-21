@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package replicate is Hermes's shadow copier (docs/m3.md): it takes consistent snapshots of what a standby needs, and says whether two copies match.
+// Package replicate is Hermes's shadow copier (docs/rollout/replication.md): it takes consistent snapshots of what a standby needs, and says whether two copies match.
 // Nothing here writes outside the paths it is given, and nothing stops or starts a container.
 package replicate
 

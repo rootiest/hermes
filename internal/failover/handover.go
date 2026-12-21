@@ -15,9 +15,9 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// The takeover (docs/m4.md, M4e): the takeover file is what makes the live decider act for a group, and the shadow only record. It was the
+// The takeover (docs/rollout/failover.md, M4e): the takeover file is what makes the live decider act for a group, and the shadow only record. It was the
 // hand-over from each group's bash watcher, whose cron line it switched off and `handback` put back; the bash failover is retired (2026-10-23,
-// docs/m4e-retirement.md), so a takeover now only switches Hermes on for a group, after the checks that it can decide it.
+// docs/rollout/bash-failover-retirement.md), so a takeover now only switches Hermes on for a group, after the checks that it can decide it.
 
 // ErrLockBusy is a lock that somebody else holds.
 var ErrLockBusy = errors.New("the lock is held")

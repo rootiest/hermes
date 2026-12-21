@@ -644,7 +644,7 @@ func TestThePlansPointTheGroupsTarget(t *testing.T) {
 	}
 }
 
-// group C's shape with its second backup (docs/m4g.md): home prometheus, heracles then atlas, no pool, its DNS target; each backup has a runner of
+// group C's shape with its second backup (docs/rollout/second-backup.md): home prometheus, heracles then atlas, no pool, its DNS target; each backup has a runner of
 // its own, and promote.stop names heracles's only (D4: atlas's keep running).
 const twoBackupsFleet = `
 version: 1

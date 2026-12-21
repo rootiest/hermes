@@ -41,7 +41,7 @@ func atPeer(t *testing.T, url string) {
 	t.Cleanup(func() { peerBase = old })
 }
 
-// Group C's deciders, heracles and atlas (docs/m4g.md, "A hold on every decider"): a hold on heracles is sent to atlas, signed, and read back from it;
+// Group C's deciders, heracles and atlas (docs/rollout/second-backup.md, "A hold on every decider"): a hold on heracles is sent to atlas, signed, and read back from it;
 // the release removes it; a host that is no decider, or an unsigned request, is refused.
 func TestAHoldIsSentToTheOtherDeciders(t *testing.T) {
 	m, _ := tierRig(t)
@@ -166,7 +166,7 @@ func TestADeciderHoldsAsItLastHeardTheOthers(t *testing.T) {
 	}
 }
 
-// A backup asks the home for its compose's hashed keys (docs/m4g.md, "Compose drift"); a home that is not the service's answers nothing.
+// A backup asks the home for its compose's hashed keys (docs/rollout/second-backup.md, "Compose drift"); a home that is not the service's answers nothing.
 func TestTheHomeAnswersItsComposeHashes(t *testing.T) {
 	m, _ := tierRig(t)
 	prometheus := &api.Server{Self: "prometheus", Manifest: m, Auth: byHeader{},

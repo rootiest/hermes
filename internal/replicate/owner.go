@@ -409,7 +409,7 @@ func copyPlain(src, dst string) (Info, error) {
 	return Info{Bytes: n, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
-// TakeNow snapshots one service at once, whatever its schedule, and returns the new generation (docs/m4f.md, a planned move: the stopped home's
+// TakeNow snapshots one service at once, whatever its schedule, and returns the new generation (docs/rollout/gitea-move.md, a planned move: the stopped home's
 // last copy). An error is a generation that could not be made or that misses a subject: a move must not start a copy older than the home's stop.
 func (o *Owner) TakeNow(ctx context.Context, service string) (*Index, error) {
 	s, ok := o.service(service)

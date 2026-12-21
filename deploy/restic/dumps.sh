@@ -3,7 +3,7 @@
 # stage/dumps/<container>.sql or .archive (plain, so restic deduplicates them between runs) and lists their data
 # directories in stage/dumps/excludes, which backup.sh leaves out of the snapshot. Containers are found by image, so
 # a new database needs no change here. Exits 1 when any dump failed (the others are still written). Each dump may take
-# RESTIC_TIMEOUT_DUMP seconds (default 1800), then counts as failed: a hung dump no longer holds the job (hermes docs/m5.md, M5c). The limit
+# RESTIC_TIMEOUT_DUMP seconds (default 1800), then counts as failed: a hung dump no longer holds the job (hermes docs/rollout/backups-and-icon-deploys.md, M5c). The limit
 # ends the `docker exec` client; a dump hung inside its container may stay there until the container restarts.
 set -uo pipefail
 umask 077

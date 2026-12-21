@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// FailoverEvent is one thing the shadow decider saw or would have done (docs/m4.md, M4c).
+// FailoverEvent is one thing the shadow decider saw or would have done (docs/rollout/failover.md, M4c).
 type FailoverEvent struct {
 	ID     int64
 	Group  string

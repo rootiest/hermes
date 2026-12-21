@@ -21,7 +21,7 @@ import (
 // op is what a button runs, once its token has been checked and used.
 type op func(ctx context.Context, t notify.ActionToken, by string) (string, error)
 
-// actor is the API's Actor (docs/m4.md, M4d E4d): the notification engine checks a token (its issuer's keys in the manifest, its expiry, this host as
+// actor is the API's Actor (docs/rollout/failover.md, M4d E4d): the notification engine checks a token (its issuer's keys in the manifest, its expiry, this host as
 // its target, its nonce) and the operation it names runs. An operation this host does not run is refused before the token is used.
 type actor struct {
 	check func(ctx context.Context, token string) (notify.ActionToken, error) // without using the token

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # retire-bash-failover.sh: archive the bash failover watchers and the old pull/snapshot scripts on THIS host, once Hermes decides every group
-# and the watch is over (hermes #143, docs/m4e-retirement.md). Phase 1 only: it MOVES files into an archive directory (a rename on the same
+# and the watch is over (hermes #143, docs/rollout/bash-failover-retirement.md). Phase 1 only: it MOVES files into an archive directory (a rename on the same
 # filesystem, nothing is deleted) and can put every one of them back.
 #
 #   retire-bash-failover.sh                 dry run: what would be moved, and whether it is safe to

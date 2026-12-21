@@ -19,8 +19,8 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// liveGroups are the real groups this host can decide for real once they are taken over (docs/m4.md, M4e): it is one of their deciders, in
-// order (docs/m4g.md), and one of their backups, where the plans run (asking another host to run them is not built).
+// liveGroups are the real groups this host can decide for real once they are taken over (docs/rollout/failover.md, M4e): it is one of their deciders, in
+// order (docs/rollout/second-backup.md), and one of their backups, where the plans run (asking another host to run them is not built).
 func liveGroups(m *manifest.Manifest, self string) []string {
 	var out []string
 	for _, name := range sortedGroupNames(m) {
@@ -71,7 +71,7 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 			marker = filepath.Join(home, marker)
 		}
 		probes := probesFor(m, name, self, home)
-		if len(m.Deciders(name)) > 1 { // held as every decider holds the group (docs/m4g.md, "A hold on every decider")
+		if len(m.Deciders(name)) > 1 { // held as every decider holds the group (docs/rollout/second-backup.md, "A hold on every decider")
 			probes.Held = syncedHold(m, name, self)
 		}
 		l := &failover.Live{Group: name, Config: policyConfig(m, name, self), Observe: probes.Observe,

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package failback moves a failover group's data from its backup home again (docs/m4.md, M4d, E3): the backup lends its standby copies through
+// Package failback moves a failover group's data from its backup home again (docs/rollout/failover.md, M4d, E3): the backup lends its standby copies through
 // the M3 machinery, the home fetches them into a staging folder with every hash checked, and installs them after it has set its own aside.
 package failback
 

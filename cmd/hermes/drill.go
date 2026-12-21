@@ -169,7 +169,7 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 	}
 }
 
-// startDrills runs the drill groups this host decides (docs/m4.md, M4d E4e). A drill group is judged only in drill mode, which `hermes failover
+// startDrills runs the drill groups this host decides (docs/rollout/failover.md, M4d E4e). A drill group is judged only in drill mode, which `hermes failover
 // drill` turns on; outside it the runner does nothing.
 func startDrills(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine, lender *replicate.Lender) func() {
 	groups := drillGroups(m, self)

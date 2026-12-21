@@ -34,7 +34,7 @@ import (
 // internetTargets are the independent places a home asks to tell whether it sees the internet: any one answering is enough.
 var internetTargets = []string{"1.1.1.1:443", "8.8.8.8:443", "9.9.9.9:443"}
 
-// selfFenceEvery is how often a home looks (docs/m4.md: 15 to 30 s, well inside the minute of margin).
+// selfFenceEvery is how often a home looks (docs/rollout/failover.md: 15 to 30 s, well inside the minute of margin).
 var selfFenceEvery = 15 * time.Second
 
 // selfFenceRecord is what a group's self-fence keeps beside the state database: its state, and the copies it stopped (the only ones it starts).
@@ -296,7 +296,7 @@ func askPlacement(ctx context.Context, c *http.Client, decider manifest.Host, gr
 
 // deciderMarker is whether the decider has the group's promoted marker: its word for the group among its markers (it has one for each group it backs
 // up), else, from a build that has only one, that one. The single marker is the first group's the decider is the first backup of, so read alone it
-// could be another group's (Atlas's is group B's, docs/m4g.md).
+// could be another group's (Atlas's is group B's, docs/rollout/second-backup.md).
 func deciderMarker(v placement.View, group string) bool {
 	for _, gm := range v.Markers {
 		if gm.Group == group {
@@ -355,7 +355,7 @@ func selfFencerFor(m *manifest.Manifest, group, self, home string, db *state.DB,
 	return s
 }
 
-// startSelfFence runs the self-fence of each real group whose home is this host (docs/m4.md, "The self-fence"); `self_fence: off` leaves a group
+// startSelfFence runs the self-fence of each real group whose home is this host (docs/rollout/failover.md, "The self-fence"); `self_fence: off` leaves a group
 // out and the default is a dry run.
 func startSelfFence(ctx context.Context, m *manifest.Manifest, self, home string, docker dockeract.API, e *notify.Engine) func() {
 	groups := fenceGroups(m, self)

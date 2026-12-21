@@ -1,22 +1,22 @@
-# M4g: a group's second backup, beginning with group C
+# A group's second backup, beginning with group C (M4g)
 
 Status: **done for group C, 2026-10-26**: built (hermes #191 to #197, and the drill's last copy after it), deployed at 4ba09e7, Atlas
 group C's second backup (rootiest-infra #79, #80), taken over by Atlas at 02:00 UTC and drilled both ways (below). Decided by the owner on
-2026-10-26 (the decisions at the end). Part of [m4.md](m4.md) (M4g), after [m4f.md](m4f.md) and [flip.md](flip.md). Every claim
+2026-10-26 (the decisions at the end). Part of [failover.md](failover.md) (M4g), after [gitea-move.md](gitea-move.md) and [flip.md](../flip.md). Every claim
 about today's code is checked against it, with the file and line.
 
 **Goal.** Group C (Gitea) is `home: prometheus, backups: [heracles, atlas]`: when Prometheus is down and Heracles cannot take it (down, or no
 room, or no fresh copy), Atlas does, asked as today, and fails back straight home. Every change is inert while a group lists one backup, so
 groups A and B, and C until its manifest changes, behave exactly as now.
 
-## What changed since m4.md's M4g
+## What changed since failover.md's M4g
 
-m4.md wrote M4g for a third tier on another provider (`backups: [heracles, prometheus]` behind a RackNerd home). The Gitea pilot turned it around:
-the home is now Prometheus (Contabo), so an outage of RackNerd no longer takes Gitea down (m4f.md, "The shape"), and the second backup is
+failover.md wrote M4g for a third tier on another provider (`backups: [heracles, prometheus]` behind a RackNerd home). The Gitea pilot turned it around:
+the home is now Prometheus (Contabo), so an outage of RackNerd no longer takes Gitea down (gitea-move.md, "The shape"), and the second backup is
 **Atlas**, a RackNerd host beside Heracles. So for group C the second backup covers *Prometheus down while Heracles cannot serve*, not a provider
-outage. Two parts of m4.md's list fall away for C:
+outage. Two parts of failover.md's list fall away for C:
 
-- **Public traffic.** Atlas has a public address and its own Caddy, whose `git.rootiest.dev` block is `gitea:3000` (m4f.md, move day step 8,
+- **Public traffic.** Atlas has a public address and its own Caddy, whose `git.rootiest.dev` block is `gitea:3000` (gitea-move.md, move day step 8,
   "DNS is the only router"). A promotion to Atlas points `edge3.rootiest.dev` at Atlas's address, as one to Heracles does. No tunnel.
 - **A copy on the second backup.** It exists: Gitea's `fallbacks: [heracles, atlas]` and `replica: {..., schedule: "every 10m", to: [heracles,
   atlas]}` (rootiest-infra `manifest/manifest.yaml:353`, `:366`), image `gitea:28` on Atlas.
@@ -76,7 +76,7 @@ policy is **unchanged** (the golden tests stand). What differs is what the runne
   Atlas serves does not ask to promote itself over Atlas.
 - **The owner decides its own failback.** A runner whose state is promoted (it holds the group) is never held by a decider ahead: Atlas,
   serving, watches the home and asks about the failback even after Heracles is back.
-- **It sees the internet itself**: the n-th decider must read the group's DNS target with its own DNS token (the Cloudflare check of m4.md's
+- **It sees the internet itself**: the n-th decider must read the group's DNS target with its own DNS token (the Cloudflare check of failover.md's
   wording; with no pool, the record is what it would point). Otherwise held: a decider cut off from the world never acts (invariant 4).
 
 A held decider that had a request open cancels it and says so (today's hold clears it silently, `policy.go:210-217`): the owner's buttons
@@ -119,7 +119,7 @@ A backup that is not the owner while another backup holds the group (D3) runs th
 
 Atlas's failback is the one plan (`FailbackPlan`, `plans.go:519`) on another host: stop Atlas's copy, lend, the home receives (it already accepts
 any backup as caller), verify at the home's address, point `edge3` home, clear Atlas's marker. If Heracles comes back first, the group stays on
-Atlas (m4.md: a move costs more than it gains) and Heracles is held (above). A move from one backup to another is not built: the owner waits
+Atlas (failover.md: a move costs more than it gains) and Heracles is held (above). A move from one backup to another is not built: the owner waits
 for the home.
 
 With it, hermes #189: the failback starts `promote.stop` services (Heracles's runner) only once the group's public name no longer answers with
@@ -152,7 +152,7 @@ the world. The invariants (one writer, never lose the last good copy, never act 
 
 - **D1. When may Atlas judge?** (a) Heracles **cannot act**: its Hermes API is silent over the tailnet, `tailscale ping` fails, and no witness
   reaches it (`/v1/reach`, the second opinion), for the same 3 minutes as a home; **chosen**, since a Heracles whose host is up but whose Hermes
-  is not cannot decide either. (b) m4.md's wording: Heracles down by **all three checks** as a home is judged (HTTPS at its address, ping,
+  is not cannot decide either. (b) failover.md's wording: Heracles down by **all three checks** as a home is judged (HTTPS at its address, ping,
   witnesses' view); a Heracles whose Hermes has crashed then blocks Atlas forever. Either way, Heracles refusing for lack of room does **not**
   hand over to Atlas (it is up and has decided).
 - **D2. A fresh copy.** Atlas promotes only from a copy installed within (a) **30 min** (three runs) and taken while the group was at home; older,
@@ -218,14 +218,14 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
      with a superseded marker still taken for an owner, the home's fence stops the home after the failback and nothing serves. *A rolled-back
      build on the superseded backup itself* would answer its marker as present again (it does not know the line): resolve a supersede before
      rolling that host back.
-6. **Docs**: m4.md's M4g, manifest.md, this file's status.
+6. **Docs**: failover.md's M4g, manifest.md, this file's status.
 7. **A hold on every decider** (below): `hold` and `release` tell the other deciders, and each decider holds as it last heard the others.
 
 ## Rollout (each live step asked first; every manifest deploy signed by the owner, `make deploy SIGN_KEY=...`)
 
 1. Hermes with PRs 1 to 5 deployed with the manifest unchanged: nothing changes (`hermes placement` on each host as before).
 2. Before each manifest deploy: `../rootiest-infra` on `main` and equal to `origin/main`.
-3. **The manifest, fence first in dry-run** (the re-home's lesson, m4f.md "After the move"): `c.backups: [heracles, atlas]`, `c.fence: dry-run`,
+3. **The manifest, fence first in dry-run** (the re-home's lesson, gitea-move.md "After the move"): `c.backups: [heracles, atlas]`, `c.fence: dry-run`,
    `promote.stop` unchanged (D4: Atlas's runners keep running). New words (`g/c@atlas`) have no stale row, but the fence's word changes code, so a canary that loads it first must not
    be able to stop Prometheus's Gitea: dry-run until every host shows group C at home from both words.
 4. `hermes placement` on all hosts: C at home, words from Heracles and Atlas. Then the fence `on` (a second deploy).

@@ -61,7 +61,7 @@ func PruneSettingsFrom(c manifest.PruneConfig) (PruneSettings, error) {
 
 // Prune removes, and only removes: tags of CI image repositories other than :latest that no container uses, untagged images that nothing uses,
 // unused build cache older than a limit, (when set) old images of a repository that a container here runs a newer image of, and (when set) old pulled
-// images of a repository that no container here runs. Every kind is a closed set: there is no "all unused images" mode (docs/m2.md, rule 1). It replaces ci-prune.sh,
+// images of a repository that no container here runs. Every kind is a closed set: there is no "all unused images" mode (docs/rollout/tasks-and-icons.md, rule 1). It replaces ci-prune.sh,
 // the prune part of maintain.sh and Iolaus's `docker image prune -af`.
 type Prune struct {
 	Docker dockeract.API

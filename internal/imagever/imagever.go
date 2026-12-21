@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package imagever reads versions out of image tags, so that an update can pick a newer tag inside a range (hermes #277; docs/m4.md, "Newer
+// Package imagever reads versions out of image tags, so that an update can pick a newer tag inside a range (hermes #277; docs/rollout/failover.md, "Newer
 // versions"). A tag is a version when it is numbers joined by dots, optionally after a "v" and before a suffix that starts with "-" or "_":
 // 12.1.0, v2.37.2, 16.16-alpine, 0.8.7-pg15-bookworm. Two tags are compared only within one scheme (the same prefix, as many numbers and the same
 // suffix): 16.17-alpine is a newer 16.16-alpine, 16.17 and 17-alpine are not. The image's own version label is not trusted for this (mongo's

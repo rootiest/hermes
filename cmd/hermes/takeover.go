@@ -145,8 +145,8 @@ func takeoverBy(self string) string {
 	return self
 }
 
-// failoverTakeover is `hermes failover takeover <group>`: Hermes decides the group from now on (docs/m4.md, M4e). With --check it only says whether
-// that can happen now. There is no handback: the bash watchers it took over from are retired (docs/m4e-retirement.md).
+// failoverTakeover is `hermes failover takeover <group>`: Hermes decides the group from now on (docs/rollout/failover.md, M4e). With --check it only says whether
+// that can happen now. There is no handback: the bash watchers it took over from are retired (docs/rollout/bash-failover-retirement.md).
 func failoverTakeover(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("failover takeover", flag.ContinueOnError)
 	fs.SetOutput(stderr)

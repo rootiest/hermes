@@ -52,9 +52,9 @@ type Manifest struct {
 	Devices  map[string]Device  `yaml:"devices,omitempty"`
 	Access   *Access            `yaml:"access,omitempty"`
 	Services map[string]Service `yaml:"services"`
-	// FailoverGroups are the units that fail over and back together (docs/m4.md); a service joins one with Service.Failover.
+	// FailoverGroups are the units that fail over and back together (docs/rollout/failover.md); a service joins one with Service.Failover.
 	FailoverGroups map[string]FailoverGroup `yaml:"failover_groups,omitempty"`
-	// Cloudflare is the account whose load balancer pools the failover checks read (docs/m4.md, M4c).
+	// Cloudflare is the account whose load balancer pools the failover checks read (docs/rollout/failover.md, M4c).
 	Cloudflare *Cloudflare `yaml:"cloudflare,omitempty"`
 	// DNS is how Hermes points the public names at the hosts itself (docs/flip.md), in place of Cloudflare's load balancers.
 	DNS *DNS `yaml:"dns,omitempty"`
@@ -106,24 +106,24 @@ type Host struct {
 	Platform string `yaml:"platform,omitempty"`
 	Edge     bool   `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
 	RAMMB    int    `yaml:"ram_mb,omitempty"`
-	// Heartbeat compatibility (docs/m1.md): the pages the status page reads, served on the tailnet address.
+	// Heartbeat compatibility (docs/rollout/heartbeat.md): the pages the status page reads, served on the tailnet address.
 	HeartbeatPort  int              `yaml:"heartbeat_port,omitempty"`  // 0 = not served; 8098 beside the old heartbeat, 8099 after cutover
 	PromotedMarker string           `yaml:"promoted_marker,omitempty"` // a file whose existence means this host is serving its standby copies (until the controller exists)
 	Units          []string         `yaml:"units,omitempty"`           // systemd units that must be active
 	Backups        []Backup         `yaml:"backups,omitempty"`         // backup reports this host publishes at /backup/<id>.json for the status page
 	Checks         map[string]Check `yaml:"checks,omitempty"`          // component checks for things with no hostname of their own, served at /checks (Hestia's Home Assistant stack)
-	Maintenance    *Maintenance     `yaml:"maintenance,omitempty"`     // scheduled upkeep tasks (docs/m2.md): what each does is documented in docs/tasks.md
-	Jobs           map[string]Job   `yaml:"jobs,omitempty"`            // cron jobs that stay bash, watched by Hermes (docs/m2.md, M2d)
+	Maintenance    *Maintenance     `yaml:"maintenance,omitempty"`     // scheduled upkeep tasks (docs/rollout/tasks-and-icons.md): what each does is documented in docs/tasks.md
+	Jobs           map[string]Job   `yaml:"jobs,omitempty"`            // cron jobs that stay bash, watched by Hermes (docs/rollout/tasks-and-icons.md, M2d)
 	Notify         *Notify          `yaml:"notify,omitempty"`          // where this host finds its notification credentials (and, as a stopgap, the witness's ntfy_env for the icon digest)
 	// MaintenancePages is the folder of this host's Caddy maintenance switch (a file named after a site's `import errors <name>` puts up its
 	// maintenance page; relative to the home directory). An update of a service here puts the service's page up while it is recreated
-	// (docs/m4.md, "Updating the home"); unset, it puts up none.
+	// (docs/rollout/failover.md, "Updating the home"); unset, it puts up none.
 	MaintenancePages string `yaml:"maintenance_pages,omitempty"`
 	// BackupReports is the folder where this host's restic job writes its reports (relative to the home directory). On a backup of a failover
-	// group it also publishes the group's moving backups from there, as the job writes them while it serves the group (docs/m5.md, M5d).
+	// group it also publishes the group's moving backups from there, as the job writes them while it serves the group (docs/rollout/backups-and-icon-deploys.md, M5d).
 	BackupReports string `yaml:"backup_reports,omitempty"`
 	// BackupJob is what this host's restic job (deploy/restic) backs up; with it, each of the host's backups says its paths and dumps. The
-	// job is given both on each run by `hermes backup job --files` (docs/m5.md, M5e).
+	// job is given both on each run by `hermes backup job --files` (docs/rollout/backups-and-icon-deploys.md, M5e).
 	BackupJob *BackupJob `yaml:"backup_job,omitempty"`
 	// SupportDirs are the entries of ~/docker that are not Compose projects (restic, failover, ntfy.env): the compose standard's rule C3.
 	SupportDirs []string `yaml:"support_dirs,omitempty"`
@@ -319,7 +319,7 @@ const (
 	DefaultVolumesOlderThan    = "6h"
 )
 
-// PruneConfig is the prune task: it may remove only the kinds of object listed here, and nothing else (docs/m2.md, rule 1).
+// PruneConfig is the prune task: it may remove only the kinds of object listed here, and nothing else (docs/rollout/tasks-and-icons.md, rule 1).
 type PruneConfig struct {
 	TaskConfig `yaml:",inline"`
 	// CIImageTags are repository patterns (git.rootiest.dev/rootiest/*-ci) whose tags other than :latest are removed when no container uses them. Empty removes none.
@@ -408,7 +408,7 @@ type Backup struct {
 	ID      string `yaml:"id"`
 	Report  string `yaml:"report"` // path of the report file, relative to the home directory (or absolute)
 	Service string `yaml:"service,omitempty"`
-	// A backup of a service in a failover group moves with the group (docs/m5.md, M5d): while the group is served away from this host, the host
+	// A backup of a service in a failover group moves with the group (docs/rollout/backups-and-icon-deploys.md, M5d): while the group is served away from this host, the host
 	// that serves it backs the data up and publishes the report. Paths are the directories that hold it there (relative to the home directory);
 	// none: the service's compose directory on that host, which holds its data and its standby copy. Stays keeps the backup here whatever the
 	// group does (the hub's status history, which each host keeps for itself). A backup of no service may have paths, but cannot move.
@@ -416,7 +416,7 @@ type Backup struct {
 	Stays bool     `yaml:"stays,omitempty"`
 	// Dumps are the database dumps that belong to the backup, file names under the job's stage/dumps (dumps.sh names them after their
 	// container: wakapi-db.sql, librechat-mongodb.archive). On a host with backup_job, Paths is required and holds where the data is on this host
-	// (docs/m5.md, M5e).
+	// (docs/rollout/backups-and-icon-deploys.md, M5e).
 	Dumps []string `yaml:"dumps,omitempty"`
 }
 
@@ -428,7 +428,7 @@ type Service struct {
 	ComposeOn map[string]string `yaml:"compose_on,omitempty"` // per-host override of compose, where a host keeps it elsewhere
 	Home      string            `yaml:"home,omitempty"`       // single-owner services: the preferred host
 	Fallbacks []string          `yaml:"fallbacks,omitempty"`
-	// Failover names the failover group the service moves with (docs/m4.md), or "none" to leave it where it is. Unset, it is adopted by its home's
+	// Failover names the failover group the service moves with (docs/rollout/failover.md), or "none" to leave it where it is. Unset, it is adopted by its home's
 	// largest group when it has a copy there, and hermes manifest check says so.
 	Failover    string            `yaml:"failover,omitempty"`
 	Live        []string          `yaml:"live,omitempty"` // run on all of these at once (instead of home)
@@ -436,17 +436,17 @@ type Service struct {
 	Criticality string            `yaml:"criticality,omitempty"` // low, medium or high
 	Logo        string            `yaml:"logo,omitempty"`        // an icon from rootiest-icons, by file name without .svg (rootiest-status); "none" if it has no logo
 	Icons       map[string]string `yaml:"icons,omitempty"`       // further icons by role (favicon-ok: icon-ok), same names
-	// IconTargets are the places the service shows an icon, each naming the upstream file it should be a copy of and how to look at it (docs/m2.md, M2e).
+	// IconTargets are the places the service shows an icon, each naming the upstream file it should be a copy of and how to look at it (docs/rollout/tasks-and-icons.md, M2e).
 	IconTargets []IconTarget `yaml:"icon_targets,omitempty"`
 	// IconsUntracked says why a service that has a logo lists no icon targets ("set from the UI, no URL serves it"); it silences icon-untracked.
 	IconsUntracked string   `yaml:"icons_untracked,omitempty"`
 	Health         Health   `yaml:"health,omitempty"`
 	Data           []Data   `yaml:"data,omitempty"`
-	Replica        *Replica `yaml:"replica,omitempty"`      // shadow replication of Data to the fallbacks (docs/m3.md)
+	Replica        *Replica `yaml:"replica,omitempty"`      // shadow replication of Data to the fallbacks (docs/rollout/replication.md)
 	PublicPorts    []int    `yaml:"public_ports,omitempty"` // host ports the service may publish on every interface (80 and 443 for Caddy)
 	Edge           *Edge    `yaml:"edge,omitempty"`
 	VersionLock    *Lock    `yaml:"version_lock,omitempty"`
-	// Update is the range an update may move the service's image tag in (docs/m4.md, "Newer versions"): patch, minor, or none (updated by hand:
+	// Update is the range an update may move the service's image tag in (docs/rollout/failover.md, "Newer versions"): patch, minor, or none (updated by hand:
 	// nothing is applied, newer versions are reported). Unset, the tag the compose file names is kept (its image is refreshed within it, as before)
 	// and newer versions are reported. Not with a version_lock other than none: the lock names the version. A map gives a compose service a range
 	// of its own (UpdateRange).
@@ -454,12 +454,12 @@ type Service struct {
 	// Changelog is where the service's release notes are, for the update's report of newer versions, when its image does not say (its
 	// org.opencontainers.image.source label) or says wrong: an http(s) URL, where {version} is replaced with the version's tag.
 	Changelog string `yaml:"changelog,omitempty"`
-	// Heartbeat behavior (docs/m1.md).
+	// Heartbeat behavior (docs/rollout/heartbeat.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
 	Watch              string              `yaml:"watch,omitempty"`                // "ignore": never reported as a problem
 	// ComposeDiffers are the keys of the service's compose ("gitea.networks.hooks_net", "gitea.environment.X") a backup's may differ in from the
-	// home's: the backup needs them (docs/m4g.md, "Compose drift"). check-standby warns of any other difference.
+	// home's: the backup needs them (docs/rollout/second-backup.md, "Compose drift"). check-standby warns of any other difference.
 	ComposeDiffers []string `yaml:"compose_differs,omitempty"`
 	RunnerDB       string   `yaml:"runner_db,omitempty"` // Gitea's SQLite database (relative to the home directory), opened read-only to find CI runners it has not heard from
 	Notes          string   `yaml:"notes,omitempty"`
@@ -500,7 +500,7 @@ type Health struct {
 // Data is one thing to keep a standby copy of.
 type Data struct {
 	Path   string `yaml:"path,omitempty"`   // under the host's home; with Volume, inside that volume ("" = the whole volume, kind files only)
-	Volume string `yaml:"volume,omitempty"` // the data lives in this Docker named volume (docs/m3.md), not under the home directory
+	Volume string `yaml:"volume,omitempty"` // the data lives in this Docker named volume (docs/rollout/replication.md), not under the home directory
 	// Container is a running container that has Volume mounted. Hermes reads the volume through Docker's read-only archive endpoint of that container (the volume itself is
 	// root-only), so it is required for a replicated volume.
 	Container string `yaml:"container,omitempty"`
@@ -508,13 +508,13 @@ type Data struct {
 	// reads it through the container's archive endpoint, as it reads a volume. Files only; not with Volume.
 	Mount string `yaml:"mount,omitempty"`
 	// Pause holds the container paused while Hermes copies the data out of it (files only): for data that cannot be copied consistently while it is
-	// written, Portainer's BoltDB. Only when the container is running; thawed always, and not while the kill switch is set (docs/m3.md, the cutover).
+	// written, Portainer's BoltDB. Only when the container is running; thawed always, and not while the kill switch is set (docs/rollout/replication.md, the cutover).
 	Pause    bool     `yaml:"pause,omitempty"`
 	Kind     string   `yaml:"kind"`
 	Exclude  []string `yaml:"exclude,omitempty"`  // files only
 	Interval string   `yaml:"interval,omitempty"` // how often a standby copy is refreshed (default per kind)
 	// Volatile (sqlite only) names the tables the application writes all the time (sessions, caches, logs): when a replica and its source differ only in
-	// these tables the comparison says "explained" and not "mismatch" (docs/m3.md, how a match is judged).
+	// these tables the comparison says "explained" and not "mismatch" (docs/rollout/replication.md, how a match is judged).
 	Volatile []string `yaml:"volatile,omitempty"`
 	// InstallIgnore (sqlite only) names the tables (usage) and columns (user_token.last_access) that change with mere use: a service that runs live on
 	// the standby host is not stopped to install a copy that differs only in these.
@@ -527,7 +527,7 @@ type Data struct {
 	Standby string `yaml:"standby,omitempty"`
 }
 
-// Replica is a service's shadow replication (docs/m3.md): Hermes on each To host keeps its own copy of the data and compares it with the bash pull's.
+// Replica is a service's shadow replication (docs/rollout/replication.md): Hermes on each To host keeps its own copy of the data and compares it with the bash pull's.
 type Replica struct {
 	TaskConfig `yaml:",inline"`
 	// From is the host that holds the live data (default: the service's home) and To the hosts that keep a copy (default: its fallbacks). A service that runs on
@@ -540,7 +540,7 @@ type Replica struct {
 	// InstalledStamp is the same stamp as the old pull left it on a To host (relative to its home), once it had installed that snapshot. Hermes compares its
 	// copy with the old pull's only when the two stamps are equal, so it never compares copies of different moments.
 	InstalledStamp string `yaml:"installed_stamp,omitempty"`
-	// Install makes Hermes install its verified copies into the standby paths on the To hosts, which the old pull did (the cutover, docs/m3.md):
+	// Install makes Hermes install its verified copies into the standby paths on the To hosts, which the old pull did (the cutover, docs/rollout/replication.md):
 	// the old snapshot job and pull are retired, so Stamp goes, and InstalledStamp, if kept, only stops Hermes while the old pull still writes it.
 	// Every service the same old pull fills (the same installed_stamp) switches together.
 	Install bool `yaml:"install,omitempty"`

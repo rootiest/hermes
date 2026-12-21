@@ -106,6 +106,12 @@ when every host is done or when it is interrupted (Ctrl-C: it says which hosts w
 touch, finishes them). Running the same command again is always safe: it signs afresh (a host refuses only a signature older than the one it
 has) and a host that already runs the release installs it again unchanged.
 
+**Then this workstation gets the release too.** Once every host has it, `deploy.sh` installs the same binary as `~/.local/bin/hermes` here
+(`$HERMES_LOCAL_BIN`; empty turns it off) and says what it replaced: `deploy: this workstation's hermes (…): 7d3abc6 -> f2b658a`. The local
+`hermes` reads the manifest (`hermes manifest check`, `hermes docs`, the Pocket ID icon deploys), so one older than the fleet refuses a
+manifest the hosts take. A manifest-only deploy leaves it alone, and so does a link at that path (a host's, to its `current`). A failure there
+only warns: the hosts already have the release.
+
 ## A manifest-only deploy
 
 Most manifest changes are a line of config (an icon target, a job, a note) for a Hermes every host already runs. `make deploy MANIFEST_ONLY=1`

@@ -87,6 +87,9 @@ their docs. When one changed, say so and ask before doing anything with it.
 4. **Verify:** each host prints `install: <version> is running` and
    `install: manifest <hash> is in place`, all with the same version and hash. Report hosts by
    nickname.
+   After a full deploy (not `MANIFEST_ONLY`) it also prints
+   `deploy: this workstation's hermes (~/.local/bin/hermes): <old> -> <version>`; check that
+   `hermes version` here now reports the version the hosts run.
 
 A host that refuses the release before any host has taken it means a bad build or manifest:
 report it and stop. Don't retry.

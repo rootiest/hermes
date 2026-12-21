@@ -6,6 +6,7 @@ cd -- "$(dirname -- "$0")/.." || exit 1
 REPO=$PWD
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+export HERMES_LOCAL_BIN=$T/workstation/hermes # deploy.sh installs the release here: never the real ~/.local/bin/hermes
 fail=0
 ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1" >&2; fail=1; }
@@ -444,6 +445,28 @@ check "deploy: every connection logs in as rootiest, whatever the ssh config say
   test "$(grep -c '^User=' "$D/ssh-opts.log") $(grep -vc '^User=rootiest$' <(grep '^User=' "$D/ssh-opts.log"))" != "0 0" -a \
   "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=rootiest"
 rm -f "$D/ssh-opts.log"
+check "deploy: and installs the release as this workstation's hermes" \
+  test "$("$HERMES_LOCAL_BIN" version 2>/dev/null)" = "hermes $V"
+check "deploy: and says what it replaced" grep -q "^deploy: this workstation's hermes ($HERMES_LOCAL_BIN): none -> $V\$" <<<"$out"
+
+printf '#!/bin/sh\necho "hermes before"\n' > "$HERMES_LOCAL_BIN"
+out=$(deploy) && r=0 || r=$?
+check "deploy: a workstation hermes of another version is replaced" \
+  test "$r $("$HERMES_LOCAL_BIN" version) $(grep -c "): before -> $V\$" <<<"$out")" = "0 hermes $V 1"
+
+mkdir -p "$T/workstation-link"
+mv "$HERMES_LOCAL_BIN" "$T/workstation-link/hermes"
+printf '#!/bin/sh\necho "hermes linked"\n' > "$T/workstation-link/hermes"
+ln -s "$T/workstation-link/hermes" "$HERMES_LOCAL_BIN"
+out=$(deploy) && r=0 || r=$?
+check "deploy: a workstation hermes that is a link is left as it is" \
+  test "$r $(readlink "$HERMES_LOCAL_BIN") $("$HERMES_LOCAL_BIN" version)" = "0 $T/workstation-link/hermes hermes linked"
+rm -f "$HERMES_LOCAL_BIN"
+
+out=$(HERMES_LOCAL_BIN='' deploy) && r=0 || r=$?
+check "deploy: an empty HERMES_LOCAL_BIN installs nothing here" \
+  test "$r $([ -e "$HERMES_LOCAL_BIN" ] && echo there || echo absent) $(grep -c "workstation's hermes" <<<"$out")" = "0 absent 0"
+rm -f "$D/ssh-opts.log"
 
 # -o: the owner's keys from an agent session, over connections of the deploy's own that end with it
 rm -f "$D/ssh-env.log"
@@ -664,6 +687,7 @@ out=$(deploy -n -M -m "$D/fleet2.yaml") && r=0 || r=$?
 check "manifest only: a dry run asks every host and changes nothing" \
   test "$r $(grep -c 'accepts it' <<<"$out") $(mf a1) $(find "$D/hosts" -path '*staging/manifest-*' | wc -l)" = "0 3 $(sum12 "$D/fleet.yaml") 0"
 
+printf '#!/bin/sh\necho "hermes kept"\n' > "$HERMES_LOCAL_BIN"; chmod +x "$HERMES_LOCAL_BIN"
 r1=$(restarts a1); rels=$(rel a1)
 out=$(deploy -M -m "$D/fleet2.yaml") && r=0 || r=$?
 check "manifest only: every host takes the new manifest" test "$r $(mf a1) $(mf a2) $(mf a3)" = "0 $S2 $S2 $S2"
@@ -673,6 +697,7 @@ no_release() { ! grep -q '^deploy: hermes ' <<<"$out" && grep -q "^deploy: manif
 check "manifest only: no release is built or shipped, and the deploy says so" no_release
 check "manifest only: each daemon restarts once" test "$(restarts a1)" = "$((r1 + 1))"
 check "manifest only: and the deploy confirms the manifest on each host" grep -q "in use: h1=$S2 h2=$S2 h3=$S2" <<<"$out"
+check "manifest only: this workstation's hermes is left alone" test "$("$HERMES_LOCAL_BIN" version)" = "hermes kept"
 
 r1=$(restarts a1)
 out=$(deploy -M -m "$D/fleet2.yaml") && r=0 || r=$?

@@ -7,3 +7,5 @@ AGENTS.local.md
 
 # Build output
 /bin/
+/hermes
+__pycache__/

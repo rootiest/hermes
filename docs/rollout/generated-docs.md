@@ -1,6 +1,6 @@
-# M6: the facts come from Hermes
+# The facts come from Hermes (M6)
 
-Status: **done, 2026-10-28.** Part of [design.md](design.md), section 12. M6a is hermes #226; M6b, M6c and M6d are rootiest-ai-private #96, #97,
+Status: **done, 2026-10-28.** Part of [design.md](../design.md), section 12. M6a is hermes #226; M6b, M6c and M6d are rootiest-ai-private #96, #97,
 #98 and #99 and rootiest-infra #94 (each slice's "As built" note below). Pending the owner's merge: rootiest-ai-private #99 (M6d).
 
 **Goal.** The infra skills in `rootiest-ai-private` stop keeping facts by hand. What runs where, on which ports and images, which host
@@ -77,7 +77,7 @@ services). It also holds each host's addresses, role, SSH aliases, tasks, jobs a
 A workstation command: `hermes docs [--from HOST] [--manifest FILE] --out DIR [--check]`.
 - It reads `/v1/fleet` from one host (default the witness, then the others in turn) and the manifest from the rootiest-infra checkout.
 - It refuses to write when a host's view is stale or missing, so a down host never wipes its section. A Home Assistant OS host (`platform: haos`,
-  [haos.md](haos.md)) has no API and is never in the fleet view: its hosts.md section comes from the manifest alone, and it has no services or containers.
+  [haos.md](../haos.md)) has no API and is never in the fleet view: its hosts.md section comes from the manifest alone, and it has no services or containers.
 
 It writes three files:
 

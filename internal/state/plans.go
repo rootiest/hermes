@@ -19,7 +19,7 @@ const (
 	PlanFailed  = "failed" // a step failed after the point of no return, or an undo failed: a person has to look
 )
 
-// Plan is the record of one promotion or failback (docs/m4.md, M4d).
+// Plan is the record of one promotion or failback (docs/rollout/failover.md, M4d).
 type Plan struct {
 	ID      string
 	Group   string

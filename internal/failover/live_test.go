@@ -456,7 +456,7 @@ func TestADegradedPromotionFailsBackLikeAnyOther(t *testing.T) {
 	}
 }
 
-// docs/m4g.md: a later decider, held by Tier while the one before it can act. It asks once that one cannot; when the first comes back the request
+// docs/rollout/second-backup.md: a later decider, held by Tier while the one before it can act. It asks once that one cannot; when the first comes back the request
 // is cancelled and said, and the hold is recorded once per change. AskOnly is passed to the policy (D2).
 func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 	r := newLiveRig(t)
@@ -508,7 +508,7 @@ func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 	}
 }
 
-// D3 (docs/m4g.md): a decider held while its state says it holds the group (its promotion was superseded) forgets that state, so that it never
+// D3 (docs/rollout/second-backup.md): a decider held while its state says it holds the group (its promotion was superseded) forgets that state, so that it never
 // fails back a copy it no longer holds.
 func TestAHeldDeciderForgetsAPromotionItNoLongerHolds(t *testing.T) {
 	r := newLiveRig(t)

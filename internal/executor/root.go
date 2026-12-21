@@ -64,7 +64,7 @@ func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) erro
 
 // RestoreData puts back what BackupData archived: each path that is there now (and a database's -wal and -shm) is moved aside to
 // <path>.hermes-undone-<stamp>, kept for a person to look at, and the archive is unpacked in its place, owners and modes as they were. It is the undo
-// of an update whose new version may have migrated the data forward (docs/m4.md, "Updating the home"). Safe to run twice: a second run moves the
+// of an update whose new version may have migrated the data forward (docs/rollout/failover.md, "Updating the home"). Safe to run twice: a second run moves the
 // restored copy aside and unpacks the same archive again.
 func (s *Steps) RestoreData(paths []string, archive, stamp string) Step {
 	return Step{Name: "restore " + strings.Join(paths, ", ") + " from " + archive, Do: func(ctx context.Context) error {

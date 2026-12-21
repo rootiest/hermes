@@ -40,7 +40,7 @@ func (n *nowSource) TakeNow(_ context.Context, service string) (*replicate.Index
 	return &replicate.Index{Service: service, Gen: "g1"}, n.err
 }
 
-// docs/m4f.md P2: a move asks the stopped home for its last copy now. Signed, and only by a host the service's replica goes to.
+// docs/rollout/gitea-move.md P2: a move asks the stopped home for its last copy now. Signed, and only by a host the service's replica goes to.
 func TestAGenerationIsTakenNowOnlyForAFallbackThatSigns(t *testing.T) {
 	k, pub := keyFor(t)
 	s, _ := signedServer(t, map[string][]ed25519.PublicKey{"alpha": {pub}})

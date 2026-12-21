@@ -229,12 +229,12 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 		}}
 }
 
-// standbyInstall is how this host installs a service's standby copies once Hermes does it instead of the old pull (docs/m3.md, the cutover): never
+// standbyInstall is how this host installs a service's standby copies once Hermes does it instead of the old pull (docs/rollout/replication.md, the cutover): never
 // while it is promoted, never over a running standby container, and around a stop and start when the service runs here live (ntfy on Atlas). A
 // standby file that is not this user's (ntfy's user.db is root's) is replaced through the helper container.
 func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, home string, subjects []replicate.FallbackSubject) *replicate.StandbyInstall {
 	in := &replicate.StandbyInstall{}
-	// The host's promoted marker, and the marker of the group the service moves with when this host is one of that group's backups (docs/m4g.md: a
+	// The host's promoted marker, and the marker of the group the service moves with when this host is one of that group's backups (docs/rollout/second-backup.md: a
 	// later backup's copy in use must not be installed over either): a drill group has a marker of its own, and a drill promotion is a copy in use
 	// all the same.
 	var markers []string

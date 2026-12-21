@@ -23,7 +23,7 @@ import (
 // drill cannot leave a group judged on made-up checks.
 const DrillFor = 60 * time.Minute
 
-// DrillMode is drill mode for a drill group (docs/m4.md, M4d E4e), written on its decider by `hermes failover drill`: what the checks see of the
+// DrillMode is drill mode for a drill group (docs/rollout/failover.md, M4d E4e), written on its decider by `hermes failover drill`: what the checks see of the
 // home, and until when.
 type DrillMode struct {
 	Home  string    `json:"home"` // DrillDown: the three checks see the home as down; DrillUp: as healthy
@@ -89,7 +89,7 @@ type Actions struct {
 	Unquiesce func(ctx context.Context, ref string) error
 }
 
-// DegradedPromotion is what Actions.Promote returns for a promotion that is done but could not start some services (docs/m4.md, "A degraded
+// DegradedPromotion is what Actions.Promote returns for a promotion that is done but could not start some services (docs/rollout/failover.md, "A degraded
 // promotion"): the group is promoted, so the policy does not see a failure, and a person is told which services are down.
 type DegradedPromotion struct{ Failed []string }
 
@@ -120,7 +120,7 @@ func degradedNote(backup, what string, failed []string) Note {
 		Body: fmt.Sprintf("%s is serving the rest. Not started: %s. Hermes tries them again every minute or so (then less often) and says when they are up; `hermes failover events` has the reason.", backup, serviceNames(failed))}
 }
 
-// Drill is the live decider of a drill group (docs/m4.md, M4d E4e): the policy on the checks drill mode makes up, with real effects. Outside
+// Drill is the live decider of a drill group (docs/rollout/failover.md, M4d E4e): the policy on the checks drill mode makes up, with real effects. Outside
 // drill mode it does nothing at all. Its state and events are kept like the shadow's, under the group's name (a drill group has no shadow).
 type Drill struct {
 	Group  string

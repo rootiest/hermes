@@ -14,7 +14,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// Shadow is the shadow decider of one group (docs/m4.md, M4c): the real checks once a minute, the policy on them, and effects that only record what
+// Shadow is the shadow decider of one group (docs/rollout/failover.md, M4c): the real checks once a minute, the policy on them, and effects that only record what
 // it would do. Nothing is sent, pinned, started or stopped; the bash watcher stays in charge. Its state is its own (as if it had acted), so after a
 // promotion it would have made it watches for the home coming back, and converges with the real world by "failing back" once the home is healthy.
 type Shadow struct {
@@ -24,10 +24,10 @@ type Shadow struct {
 	DB      *state.DB
 	// Marker says whether the bash watcher has the group promoted (the first backup's promoted marker); nil when this host cannot read it.
 	Marker func() bool
-	// Plan builds the plan this host would run for a promotion or a failback and describes it (docs/m4.md, M4d, E4); nil: the decision is
+	// Plan builds the plan this host would run for a promotion or a failback and describes it (docs/rollout/failover.md, M4d, E4); nil: the decision is
 	// recorded without one. A plan that cannot be built fails the shadow's promotion or failback, as it would fail a real one.
 	Plan func(kind Kind) (string, error)
-	// Paused says the group has been taken over (docs/m4.md, M4e): the live decider judges it now, and the shadow records nothing; nil: never.
+	// Paused says the group has been taken over (docs/rollout/failover.md, M4e): the live decider judges it now, and the shadow records nothing; nil: never.
 	Paused func() bool
 	Now    func() time.Time
 	Logf   func(string, ...any)

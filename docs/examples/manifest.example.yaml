@@ -15,7 +15,7 @@ hosts:
   beta:
     nickname: Beta
     tailnet: 100.64.0.2
-    role: witness       # controller and watchers; also an edge fallback
+    role: witness       # the default decider; also an edge fallback
     edge: true
     ram_mb: 2048
   gamma:
@@ -33,9 +33,9 @@ access:
   tag: tag:example-server
   owner: owner@example.com
 
-# Failover groups (docs/m4.md): each moves together, and the owner allows or rejects the move of the whole group. The witness decides, unless it is the
-# group's home; then the first backup does. A group with one backup may use that backup's promoted_marker; one with a second backup needs a marker of
-# its own, the same path on every backup (docs/m4g.md).
+# Failover groups (docs/rollout/failover.md): each moves together, and the owner allows or rejects the move of the whole group. The witness decides, unless it is the
+# group's home; then the first backup does. The other backups decide after it, in order. A group with one backup may use that backup's promoted_marker; one with a second backup needs a marker of
+# its own, the same path on every backup (docs/rollout/second-backup.md).
 failover_groups:
   core: {home: gamma, backups: [alpha, beta], marker: docker/failover/PROMOTED-CORE}
 

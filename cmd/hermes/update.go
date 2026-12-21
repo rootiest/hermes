@@ -49,7 +49,7 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 }
 
 // updateServices is `hermes update services <group>`: whether the standby holds the images its home runs, and with --sync-standby, pull the
-// home's exactly (docs/m4.md, "Keeping the standby on the home's images"). It never moves the home and never touches a container.
+// home's exactly (docs/rollout/failover.md, "Keeping the standby on the home's images"). It never moves the home and never touches a container.
 func updateServices(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("update services", flag.ContinueOnError)
 	fs.SetOutput(stderr)

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package sim is the failover simulator (docs/m4.md, M4b; design.md section 10): one failover group on virtual hosts with a fake network, Cloudflare,
+// Package sim is the failover simulator (docs/rollout/failover.md, M4b; design.md section 11): one failover group on virtual hosts with a fake network, Cloudflare,
 // clock and owner, running the real policy (internal/failover) once a simulated minute. The executor here is a model of the bash scripts' promote and
 // failback (ordered steps that can be repeated, and a crash can be injected between them) until M4d brings the real one. The invariants of
 // design.md section 3 are checked after every minute of every scenario; a broken one is recorded as a Violation.
@@ -66,7 +66,7 @@ func Always(v failover.Verb, d time.Duration) Owner {
 // Config is the group and the world's starting point.
 type Config struct {
 	Home, Backup, Decider string // the decider defaults to the backup (as both groups today)
-	// Later are the group's backups after Backup, in order (docs/m4g.md): each keeps a current copy, sent while the home is up and the group is at
+	// Later are the group's backups after Backup, in order (docs/rollout/second-backup.md): each keeps a current copy, sent while the home is up and the group is at
 	// home, and each is a decider after Decider, judging a promotion only while every decider before it cannot act (failover.Tier).
 	Later          []string
 	Services       []string
@@ -76,7 +76,7 @@ type Config struct {
 	BackupCapacity int  // default: room for every service
 	TailnetClient  bool // the owner's device writes to the home over the tailnet each minute it can reach it
 	NoFencing      bool // turn the agents' fencing off (to prove the invariant check catches what fencing prevents)
-	// Witnesses are the other hosts the decider asks to ping the home before it counts it down (the second opinion, docs/m4.md M4d).
+	// Witnesses are the other hosts the decider asks to ping the home before it counts it down (the second opinion, docs/rollout/failover.md M4d).
 	Witnesses   []string
 	NoSelfFence bool // turn the home's self-fencing off
 }
@@ -169,9 +169,9 @@ type decider struct {
 	lender *replicate.Lender
 	lend   string // the lending window's directory
 	// words are what it last heard of each backup's marker (its own read from its file, the others' when it reaches them): a marker set while a
-	// backup cannot be reached is not known to it (docs/m4g.md, D3)
+	// backup cannot be reached is not known to it (docs/rollout/second-backup.md, D3)
 	words map[string]markerWord
-	// hold is its hold file (hermes failover hold, docs/m4g.md "A hold on every decider"): it survives a restart
+	// hold is its hold file (hermes failover hold, docs/rollout/second-backup.md "A hold on every decider"): it survives a restart
 	hold failover.HoldWord
 }
 
@@ -341,7 +341,7 @@ func (w *World) deliver() {
 	w.due = keep
 }
 
-// fence is each agent's boot guard, done continuously (docs/m4.md): the home stops its copies when it can see that the backup holds the group.
+// fence is each agent's boot guard, done continuously (docs/rollout/failover.md): the home stops its copies when it can see that the backup holds the group.
 // It never starts anything, and a home that cannot see the backup changes nothing (fail static).
 func (w *World) fence() {
 	w.selfFence()
@@ -354,7 +354,7 @@ func (w *World) fence() {
 		return
 	}
 	// the daemon's own policy (internal/fence), on the simulator's facts: the backup is heard when the tailnet reaches it, and a home whose receive of
-	// this promotion's data is done holds the group again (docs/m4.md, E4c). The minute is the simulator's tick, so nothing needs to settle.
+	// this promotion's data is done holds the group again (docs/rollout/failover.md, E4c). The minute is the simulator's tick, so nothing needs to settle.
 	facts := fence.Facts{Promoted: w.Marker, Owner: w.owner, Now: w.Now, Since: w.Now, ReceiveHolds: w.plans.receivedEpoch == w.Epoch}
 	if w.Marker && w.tailnet(w.c.Home, w.owner) {
 		facts.Heard = w.Now
@@ -370,7 +370,7 @@ func (w *World) fence() {
 	}
 }
 
-// backupFence is each backup's fence of a group with two (docs/m4g.md, D3), the daemon's policy (fence.DecideBackup): a backup whose own promotion
+// backupFence is each backup's fence of a group with two (docs/rollout/second-backup.md, D3), the daemon's policy (fence.DecideBackup): a backup whose own promotion
 // another backup's newer one superseded, back, stops its copies and marks its marker superseded, and fails the promotion plan a crash left running.
 func (w *World) backupFence() {
 	if len(w.deciders) < 2 {
@@ -531,7 +531,7 @@ func (w *World) reaches(a, b string) bool {
 // errCrashed is what an executor step returns when the decider dies during it.
 var errCrashed = errors.New("the decider crashed")
 
-// CopyLag is how far behind the home a later backup's copy may be, when the home went down, for it to promote without a person (docs/m4g.md, D2).
+// CopyLag is how far behind the home a later backup's copy may be, when the home went down, for it to promote without a person (docs/rollout/second-backup.md, D2).
 const CopyLag = 30 * time.Minute
 
 // decide is each decider's run, in the group's order: the first that can act decides, a later one only while every one before it cannot act
@@ -575,7 +575,7 @@ func (w *World) decide() {
 			}
 		}
 		// The decider's own saved state says whether it promoted, not the marker: a promotion that died after setting the marker but before
-		// starting the services is then still to be finished (docs/m4.md, rule 5: every action is a plan first, recorded).
+		// starting the services is then still to be finished (docs/rollout/failover.md, rule 5: every action is a plan first, recorded).
 		next := failover.Step(d.cfg, d.state, o, w.Now, &effects{w, d})
 		if !h.Up { // it died during the run: what it did is done, what it decided is not saved
 			w.logf("the decider died during its run; its state is as it was")

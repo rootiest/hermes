@@ -100,7 +100,7 @@ var migrations = []string{
 		stopped    TEXT    NOT NULL,
 		free_bytes INTEGER NOT NULL
 	);`,
-	// 3: cron jobs that stay bash, seen through `hermes job run` (docs/m2.md, M2d): the last run and the last success of each.
+	// 3: cron jobs that stay bash, seen through `hermes job run` (docs/rollout/tasks-and-icons.md, M2d): the last run and the last success of each.
 	`CREATE TABLE jobs (
 		name          TEXT    PRIMARY KEY,
 		first_seen    INTEGER NOT NULL,
@@ -110,7 +110,7 @@ var migrations = []string{
 		last_ok       INTEGER NOT NULL DEFAULT 0,
 		runs          INTEGER NOT NULL DEFAULT 0
 	);`,
-	// 4: icon tracking (docs/m2.md, M2e). icon_upstream caches what rootiest-icons says about a file (it is rebuilt by the next fetch);
+	// 4: icon tracking (docs/rollout/tasks-and-icons.md, M2e). icon_upstream caches what rootiest-icons says about a file (it is rebuilt by the next fetch);
 	// icon_records are deployments that cannot be read back, which only a person can state again: this table is why state.db is backed up.
 	`CREATE TABLE icon_upstream (
 		source        TEXT    PRIMARY KEY,
@@ -130,7 +130,7 @@ var migrations = []string{
 		note          TEXT    NOT NULL DEFAULT '',
 		PRIMARY KEY (service, source)
 	);`,
-	// 5: shadow replication (docs/m3.md): one row per comparison of a replica with its source or the old pull's copy, and the differences it found. The exit
+	// 5: shadow replication (docs/rollout/replication.md): one row per comparison of a replica with its source or the old pull's copy, and the differences it found. The exit
 	// criterion (a week without a mismatch, per kind) is read from here.
 	`CREATE TABLE replica_runs (
 		id       INTEGER PRIMARY KEY,
@@ -197,7 +197,7 @@ var migrations = []string{
 		used_at INTEGER NOT NULL,
 		expires INTEGER NOT NULL
 	);`,
-	// 9: placement (docs/m4.md, M4a): who serves each failover group, with an epoch that grows whenever the owner changes, and the promoted markers last
+	// 9: placement (docs/rollout/failover.md, M4a): who serves each failover group, with an epoch that grows whenever the owner changes, and the promoted markers last
 	// heard from each host, so that a host that stops answering is remembered as it was (fail static).
 	`CREATE TABLE placement (
 		grp    TEXT    PRIMARY KEY,
@@ -211,7 +211,7 @@ var migrations = []string{
 		present INTEGER NOT NULL,
 		seen    INTEGER NOT NULL
 	);`,
-	// 10: the shadow decider (docs/m4.md, M4c): the policy's state per group, kept across restarts, and the log of what it saw and would have done,
+	// 10: the shadow decider (docs/rollout/failover.md, M4c): the policy's state per group, kept across restarts, and the log of what it saw and would have done,
 	// which `hermes failover report` compares with the bash watchers'.
 	`CREATE TABLE failover_shadow (
 		grp     TEXT    PRIMARY KEY,
@@ -226,7 +226,7 @@ var migrations = []string{
 		detail TEXT    NOT NULL DEFAULT ''
 	);
 	CREATE INDEX failover_events_by_grp ON failover_events (grp, at);`,
-	// 11: the executor's plans (docs/m4.md, M4d): every promotion and failback is a plan first, and each step is recorded as it completes, so that a
+	// 11: the executor's plans (docs/rollout/failover.md, M4d): every promotion and failback is a plan first, and each step is recorded as it completes, so that a
 	// plan a crash interrupted is finished (or undone) from this record, never from the markers.
 	`CREATE TABLE failover_plans (
 		id       TEXT    PRIMARY KEY,
@@ -240,7 +240,7 @@ var migrations = []string{
 		updated  INTEGER NOT NULL
 	);
 	CREATE INDEX failover_plans_by_grp ON failover_plans (grp, created DESC);`,
-	// 12: the owner's answers to failover requests (docs/m4.md, M4d E4d): a press of a signed Allow or Reject button, on the decider.
+	// 12: the owner's answers to failover requests (docs/rollout/failover.md, M4d E4d): a press of a signed Allow or Reject button, on the decider.
 	`CREATE TABLE failover_answers (
 		id       INTEGER PRIMARY KEY,
 		grp      TEXT    NOT NULL,

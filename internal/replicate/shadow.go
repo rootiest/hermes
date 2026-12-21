@@ -18,7 +18,7 @@ const (
 	DriftMismatch = "replica-mismatch" // the copy has not matched the old pull's for a while
 	DriftGap      = "replica-gap"      // the comparison could not be made for a while
 	DriftStale    = "replica-stale"    // no comparison at all for a while: the shadow has stopped
-	// DriftStandby is the finding of a service Hermes installs (the cutover, docs/m3.md): its standby copy has not been refreshed for a while. Unlike the others
+	// DriftStandby is the finding of a service Hermes installs (the cutover, docs/rollout/replication.md): its standby copy has not been refreshed for a while. Unlike the others
 	// it is not evidence but a standby going out of date, which the old pulls' alerts said; it is also a /problems line.
 	DriftStandby = "replica-standby-stale"
 )

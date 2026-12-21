@@ -18,7 +18,7 @@ type ComposeAnswer struct {
 // ComposeHasher hashes the keys of the compose of a service this host is the home of; nil hashes (and no error) when it is not.
 type ComposeHasher func(ctx context.Context, service string) (map[string]string, error)
 
-// composeGet handles GET /v1/compose/{service}: a backup of the service compares its compose with the home's (docs/m4g.md, "Compose drift").
+// composeGet handles GET /v1/compose/{service}: a backup of the service compares its compose with the home's (docs/rollout/second-backup.md, "Compose drift").
 func (s *Server) composeGet(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.caller(w, r); !ok {
 		return

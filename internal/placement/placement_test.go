@@ -307,7 +307,7 @@ services:
 }
 
 // A host that is the first backup of two groups (heracles: group a with the host's promoted_marker, and group c, home prometheus, with a marker of its
-// own): each group has its own word, kept and read apart, and a peer is asked about each group by name (docs/m4f.md).
+// own): each group has its own word, kept and read apart, and a peer is asked about each group by name (docs/rollout/gitea-move.md).
 func TestAHostThatBacksUpTwoGroupsHasAMarkerForEach(t *testing.T) {
 	const y = `
 version: 1
@@ -391,7 +391,7 @@ func TestAHostThatBacksUpOneGroupStillGivesTheSingleMarker(t *testing.T) {
 	}
 }
 
-// group C with a second backup (docs/m4g.md): home prometheus, heracles, then atlas, its own marker on both; atlas is group b's first backup too.
+// group C with a second backup (docs/rollout/second-backup.md): home prometheus, heracles, then atlas, its own marker on both; atlas is group b's first backup too.
 const twoBackups = `
 version: 1
 hosts:
@@ -533,7 +533,7 @@ func TestEveryBackupIsAskedAndAnswers(t *testing.T) {
 	}
 }
 
-// D3 (docs/m4g.md): a superseded marker is answered as not present, so it never makes its backup the owner again once the newer one fails back;
+// D3 (docs/rollout/second-backup.md): a superseded marker is answered as not present, so it never makes its backup the owner again once the newer one fails back;
 // the view says who superseded it.
 func TestASupersededMarkerIsNoOwners(t *testing.T) {
 	m := loadTwo(t)

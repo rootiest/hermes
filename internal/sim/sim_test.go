@@ -3,7 +3,7 @@
 
 package sim
 
-// The scenarios of design.md section 10, on group A's shape (home atlas, backup heracles, which also decides). Every one checks the invariants after
+// The scenarios of design.md section 11, on group A's shape (home atlas, backup heracles, which also decides). Every one checks the invariants after
 // every minute; each also checks what it is about.
 
 import (
@@ -181,7 +181,7 @@ func TestTheDeciderDiesMidFailback(t *testing.T) {
 	traced(t, w, w.Hosts["atlas"].Copies["gitea"].Version == w.Latest("gitea"), "nothing lost")
 }
 
-// The split tailnet (docs/m4.md, M4d): the home cut from the internet and from its backup, but still reached over the tailnet by the owner's
+// The split tailnet (docs/rollout/failover.md, M4d): the home cut from the internet and from its backup, but still reached over the tailnet by the owner's
 // device. Without the second opinion and the self-fence it gives two writers.
 func split(w *World) { w.Hosts["atlas"].Internet = false; w.Cut("atlas", "heracles") }
 

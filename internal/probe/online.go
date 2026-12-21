@@ -13,7 +13,7 @@ import (
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Online reports whether this host can reach the internet: it resolves and connects to google.com or cloudflare.com on port 443, so a
-// broken DNS counts as offline too. The bash heartbeat sent an ICMP ping, which an unprivileged service cannot do (docs/m1.md).
+// broken DNS counts as offline too. The bash heartbeat sent an ICMP ping, which an unprivileged service cannot do (docs/rollout/heartbeat.md).
 func Online(ctx context.Context, dial DialFunc) bool {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext

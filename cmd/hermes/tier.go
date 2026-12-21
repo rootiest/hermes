@@ -19,7 +19,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// copyLag is how far behind the home a later decider's copy may be, when the home went down, for it to promote without a person (docs/m4g.md, D2).
+// copyLag is how far behind the home a later decider's copy may be, when the home went down, for it to promote without a person (docs/rollout/second-backup.md, D2).
 const copyLag = 30 * time.Minute
 
 // tierProbes are what a decider asks about the deciders before it and the internet; variables for the tests.
@@ -100,7 +100,7 @@ func (p tierProbes) canAct(ctx context.Context, m *manifest.Manifest, group, sel
 	return false
 }
 
-// tierFor is Live.Tier for self, one of group's deciders (docs/m4g.md): whether this host's own marker was superseded (D3, read from marker, its
+// tierFor is Live.Tier for self, one of group's deciders (docs/rollout/second-backup.md): whether this host's own marker was superseded (D3, read from marker, its
 // path), the owner from this host's placement, and, for a decider after the first, whether each one before it can act and whether this host
 // reaches the internet. The probes run only when the answer is not already known.
 func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p tierProbes) func(context.Context, failover.State, bool) (bool, string) {
@@ -127,7 +127,7 @@ func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p t
 }
 
 // askOnlyFor is Live.AskOnly for self when it is a decider after the first (nil for the first): how far its copy of each of the group's
-// services lagged the home when the home went down, from the replica's runs here (docs/m4g.md, D2). Each subject the replica has run for in the
+// services lagged the home when the home went down, from the replica's runs here (docs/rollout/second-backup.md, D2). Each subject the replica has run for in the
 // last week must have an install no later than that; the oldest of those installs is the copy's. One with none, or older than copyLag, makes the
 // promotion a person's.
 func askOnlyFor(m *manifest.Manifest, group, self string, db *state.DB, now func() time.Time) func(context.Context, failover.State) string {

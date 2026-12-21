@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// PairAgent is one copy's side of a live pair's update (hermes #310; docs/m4.md, "Updating a live pair"): the host that runs the pair update
+// PairAgent is one copy's side of a live pair's update (hermes #310; docs/rollout/failover.md, "Updating a live pair"): the host that runs the pair update
 // asks every other copy to plan, prepare, update, roll back and release its own copy, in that order, and each copy does it with its own Docker,
 // state database, kill switch and maintenance window. ErrNotAllowed when caller and this host are not both live hosts of a pair that can be
 // updated together; another error when the phase must not run now or failed (the answer then says why).

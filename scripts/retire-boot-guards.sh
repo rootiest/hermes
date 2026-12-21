@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# retire-boot-guards.sh: Phase 2 of retiring the bash failover on THIS host (hermes #143, docs/m4e-retirement.md): the @reboot boot guard, which
+# retire-boot-guards.sh: Phase 2 of retiring the bash failover on THIS host (hermes #143, docs/rollout/bash-failover-retirement.md): the @reboot boot guard, which
 # Hermes's continuous fence replaces, and the SSH keys only it and the retired failback used. Like Phase 1 it moves files into an archive (nothing
 # is deleted) and can put everything back.
 #

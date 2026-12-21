@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package backupjob says what a host's restic job adds to a run, and leaves out of its reports, because of where the failover groups are
-// served (docs/m5.md, M5d), and, from the manifest, what the job backs up at all (Files, M5e). The job (deploy/restic) asks with
+// served (docs/rollout/backups-and-icon-deploys.md, M5d), and, from the manifest, what the job backs up at all (Files, M5e). The job (deploy/restic) asks with
 // `hermes backup job` at the start of each run.
 //
 // A backup moves with its service's group unless it stays: while the group is served away from the host that lists the backup, the serving host
@@ -109,7 +109,7 @@ func dirs(m *manifest.Manifest, b manifest.Backup, host, home string) []string {
 // StageDumps is where the job's container sees dumps.sh's dumps; a backup's dumps are files there.
 const StageDumps = "/stage/dumps"
 
-// Files are the job's lists for one run, one entry per line of the file of that name in the job's stage/job (docs/m5.md, M5e): what it
+// Files are the job's lists for one run, one entry per line of the file of that name in the job's stage/job (docs/rollout/backups-and-icon-deploys.md, M5e): what it
 // backs up and mounts, what it leaves out, and per backup the report's id with the paths (and dumps) it covers. Paths are absolute.
 type Files struct {
 	Paths, Mounts, Excludes, Services []string

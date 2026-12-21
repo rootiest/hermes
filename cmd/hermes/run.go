@@ -234,7 +234,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	srv.History = func(ctx context.Context, since time.Time) (any, error) { // the weekly digest's view of this host (docs/digest.md)
 		return collectHistory(ctx, defaultStatePath(), self, since, time.Now(), currentProblems())
 	}
-	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/m4.md, M4d)
+	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/rollout/failover.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)
 	srv.GroupCheck = edgedns.Answers   // and of a failover group's home (step 4)
 	lender := newLender(m, self)
@@ -257,8 +257,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		srv.Receive = recv
 		srv.Quiesce = recv
 	}
-	srv.ComposeHashes = composeHashes(m, self, home) // what the backups compare their compose with (docs/m4g.md, "Compose drift")
-	srv.Holds = holdKeeper{m: m, self: self}         // the other deciders of a group this host decides read and set its hold (docs/m4g.md)
+	srv.ComposeHashes = composeHashes(m, self, home) // what the backups compare their compose with (docs/rollout/second-backup.md, "Compose drift")
+	srv.Holds = holdKeeper{m: m, self: self}         // the other deciders of a group this host decides read and set its hold (docs/rollout/second-backup.md)
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}
@@ -284,7 +284,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	var hostProblems func(context.Context) []string // what /problems says, for a window that closes itself after a reboot
 	if port := m.Hosts[self].HeartbeatPort; port > 0 {
-		// The heartbeat pages the status page reads (docs/m1.md): unauthenticated and tailnet-only, like the heartbeat they replace.
+		// The heartbeat pages the status page reads (docs/rollout/heartbeat.md): unauthenticated and tailnet-only, like the heartbeat they replace.
 		hln, err := listenRetry(ctx, net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(port)))
 		if err != nil {
 			return err

@@ -26,7 +26,7 @@ type reachCacheMap struct {
 	last map[string]reachResult
 }
 
-// reach is the second opinion (docs/m4.md, M4d): whether this host reaches another host of the manifest over the tailnet now. Only a host may ask
+// reach is the second opinion (docs/rollout/failover.md, M4d): whether this host reaches another host of the manifest over the tailnet now. Only a host may ask
 // (a decider about to count a home as down), and only about a host of the manifest.
 func (s *Server) reach(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.caller(w, r)

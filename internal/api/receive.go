@@ -21,7 +21,7 @@ type ReceiveStatus struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// Receiver starts and reports a home's receive plans (docs/m4.md, M4d, E3c).
+// Receiver starts and reports a home's receive plans (docs/rollout/failover.md, M4d, E3c).
 type Receiver interface {
 	// Receive starts the receive of group's data that host caller (a backup of the group) asks for, named by ref, its own plan's id; asked
 	// again, it resumes the plan or reports it. ErrNotAllowed when this host is not the group's home or caller not a backup of it.
@@ -30,7 +30,7 @@ type Receiver interface {
 	Status(group, caller, ref string) (ReceiveStatus, error)
 }
 
-// Quiescer stops and starts a home's services for a drill of a real group (docs/m4.md, M4e): the plans of failback.QuiescePlan and UnquiescePlan.
+// Quiescer stops and starts a home's services for a drill of a real group (docs/rollout/failover.md, M4e): the plans of failback.QuiescePlan and UnquiescePlan.
 type Quiescer interface {
 	// Quiesce starts the plan that stops group's services here (start false) or starts them again (start true) for host caller, a backup of the
 	// group, named by ref; asked again it resumes the plan or reports it. ErrNotAllowed when this host is not the group's home or caller not a backup.

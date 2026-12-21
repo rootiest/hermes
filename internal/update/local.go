@@ -15,7 +15,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 )
 
-// Scope is what `hermes update all` covers on one host (hermes #276; docs/m4.md, "Updating every service"): the services that run here outside
+// Scope is what `hermes update all` covers on one host (hermes #276; docs/rollout/failover.md, "Updating every service"): the services that run here outside
 // the failover groups (Local, updated by this host alone), the groups this host is the home of (Groups, updated through the home's update so that
 // their standby follows), and the services that have a copy here that is not this host's to update (Elsewhere, with why).
 type Scope struct {

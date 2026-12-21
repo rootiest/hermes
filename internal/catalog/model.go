@@ -43,7 +43,7 @@ type HostFacts struct {
 	// was left behind by one. Absent when it is not signed.
 	ManifestSigned *time.Time `json:"manifest_signed,omitempty"`
 	// ManifestSHA256 is the hash of the manifest file this host runs, so a reader can tell whether its own copy is the one deployed (hermes docs,
-	// docs/m6.md).
+	// docs/rollout/generated-docs.md).
 	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
 }
 

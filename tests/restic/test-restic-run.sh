@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests deploy/restic/run.sh with stub docker and hermes. Its question to Hermes (hermes docs/m5.md, M5d): an added directory is mounted (unless
+# Tests deploy/restic/run.sh with stub docker and hermes. Its question to Hermes (hermes docs/rollout/backups-and-icon-deploys.md, M5d): an added directory is mounted (unless
 # a mount already covers it) and written to stage/move.*; a skipped report is written to move.skip; a Hermes that fails or is missing leaves the
 # run on the last answer's lists, with no move files, and with no answer ever it fails; the log says why (#222). The lists come from
 # `hermes backup job --files` (M5e).
@@ -89,7 +89,7 @@ flock "$T/job/run.lock" sleep 3 & sleep 0.5
 grep -q "a backup is still running" "$T/out" && ok || bad "the wait is not logged: $(cat "$T/out")"
 wait
 
-# a backup that meets a running one waits, then fails (wrapped in hermes-job, a skip would count as a success; hermes docs/m5.md, M5c)
+# a backup that meets a running one waits, then fails (wrapped in hermes-job, a skip would count as a success; hermes docs/rollout/backups-and-icon-deploys.md, M5c)
 rm -f "$T/args"
 flock "$T/job/run.lock" sleep 3 & sleep 0.5
 (cd "$T/job" && BACKUP_WAIT=1 ./run.sh) > "$T/out" 2>&1 && bad "a backup that met a running one exited 0" || ok

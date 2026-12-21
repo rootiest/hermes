@@ -1,4 +1,4 @@
-# M4e: retiring the bash failover
+# Retiring the bash failover (M4e)
 
 Hermes decides group B (since 2026-10-22 03:30 UTC) and group A (03:59 UTC); the bash watchers' cron lines are commented out. This is what is
 left to retire, in the order it can be done, and how to undo it. Tracking issue: hermes #143. Nothing here is done by merging this page.
@@ -45,8 +45,8 @@ Then by hand, each with a backup first (`cp -p file file.bak-<time>`), after sho
    `failover-trigger@rootiest-racknerd` on Heracles (`command=".../.standby-rev/failback-recv.sh"`). Keep `standby-sync*`, `caddy-sync@racknerd-2`, `livesync-backup@hestia`.
 2. **The crontab**: delete the dead comment lines (`#cutover-a`, `#cutover-b`, `#takeover a|b`, `#REPLACED-BY-watch-fwd#`). Keep `@reboot ... boot-guard.sh`.
 3. **MQTT**: `scripts/retire-mqtt-failover-user.sh` (run as root on **Hestia**, whose Mosquitto the watchers used: `sudo bash -s [-- --apply] < scripts/retire-mqtt-failover-user.sh`; dry run first, backs the files up, reloads with SIGHUP so Zigbee does not blink) deletes the broker user `failover` (the watchers' client; its password sat in `mqtt.opts` on the command line, and was printed once in a session
-   on 2026-10-22 while surveying: another reason to remove it, not rotate), and the retired `failover-reply` topic's ACL (docs/m4.md decision 4).
-4. **Cloudflare**: the watchers' `CF_TOKEN` (`failover/rev.env` on Atlas, `standby/cf.env` on Heracles) is retired with them (docs/m4.md decision 3): revoke it
+   on 2026-10-22 while surveying: another reason to remove it, not rotate), and the retired `failover-reply` topic's ACL (docs/rollout/failover.md decision 4).
+4. **Cloudflare**: the watchers' `CF_TOKEN` (`failover/rev.env` on Atlas, `standby/cf.env` on Heracles) is retired with them (docs/rollout/failover.md decision 3): revoke it
    in the dashboard, after checking each decider's own Hermes token still verifies (`hermes failover takeover --check`).
 5. **Home Assistant**: the bash-era automation in `rootiest-hub/deploy/failover/homeassistant-failover.yaml` that answers `failover-reply`; Hermes's
    `deploy/homeassistant/hermes-failover.yaml` replaced it.
@@ -55,7 +55,7 @@ Then by hand, each with a backup first (`cp -p file file.bak-<time>`), after sho
 ## Phase 2: the boot guards (done 2026-10-23)
 
 `boot-guard.sh a|b` ran once at boot: a home that rebooted while its backup served must not start its stale copies. Hermes's **continuous fence**
-(docs/m4.md, "Fencing and the boot guard") does that every 30 seconds. It was drilled first: a dry run, then `fence: on` with a real reboot of
+(docs/rollout/failover.md, "Fencing and the boot guard") does that every 30 seconds. It was drilled first: a dry run, then `fence: on` with a real reboot of
 Atlas mid-promotion for group A (its copies stopped 17 s after the daemon started), then group B (`hub-support` stopped, `hub-status`, Caddy and
 ntfy left alone), and in every failback it left the home alone once its receive began.
 
@@ -92,7 +92,7 @@ Self-fencing (the split-tailnet stop and restart) is not in the daemon yet; the 
 
 - **rootiest-hub** (#104): `deploy/failover/` and `deploy/standby/` are removed, and so is `tests/test-failover-rev.sh` with its line in
   `tests/run-tests.sh`. The one live file, Heracles's Portainer override (it bind-mounts `standby-data/`, which Hermes's replica fills), moves to
-  `deploy/portainer/heracles-override.yaml`. `docs/failover.md` now points to `docs/m4.md` and keeps what is still true for the hub: its groups,
+  `deploy/portainer/heracles-override.yaml`. `docs/failover.md` now points to `docs/rollout/failover.md` and keeps what is still true for the hub: its groups,
   hosts, DNS (`edge2.rootiest.dev`) and the Hestia broker's IPv6 note.
 - **hermes**: a takeover only switches Hermes on. Its checks are the ones that say Hermes can decide the group: the live decider runs, the home is
   healthy, the plans build, the standby is ready (no image skew), and no marker is set. `handback` is removed, because there is no watcher to hand

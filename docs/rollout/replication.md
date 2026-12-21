@@ -1,6 +1,6 @@
-# M3: replication in shadow
+# Replication in shadow (M3)
 
-Status: **plan, decisions made by the owner on 2026-10-17** (at the end). Part of [design.md](design.md), sections 7.2 and 12.
+Status: **plan, decisions made by the owner on 2026-10-17** (at the end). Part of [design.md](../design.md), sections 7.2 and 12.
 
 **Goal.** Hermes becomes a second, independent copier of the standby data, running **beside** the bash pulls and comparing its result with theirs. It changes nothing that the bash scripts rely on: the old pulls stay authoritative, their directories are never touched, and no container is stopped or started for the comparison. **Exit** (design.md section 12): a byte-level or logical match for a week, per kind. The old pulls are retired in M4, when the controller uses Hermes's copies; M3 only proves they are as good.
 
@@ -135,7 +135,7 @@ into the standby path unless it is already there (`installed`, "unchanged"): wri
 mode, and its `-wal` and `-shm` removed, as the old pulls did. Nothing is installed while the host is promoted (its `promoted_marker`, and on the first backup of a drill group that group's own `marker`: a drill promotion serves the copy all the same), while
 the standby container runs (the hub's `hub-support` on Atlas: the generation is tried again once it stops), while the kill switch is set, or
 while a live pair's update holds the service here (`replicas/<service>/.update-hold`, checked under the install lock and ended by itself at its
-time: [m4.md](m4.md), "Updating a live pair"; a move's install is refused then too). A
+time: [failover.md](failover.md), "Updating a live pair"; a move's install is refused then too). A
 service that runs on the host live (ntfy on Atlas) is stopped around the replace and always started again, and only when its copy changed. What an
 application writes on mere use (a token's last use, message counters) does not count as a change for such a service when the manifest names it in
 `install_ignore`, as tables or `table.column`; a new or revoked token still does. The next real change brings those values along. A
@@ -210,6 +210,6 @@ The exit criterion was "a week without a mismatch". On 2026-10-21 the owner shor
 - **A clean stretch of 72 hours** (`replicate.DefaultWindow`; `hermes replicate report --days N` asks for another), counted from the last **lasting** mismatch. A mismatch is *transient* when the subject's next comparison (errors do not count) matched, was explained or installed: a live table or a git ref that changed between the two copies, which are up to one old-pull interval apart, and which the next pair of copies agrees on. A copy that is wrong stays wrong, so it is lasting. A lasting mismatch restarts the clock; a transient one does not. The report counts them ("3 mismatch (2 went away at the next run)").
 - **Not flapping:** in the last 24 hours (`replicate.FlapLookback`: what the comparison does now, not noise a manifest fix has since ended), three or more transient mismatches that are also more than 2 % of the comparisons mean the comparison is not holding still (a table that changes with use is missing from the manifest's `volatile`, or a tree has scratch files), and the subject is not ready until that is fixed. Tables that change on use (sessions, tokens' last-used times, CI task logs) are classified `volatile` in the manifest, not waited out.
 - **The schedule was kept** (at least 80 % of the comparisons the interval gives in the window) and **at most 10 % errors**, as before.
-- The failover shadow (M4c) has its own gate: `hermes failover report` exiting 0, which also needs decisions to have been compared at all, so it is paired with a drill of the group (docs/m4.md). Drill groups have no bash watcher and are listed, not compared.
+- The failover shadow (M4c) has its own gate: `hermes failover report` exiting 0, which also needs decisions to have been compared at all, so it is paired with a drill of the group (docs/rollout/failover.md). Drill groups have no bash watcher and are listed, not compared.
 
 **Reversing a cutover.** The kill switch stops Hermes installing at once. Setting `install` back to false in the manifest (a signed deploy) and putting the old pull's cron line back returns the standby copies to the old scripts, which are kept on the hosts (their cron lines are commented out, not deleted, and their backups stay); the old pull overwrites the standby copy from the live data within one interval, so nothing Hermes wrote needs undoing. (The failover watchers are a separate matter: `hermes failover takeover` and `handback` are planned for M4e and not built, so until they are the bash watchers keep deciding and Hermes only shadows them.)

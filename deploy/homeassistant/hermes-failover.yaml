@@ -1,4 +1,4 @@
-# Home Assistant's side of Hermes's notifications (docs/m4.md, E4d-2). Applied through the config API (an automation) and the File editor
+# Home Assistant's side of Hermes's notifications (docs/rollout/failover.md, E4d-2). Applied through the config API (an automation) and the File editor
 # (configuration.yaml, which rest_command needs); this file is the record of what is applied, not something HA reads.
 #
 # Hermes's ha-mqtt notifier publishes JSON to rootiest/failover/alert (payload: json):

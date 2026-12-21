@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package approval asks the owner to allow or reject a failover with signed buttons and hears the answer (docs/m4.md, M4d, E4d): the request
+// Package approval asks the owner to allow or reject a failover with signed buttons and hears the answer (docs/rollout/failover.md, M4d, E4d): the request
 // goes out through the notification engine with an Allow and a Reject button, each a signed action token for the operation failover.answer on the
 // decider, and a press, checked by the API (signature, expiry, target, single use), records the answer in the decider's state database, where the
 // policy reads it. It replaces the failover-reply topic of the bash watchers.
@@ -30,7 +30,7 @@ var requestRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9-]{0,63}$`)
 
 // Answer records the answer a press carries, on the decider: the token says which group, which request and which verb, and has been checked by
 // the API (signed by a host the manifest lists, not expired, for this host, never used before). by is who pressed. A press for a group this host
-// is not a decider of is refused: the token's target names the decider that asked (any of the group's, docs/m4g.md), so it could only be a
+// is not a decider of is refused: the token's target names the decider that asked (any of the group's, docs/rollout/second-backup.md), so it could only be a
 // manifest that changed since the button was sent.
 func Answer(m *manifest.Manifest, self string, db *state.DB, now func() time.Time) func(ctx context.Context, t notify.ActionToken, by string) (string, error) {
 	return func(ctx context.Context, t notify.ActionToken, by string) (string, error) {

@@ -16,7 +16,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 )
 
-// Actor checks and runs the action tokens of notification buttons (docs/notify.md, actions; docs/m4.md, M4d E4d).
+// Actor checks and runs the action tokens of notification buttons (docs/notify.md, actions; docs/rollout/failover.md, M4d E4d).
 type Actor interface {
 	// Check checks a token for this host without using it (the confirmation page).
 	Check(r *http.Request, token string) (notify.ActionToken, error)

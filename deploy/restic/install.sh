@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # install.sh [-o] <host>: run by the owner on the workstation. Sets up incremental restic backups of one host to Backblaze B2
 # (docs/backup.md); <host> is a directory under hosts/ (hestia, atlas, heracles, prometheus). What it backs up is the manifest's
-# (backup_job, backups), given to each run by Hermes (docs/m5.md, M5e).
+# (backup_job, backups), given to each run by Hermes (docs/rollout/backups-and-icon-deploys.md, M5e).
 #   1. copies the scripts and the host's job.env to ~/<DIR> on the host
 #   2. the first time, writes the host's .env (mode 0600): the B2 key for that host from
 #      ~/.config/rootiest/b2-backup.env on this machine (<HOST>_B2_KEY_ID, <HOST>_B2_KEY, B2_BUCKET) and a repository
@@ -118,9 +118,9 @@ fi
 mkdir -p .bak
 crontab -l > ".bak/crontab.$ts" 2>/dev/null || : > ".bak/crontab.$ts"
 . ./job.env
-# wrapped, so Hermes sees a run fail or stop running, and can hold it during a failback (hermes docs/m5.md, M5c)
+# wrapped, so Hermes sees a run fail or stop running, and can hold it during a failback (hermes docs/rollout/backups-and-icon-deploys.md, M5c)
 line="$CRON \$HOME/.local/share/hermes/hermes-job restic -- $PWD/run.sh >> $PWD/backup.log 2>&1"
-# the weekly restore check (VERIFY_CRON), wrapped so Hermes sees it fail or stop running (hermes docs/m5.md, M5b)
+# the weekly restore check (VERIFY_CRON), wrapped so Hermes sees it fail or stop running (hermes docs/rollout/backups-and-icon-deploys.md, M5b)
 vline=${VERIFY_CRON:+"$VERIFY_CRON \$HOME/.local/share/hermes/hermes-job restic-verify -- $PWD/run.sh verify >> $PWD/verify.log 2>&1"}
 { grep -vF -e "$PWD/run.sh" -e "/restic-ha/run.sh" ".bak/crontab.$ts" || true; echo "$line"; [ -z "$vline" ] || echo "$vline"; } | crontab -
 crontab -l | grep -F run.sh

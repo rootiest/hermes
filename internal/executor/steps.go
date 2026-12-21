@@ -22,7 +22,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/edgedns"
 )
 
-// The steps a plan is made of (docs/m4.md, M4d, E2), each the Go form of a line of the bash scripts (rootiest-hub deploy/failover, deploy/standby).
+// The steps a plan is made of (docs/rollout/failover.md, M4d, E2), each the Go form of a line of the bash scripts (rootiest-hub deploy/failover, deploy/standby).
 // Every one is safe to run twice, and the ones that change something can be undone.
 
 // Compose runs docker compose in a service's directory.
@@ -205,7 +205,7 @@ func (s *Steps) ClearMarker(marker string) Step {
 		Undo: func(context.Context) error { return s.mark(p) }}
 }
 
-// mark creates the promoted marker with the time the promotion began, so that of two backups' markers the newer can be told (docs/m4g.md, D3). A
+// mark creates the promoted marker with the time the promotion began, so that of two backups' markers the newer can be told (docs/rollout/second-backup.md, D3). A
 // marker already there keeps its time: a resumed promotion is the same promotion.
 func (s *Steps) mark(p string) error {
 	if _, err := os.Stat(p); err == nil {
@@ -228,7 +228,7 @@ func MarkerTime(content []byte) time.Time {
 	return t.UTC()
 }
 
-// supersededPrefix starts the line a backup's fence adds to its own marker when another backup's promotion is newer (docs/m4g.md, D3).
+// supersededPrefix starts the line a backup's fence adds to its own marker when another backup's promotion is newer (docs/rollout/second-backup.md, D3).
 const supersededPrefix = "superseded by "
 
 // MarkerSuperseded is the backup whose newer promotion superseded this marker's ("" when none did): such a marker is no owner's, though its file

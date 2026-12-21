@@ -14,7 +14,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 )
 
-// ReplicaSource is what serves a fallback its snapshots (docs/m3.md). *replicate.Owner implements it.
+// ReplicaSource is what serves a fallback its snapshots (docs/rollout/replication.md). *replicate.Owner implements it.
 type ReplicaSource interface {
 	Allowed(service, host string) bool
 	Current(service string) *replicate.Index
@@ -179,7 +179,7 @@ type Snapshotter interface {
 }
 
 // replicaNow handles POST /v1/replica/{service}/now: one of the service's fallbacks asks for a generation now, the stopped home's last copy for a
-// planned move (docs/m4f.md). Signed, and only for a host the service's replica goes to; it answers with the new generation's index.
+// planned move (docs/rollout/gitea-move.md). Signed, and only for a host the service's replica goes to; it answers with the new generation's index.
 func (s *Server) replicaNow(w http.ResponseWriter, r *http.Request) {
 	_, id, ok := s.signedHostBody(w, r, s.Snapshot != nil && s.Replica != nil)
 	if !ok {

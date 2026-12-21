@@ -40,7 +40,7 @@ func daemonStandbyChecker(m *manifest.Manifest, group, self, home string, db *st
 }
 
 // standbyChecker is the readiness check of a group on its first backup, over the real Docker, compose, disk, replica records, home and crontab
-// (docs/m4.md, "The standby readiness check"). db may be nil: the standby copies' freshness is then not judged.
+// (docs/rollout/failover.md, "The standby readiness check"). db may be nil: the standby copies' freshness is then not judged.
 func standbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB) *standby.Checker {
 	c := &standby.Checker{M: m, Group: group, Self: self, Home: home, Docker: dockeract.New(dockeract.DefaultSocket),
 		Compose: standby.ComposeCLI, FreeBytes: standby.FreeBytes, Crontab: execCrontab{}.Read}
@@ -265,7 +265,7 @@ func failoverCheckStandby(args []string, stdout, stderr io.Writer) int {
 }
 
 // standbyReporter is the promote plan's first step: it makes the check, records what it found and tells a person, and never stops the promotion (a
-// promotion with a known gap beats none: docs/m4.md). What it names is what the plan is about to meet. run is the check.
+// promotion with a known gap beats none: docs/rollout/failover.md). What it names is what the plan is about to meet. run is the check.
 func standbyReporter(run func(context.Context) (standby.Report, error), group, self string, notify func(title, body string, critical bool)) func(context.Context) {
 	return func(ctx context.Context) {
 		rep, err := run(ctx)
@@ -284,7 +284,7 @@ func standbyReporter(run func(context.Context) (standby.Report, error), group, s
 	}
 }
 
-// standbyWatch is the standing report-only run of the readiness check (docs/m4.md): the first backup of each real group makes it every half hour, so
+// standbyWatch is the standing report-only run of the readiness check (docs/rollout/failover.md): the first backup of each real group makes it every half hour, so
 // a standby that drifts out of readiness is found on a quiet day, as drift findings (the status page shows them), not in an outage.
 type standbyWatch struct {
 	mu     sync.Mutex
@@ -473,6 +473,6 @@ func startStandbyWatch(ctx context.Context, m *manifest.Manifest, self, home str
 	standingAlerts.Store(&skews)
 	wctx, cancel := context.WithCancel(ctx)
 	go w.Run(wctx)
-	log.Printf("standby: checking that this host can start groups %v every %s (docs/m4.md, the standby readiness check)", groups, standbyWatchEvery)
+	log.Printf("standby: checking that this host can start groups %v every %s (docs/rollout/failover.md, the standby readiness check)", groups, standbyWatchEvery)
 	return w.drift, func() { cancel(); db.Close() }
 }

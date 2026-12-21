@@ -66,7 +66,7 @@ type memDNS map[string]string
 func (d memDNS) Address(_ context.Context, n string) (string, error) { return d[n], nil }
 func (d memDNS) Point(_ context.Context, n, a string) error          { d[n] = a; return nil }
 
-// docs/m4f.md P2: a move is a promotion's steps with the home stopped first and the stopped home's last copy installed (the marker set before it,
+// docs/rollout/gitea-move.md P2: a move is a promotion's steps with the home stopped first and the stopped home's last copy installed (the marker set before it,
 // so this host's replica keeps away). A failure before the first copy is healthy undoes all of it, the home's services started again.
 func TestAMoveStopsTheHomeTakesTheLastCopyAndPointsTheTarget(t *testing.T) {
 	m := load(t, moveFleet)

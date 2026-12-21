@@ -31,7 +31,7 @@ type Probes struct {
 
 	HTTPTimeout time.Duration // default 10s, as curl -m 10
 	Ping        func(ctx context.Context, addr string) error
-	// Witnesses are asked, when this host's own ping fails, whether they reach the home (the second opinion, docs/m4.md M4d); one that does makes
+	// Witnesses are asked, when this host's own ping fails, whether they reach the home (the second opinion, docs/rollout/failover.md M4d); one that does makes
 	// the tailscale check up. A witness that does not answer gives no opinion.
 	Witnesses  []string
 	AskWitness func(ctx context.Context, witness string) (bool, error)

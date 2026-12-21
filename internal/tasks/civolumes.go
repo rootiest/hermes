@@ -66,7 +66,7 @@ var anonVolumeRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // CIVolumes removes what failed CI jobs leave behind (the runner removes a job's volume only after a successful job): volumes named GITEA-ACTIONS-TASK-*
 // that no container references and that are older than a limit, and, where the host's settings ask for it, stopped GITEA-ACTIONS-* containers and
 // unreferenced anonymous volumes and the networks of failed jobs. Replaces the volume sweep in ci-prune.sh and maintain.sh and maintain.sh's container and volume prune, which this
-// narrows on purpose: a blanket container prune would remove a standby container, which is stopped by design (docs/m2.md, M2b).
+// narrows on purpose: a blanket container prune would remove a standby container, which is stopped by design (docs/rollout/tasks-and-icons.md, M2b).
 type CIVolumes struct {
 	Docker dockeract.API
 	Set    CIVolumesSettings

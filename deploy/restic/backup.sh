@@ -5,7 +5,7 @@
 #   /job      the job directory, read-only (job.env)
 #   /stage    <job>/stage: dumps/ (database dumps written by dumps.sh on the host), sqlite/ (copies made here),
 #             reports/<id>.json
-#   /stage/job  paths, excludes, services: what to back up, from the manifest (hermes docs/m5.md, M5e)
+#   /stage/job  paths, excludes, services: what to back up, from the manifest (hermes docs/rollout/backups-and-icon-deploys.md, M5e)
 #   every path in /stage/job/paths is mounted at its own path, so snapshots show the host's real paths
 # Live SQLite databases cannot be copied file by file while their app writes, so every SQLite file found under the
 # paths is copied with VACUUM INTO (one read transaction, so a busy writer cannot restart it) to
@@ -31,7 +31,7 @@ t_backup=${RESTIC_TIMEOUT_BACKUP:-10800} t_forget=${RESTIC_TIMEOUT_FORGET:-900} 
 stage=${STAGE:-/stage}
 job=${JOB:-$stage/job} # paths, excludes, services: the manifest's, written by run.sh from `hermes backup job --files` (M5e); the tests point it elsewhere
 echo "== $(date -Iseconds) backup ($SOURCE)"
-# move.* (written by run.sh from `hermes backup job`, hermes docs/m5.md, M5d): the directories of a failover group this host serves away from
+# move.* (written by run.sh from `hermes backup job`, hermes docs/rollout/backups-and-icon-deploys.md, M5d): the directories of a failover group this host serves away from
 # its home, their reports, and the reports of this host's groups served elsewhere, which this run does not write
 paths=$({ grep -v '^[[:space:]]*\(#\|$\)' "$job/paths"; cat "$stage/move.paths" 2>/dev/null || true; })
 excl=$stage/excludes.run

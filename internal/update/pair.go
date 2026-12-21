@@ -17,7 +17,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
-// A live pair (hermes #310; docs/m4.md, "Updating a live pair") is a service outside the failover groups that runs on several hosts at once on
+// A live pair (hermes #310; docs/rollout/failover.md, "Updating a live pair") is a service outside the failover groups that runs on several hosts at once on
 // shared data: one copy alone is PAIRED and not updated. Its pair update plans every copy, pulls the new images everywhere and compares their
 // digests before anything stops, archives the data on every host, and then updates the copies one after the other in one maintenance window:
 // the replica's receivers (replica.to) first, its source (replica.from) last. A failure rolls back every copy already updated, with its data,

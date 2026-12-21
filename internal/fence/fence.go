@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package fence is the home's guard against a second writer (docs/m4.md, "The fence"): when the backup holds the group, the home does not run its
+// Package fence is the home's guard against a second writer (docs/rollout/failover.md, "The fence"): when the backup holds the group, the home does not run its
 // own copies of it. It is what `boot-guard.sh` did once at boot, done continuously. It only ever STOPS: it has no way to start anything (a host
 // never starts a service on its own initiative, docs/design.md section 6), it acts only on a fresh answer (fail static), and it leaves a home alone
 // whose own receive of this promotion has begun, since from then on the home's copies are the failback's to start and stop.
@@ -89,7 +89,7 @@ type Note struct{ Title, Body string }
 // Fence is one group's fence on its home.
 type Fence struct {
 	Group, Home string
-	Backups     []string // the group's, in order: the owner's word is read where it is kept (docs/m4g.md)
+	Backups     []string // the group's, in order: the owner's word is read where it is kept (docs/rollout/second-backup.md)
 	Mode        string   // ModeDryRun unless set
 	Params      Params
 	DB          *state.DB

@@ -18,7 +18,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// Takeover is the record that Hermes decides a group (docs/m4.md, M4e): a file in Hermes's data directory, written by `hermes failover takeover`
+// Takeover is the record that Hermes decides a group (docs/rollout/failover.md, M4e): a file in Hermes's data directory, written by `hermes failover takeover`
 // on the group's decider (once from the group's bash watcher, retired since). While it is there the live runner judges the group and the shadow
 // does not; while it is not, the live runner does nothing at all.
 type Takeover struct {
@@ -66,7 +66,7 @@ func WriteTakeover(path string, t Takeover) error {
 // ReadyPath is the file a live runner touches each run.
 func ReadyPath(dataDir, group string) string { return filepath.Join(dataDir, "live-"+group+".ready") }
 
-// Quiesced is the record that a drill stopped the home's services (docs/m4.md, M4e), by the request named Ref. While it is there and no drill is on and
+// Quiesced is the record that a drill stopped the home's services (docs/rollout/failover.md, M4e), by the request named Ref. While it is there and no drill is on and
 // the group is not promoted, the live runner has the home start them again: a drill that ends without a failback leaves nothing stopped.
 type Quiesced struct {
 	Since time.Time `json:"since"`
@@ -112,7 +112,7 @@ func WriteQuiesced(path string, q Quiesced) error {
 func LiveStateKey(group string) string { return group + "@live" }
 
 // Live is the decider of a group that has been taken over: the policy on the real checks, with real effects and no markings
-// (docs/m4.md, M4e). It differs from a Drill only in where its checks come from, and that its requests and notices are the real ones.
+// (docs/rollout/failover.md, M4e). It differs from a Drill only in where its checks come from, and that its requests and notices are the real ones.
 type Live struct {
 	Group   string
 	Config  Config
@@ -136,10 +136,10 @@ type Live struct {
 	QuiescedFile string
 	// NoPool is a group without a pool: drill mode's made-up checks are then the witnesses' view (DrillObs).
 	NoPool bool
-	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/m4g.md): a decider
+	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/rollout/second-backup.md): a decider
 	// before it can act, or another backup holds the group. drill is whether drill mode is on. nil: never held.
 	Tier func(ctx context.Context, st State, drill bool) (bool, string)
-	// AskOnly is Obs.AskOnly for this run (docs/m4g.md, D2: why a person must allow a promotion here, "" for none); not read in a drill. nil: none.
+	// AskOnly is Obs.AskOnly for this run (docs/rollout/second-backup.md, D2: why a person must allow a promotion here, "" for none); not read in a drill. nil: none.
 	AskOnly func(ctx context.Context, st State) string
 	Now     func() time.Time
 	Logf    func(string, ...any)
@@ -149,7 +149,7 @@ type Live struct {
 	lastMarker *bool
 	wasLive    bool
 	lastDrill  string
-	// the repair of a degraded promotion (docs/m4.md): when it may next try, how many times it has failed since, and when a person was last told
+	// the repair of a degraded promotion (docs/rollout/failover.md): when it may next try, how many times it has failed since, and when a person was last told
 	repairNext, lastNagged time.Time
 	repairTries            int
 	degradedAt             time.Time
@@ -251,7 +251,7 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		if held {
 			o.Held = true
 			if st.Promoted {
-				// held while its state says it holds the group: it does not (its promotion was superseded, docs/m4g.md D3). Its state is
+				// held while its state says it holds the group: it does not (its promotion was superseded, docs/rollout/second-backup.md D3). Its state is
 				// dropped, so that once a person has reconciled and removed the marker it watches the group afresh, and never fails back the
 				// copy it no longer holds.
 				l.record(ctx, "tier", "this host's state said it held the group; it does not: forgotten ("+why+")")

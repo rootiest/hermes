@@ -44,7 +44,7 @@ type FallbackService struct {
 	Mode           string        // manifest.ModeDryRun or manifest.ModeOn
 	Every          time.Duration // how often a comparison is expected (an error is recorded at most this often)
 	// Install, when set, makes Hermes install its verified copies into the standby paths instead of comparing them with the old pull's (the
-	// cutover, docs/m3.md): the old pull is retired.
+	// cutover, docs/rollout/replication.md): the old pull is retired.
 	Install *StandbyInstall
 }
 

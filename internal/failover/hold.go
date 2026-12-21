@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// A hold is a person in charge of a group (hermes failover hold), and so of every one of its deciders (docs/m4g.md, "A hold on every decider"):
+// A hold is a person in charge of a group (hermes failover hold), and so of every one of its deciders (docs/rollout/second-backup.md, "A hold on every decider"):
 // the hold command tells each other decider at once, and each decider also takes the hold of any other it hears, so one that missed the command,
 // or hears the decider it was written on for the last time, holds all the same. SyncHold is that second part, a pure function for the daemon and
 // the simulator.

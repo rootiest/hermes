@@ -4,7 +4,7 @@ Status: **done, 2026-10-26** (hermes #175): steps 1 to 3 on 2026-10-23; step 4 b
 and #83; step 5, the load balancers, pools and monitor deleted, the manifest's `cloudflare` block and the pool tokens removed. Decided by the owner on 2026-10-23 (hermes #169):
 replace Cloudflare Load Balancing with plain DNS records that Hermes points itself. DNS stays on Cloudflare's free tier, so its uptime is unchanged.
 This removes the \$5 base and the per-query charge on load-balanced names (\$7.50 for 2026-10-09 to 2026-10-20), and the limit on origins, which
-opens moving Gitea to Prometheus in a group of its own and a third tier (docs/m4.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
+opens moving Gitea to Prometheus in a group of its own and a third tier (docs/rollout/failover.md, M4f and M4g). The cost, accepted: Cloudflare's automatic
 steering of the edge sites when an edge dies, which Hermes takes over itself (below).
 
 ## The model
@@ -67,7 +67,7 @@ API Key is never on a host.
    - **4a, built (beside the pools):** every run the decider asks the witnesses (every host but the home and itself: Prometheus, Hestia,
      Iolaus) with `GET /v1/edge?group=<g>` whether anything answers them for the group's check URL at the home's public address, as its own
      http check (a 5xx too). It is recorded beside the pool in the checks events (`edge=up|down|unknown`, each witness's answer when not up),
-     to be compared with the pool before it takes the pool's place. **`hermes failover hold <group> <why>`** (on any of the group's deciders, which tells the others: m4g.md, "A hold on every decider") is a person in
+     to be compared with the pool before it takes the pool's place. **`hermes failover hold <group> <why>`** (on any of the group's deciders, which tells the others: rollout/second-backup.md, "A hold on every decider") is a person in
      charge, as a pool someone disabled: nothing is promoted, failed back or asked, promoted or not, until `hermes failover release <group>`;
      the file is `~/.local/share/hermes/failover-hold-<group>.json`. The plans **point the group's target** too: while a load balancer answers
      for it the pin routes and the record only follows (the promotion's last step, the failback's after the unpin, optional: a DNS failure is

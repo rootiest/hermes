@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Group C with atlas as its second decider (docs/m4g.md).
+// Group C with atlas as its second decider (docs/rollout/second-backup.md).
 func TestTier(t *testing.T) {
 	down := []Ahead{{Host: "heracles"}}
 	up := []Ahead{{Host: "heracles", CanAct: true}}
@@ -37,7 +37,7 @@ func TestTier(t *testing.T) {
 	}
 }
 
-// D2 (docs/m4g.md): with AskOnly the promotion is asked, says why, and is not taken on silence; Allow still promotes.
+// D2 (docs/rollout/second-backup.md): with AskOnly the promotion is asked, says why, and is not taken on silence; Allow still promotes.
 func TestAskOnlyNeverActsOnSilence(t *testing.T) {
 	w := newWorld(t)
 	var asked []Ask

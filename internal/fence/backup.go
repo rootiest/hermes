@@ -16,7 +16,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// A group with two backups can have two promoted markers at once (docs/m4g.md, D3): the first backup promotes and dies before anyone hears it, and
+// A group with two backups can have two promoted markers at once (docs/rollout/second-backup.md, D3): the first backup promotes and dies before anyone hears it, and
 // the second, seeing it unable to act, promotes too. The placement takes the newer for the owner. The older backup, back, must not serve, and its
 // marker must not become the owner again when the newer one fails back and clears its own: its fence stops its copies and marks its marker
 // superseded. The file stays, so the replica keeps away from the writes only it has, until a person reconciles them and removes it.

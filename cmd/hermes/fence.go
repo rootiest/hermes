@@ -24,7 +24,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// fenceGroups are the real groups whose home is this host: each has a fence here (docs/m4.md, "The fence").
+// fenceGroups are the real groups whose home is this host: each has a fence here (docs/rollout/failover.md, "The fence").
 func fenceGroups(m *manifest.Manifest, self string) []string {
 	var out []string
 	for name, g := range m.FailoverGroups {
@@ -132,7 +132,7 @@ func fenceFor(m *manifest.Manifest, group, self, home string, db *state.DB, dock
 	}
 }
 
-// backupFenceGroups are the real groups with more than one backup that this host is a backup of: each has a backup fence here (docs/m4g.md, D3).
+// backupFenceGroups are the real groups with more than one backup that this host is a backup of: each has a backup fence here (docs/rollout/second-backup.md, D3).
 func backupFenceGroups(m *manifest.Manifest, self string) []string {
 	var out []string
 	for name, g := range m.FailoverGroups {
@@ -165,7 +165,7 @@ func backupFenceFor(m *manifest.Manifest, group, self, home string, db *state.DB
 	}
 }
 
-// startFence runs a fence for each real group whose home is this host (docs/m4.md, "The fence"). It only ever stops copies, and only when the
+// startFence runs a fence for each real group whose home is this host (docs/rollout/failover.md, "The fence"). It only ever stops copies, and only when the
 // backup is heard to hold the group; a group's `fence: off` leaves it out and the default is a dry run.
 func startFence(ctx context.Context, m *manifest.Manifest, self, home string, docker dockeract.API, e *notify.Engine) func() {
 	groups, backups := fenceGroups(m, self), backupFenceGroups(m, self)
@@ -197,7 +197,7 @@ func startFence(ctx context.Context, m *manifest.Manifest, self, home string, do
 		log.Printf("fence: group %s: %s; stops this host's copies only when %s is heard to hold the group", name, mode, strings.Join(m.FailoverGroups[name].Backups, " or "))
 		go fenceFor(m, name, self, home, db, docker, send).Run(ctx)
 	}
-	// on a backup of a group with two: a promotion of its own that another backup's newer one superseded (docs/m4g.md, D3)
+	// on a backup of a group with two: a promotion of its own that another backup's newer one superseded (docs/rollout/second-backup.md, D3)
 	for _, name := range backups {
 		mode := m.FailoverGroups[name].Fence
 		if mode == fence.ModeOff {

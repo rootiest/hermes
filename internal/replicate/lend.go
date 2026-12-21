@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Lender serves a backup's standby copies to the home during a failback (docs/m4.md, M4d, E3): the M3 owner's snapshots, tree manifests and files,
+// Lender serves a backup's standby copies to the home during a failback (docs/rollout/failover.md, M4d, E3): the M3 owner's snapshots, tree manifests and files,
 // the other way round, for a window. Only the window's host may fetch, only the services lent, and only until the window closes or ends; outside
 // it every service is refused, as one the owner does not serve.
 type Lender struct {

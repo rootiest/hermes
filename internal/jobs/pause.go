@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// A job can be paused while something else has its data (a failback moving it, docs/m4.md M4d): `hermes job run` then does not run the command
+// A job can be paused while something else has its data (a failback moving it, docs/rollout/failover.md M4d): `hermes job run` then does not run the command
 // and exits 0. A pause is a file holding the time it ends, so one that is never lifted ends by itself.
 
 // PauseDir is where pauses are kept, under Hermes's data directory.

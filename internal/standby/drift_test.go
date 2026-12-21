@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The home's gitea (Prometheus's, docs/m4g.md "Compose drift"): no hooks_net, no ALLOWED_HOST_LIST, and the environment printed in another order.
+// The home's gitea (Prometheus's, docs/rollout/second-backup.md "Compose drift"): no hooks_net, no ALLOWED_HOST_LIST, and the environment printed in another order.
 const homeGiteaJSON = `{"name":"gitea","networks":{"caddy_net":{"name":"caddy_net","ipam":{},"external":true}},
  "services":{"gitea":{"networks":{"caddy_net":null},"image":"gitea/gitea:28","environment":{"USER_UID":"1000","GITEA__security__EGRESS_MODE":"lax"}}}}`
 

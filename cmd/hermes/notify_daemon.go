@@ -51,7 +51,7 @@ func startNotify(ctx context.Context, m *manifest.Manifest, self, home string) (
 	}
 	useHostKey(e, m, self)
 	useMaintenance(e)
-	e.ActionsEnabled = true // the routes a press goes to are served (startActor, docs/m4.md E4d); only the manifest's actions.ops may be carried
+	e.ActionsEnabled = true // the routes a press goes to are served (startActor, docs/rollout/failover.md E4d); only the manifest's actions.ops may be carried
 	nctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(1)

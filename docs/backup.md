@@ -1,6 +1,6 @@
 # Backups (restic to Backblaze B2)
 
-The job's code is `deploy/restic/` here, moved from rootiest-hub on 2026-10-27 ([m5.md](m5.md), M5e); the status page rows that read its reports
+The job's code is `deploy/restic/` here, moved from rootiest-hub on 2026-10-27 ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5e); the status page rows that read its reports
 are rootiest-hub's.
 
 Each host with data runs one restic job that backs up everything worth keeping, incrementally, to its own encrypted
@@ -50,7 +50,7 @@ Heracles and Prometheus until a time limit killed them (hermes #249). Since then
 new host and moves an existing `.env` still on `b2:` (`s3env.sh`; the old file goes to `.bak/.env.<time>`, and it is put back if the
 repository cannot be read the new way). The time limits stay as the guard.
 
-The crontab line runs `run.sh` through Hermes's `hermes-job restic` ([m5.md](m5.md), M5c), so the status page shows a run that
+The crontab line runs `run.sh` through Hermes's `hermes-job restic` ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5c), so the status page shows a run that
 fails (`task restic failed (exit N, ...)`) at once, and one that stops running after the job's `max_age` in the manifest. A run that finds
 another still going (a backup, or the weekly check) waits up to an hour (`BACKUP_WAIT`), then fails: a stuck job shows as failed, where it
 used to be skipped quietly. Hermes holds the job while a failback replaces the home's data (`receive.pause_jobs`); a held run exits 0 and
@@ -58,7 +58,7 @@ is not recorded. By hand: `~/.local/share/hermes/hermes-job restic -- ~/docker/r
 
 ## When a failover group is served by its backup
 
-A service in a failover group is backed up where it runs ([m5.md](m5.md), M5d). At its start each run asks Hermes
+A service in a failover group is backed up where it runs ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5d). At its start each run asks Hermes
 (`hermes backup job`, from the host's placement) what to add and what to leave unreported:
 
 - `add <id> <dir>...`: a group this host serves away from its home. The directories (the service's compose directory here, or the
@@ -75,7 +75,7 @@ To restore a period spent away, use the serving host's repository: the reports' 
 
 ## Restore checks
 
-Once a week each host checks that its backups can be read back ([m5.md](m5.md), M5b): `run.sh verify`, from cron at `VERIFY_CRON`
+Once a week each host checks that its backups can be read back ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5b): `run.sh verify`, from cron at `VERIFY_CRON`
 (`job.env`), wrapped as `hermes-job restic-verify` so the status page shows a failed check, or none for 8 days. It waits for a running
 backup (`run.lock`, up to an hour), then, in the `restic-backup` image (`verify.sh`):
 
@@ -106,7 +106,7 @@ into a directory, and copy it over `state.db` with Hermes stopped.
 logs in with the owner's keys: [deploy.md](deploy.md)):
 
 - `hosts/<host>/job.env`: SSH name, directory, schedules, memory cap.
-- **What is backed up is the manifest's** ([manifest.md](manifest.md), `backup_job` and each backup's `paths` and `dumps`; [m5.md](m5.md),
+- **What is backed up is the manifest's** ([manifest.md](manifest.md), `backup_job` and each backup's `paths` and `dumps`; [rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md),
   M5e): the directories (also the container's mounts, `ro: true` for read-only), the excludes, and per report its paths and dumps. At the
   start of every run (and of `run.sh verify`) `hermes backup job --files` writes them into `stage/job/` (`paths`, `mounts`, `excludes`,
   `services`), with a header saying so. If Hermes does not answer, the run uses the files of the last answer and says so in its log, with

@@ -5,7 +5,7 @@
 // remove, over the Engine's Unix socket. It is separate from the catalog's client, which can only read, so no read path can mutate.
 //
 // Removals never carry a force flag. Docker refuses to remove what is in use, and that refusal (ErrInUse) is the last line of defense behind a task's
-// own checks (docs/m2.md, rule 5).
+// own checks (docs/rollout/tasks-and-icons.md, rule 5).
 package dockeract
 
 import (
@@ -499,7 +499,7 @@ func (c *Client) MountDest(ctx context.Context, container, volume string) (strin
 }
 
 // BindSource is the host path behind path in a container, through the bind mount whose destination holds it: how a file in a container is
-// written from the host (hermes icons deploy, docs/m5.md, M5f). ErrNotFound when no bind mount holds path.
+// written from the host (hermes icons deploy, docs/rollout/backups-and-icon-deploys.md, M5f). ErrNotFound when no bind mount holds path.
 func (c *Client) BindSource(ctx context.Context, container, path string) (string, error) {
 	if err := validRef(container); err != nil {
 		return "", err

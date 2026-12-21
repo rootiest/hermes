@@ -252,5 +252,5 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
 
 ## Not in this slice
 
-Fleet-wide windows, a window on a schedule, a window opened from the API or from a notification button (a button would have to be a signed action; see [m4.md](m4.md)), holding
+Fleet-wide windows, a window on a schedule, a window opened from the API or from a notification button (a button would have to be a signed action; see [rollout/failover.md](rollout/failover.md)), holding
 `critical`, and any change to what the heartbeat's `/problems` reports (a host in maintenance still lists a stopped container: that page says what is wrong, not whether anyone minds).

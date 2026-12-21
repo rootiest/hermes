@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package selffence is a home's guard against the split it cannot see (docs/m4.md, "Closing the split-tailnet gap"): a home cut off from the
+// Package selffence is a home's guard against the split it cannot see (docs/rollout/failover.md, "Closing the split-tailnet gap"): a home cut off from the
 // internet and from its decider looks down to the decider, which may promote the backup, while something that still reaches the home over the
 // tailnet (its own CI runners on a cached DNS answer, a device using it as an exit node) keeps writing there. So a home that has seen neither the
 // internet nor its decider for SelfFenceAfter, one minute before the earliest possible promotion, stops its own copies of the group. It starts

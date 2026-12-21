@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package standby checks that a group's backup host can start the group's services before it has to (docs/m4.md, "The standby readiness check").
+// Package standby checks that a group's backup host can start the group's services before it has to (docs/rollout/failover.md, "The standby readiness check").
 // It is strictly read-only: it reads the compose files, Docker's lists, the disk, the replica records and the crontab, and starts nothing.
 //
 // Found in group A's first drill (2026-10-22): the promotion stalled on a Docker network Heracles did not have (hooks_net), on Kutt, which is built
@@ -423,7 +423,7 @@ func (c *Checker) checkData(ctx context.Context, add func(string, string, Status
 		case !ok:
 			add(id, "data", Fail, "no record that Hermes has ever refreshed the standby copy")
 		default:
-			limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/m3.md)
+			limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/rollout/replication.md)
 			if age := c.now().Sub(at); age > limit {
 				add(id, "data", Fail, "the standby copy was last refreshed %s ago (more than %s)", age.Round(time.Minute), limit)
 			} else {
@@ -543,7 +543,7 @@ func oneLine(err error) string {
 }
 
 // checkDrift compares a service's compose here with its home's, key by key (Hashes), for the compose services a promotion starts here: a key only
-// on one side, or different, is a warning, unless the manifest's compose_differs lists it (a difference the backup needs, docs/m4g.md "Compose
+// on one side, or different, is a warning, unless the manifest's compose_differs lists it (a difference the backup needs, docs/rollout/second-backup.md "Compose
 // drift"). A home that cannot be asked is a warning too: the drift is then not judged.
 func (c *Checker) checkDrift(ctx context.Context, id string, cfg Compose, names []string, add func(string, string, Status, string, ...any)) {
 	svc := c.M.Services[id]

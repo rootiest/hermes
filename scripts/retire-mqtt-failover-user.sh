@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # retire-mqtt-failover-user.sh [--apply | --self-test]: remove the retired bash watchers' MQTT user `failover` from Hestia's Mosquitto, its ACL block, and the
-# retired `failover-reply` topic's ACL lines (docs/m4e-retirement.md, Phase 1, step 3; docs/m4.md decision 4).
+# retired `failover-reply` topic's ACL lines (docs/rollout/bash-failover-retirement.md, Phase 1, step 3; docs/rollout/failover.md decision 4).
 #
 # Run as root on Hestia (the password and ACL files are root-only there):
 #   sudo bash -s    < scripts/retire-mqtt-failover-user.sh      # dry run: what would go (the user's NAME, never a hash), nothing is changed

@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package failover is the failover policy (docs/m4.md, M4b): the state machine of rootiest-hub's deploy/failover/core.sh and its two watchers, so
+// Package failover is the failover policy (docs/rollout/failover.md, M4b): the state machine of rootiest-hub's deploy/failover/core.sh and its two watchers, so
 // that Hermes, when it takes over from them, behaves exactly as they do. It does no IO of its own. Step is given the state, what the checks found and
 // the time, and acts through Effects (asking the owner, promoting, failing back, notifying), whose results it needs before it goes on: a request that
 // could not be delivered does not start the approval clock.
@@ -74,7 +74,7 @@ type Obs struct {
 	Held bool
 	// NoPool is a group without a pool: Pool is then the witnesses' view (Edge) read as a pool's health, so the policy is unchanged.
 	NoPool bool
-	// AskOnly, when set, says why a promotion must be allowed by a person (docs/m4g.md, D2: a later backup's copy older than it may promote on
+	// AskOnly, when set, says why a promotion must be allowed by a person (docs/rollout/second-backup.md, D2: a later backup's copy older than it may promote on
 	// its own, "its copy is 47 min old"): the request says it, and no answer is never taken as yes.
 	AskOnly string
 }
@@ -498,7 +498,7 @@ func (cs Channels) Answers(id string) []Answer {
 	return out
 }
 
-// SelfFenceMargin is how much earlier than the earliest promotion an isolated home stops its own copies (docs/m4.md, M4d).
+// SelfFenceMargin is how much earlier than the earliest promotion an isolated home stops its own copies (docs/rollout/failover.md, M4d).
 const SelfFenceMargin = time.Minute
 
 // SelfFenceAfter is how long a home may see neither the internet nor its decider before it stops its own copies of the group. It is derived from

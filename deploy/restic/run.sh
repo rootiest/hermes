@@ -5,7 +5,7 @@
 # With other arguments it runs restic itself against the repository, for example `./run.sh snapshots` or
 # `./run.sh restore latest --target /stage/restore --include /home/rootiest/docker/vaultwarden`.
 # What a run backs up (paths, mounts, excludes, services) is the manifest's, written into stage/job by `hermes backup job --files` at the
-# start of each run (hermes docs/m5.md, M5e).
+# start of each run (hermes docs/rollout/backups-and-icon-deploys.md, M5e).
 # The container is capped (MEMORY in job.env) and runs at low CPU priority, so a backup cannot push the host into swap.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -25,7 +25,7 @@ add_mounts() {
   done < <(grep -v '^[[:space:]]*\(#\|$\)' stage/job/mounts)
 }
 # The manifest's lists for this run, and what it adds and leaves unreported because of where the failover groups are served (hermes
-# docs/m5.md, M5d): `add <id> <dir>...` for a group this host serves away from its home (mounted here, backed up and reported), `skip <id>`
+# docs/rollout/backups-and-icon-deploys.md, M5d): `add <id> <dir>...` for a group this host serves away from its home (mounted here, backed up and reported), `skip <id>`
 # for a group of this host served elsewhere (its stopped copy is still backed up, but a fresh report of it would hide where the writes are).
 # With Hermes missing or failing, the run uses the lists of the last answer, and adds and skips nothing; with no answer ever, it fails.
 # Either way the log says why: the binary's path when it is missing, else what Hermes wrote to stderr, else its exit status (hermes #222).
@@ -52,7 +52,7 @@ ask() {
   fi
   echo "move: hermes backup job did not answer ($why); the run uses the job files of $(date -r stage/job/mounts -Iseconds)"
 }
-# `run.sh verify [--dry-run]` (weekly from cron, hermes docs/m5.md, M5b): verify.sh reads part of the repository back and restores a piece of
+# `run.sh verify [--dry-run]` (weekly from cron, hermes docs/rollout/backups-and-icon-deploys.md, M5b): verify.sh reads part of the repository back and restores a piece of
 # each service. It waits up to an hour for a backup still going, so restic's locks never meet.
 if [ "${1:-}" = verify ]; then
   shift
@@ -68,7 +68,7 @@ if [ $# -gt 0 ]; then
   exec docker run "${args[@]}" --name "job-restic-cli-$$-$RANDOM" --entrypoint restic restic-backup "$@"
 fi
 # A run that meets a running one (a backup, or `run.sh verify`) waits up to an hour, then fails: run under hermes-job, a run that only
-# skipped would count as a success, and a stuck job would look healthy every six hours (hermes docs/m5.md, M5c; the stall of 2026-10-14)
+# skipped would count as a success, and a stuck job would look healthy every six hours (hermes docs/rollout/backups-and-icon-deploys.md, M5c; the stall of 2026-10-14)
 exec 9> run.lock
 flock -w "${BACKUP_WAIT:-3600}" 9 || { echo "$(date -Iseconds) previous run still running after ${BACKUP_WAIT:-3600}s"; exit 1; }
 ask

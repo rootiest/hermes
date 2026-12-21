@@ -1,6 +1,6 @@
 # Maintenance tasks
 
-What Hermes does on a schedule on one host, how to look at it and how to stop it. The plan and the rules behind it are in [m2.md](m2.md); the settings are the host's
+What Hermes does on a schedule on one host, how to look at it and how to stop it. The plan and the rules behind it are in [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md); the settings are the host's
 `maintenance` block in the [manifest](manifest.md#maintenance). This page grows with each piece of M2a and M2b.
 
 ## State
@@ -23,7 +23,7 @@ Today the file holds only task history, which is rebuilt by running the tasks, s
 ## How a task runs
 
 A task only **plans** (builds the list of objects it would change, changing nothing) and, when allowed, **applies** that plan, re-checking each object just before acting on it. The runner
-(`internal/tasks`) decides whether it may, and enforces the rules of [m2.md](m2.md):
+(`internal/tasks`) decides whether it may, and enforces the rules of [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md):
 
 - **Mode**, per task and host (manifest): `off` never runs; `dry-run` (the default) plans and records; `on` plans, then applies.
 - **Kill switch:** while the file `~/.config/hermes/tasks.off` exists, every task that is `on` behaves as `dry-run`, immediately (the file is checked at each run; no restart, no deploy), and `--apply` by hand is refused. Remove the file to go back.
@@ -137,7 +137,7 @@ The weekly push for icons that need attention ([icons.md](icons.md#the-weekly-di
 
 ## `update`
 
-The scheduled update ([m4.md](m4.md), "The scheduled update", hermes #278). Its **plan** is `hermes update --dry-run all` on the host: one item per service it would update (its own services, and the services of the groups it is the home of), with the version it takes (`26.11.0 -> 26.11.2 (group a)`). A candidate a check holds (`PAIRED`, `NOHEALTH`, `BUSY`, `NOFOLLOW`, ...) is not an item; the run's note counts it. A live pair ([m4.md](m4.md), "Updating a live pair") is planned and applied only on its lead, the replica's source, as one item per image with its order (`ntfy: v2.37.2 -> v2.38.2 (pair: atlas, then heracles)`), every copy together; on the other copies' hosts the copy is `PAIR`, which is neither an item nor held, so the pair is reported once. Its **apply** is `hermes update all`: one service at a time, with the same checks, archive, maintenance window, health judgement, automatic rollback and standby follow as by hand. Like the command, the run stops at the first service that does not end well: the services after it are `skipped`, "not reached". A rolled-back or failed service fails the run, so it shows in `/problems` until a run succeeds. A service's update is not stopped by the task's timeout (default **2h** for this task): one stopped between its steps could not be undone. A run that outlives the timeout is recorded as a timeout and carries on.
+The scheduled update ([rollout/failover.md](rollout/failover.md), "The scheduled update", hermes #278). Its **plan** is `hermes update --dry-run all` on the host: one item per service it would update (its own services, and the services of the groups it is the home of), with the version it takes (`26.11.0 -> 26.11.2 (group a)`). A candidate a check holds (`PAIRED`, `NOHEALTH`, `BUSY`, `NOFOLLOW`, ...) is not an item; the run's note counts it. A live pair ([rollout/failover.md](rollout/failover.md), "Updating a live pair") is planned and applied only on its lead, the replica's source, as one item per image with its order (`ntfy: v2.37.2 -> v2.38.2 (pair: atlas, then heracles)`), every copy together; on the other copies' hosts the copy is `PAIR`, which is neither an item nor held, so the pair is reported once. Its **apply** is `hermes update all`: one service at a time, with the same checks, archive, maintenance window, health judgement, automatic rollback and standby follow as by hand. Like the command, the run stops at the first service that does not end well: the services after it are `skipped`, "not reached". A rolled-back or failed service fails the run, so it shows in `/problems` until a run succeeds. A service's update is not stopped by the task's timeout (default **2h** for this task): one stopped between its steps could not be undone. A run that outlives the timeout is recorded as a timeout and carries on.
 
 After every **scheduled** run, dry or not, it sends **one digest** through the host's notification engine (`<host>/update`): what it updated (`notice`), what was rolled back or failed (`warn`), and, said **once each** until they change, what a dry run would update, what a check holds, and the newer versions outside the range with their release notes (`info`). A run with nothing new to say sends nothing. What was said is kept in `state.db`, and a digest that could not be sent is logged and said again next time. A run by hand (`hermes tasks run update [--apply]`) sends no digest. The kill switch makes an `on` run a dry run: its digest then says what it would update.
 
@@ -166,7 +166,7 @@ The jobs that stay bash (the standby copies, the restic runs, Caddy's sync, ...)
 
 `hermes job list` shows what has been seen (last run, exit code, last success, count).
 
-**Pauses.** A wrapped job can be paused while something else has its data (a failback moving it, [m4.md](m4.md) M4d): `hermes job run` then does
+**Pauses.** A wrapped job can be paused while something else has its data (a failback moving it, [rollout/failover.md](rollout/failover.md) M4d): `hermes job run` then does
 not run the command, says so on stderr and exits 0. A pause is a file in `~/.local/share/hermes/paused-jobs/<name>` holding the time it ends, so a
 pause nobody lifts ends by itself; one that cannot be read pauses nothing.
 

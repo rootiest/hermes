@@ -29,7 +29,7 @@ import (
 // placementInterval is how often the daemon asks the marker hosts.
 const placementInterval = 30 * time.Second
 
-// startPlacement keeps this host's placement (docs/m4.md, M4a) when the manifest has failover groups. status serves GET /v1/placement; it is nil
+// startPlacement keeps this host's placement (docs/rollout/failover.md, M4a) when the manifest has failover groups. status serves GET /v1/placement; it is nil
 // otherwise.
 func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string) (status func(context.Context) (any, error), closeFn func()) {
 	if len(m.FailoverGroups) == 0 {
@@ -97,7 +97,7 @@ func firstBackupOf(m *manifest.Manifest, host string) int {
 
 const placementUsage = `Usage: hermes placement [--json] [--manifest file] [--host name] [--state file]
 
-Who serves each failover group, as this host last heard it (docs/m4.md): a group is served by its home unless its first backup has its
+Who serves each failover group, as this host last heard it (docs/rollout/failover.md): a group is served by its home unless its first backup has its
 promoted marker. Read-only.
 `
 

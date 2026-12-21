@@ -3,7 +3,7 @@
 
 package sim
 
-// The decider's promotion and failback are the real plans (failback.PromotePlan and FailbackPlan, docs/m4.md E4a), run by the real executor on a
+// The decider's promotion and failback are the real plans (failback.PromotePlan and FailbackPlan, docs/rollout/failover.md E4a), run by the real executor on a
 // state database of its own, and the home's receive is the real receive plan run by the home's executor on its own (E3c). The world stands in for
 // what the plans act on: the group's DNS target, Docker Compose on each host, a container's health, the home's public address, the helper container
 // (which installs the data on the home) and the home's API (which runs its receive). A crash or a failure can be injected before any step, so the
@@ -36,7 +36,7 @@ var TempRoot string
 const simTarget = "svc-target.example.dev"
 
 // marker is the backup's promoted marker, relative to its home directory; groupMarker the group's own, which a group with later backups needs
-// (docs/m4g.md), the same path on each.
+// (docs/rollout/second-backup.md), the same path on each.
 const (
 	marker      = "docker/standby/PROMOTED"
 	groupMarker = "docker/failover/PROMOTED-SIM"
@@ -226,7 +226,7 @@ func (w *World) buildPlan(d *decider, kind string) (executor.Plan, error) {
 	return failback.FailbackPlan(b)
 }
 
-// repair is the decider's minute-by-minute repair of a degraded promotion (docs/m4.md): while the group is promoted and no failback is under
+// repair is the decider's minute-by-minute repair of a degraded promotion (docs/rollout/failover.md): while the group is promoted and no failback is under
 // way, the optional steps the promotion failed are run again.
 func (w *World) repair(d *decider) {
 	if !w.Hosts[d.host].Up || !d.state.Promoted || d.state.Failback != nil {

@@ -29,7 +29,7 @@ import (
 
 // A hold is a person in charge of a failover group (docs/flip.md, step 4): while a decider finds the group's hold file, its policy promotes
 // nothing, fails nothing back and asks nothing, as it did for a pool someone disabled in Cloudflare. The file is on the decider, which reads it
-// every run. A group with several deciders is held on every one (docs/m4g.md, "A hold on every decider"): hold and release tell each other
+// every run. A group with several deciders is held on every one (docs/rollout/second-backup.md, "A hold on every decider"): hold and release tell each other
 // decider at once (signed POST /v1/failover/hold), and each decider's runner takes the hold of any other it hears (failover.SyncHold).
 
 // holdPath is a group's hold file (a variable for the tests).

@@ -98,7 +98,7 @@ func FreeBytes(path string) (uint64, error) {
 
 // Hashes is each key of the compose services, as `docker compose config` resolves them, hashed: "<service>.<field>" for each field, with the
 // environment and networks one key per variable and per network ("gitea.environment.USER_UID", "gitea.networks.caddy_net"). Two hosts' compose
-// files are compared by these (docs/m4g.md, "Compose drift"), so neither ever sends the other a value: an environment may hold a secret.
+// files are compared by these (docs/rollout/second-backup.md, "Compose drift"), so neither ever sends the other a value: an environment may hold a secret.
 func Hashes(services map[string]map[string]json.RawMessage) map[string]string {
 	out := map[string]string{}
 	for svc, fields := range services {

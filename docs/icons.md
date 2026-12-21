@@ -1,6 +1,6 @@
 # Icon tracking
 
-Hermes checks that the icons a service shows are the current ones in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons) (design: [m2.md](m2.md), M2e). The same checks cover the service themes published beside them (`icons/themes/`: the generated stylesheets, an app's theme JSON, their fonts): a target whose `source` is under `themes/` is a theme target, and everything below applies to it as to an icon. The checks only **report**; a deploy is a person's command, `hermes icons deploy` ([below](#deploying), [m5.md](m5.md), M5f). A stale icon is not an outage, so it is **drift** (see [catalog.md](catalog.md)), never a `/problems` line or a status-page row.
+Hermes checks that the icons a service shows are the current ones in [rootiest-icons](https://git.rootiest.dev/rootiest/rootiest-icons) (design: [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), M2e). The same checks cover the service themes published beside them (`icons/themes/`: the generated stylesheets, an app's theme JSON, their fonts): a target whose `source` is under `themes/` is a theme target, and everything below applies to it as to an icon. The checks only **report**; a deploy is a person's command, `hermes icons deploy` ([below](#deploying), [rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5f). A stale icon is not an outage, so it is **drift** (see [catalog.md](catalog.md)), never a `/problems` line or a status-page row.
 
 ## What it compares
 

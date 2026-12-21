@@ -18,7 +18,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
-// DefaultPort is the API's TCP port (a placeholder fixed in review, see docs/design.md section 13).
+// DefaultPort is the API's TCP port (docs/design.md, section 14).
 const DefaultPort = 8421
 
 // HostEntry is one host in the fleet view. A host that did not answer carries its last-known view, marked stale.

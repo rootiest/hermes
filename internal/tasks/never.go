@@ -30,7 +30,7 @@ func SplitRef(ref string) (repo, tag string) {
 	return ref, ""
 }
 
-// Never is the never-remove list (docs/m2.md): what no task may put in a plan. It is derived, not typed: the manifest's tooling_images, every image a
+// Never is the never-remove list (docs/rollout/tasks-and-icons.md): what no task may put in a plan. It is derived, not typed: the manifest's tooling_images, every image a
 // compose file of a service on this host names, every service's version_lock image, and (when a plan is checked) every image a container uses.
 type Never struct {
 	entries []neverEntry

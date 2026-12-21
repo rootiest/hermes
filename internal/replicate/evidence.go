@@ -10,7 +10,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// DefaultWindow is the clean stretch that counts for the exit criterion of M3 (it was a week until 2026-10-21; see docs/m3.md, "The window").
+// DefaultWindow is the clean stretch that counts for the exit criterion of M3 (it was a week until 2026-10-21; see docs/rollout/replication.md, "The window").
 const DefaultWindow = 72 * time.Hour
 
 // Evidence is what the comparisons of one subject say about the exit criterion of M3: a clean window without a lasting mismatch, with the comparisons

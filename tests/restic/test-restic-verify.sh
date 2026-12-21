@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests deploy/restic/verify.sh (hermes docs/m5.md, M5b) with a stub restic whose snapshot is a fixture directory: the piece it picks for each
+# Tests deploy/restic/verify.sh (hermes docs/rollout/backups-and-icon-deploys.md, M5b) with a stub restic whose snapshot is a fixture directory: the piece it picks for each
 # service (the largest SQLite copy, else the first dump, else the largest file), the check of each kind, a broken piece failing the run, and
 # a dry run restoring nothing.
 set -u

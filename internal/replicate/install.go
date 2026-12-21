@@ -21,7 +21,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
-// StandbyInstall is how a fallback installs its verified copies into the standby path, the old pull's job (docs/m3.md, the cutover): what it must
+// StandbyInstall is how a fallback installs its verified copies into the standby path, the old pull's job (docs/rollout/replication.md, the cutover): what it must
 // not install over, and how a service that runs here live is stopped around the replace.
 type StandbyInstall struct {
 	// Promoted says this host serves the standby copies (its promoted marker is there): nothing is installed over a copy in use, as the old pull.
@@ -387,7 +387,7 @@ func notOurs(root string) (bool, error) {
 	return found, err
 }
 
-// InstallNow installs one service's newest generation and its trees here at once, whatever the schedule (a planned move, docs/m4f.md P2): the
+// InstallNow installs one service's newest generation and its trees here at once, whatever the schedule (a planned move, docs/rollout/gitea-move.md P2): the
 // stopped home's last copy. The generation must have been taken at or after `after` (the home's stop), so nothing older than the stop is
 // started, and it must hold every subject. It does not wait on this host's promoted marker (the move sets it first, so that the daemon keeps
 // away from what it installs), but it does on the kill switch and a running standby container. opt.Large lets a tree pass the byte bound. It holds

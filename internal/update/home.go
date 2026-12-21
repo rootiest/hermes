@@ -21,7 +21,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
 )
 
-// What the home's plan says about one service (docs/m4.md, "Updating the home").
+// What the home's plan says about one service (docs/rollout/failover.md, "Updating the home").
 const (
 	HomeUpdate   = "update"   // the registry has another image for the tag: --apply recreates the service on it
 	HomeCurrent  = "current"  // the home runs what the tag points at

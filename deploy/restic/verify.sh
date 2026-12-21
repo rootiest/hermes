@@ -1,6 +1,6 @@
 #!/bin/sh
 # verify.sh [--dry-run]: runs inside the restic-backup image (`run.sh verify`, weekly from cron). Checks that this host's backups can be read
-# back (hermes docs/m5.md, M5b):
+# back (hermes docs/rollout/backups-and-icon-deploys.md, M5b):
 #   1. restic check --read-data-subset=<n>/52, n the ISO week (52 for week 53): each week reads a different part, a year every pack once;
 #   2. one piece per service in /stage/job/services, from the host's latest snapshot, restored with --verify (restic re-reads what it wrote and
 #      compares it with the snapshot) into /stage/verify and checked by kind, the first that exists of:

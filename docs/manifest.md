@@ -380,7 +380,7 @@ services:
 
 `logo` and `icons` name files in `icons/color/` of the rootiest-icons repository. `hermes icons check [--manifest FILE] [--json] <checkout>`
 exits 1 and lists every declared icon that is not there, and lists icons that no service declares (informational: an icon can be used
-by hand elsewhere). How staleness of deployed icons is tracked and how they are deployed: [design.md](design.md), section 5.6.
+by hand elsewhere). How staleness of deployed icons is tracked and how they are deployed: [icons.md](icons.md).
 
 ### Icon targets
 

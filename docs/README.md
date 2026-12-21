@@ -10,6 +10,7 @@ the source and regenerate.
 
 ## Contents
 
+- [design.md](design.md): start here. What Hermes is and why, its invariants, the architecture, authority and fencing, failover, testing and deploy, as built.
 - [manifest.md](manifest.md): the manifest schema and how to validate one.
 - [catalog.md](catalog.md): `hermes catalog` and `hermes drift`, what they record and the drift codes.
 - [compose.md](compose.md): `hermes compose check`, the compose standard's rules as Hermes checks them, and their exceptions; `hermes compose perms`, which hands what the agents user created or replaced in `~/docker` back to the owner.
@@ -28,7 +29,6 @@ the source and regenerate.
 - [flip.md](flip.md): the flip: every public name is a CNAME to a target whose records Hermes points itself, in place of Cloudflare's load balancers.
 - [maintenance.md](maintenance.md): maintenance windows: `hermes maintenance on 30m`, what a host holds while one is open, the file bash monitors read, and the slices.
 - [status-messages.md](status-messages.md): writing on the status page's Recent events list: `hermes status`, the Mattermost command and how to set them up.
-- [design.md](design.md): what Hermes is, the catalog and API, authority and fencing, failover, testing, deploy and the migration plan.
 
 ## Rollout history
 

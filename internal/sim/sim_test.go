@@ -3,7 +3,7 @@
 
 package sim
 
-// The scenarios of design.md section 10, on group A's shape (home atlas, backup heracles, which also decides). Every one checks the invariants after
+// The scenarios of design.md section 11, on group A's shape (home atlas, backup heracles, which also decides). Every one checks the invariants after
 // every minute; each also checks what it is about.
 
 import (

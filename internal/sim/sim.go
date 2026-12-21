@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package sim is the failover simulator (docs/rollout/failover.md, M4b; design.md section 10): one failover group on virtual hosts with a fake network, Cloudflare,
+// Package sim is the failover simulator (docs/rollout/failover.md, M4b; design.md section 11): one failover group on virtual hosts with a fake network, Cloudflare,
 // clock and owner, running the real policy (internal/failover) once a simulated minute. The executor here is a model of the bash scripts' promote and
 // failback (ordered steps that can be repeated, and a crash can be injected between them) until M4d brings the real one. The invariants of
 // design.md section 3 are checked after every minute of every scenario; a broken one is recorded as a Violation.

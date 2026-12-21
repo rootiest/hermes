@@ -10,11 +10,12 @@ and drills. The reference documents one level up describe Hermes as it is now; t
 reasoning behind much of it.
 
 The pieces were numbered M0 to M6, with lettered slices (M4a, M4b, ...) inside a milestone. Commits, pull requests, code
-comments and these documents still name them by those codes, so the codes stay in the titles.
+comments and these documents still name them by those codes, so the codes stay in the titles. Where they cite a section of
+[design.md](../design.md) by number, it is the plan's numbering of 2026-10-16 (in git history); design.md now describes what was built.
 
 | Code | Document | What it covers | Done |
 |---|---|---|---|
-| M0 | (no plan of its own: [design.md](../design.md), section 12) | The repository, the manifest schema, `hermes catalog` and the read-only API on every host | 2026-10-16 |
+| M0 | (no plan of its own: [design.md](../design.md), section 13) | The repository, the manifest schema, `hermes catalog` and the read-only API on every host | 2026-10-16 |
 | M1 | [heartbeat.md](heartbeat.md) | Serving the heartbeat pages the status page reads, in place of the bash heartbeat | 2026-10-16 |
 | M2 | [tasks-and-icons.md](tasks-and-icons.md) | The maintenance tasks (prune, CI volumes, disk guard), watched cron jobs (`hermes-job`) and icon records | 2026-10-17 |
 | M3 | [replication.md](replication.md) | Copying the standby data beside the bash pulls, comparing, then replacing them | 2026-10-22 |

@@ -238,4 +238,4 @@ and confirming it, a host whose Hermes refuses it or that has none stopping the 
 ## Later
 
 A CI deploy (build and test on merge, canary host, then the rest, through a deploy key limited to the installer) is planned; it will call the same
-scripts and never be required for a deploy to be possible. See [design.md](design.md), section 11.
+scripts and never be required for a deploy to be possible. Signing the manifest needs a touch of the owner's key, so an unattended deploy is an open question of its own ([design.md](design.md), section 14).

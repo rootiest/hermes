@@ -1,402 +1,385 @@
 # Hermes design
 
-Status: **draft for review** (2026-10-16). Nothing in this document is built yet. It is the plan the first milestones are
-written against; decisions marked **open** are settled in review before code depends on them.
+Status: **describes Hermes as built** (reviewed 2026-12-21). It started as the plan of 2026-10-16, which the rollout ([rollout/](rollout/README.md))
+then built a piece at a time; where the build departed from the plan, this document follows the build and says why. The topic documents
+([README.md](README.md)) hold the detail; this one holds the shape and the reasons.
 
-Hermes is one Go program that runs on every Rootiest server. It knows what runs on its host, tells the others, keeps standby
-copies of data, decides and carries out failover, and runs the maintenance jobs that are today scattered across cron lines and bash
-scripts. It replaces `rootiest-hub/deploy/{heartbeat,standby,failover}`, the per-host prune scripts, and the hand-written facts in
-`rootiest-ai-private`.
+Hermes is one Go program that runs on every Rootiest server. It knows what runs on its host and tells the others, keeps standby copies of data,
+decides and carries out failover a group of services at a time, points the public DNS names at whichever host serves them, sends every alert
+and question to the owner, and runs the upkeep that used to be scattered across cron lines and bash scripts: pruning, disk guards, image
+updates, the backups' file lists and reports, the weekly digest. It replaced `rootiest-hub/deploy/{heartbeat,standby,failover}`, the per-host
+prune scripts, and the facts the infra skills used to keep by hand.
 
 ## 1. Why
 
-Today's tooling (about 1,400 lines of bash in `rootiest-hub/deploy/` plus untracked per-host scripts) was built for two hosts and two
-failover groups. It works and has been drilled, but:
+The tooling before Hermes (about 1,400 lines of bash in `rootiest-hub/deploy/` plus untracked per-host scripts) was built for two hosts and two
+failover groups. It worked and had been drilled, but:
 
-- The service lists are hardcoded in about eight scripts, and the forward and reverse paths are copies of each other.
-- A group fails over as a whole; there is no per-service placement, no ordered fallback and no capacity check.
-- Adding Prometheus (and later any host) means a third and fourth copy of the same scripts and another web of forced-command SSH keys.
-- None of it can be tested without a live drill.
-- The facts about the estate (what runs where, ports, images, sizes) live in hand-edited Markdown that drifts from production.
+- The service lists were hardcoded in about eight scripts, and the forward and reverse paths were copies of each other.
+- Adding a third host (Prometheus, then any other) meant a third and fourth copy of the same scripts and another web of forced-command SSH keys.
+- None of it could be tested without a live drill.
+- The facts about the estate (what runs where, ports, images, sizes) lived in hand-edited Markdown that drifted from production.
 
-The estate is small (5 Docker hosts, about 45 containers) and it is better to build one clean mechanism now than to keep copying
-scripts as it grows.
+The estate is small (six hosts, about 45 containers), and one clean mechanism was cheaper than copying scripts as it grew.
 
 ## 2. Goals and non-goals
 
 Goals
-- One static binary, the same on every host, configured by a manifest kept in git. Updating means pushing a new binary.
-- A live **catalog** of what runs on each host and in what state, served by a small API, used as the source of truth for the estate.
-- Per-service placement: a home host, an ordered list of fallbacks, a memory budget, and a replication method per kind of data.
-- Failover that keeps today's policy (three checks, Allow/Reject, 30 minutes, automatic failback, no data lost on failback), decided by
-  a **witness** host and carried out per service.
-- Heartbeat and status for the existing status page, absorbed from `report.sh`.
-- Maintenance jobs (prune, stale CI volumes, disk guard), later backup scheduling around restic.
-- Everything testable in a **simulator** (virtual hosts, virtual clock, partitions) so most drills become tests.
-- Deployable with one local command and by CI, with a canary and rollback.
+- One static binary, the same on every host, configured by one manifest kept in git and signed by the owner. Updating means deploying a new
+  binary and manifest.
+- A live **catalog** of what runs on each host and in what state, served by a small API, compared with the manifest to report drift.
+- **Failover groups**: a home host and an ordered list of backups per group, keeping the bash policy (three checks, Allow/Reject, 30 minutes of
+  silence allows, automatic failback, no data lost on failback), decided by the group's deciders and carried out by plans that can be undone.
+- Public DNS that follows the groups, without a paid load balancer.
+- Heartbeat pages for the existing status page, and one notification function for every alert and question.
+- Upkeep (prune, CI volumes, disk guard, image updates within declared ranges) and the restic jobs' file lists, dumps and reports.
+- Everything that decides testable in a **simulator** (virtual hosts, virtual clock, partitions), so most drills are tests first.
+- Deployable with one local command that works with Gitea down, a canary first, and a rollback on each host by itself.
 
 Non-goals
-- No general scheduler or orchestrator. Placement is a declared ordered list plus a capacity check, nothing dynamic beyond that.
-- No replacement of restic, Caddy, Docker Compose, Tailscale, ntfy or Home Assistant. Hermes drives them.
-- No consensus system. Authority comes from the witness plus fencing epochs (section 6), and fails static.
-- Hestia's home stack (Home Assistant, Immich) is observed and monitored, never failed over.
+- No general scheduler or orchestrator. Placement is a declared ordered list plus a room check, nothing dynamic beyond that.
+- No replacement of restic, Caddy, Docker Compose, Tailscale, Cloudflare DNS, ntfy or Home Assistant. Hermes drives or reads them.
+- No consensus system. Authority comes from the order of a group's deciders, the backups' promoted markers and the owner's answer, and it fails
+  static (section 6).
+- The standalone hosts (Hestia with Home Assistant and Immich, Iolaus, Talos) are observed and monitored, never failed over.
 
 ## 3. Principles and invariants
 
-Hermes is the thing that must keep working during an outage, so these are rules the code enforces and the tests prove.
+Hermes is the thing that must keep working during an outage, so these are rules the code enforces and the simulator checks after every step.
 
-1. **Fail static.** If Hermes crashes, hangs or loses contact, services keep running and nothing is stopped automatically. A missing
-   heartbeat raises an alert; it never triggers a failover. The one exception is the **self-fence** (rollout/failover.md, M4d): a home that sees neither the
-   internet nor its decider for longer than the time before its group could first be promoted stops its own copies of that group, because the
-   rest of the fleet may be about to move them; it starts them again only when it can tell the group has not moved.
-2. **Never two writers.** A service is started on a host only when the placement record names that host with the current epoch, and a host
-   that learns of a higher epoch naming another owner stops its copy.
-3. **Never stop the last good copy.** An action that would leave a service with no running owner and no verified copy is refused.
-4. **Never act blind.** If a host cannot reach the internet or the other workers, it takes no failover decision (its own outage must not
-   cause a failover).
-5. **A human decides by default.** Promotion and failback ask for Allow/Reject; silence for 30 minutes means Allow, as today.
-6. **Observation is not authority.** The catalog describes what is; the manifest and placement records say what should be. A stale or
-   missing catalog entry never drives a failover decision (live probes do).
-7. **No secrets in the catalog, the API or logs.** Only names of environment variables, never values.
-8. **Small and boring.** Standard library first, few dependencies, one binary, SQLite for local state.
-9. **One witness.** The witness role has its own epoch. A host that sees a higher witness epoch than its own demotes itself, so a witness that comes
-   back after being replaced can never act on stale placement records.
+1. **Fail static.** If Hermes crashes, hangs or loses contact, services keep running and nothing is stopped automatically. A missing heartbeat
+   raises an alert; it never triggers a failover. The one exception is the **self-fence**: a home that sees neither the internet nor its decider
+   for longer than the time before its group could first be promoted stops its own copies of that group, because the rest of the fleet may be
+   about to move them, and starts them again only when it can tell the group has not moved ([rollout/failover.md](rollout/failover.md)).
+2. **Never two writers.** A host serves a group's standby copies only while it holds the group's promoted marker, and the home's **fence** stops
+   the home's copies once another owner's marker has been heard and the promotion has stood for a minute. The fence and the self-fence only ever
+   stop; neither can start anything.
+3. **Never stop the last good copy.** Every stop is preceded by a check that another copy is running or verified, and every step that fails puts
+   the services back where they were serving.
+4. **Never act blind.** A host that cannot reach the internet takes no failover decision, and no host ever decides about its own outage.
+5. **A human decides by default.** Promotion and failback ask Allow/Reject; 30 minutes of silence means Allow. A later backup whose copy is not
+   fresh is promoted only by an explicit Allow, never on silence.
+6. **Observation is not authority.** The catalog describes what is; the manifest and the markers say what should be. A stale or missing catalog
+   entry never drives a failover decision (live probes do).
+7. **Every action is a plan first**, recorded in `state.db`, resumable after a crash, shown by `hermes failover plan`, and stopped by the kill
+   switch (`~/.config/hermes/tasks.off`). Anything that changes a host has a mode, `off`, `dry-run` (the default) or `on`.
+8. **A hold means a person is in charge.** While a group is held, nothing is asked or done for it, on every one of its deciders.
+9. **No secrets in the catalog, the API, the manifest or logs.** Only names of secrets, never values. Every host has credentials of its own,
+   writes between hosts are signed with host keys, and a host runs only a manifest the owner signed ([security.md](security.md)).
+10. **Small and boring.** Standard library first, three dependencies (a YAML library, `x/sys`, a pure-Go SQLite driver), one binary, SQLite for
+    local state.
 
 ## 4. Architecture
 
 ```
-                    rootiest-infra (private, git)             hermes (this repo, git)
-                    manifest.yaml: hosts, services      ──┐    Go source, tests, simulator
-                                                          ▼
-   ┌──────────── Heracles (witness, edge fallback) ───────────────────────────────────────────┐
-   │  hermes (role witness): controller, placement records, approvals, fleet cache, watchers  │
-   └──────────────┬───────────────────────────────┬───────────────────────────────────────────┘
-        tailnet   │                               │
-   ┌──────────────▼──────────┐          ┌─────────▼───────────────┐         ┌──────────────────┐
-   │ Atlas (worker, edge)    │          │ Prometheus (worker)     │         │ Hestia (standalone)
-   │ hermes: catalog, probes │          │ hermes: catalog, probes │         │ hermes: catalog only
-   │ replicate, flip, tasks  │          │ replicate, flip, tasks  │         └──────────────────┘
-   └─────────────────────────┘          └─────────────────────────┘
+          rootiest-infra (private, git): manifest.yaml, signed at deploy by the owner's key
+          hermes (this repo, git): Go source, tests, simulator, deploy scripts
+                         │  make deploy: binary + manifest + signature, canary first
+       ┌─────────────────┼─────────────────────────┬──────────────────────────┐
+       ▼                 ▼                         ▼                          ▼
+  Atlas (worker,     Heracles (witness,       Prometheus (worker)       Hestia, Iolaus (standalone)
+  edge): home of A,  edge): home of B,        home of C (Gitea),        catalog, heartbeat, tasks;
+  backup of B and C  backup of A and C,       moves the live DNS        Talos (standalone, Home
+                     default decider          targets                   Assistant OS add-on, no API)
+       └──────────────── tailnet: the Hermes API on each host, port 8421 ─────────┘
 ```
 
-One binary, `hermes`, with subcommands. The `run` subcommand is the daemon; it reads `/etc/hermes/manifest.yaml`, finds its own host entry
-by tailnet name, and starts the modules its role allows.
+One binary, `hermes`, with subcommands. `hermes run` is the daemon, a systemd user service. It reads `~/.config/hermes/manifest.yaml` and its
+signature, finds its own host entry by its tailnet address, and starts what the manifest configures for that host: the API, the catalog, the
+heartbeat pages, the tasks, replicas, the fence and deciders of its groups, the connectivity probe. A host on the `haos` platform (Talos) runs a
+reduced set with no API and no Docker ([haos.md](haos.md)).
 
-| Module | Runs on | Job |
+**Hosts** have one of three roles: `worker` (runs services; can be a home or a backup), `witness` (exactly one host: the default decider, which
+must be independent of the hosts it judges; it also sends the weekly digests and may run light services) and `standalone` (observed and
+monitored, never failed over).
+
+**Failover groups** are what moves. Each has a **home** and an ordered list of **backups**. Its **deciders** are, in order, its decider (the
+group's `decider:` if set; else the witness, unless the witness is the group's home; else the first backup) followed by its other backups. So
+Heracles decides groups A and C, and Atlas decides group B, which Heracles is home to. The other hosts act as **witnesses** in the checks: they
+are asked whether they still reach a home, a second opinion that keeps a split tailnet from looking like an outage.
+
+| Mechanism | Packages | Topic document |
 |---|---|---|
-| `catalog` | every host | Watches Docker (events plus periodic scan) and the host, merges with the manifest, serves it (section 5) |
-| `probe` | every host | Heartbeat: health, disk, memory, backups, runner status; writes what the hub reads today |
-| `replicate` | workers and witness | Snapshots data on the owner, pulls to fallback hosts (section 7) |
-| `controller` | witness only | Watches owners, asks for approval, writes placement records, drives promote and failback |
-| `flip` | edge hosts | Switches the per-node Caddy upstream and SSH shim target for a service |
-| `tasks` | every host | Maintenance: image and build-cache prune, stale CI volume sweep, disk guard, later restic scheduling |
-| `api` | every host | Read endpoints and authenticated actions on the tailnet |
+| Catalog and drift | `catalog`, `composecheck`, `dockeract` | [catalog.md](catalog.md), [compose.md](compose.md) |
+| API and identity | `api`, `hostkey`, `trust` | [api.md](api.md), [security.md](security.md) |
+| Heartbeat and probes | `probe`, `netprobe`, `statuspage` | [heartbeat.md](heartbeat.md), [netprobe.md](netprobe.md), [status-messages.md](status-messages.md) |
+| Replication | `replicate`, `standby` | [rollout/replication.md](rollout/replication.md) |
+| Failover | `placement`, `failover`, `failback`, `executor`, `fence`, `selffence`, `approval`, `state` | [rollout/failover.md](rollout/failover.md), [rollout/second-backup.md](rollout/second-backup.md) |
+| The DNS flip | `edgedns`, `edgelive` | [flip.md](flip.md) |
+| Notifications | `notify`, `ntfy`, `mqttc`, `hass` | [notify.md](notify.md) |
+| Tasks and jobs | `tasks`, `schedule`, `jobs`, `maintenance`, `update`, `digest`, `backupjob` | [tasks.md](tasks.md), [maintenance.md](maintenance.md), [digest.md](digest.md), [backup.md](backup.md) |
+| Icons | `icons` | [icons.md](icons.md) |
+| Generated docs | `docs` | [rollout/generated-docs.md](rollout/generated-docs.md) |
+| The simulator | `sim` | section 11 |
 
-Roles (from the manifest): `worker` (runs services, can be home or fallback), `witness` (controller and watchers; also runs light
-services and is an edge fallback), `standalone` (observed and monitored, never moved). The witness does not need to be a separate machine
-type; it is the role Heracles has because it must be independent of the hosts it judges.
+## 5. Catalog, drift and the API
 
-## 5. Catalog and API
+### 5.1 The catalog
 
-The catalog is the answer to "what is running, where, and is it healthy", built from the host itself and refreshed in real time. It
-replaces the hand-written tables in `rootiest-ai-private` as the source of facts.
-
-### 5.1 What it contains
-
-Per host: name and nicknames, tailnet and public addresses, role, OS and kernel, Docker and Hermes versions, CPU count, memory total,
-used and available, swap, disk total and free, load, uptime, Tailscale state, `ip_nonlocal_bind`, last restic report summary, time of the
-last full scan.
-
-Per service (a service is a Compose project or a manifest-declared group of containers):
-- id, display name, group, compose directory, host, **owner** (current placement) and whether this host is its owner, a standby, or neither
-- containers: name, image, image digest, state, health, restart policy, started-at, memory and CPU now, published ports with bind address
-- data: declared paths with size, replication method, age of the last snapshot and of the standby copy, last backup report
-- edge: hostnames served, upstream, whether the flip is pointing here
-- manifest data when present: purpose, criticality, memory budget, fallbacks
-
-Per container the exposure facts that matter for review: whether any port is bound to `0.0.0.0`, whether the Docker socket is mounted,
-privileged mode, and which networks it joins. Never environment values, labels with credentials, file contents or secrets paths' contents.
+The catalog answers "what is running, where, and is it healthy", from the host itself: Docker's events plus a periodic scan, merged with the
+manifest. Per host it records the kernel, CPUs, memory, swap, disk, load, uptime, the Docker and Hermes versions and which manifest the host
+runs. Per service (one Compose project, or several joined by a manifest `group`) it records the containers (image and digest, state, health,
+restart policy, ports with their bind address, networks), the exposure facts a review needs (a port on `0.0.0.0`, the Docker socket mounted,
+privileged mode), its role on this host (owner, live, standby or unexpected) and its declared icons. It never records environment values,
+labels with credentials or file contents ([catalog.md](catalog.md)).
 
 ### 5.2 Drift
 
-Because the manifest says what should be and the catalog says what is, Hermes can report the difference, which replaces the manual
-`infra-verify` skill:
+The manifest says what should be and the catalog what is, so Hermes reports the difference: a declared service not running or unhealthy, an
+undeclared one, a service on a host that is neither its home nor a backup, a standby running while the home serves, an image that differs from
+its lock, a public bind the manifest does not declare, a restart policy that could start a stale copy after a reboot, and the compose standard's
+rules ([compose.md](compose.md)). The codes are listed in [catalog.md](catalog.md).
 
-- running container not in the manifest, or the reverse
-- image differs from the manifest pin, or a service runs on a host that is not its owner or standby
-- a port bound to a public interface that the manifest does not declare public
-- a standby copy older than its limit, a backup report older than 26 hours, a restart policy that can start a stale copy after reboot
-- a Compose project with no matching manifest entry
+### 5.3 The API
 
-### 5.3 API
+HTTP/JSON on the tailnet address only, port `8421`, versioned under `/v1`. Any host answers `GET /v1/fleet`: itself live and every peer asked
+with a short timeout, a peer that does not answer shown with its last-known data marked stale, so no single host has to be up for the answer.
+Reads cover the host, services, drift, placement, tasks, icons, history, replicas and the checks' second opinions. Writes are few and narrow:
+host-to-host calls (a group's receive, quiesce and hold, a replica's copy, an update's pairing, a notification relayed), always signed, and the
+owner's button presses. Drills, moves, pruning and DNS changes are commands run on a host, not API actions. The endpoints are in [api.md](api.md).
 
-HTTP/JSON on the tailnet address only, port `8421` (placeholder, fixed in review). Versioned under `/v1`.
+### 5.4 Who may call
 
-| Endpoint | Meaning |
-|---|---|
-| `GET /v1/host` | This host's facts |
-| `GET /v1/services`, `/v1/services/{id}` | Services on this host with containers, data and edge state |
-| `GET /v1/fleet` | The whole estate: this host live, every peer queried with a short timeout, each entry stamped with its age. A peer that does not answer is shown with its last-known data and `stale: true` |
-| `GET /v1/placement` | The placement records (owner, epoch, fallbacks) the witness last published |
-| `GET /v1/drift` | The drift report |
-| `GET /v1/events` | Server-sent events: container state changes, placement changes, alerts |
-| `GET /healthz` | Liveness for monitors |
-| `POST /v1/actions/{name}` | Authenticated actions: `promote`, `failback`, `hold`, `drill`, `flip`, `prune`, `restart-service`. Added by milestone, read-only first |
+The listener binds only the host's tailnet address. Each request is identified through the local `tailscaled` (`whois` on the peer address):
+a **host** is a node carrying the manifest's tag whose address is a manifest host's, a **device** is an untagged node owned by the owner, and
+everything else, including `tailscaled` being unavailable, is refused. Hermes does its own access control on top of the tailnet rather than
+relying on the tailnet's ACLs. On top of that:
 
-Any host can answer `/v1/fleet`, so the answer does not depend on one host being up; the witness keeps the freshest cache.
+- a write from another host carries a signature by that host's **identity key**, checked against the public keys in the manifest (two may be
+  listed during a rotation);
+- a button press carries a signed, expiring, single-use **action token** naming the operation and the host that runs it, so any Hermes can
+  receive a press and forward it;
+- the manifest itself is signed by the owner (an SSH signature from a FIDO2 key), and a host refuses an unsigned manifest or one older than the
+  one it runs.
 
-### 5.4 Authentication
+Details: [security.md](security.md), [notify.md](notify.md).
 
-The listener binds only the host's tailnet address (never `0.0.0.0`). Each request is identified through the local `tailscaled` socket
-(`whois` on the peer address), giving the node name and its ACL tags. Policy per endpoint is "reads: any tagged Rootiest node or the
-owner's own devices; actions: witness tag or the owner's devices, and per-action scopes". No tokens or certificates to rotate. This
-Decided 2026-10-16: **start with a node-name allowlist** from the manifest so M0 was not blocked, then **move to Tailscale tags**. Done the same day: every host
-carries `tag:hermes` (`tag:rootiest-server` until 2026-11-21), and the manifest's `access` block (tag and owner) switches the API to checking Tailscale's own answer: a host is a tagged node
-whose address is a manifest host's, a device is an untagged node owned by the owner, and everything else, including tailscaled being unavailable, is refused
-(fails closed). The tailnet policy itself stays allow-all, so this check is the access control. It must be on before any `POST` action (M4) ships, and removing
-the block is the way back to the allowlist.
+### 5.5 Icons
 
-### 5.5 What it replaces and what stays
+`rootiest-icons` is the source of truth for every logo. Each service declares its `logo` (or `none`) and its icon **targets**: the upstream file
+it should equal and how to read the deployed copy (a file on the host, a file in a container, or a URL the service serves). Each host hashes its
+own targets against upstream, so staleness is found without records; a deployment record is kept only for what cannot be read back.
+`hermes icons deploy` reproduces the documented manual procedures with an adapter per kind, backing up what it replaces. A digest of stale icons
+goes to the owner weekly; nothing is changed automatically ([icons.md](icons.md)).
 
-- **Replaces** (hand-maintained facts in `rootiest-ai-private`): the container, port, image, RAM and data-size tables in `hosts.md` and
-  `services.md`, and the `infra-verify` checks. Those documents keep the narrative (why, procedures, history); the facts are fetched or
-  generated (`hermes fleet --markdown`, or the skills query the API).
-- **Feeds**: the status page (instead of `catalog.json` plus heartbeat lines), the Portainer/Dockge views (no change), and the infra skills.
-- **Does not replace** the manifest: the catalog says what is, not what was intended or why.
+## 6. Authority and fencing
 
-### 5.6 Icons
+- **The manifest** (git, reviewed, signed): hosts, roles, groups, services, budgets, data, policy values.
+- **Promoted markers** are the authority. A backup that promotes a group writes the group's marker on itself; a failback clears it. There is no
+  central record to lose: every host **derives** each group's placement (`{group, owner, epoch, since, reason}`) every 30 seconds, by asking
+  each backup over `GET /v1/placement` whether it holds the marker. The home is the owner unless a backup holds it. The epoch is counted and shown,
+  not used as a token.
+- **One decider at a time.** The n-th decider judges a promotion only while every decider ahead of it cannot act (its API silent, `tailscale ping`
+  failing, and no witness reaching it, for 3 minutes), and only if it can see the internet itself. A decider that comes back while another backup
+  serves the group is held, and the backup that serves decides its own failback ([rollout/second-backup.md](rollout/second-backup.md)).
+- **The fence** runs on each home every 30 seconds and stops the home's copies of a group only when another owner's marker was heard within
+  2 minutes, the promotion has stood for a minute, and this host's own receive of the promotion has not begun. It uses `docker compose stop`,
+  never removes, and tells the owner at critical. **The self-fence** (section 3, invariant 1) covers the home that can hear no one.
+- **Partitions.** If the home is cut off but running while a backup is promoted, writes on the home could diverge. The three checks, the
+  witnesses' second opinion, the approval and the 30-minute window make that rare; the fence and the self-fence stop the home's copies; and the
+  failback's receive sets the home's old data aside rather than dropping it.
+- **Approvals** are Hermes's own signed buttons, sent through the notification function: ntfy action buttons, Mattermost buttons, Home Assistant
+  notifications, and signed links to a confirmation page for kinds without buttons. The answer is recorded on the decider that asked.
+- **Holds.** `hermes failover hold <group>` puts a person in charge: the hold is pushed to every decider of the group, and nothing is asked or
+  done until it is released.
+- **Witness loss.** If the witness is down, the groups it decides fall to their next decider where there is one. A group whose only decider is
+  the witness waits: nothing moves (fail static), and the owner can act by hand. Adopting the witness role on another host was planned and is
+  not built (section 14).
 
-`rootiest-icons` is the source of truth for every logo and icon. The manifest says which icon each service uses, so the estate can answer
-"which services show this icon" and notice when a deployed copy has gone stale.
+## 7. Failover
 
-**Declared.** Each service has `logo:` (an icon's file name without `.svg`, for example `rootiest-status`, or `none` if the service has no
-logo) and may list more icons by role under `icons:` (the status page: `logo: rootiest-status`, `icons: {ok: icon-ok, warn: icon-warn,
-bad: icon-bad}` for its favicons). `hermes manifest check` notes a service that has not said either way, and `hermes icons check <checkout>`
-fails if a declared icon is not in `icons/color/` of a rootiest-icons checkout, so removing an icon from that repository is checked against
-who uses it. The catalog carries the declared `logo` and `icons`.
+### 7.1 Declaring it (manifest excerpt)
 
-**Tracking staleness** (milestone M2, after the catalog is on every host). A deployment is a copy, a rendering or an upload of an icon
-into a service: a file in Caddy's static directory, a Pocket ID tile, a file in a volume, an image baked into a container. Whatever the
-mechanism, what gets recorded is the same:
-
-- When an icon is deployed, a **deployment record** is written next to the service: `{service, deployed_at, source_commit, icons: {role: {name, sha256}}}`.
-  The hash is of the **source SVG as it was in rootiest-icons**, not of the output, so a transformed deployment (an SVG wrapped for
-  Vaultwarden, a PNG rendered for Kutt, an icon embedded in the hub image) is still comparable. Initially the record is written by
-  `hermes icons mark <service> --commit <sha>` after a manual deployment.
-- The witness fetches the **current** hash and last-changing commit of each declared icon from rootiest-icons (the published copy at
-  `https://pages.rootiest.fyi/icons/` for the hash, Gitea's API for the commit and date), hourly.
-- The catalog compares them: `icon-stale` (warn: "rootiest-vault changed in `4f1c2d8` on 2026-10-14, deployed from `9a8b7c6`"),
-  `icon-unrecorded` (info: declared but no record yet), `icon-missing-upstream` (error: the icon no longer exists in rootiest-icons).
-  A digest of stale icons goes to the owner through ntfy; nothing is changed automatically.
-- Deployments that are byte-identical copies at a known path (Opengist's `logo.svg`, the Caddy static files) can later be verified by
-  hashing the deployed file itself, with no record at all.
-
-*Refined 2026-10-16 (see [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), M2e):* each host fetches upstream for the icons its own services declare (the witness only sends the digest). A service lists its icon **targets**, each naming the upstream file in
-rootiest-icons it should equal (an SVG or one of the pre-rendered rasters) and how to read the deployed one: a file on the host, a file in a container, or the URL the service serves (which also covers logos set from a UI). The deployed bytes are hashed and compared with
-the upstream file's, so no record is needed and nothing can be forgotten. Deployment records (the source hash at deploy time) remain only for what cannot be read back, such as an API-only logo or a custom render that is not a copy of an upstream file.
-
-**Deploying** is separate from tracking, and is deliberately an explicit action rather than something that happens on every icons commit:
-a brand change touches about 20 places on 5 hosts, several of them hard to see if wrong. Three stages, each useful on its own:
-
-1. **Record and alert** (the tracking above). Small, and enough to stop icons going stale unnoticed. This is the default.
-2. **`hermes icons deploy <service>`** with an **adapter** per deployment kind, each reproducing a procedure that
-   `rootiest-icons/docs/deployments.md` documents today, backing up what it replaces and writing the record: copy a file or a rendered
-   raster into a path on a host (Caddy's `static/` directories, Opengist's `custom/`, Dockge, Portainer, the Kutt volume), set a Pocket ID
-   client logo or the app image (the API calls `rid.sh` already makes), wrap an SVG for Vaultwarden. The hub's own icons are embedded in its
-   image, so they stay a hub release, but Hermes can verify them. Each adapter is a few dozen lines and testable against a fake filesystem.
-3. **CI**: a workflow in `rootiest-infra` triggered by icons changes runs `hermes icons check` and the staleness check and opens an issue
-   or pings ntfy. Whether it may also run the deploy is left as an owner decision per service; the recommendation is that it does not.
-
-**Pocket ID tiles** (decided 2026-10-16). Seventeen OIDC clients each show a service's icon. A service names its client (`oidc_client:`) and the
-adapter derives the tile from the service's own `logo`, so an icon is stated once. The owner is considering pointing some or all tiles at the
-**emblem** alone (the small mark without the Rootiest logo; most emblems are not exported into the icons repository yet, though their sources
-exist). If that happens it is a second field, `emblem:`, next to `logo:`, with the same rules throughout: the same checks, records and staleness
-tracking, and an adapter option saying which of the two a target uses. The singular name is deliberate, to match `logo`.
-
-## 6. State, authority and fencing
-
-- **Manifest** (git, reviewed): hosts, roles, services, fallbacks, budgets, data, health checks, policy values.
-- **Placement record** per service: `{service, owner, epoch, since, reason}`. Written only by the controller on the witness, stored in its
-  SQLite database, and **published to every host** (`/v1/placement` and pushed to peers), so each host can act fail-static from its last copy.
-- **Epoch**: increments on every placement change. A host that sees a higher epoch naming another owner stops its local copy (this is the
-  minute-by-minute guard that today's `boot-guard.sh` approximates). A host never starts a service on its own initiative.
-- **Witness failure** (decided 2026-10-16: manual adoption): no automated decisions are made and services keep running (fail static). The
-  workers watch the witness and, when it has been silent for a configured time (default 10 minutes), ask the owner what to do through the
-  approval channels (ntfy action buttons and the Home Assistant notification). The buttons are **Adopt on Atlas**, **Adopt on Prometheus** (one per
-  eligible worker) and **Keep as is**. Silence never adopts: the question is repeated hourly. Only the first eligible worker in the manifest
-  order sends the request, to avoid duplicates. Adoption runs `hermes witness adopt` on the chosen host: it takes the highest-epoch placement
-  copy it holds, increments the witness epoch, and starts the controller. The old witness, when it returns, sees the higher witness epoch and
-  demotes itself (invariant 9).
-- **Partitions**: if the owner is partitioned but running while the witness promotes a fallback, writes on the old owner can diverge. The
-  three-check rule, the approval step and the 30-minute window exist to make that rare; fencing makes it self-correct when the partition
-  heals (the old owner stops, and its extra writes are kept aside for review, never silently dropped).
-- **Approvals**: the existing ntfy Allow/Reject channel and MQTT/Home Assistant channel are reused unchanged through an adapter. Mattermost buttons (through an incoming webhook) and signed links are added by the notification function: each button carries a signed, expiring, single-use token naming the operation and the host that runs it, so any Hermes can receive a press and forward it. See [notify.md](notify.md).
-
-## 7. Placement, replication and failover
-
-### 7.1 Service declaration (manifest excerpt)
+With example names and addresses; the schema is [manifest.md](manifest.md), and a fuller example is
+[examples/manifest.example.yaml](examples/manifest.example.yaml).
 
 ```yaml
 hosts:
-  atlas:      {tailnet: 100.113.47.58,  role: worker,     edge: true}
-  heracles:   {tailnet: 100.123.110.111, role: witness,    edge: true}
-  prometheus: {tailnet: 100.125.84.42,  role: worker}
-  hestia:     {tailnet: 100.117.130.93, role: standalone}
+  alpha: {tailnet: 100.64.0.1, public: 203.0.113.10, role: worker, edge: true, ram_mb: 4096}
+  beta:  {tailnet: 100.64.0.2, public: 203.0.113.20, role: witness, edge: true, ram_mb: 2048}
+  gamma: {tailnet: 100.64.0.3, public: 203.0.113.30, role: worker, ram_mb: 12288}
+
+failover_groups:
+  core:
+    home: gamma
+    backups: [beta, alpha]                 # in order; the witness (beta) decides, then alpha
+    marker: docker/failover/PROMOTED-CORE
+    check: {url: "https://git.example.com/"}
+
+dns:
+  targets:
+    - {name: core.example.com, group: core}   # its A record follows the group's owner
+  default: core.example.com
 
 services:
-  gitea:
-    compose: docker/gitea
-    home: prometheus
-    fallbacks: [atlas, heracles]          # first host that is healthy and passes the capacity check
-    budget: {ram_mb: 900, disk_gb: 12}
-    criticality: high
-    health: {http: "http://{host}:3675/api/healthz"}
+  git:
+    logo: none
+    compose: docker/git
+    home: gamma
+    fallbacks: [beta, alpha]
+    failover: core                         # moves with the group
+    budget: {ram_mb: 900}
     data:
-      - {path: docker/gitea/data/gitea/gitea.db, kind: sqlite}
-      - {path: docker/gitea/data, kind: files, exclude: [gitea/queues, gitea/indexers, gitea/sessions, gitea/log]}
-    edge:
-      hostnames: [git.rootiest.dev]
-      flip: {caddy: gitea, shim: gitea}
-    version_lock: {image: "gitea/gitea:28.1.0"}
+      - {path: docker/git/data/gitea/gitea.db, kind: sqlite}
+      - {path: docker/git/data, kind: files, exclude: [gitea/queues, gitea/indexers, gitea/sessions, gitea/log]}
+    edge: {hostnames: [git.example.com]}   # a CNAME to the group's DNS target
+    update: minor                          # nightly updates within this range
 ```
 
-### 7.2 Replication kinds
+### 7.2 Replication
 
-| Kind | Used by | Method |
-|---|---|---|
-| `sqlite` | Pocket ID, Vaultwarden, Gitea, Opengist, Memos, Kutt, Tinyauth, ntfy, hub | Online backup with a busy timeout into a `.tmp` file, renamed on success (what `snapshot.sh` does) |
-| `boltdb` | Portainer | Pause the container for the second the copy takes |
-| `postgres` | Mattermost, Joplin, Wakapi | **Decided: dump-based.** A consistent `pg_dump` on the owner at a per-service interval (default 5 minutes), pushed to the fallbacks and restored on promotion; the loss window is that interval. Streaming replication can be added per service later if one needs it |
-| `couchdb` | LiveSync | CouchDB's own replication, observed rather than managed |
-| `files` | repos, uploads | `rsync` read-only pull over the tailnet with excludes |
-| `none` | stateless services | Nothing to copy |
+Hermes copies each group's data from the home to its backups over its own API, on a schedule per service, and installs it into the standby's
+data directory. Copies are standby copies, not backups; restic remains the backup ([backup.md](backup.md)).
 
-Copies are standby copies, not backups; restic remains the backup. Replication runs only while the service is healthy on its owner and
-does nothing on a promoted fallback until failback.
+| Kind | Method |
+|---|---|
+| `sqlite` | A consistent snapshot taken on the home through the API, never a copy of a live file |
+| `files` | An incremental copy: the backup asks for the tree's manifest and fetches what changed, with excludes |
+| `boltdb` | Inside a files tree, with the container paused for the second the copy takes (Portainer) |
+| `none` | Stateless; nothing to copy |
+| `postgres`, `couchdb` | Declared for backups and the catalog, not replicated: no service with such data has a backup ([rollout/failover.md](rollout/failover.md), "Not in M4") |
 
-### 7.3 Capacity check ("refuse and pass on")
+Root-owned volumes are read through Docker's archive endpoint, so nothing needs root on the host. Services that run on two hosts at once
+(`live:`) keep their own data or replicate one way. Replication runs only while the home serves, and does nothing on a promoted backup.
 
-At promotion time the controller picks the first fallback in the service's list that is healthy, reachable, holds a fresh copy and has
-`MemAvailable` above the service's budget plus a reserve (and disk above the budget). A host that fails any of these is skipped with a
-recorded reason; if all fail, the controller alerts and holds. The budgets are declared, not learned.
+### 7.3 Detection
 
-### 7.4 Failure detection
+Per group, three checks must agree for three minutes ([rollout/failover.md](rollout/failover.md), "The policy"):
 
-Per service, three independent checks must agree for three minutes (as today): the owner host does not answer (a public TCP check and
-a tailnet ping), and the service's own health check fails. A hung service with a healthy host counts (decided for Gitea, 2026-10-16),
-which requires fencing first: promotion asks the old owner to stop the service (best effort) before starting the new copy.
+1. HTTPS to the home's public address, resolved there by force, gets **no response at all** (a 5xx means the home is alive);
+2. `tailscale ping` to the home fails, unless a witness still reaches it;
+3. the witnesses, asked for the group's check URL at the home's address, get no response either.
 
-### 7.5 Flip (edge switching)
+A hung service on a healthy home is not an outage: the home answers, and the owner is told instead. A decider that cannot see the internet
+counts its own blindness instead of the home's outage, and says so after ten failures.
 
-DNS cannot point at Prometheus (Cloudflare's plan is at its origin limit), so public traffic keeps entering through Atlas or Heracles
-and Caddy chooses the backend. Each edge host has a per-service **upstream snippet** (a small file imported by the Caddyfile, under the
-already-mounted per-node `errors/` directory) and, for services with SSH, a **shim target file**. `flip` rewrites them, validates the
-Caddy config, reloads, and rolls back on failure. Ordinary placement changes use the same code as failover, so a planned move and an
-emergency promotion are the same operation with different triggers.
+### 7.4 Promotion and failback
 
-### 7.6 Policy parity
+A promotion is a plan the decider asks the owner about and the backup runs: check the room, set the marker, point the group's DNS target, start
+the standby copies. **Room** is the backup's declared `ram_mb` less a margin, against the budgets of what it would then run; a backup without room
+refuses, and the turn does not pass to the next backup by itself. A failback is offered after the home has been healthy for 5 minutes and goes
+straight home from any backup: stop the copies on the backup, move the newest data home (the home's old data set aside), check, point the target
+back, clear the marker. Each step has an undo, and a failed step puts the services back where they were serving. A planned move (`hermes failover
+move`) and an emergency promotion are the same operation with different triggers.
 
-The policy is carried over unchanged and covered by tests: request after 3 minutes of agreement, Allow now, Reject holds and re-asks
-hourly, 30 minutes of silence allows, requests re-sent every 5 minutes, failback offered after 5 minutes of health, failback moves the
-newest data home before traffic moves, any failure restarts the backup's copy so data always has a running owner.
+### 7.5 The DNS flip
+
+Every public name is a CNAME to a **target**, and only the targets' A records change. A group's target is pointed by its decider inside the
+promotion and failback plans; targets for names served on both edges (`live`) are pointed at the first healthy edge by a host outside them,
+with no one asked. Each mover has its own Cloudflare token, limited to DNS edits and its own address. Clients that hold a stale address are
+answered anyway by Caddy's fallback to the peer edge. This replaced Cloudflare's load balancers, which also lifted their limit on origins and let
+Gitea move to Prometheus as a group of its own ([flip.md](flip.md), [rollout/gitea-move.md](rollout/gitea-move.md)).
+
+### 7.6 Policy
+
+The bash policy carried over unchanged, proven by golden tests that replay its decision tables: ask after 3 minutes of agreement, Allow acts at
+once, Reject holds and asks again hourly, 30 minutes of silence allows, requests are re-sent every 5 minutes, failback is offered after 5 minutes
+of health, failback moves the newest data home before traffic moves, and any failure restarts the backup's copy so data always has a running
+owner. Added since: holds, a growing retry delay (1 to 15 minutes) for a promotion that is blocked, a service that cannot start costs only
+itself, and the freshness rule for a later backup (a copy older than 30 minutes is asked about with its age and never promoted on silence).
 
 ## 8. Heartbeat and status
 
-The `probe` module reproduces what `heartbeat/report.sh` reports (container health, disk, memory, restic report age, runner status from
-Gitea's database, standby age) and writes it in the existing format until the hub reads the catalog API directly. Cut over host by host
-with the old script running in parallel and the two outputs compared, then retire the script.
+Hermes serves the pages the status page reads (`/`, `/problems`, `/notices`, `/vitals`, `/health`, `/checks`, `/maintenance`, `/net.json` and
+the backup reports) on each host's heartbeat port, on the tailnet. They replaced the bash `report.sh` host by host after side-by-side
+comparison ([heartbeat.md](heartbeat.md), [rollout/heartbeat.md](rollout/heartbeat.md)). The status page still reads these pages and its own
+service catalog, which Hermes checks against the manifest; reading Hermes's catalog directly is open (section 14). A maintenance window
+(`hermes maintenance on 30m`) tells the status page and holds a host's non-critical messages while it lasts ([maintenance.md](maintenance.md)).
 
-## 9. Maintenance tasks
+## 9. Tasks and jobs
 
-Scheduled inside the daemon (no cron): image and builder prune with an allow-list of tooling images that must never be removed (the standby,
-failback and restic helper images), stale CI volume sweep (`GITEA-ACTIONS-TASK-*` volumes left by failed jobs, older than six hours and
-unreferenced), disk guard that stops a runner when free space is low, runner health. Backup scheduling around restic (dumps, report JSON, the
-B2 key per host) comes last and wraps the existing `restic/` job code rather than rewriting it.
+Scheduled inside the daemon, no cron: each task runs one at a time with bounds, a mode (`off`, `dry-run`, `on`), the kill switch, and a record in
+`state.db` ([tasks.md](tasks.md)).
 
-## 10. Testing
+| Task | Does |
+|---|---|
+| `selftest` | Nothing: it proves on every host that the scheduler fires, the state database records, the status shows and the kill switch works |
+| `prune` | Dangling and superseded images, CI image tags, build cache; never the tooling images the manifest lists |
+| `ci-volumes` | Volumes, containers and networks left by failed CI jobs |
+| `disk-guard` | Stops the CI runners when free disk is low, and resumes them |
+| `update` | Nightly image updates within each service's declared range, standbys following their home, judged by health and rolled back on failure |
+| `digest`, `icon-digest` | The weekly fleet digest and the stale-icon digest, from the witness ([digest.md](digest.md)) |
+| `ha-repairs` | Hestia: dismisses Home Assistant repair notices known not to apply |
 
-- **Unit tests** for the state machine, manifest parsing, capacity check, drift detection and policy timing, on a fake clock.
-- **Simulator** (`internal/sim`): virtual hosts with fake Docker, files, network and Tailscale, deterministic partitions and crashes.
-  Scenarios: owner crash, hung service, partition then heal (fencing), witness loss, reject and silence timeouts, capacity refusal cascade,
-  failback with writes on the backup, simultaneous failures, an agent that dies mid-promotion. The invariants in section 3 are asserted after
-  every step of every scenario.
-- **Golden tests** that replay the behaviors the bash scripts have today (their decision tables) against the Go implementation.
-- **Live drills** remain, but become confirmation of a design the simulator already covers.
-- CI runs `go vet`, tests with the race detector and the simulator on every PR.
+Cron jobs that stay in bash are **watched** through `hermes-job`, so one that stops running or fails shows on the status page. The restic
+backups are such jobs: Hermes gives each run what to back up, the dumps to take and the excludes from the manifest (including the data of a
+group served elsewhere), and serves its reports and the weekly restore check's result ([backup.md](backup.md)).
 
-## 11. Repositories, build and deploy
+## 10. Notifications
 
-| Repo | Visibility | Holds |
-|---|---|---|
-| `hermes` (this) | public-able | Go source, simulator, docs, install scripts. No topology, no addresses beyond examples |
-| `rootiest-infra` | private | `manifest.yaml`, host notes, the approvals configuration, the TODO file. Reviewed by PR; every change validated by `hermes manifest check` in CI |
-| `rootiest-hub` | existing | Status page client. Reads the catalog API; its own deploy gets the same pipeline |
+Every alert and question goes through one function in the binary ([notify.md](notify.md)). The ways to reach the owner (ntfy, MQTT and Home
+Assistant, Mattermost, email) are declared once in the manifest, each with failover endpoints, and routes send each severity to them. Any host
+can send, and any host can ask another to relay; a message that cannot be sent waits in an outbox. Questions carry signed buttons (section 5.4).
 
-Layout of this repo (target):
+## 11. Testing
 
-```
-cmd/hermes/        main and subcommands (stdlib flag, no CLI framework)
-internal/catalog/  Docker + host observation, drift
-internal/api/      HTTP server, tailnet identity
-internal/manifest/ schema, loading, validation
-internal/state/    SQLite (pure Go driver), placement records
-internal/replicate/ internal/failover/ internal/flip/ internal/probe/ internal/tasks/
-internal/sim/      simulator
-docs/              design (this file), operations, API reference
-deploy/            systemd user unit, install and update scripts
-```
+- **Unit tests** for the policy, placement, fencing, manifest validation, room checks and every task, on a fake clock where time matters.
+- **The simulator** (`internal/sim`): virtual hosts with fake Docker, files, network, Tailscale and DNS, deterministic partitions and crashes,
+  running the real policy, fence, self-fence and plans. Its scenarios cover a home crash, a hung service, a split tailnet, decider loss, Reject
+  and silence, no room, a failback with writes on the backup, a second backup's turn, holds, and a crash or failure at every step of every
+  plan. The invariants of section 3 are asserted throughout.
+- **Golden tests** replay the bash policy's 18 scenarios against the Go policy.
+- **Shell tests** for the deploy and install scripts and the restic job, in a sandbox.
+- **Live drills** remain, as confirmation of what the simulator already covers (`hermes failover drill`).
+- CI runs on every pull request: `gofmt`, `go vet`, `go test -race ./...` (simulator and golden tests included), a build, `bash -n` and
+  `shellcheck`, and the shell tests.
 
-Dependencies stay few: a pure-Go SQLite driver, a YAML library, and the standard library for HTTP and the Docker Engine API over its Unix
-socket (a handful of calls). A single static `linux/amd64` binary; versioned and stamped with the commit.
+## 12. Repositories, build and deploy
 
-**Deploy.** Hermes runs as a systemd **user** service for `rootiest`, with `loginctl enable-linger` run once per host by the owner (a user service
-cannot start at boot without it); after that nothing needs sudo. Files live under the user's directories: releases in `~/.local/share/hermes/`
-(a `current` symlink, swapped atomically, and `previous`) and the manifest in `~/.config/hermes/manifest.yaml`. `make deploy` builds, checks the
-manifest, and installs host by host, canary first: each host verifies the checksum, restarts, waits for `/healthz` to report the new version and
-**rolls back by itself** on failure. The local command must work with Gitea down; CI deploy on merge to `main` (build and test, canary, then the rest,
-through a deploy key restricted to the installer) is a convenience that calls the same scripts and is never needed for failover. There is no unattended
-self-update. **The manifest is pushed with the binary** (decided 2026-10-16): deploy ships both, validated, so a host never needs Gitea or the network to
-know its own configuration. Details: [deploy.md](deploy.md).
+| Repo | Holds |
+|---|---|
+| `hermes` (this) | Go source, the simulator, docs, deploy and install scripts, the restic job. No secrets and no real addresses |
+| `rootiest-infra` (private) | `manifest/manifest.yaml`, checked by `hermes manifest check` before every deploy |
+| `rootiest-hub` | The status page, which reads the heartbeat pages |
+| `rootiest-icons` | Every logo and icon, which the icon targets compare against |
 
-## 12. Migration plan (strangler, shadow first)
+Layout: `cmd/hermes/` (the subcommands, standard `flag`, no CLI framework), `internal/` (one package per mechanism, section 4), `docs/`,
+`deploy/` (the deploy and install scripts, the systemd unit, the Home Assistant add-on, the restic job), `tests/`, `ci/` (the CI image),
+`third_party/` (the pinned `yk-key` helper the deploy uses to find a signing key).
 
-Each stage ends in a state where the old scripts still work and can be switched back.
+**Build.** A static `linux/amd64` binary stamped with the commit, and a `linux/arm64` one for Home Assistant OS.
 
-| Milestone | Delivers | Exit criteria |
-|---|---|---|
-| **M0** (done 2026-10-16) | Repo scaffold, manifest schema and `manifest check`, `hermes catalog` and the read-only API on every host (user service), `just deploy`, CI. No actions | Catalog matches `docker ps` on all five hosts; drift report understood; deploy and rollback exercised |
-| **M1** (done 2026-10-16, see [rollout/heartbeat.md](rollout/heartbeat.md)) | Heartbeat parity, status page reads the heartbeat pages | Outputs match the bash heartbeat on each host; old script retired host by host. Talos keeps the old heartbeat (HAOS cannot run Hermes) |
-| **M2** (done 2026-10-17, see [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md)) | Maintenance tasks (prune with allow-list, stale CI volume sweep, disk guard); icon deployment records and the stale-icon check (section 5.6, stage 1) | Replace `ci-prune.sh`, `maintain.sh`, Iolaus's cron; no tooling image ever removed; every declared icon has a record or an explained gap |
-| **M3** (done: Hermes's copies replaced the bash pulls at the replication cutover, 2026-10-22, see [rollout/replication.md](rollout/replication.md)) | Replication in shadow: Hermes copies beside the old pull and compares | Byte-level or logical match for a week, per kind |
-| **M3.5** (built in slices M3.5a to d, see [notify.md](notify.md); its action buttons went live with M4) | One notification function in the binary: notifiers (ntfy, MQTT, Mattermost) and severity routes in the manifest with endpoint and channel failover, `hermes notify`, `POST /v1/notify`, a key on every host | Every existing alert goes through it; a drill with the first ntfy endpoint blocked still delivers; the M4 simulator can assert on a fake notifier |
-| **M4** (done 2026-10-26: groups A and B taken over 2026-10-22 and the bash failover retired 2026-10-23, the DNS flip, Gitea's group C; see [rollout/failover.md](rollout/failover.md), [flip.md](flip.md), [rollout/second-backup.md](rollout/second-backup.md)) | Controller, flip, simulator-proven failover; live first on a low-risk service, then Gitea (the pilot), then the rest | All simulator scenarios pass; a live drill per service class; group A and B watchers retired |
-| **M5** (done 2026-10-27, see [rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md)) | Backup scheduling and report generation around restic; icon deploy adapters (section 5.6, stage 2) | Reports identical to today's; restore tests unchanged |
-| **M6** (done 2026-10-28, see [rollout/generated-docs.md](rollout/generated-docs.md)) | Docs generated from the catalog; infra skills use the API. Iolaus stays for now (the owner, 2026-10-27; its retirement is decided later) | `rootiest-ai-private` facts reduced to narrative |
+**Deploy.** Hermes runs as a systemd **user** service with lingering enabled once per host, so nothing after the first install needs sudo.
+Releases live in `~/.local/share/hermes/` (a `current` symlink swapped atomically, and `previous`), the manifest in `~/.config/hermes/`.
+`make deploy` builds, checks the manifest, has the owner sign it (one touch of a FIDO2 key) and installs host by host in the manifest's
+`deploy_order`, canary first: each host verifies the checksum and the signature, restarts, waits for its health check to report the new version
+and rolls back by itself on failure. It ships `origin/main` of both repositories unless told otherwise, works with Gitea down, and is never needed
+for failover. The manifest is pushed with the binary, so a host never needs Gitea or the network to know its own configuration. There is no
+self-update and no deploy from CI ([deploy.md](deploy.md)).
 
-The Gitea move (issue #55 in `rootiest-ai-private`) became the pilot of M4, so the group C bash scripts were never written: Gitea moved to
-Prometheus on 2026-10-24 as group C ([rollout/gitea-move.md](rollout/gitea-move.md)).
+## 13. History
 
-## 13. Decisions and open questions
+The migration ran as a strangler, shadow first: each piece ran beside the script it replaced, was compared with it, and took over only once the
+two agreed, so the old scripts kept working and could be switched back at every step. It ran in milestones M0 to M6 between 2026-10-16 and
+2026-10-28; [rollout/README.md](rollout/README.md) maps each to its document. Alongside and after them came per-host credentials and signed
+manifests, maintenance windows, the DNS flip and the end of the load balancers, and a second backup for a group with holds on every decider
+(October); nightly image updates (November); email and Mattermost notifications, the weekly digest, the connectivity probe and Hermes on Home
+Assistant OS (December).
 
-Decided on 2026-10-16:
+## 14. Decisions and open questions
+
+Settled:
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | Witness resilience | Manual adoption, offered through ntfy and Home Assistant buttons (adopt on a chosen worker, or keep as is); silence never adopts; witness epoch protects against a returning old witness (sections 3 and 6) |
-| 2 | Postgres standbys | Dump-based, per-service interval (section 7.2) |
-| 3 | API identity | Node-name allowlist first, then Tailscale ACL tags, required before any `POST` action (section 5.4) |
-| 4 | Where the manifest comes from at runtime | Pushed with the binary (section 11) |
-| 5 | Hestia | Everything is listed; Home Assistant Supervisor containers are marked unmanaged and hidden from the default fleet view |
-| 6 | Catalog "service" unit | One Compose project; an optional manifest `group` joins projects that form one stack |
-| 7 | Runner placement | Done: two runners on Prometheus (user and org scope), which the CI deploy job can use |
-| 8 | Metrics endpoint | Not in M0; add only when something will scrape it |
+| 1 | The unit that moves | A failover group (a home and ordered backups); one service alone is a group of one |
+| 2 | Who decides | The group's deciders in order: the witness unless it is the home, then the backups; never the home itself |
+| 3 | Where authority lives | The backups' promoted markers, read by every host; no central placement store |
+| 4 | Public traffic | DNS targets Hermes points itself, in place of load balancers |
+| 5 | API identity | Tailscale identity (tag and owner) for callers, host keys for writes between hosts, action tokens for buttons |
+| 6 | Where the manifest comes from at runtime | Pushed with the binary and signed by the owner; a host refuses an unsigned or older one |
+| 7 | Catalog "service" unit | One Compose project; an optional manifest `group` joins projects that form one stack |
+| 8 | Standalone hosts | Everything is listed; Home Assistant Supervisor containers are marked unmanaged and hidden from the default fleet view |
+| 9 | The API port | `8421`, relied on by every client |
+| 10 | Postgres standbys | Dump-based, per-service interval, when a service needs one; none does yet |
 
-Still open (reviewed 2026-10-28, after M6):
+Open:
 
-1. **The API port and the access names.** In use since M0 and relied on by its clients (`fleet.sh`, `hermes docs`, the Home Assistant relay, the hosts themselves):
-   port `8421`, tag `tag:hermes` for hosts and `device_tags: [tag:server]` in the manifest's `access` block. Settled in practice;
-   [api.md](api.md) still calls the port a placeholder, so changing it is a decision of its own.
-2. **Witness adoption by button**, with the witness-silence time and the approval wording per host in the manifest. Not built
-   ([rollout/failover.md](rollout/failover.md), "Not in M4").
-3. **The status page and the catalog.** Since M1 the status page reads each host's heartbeat pages, not `/v1/fleet`, so no cache on the witness
-   was needed. Reading Hermes's catalog instead of rootiest-hub's `config/catalog.json` is later work ([rollout/generated-docs.md](rollout/generated-docs.md), "Not in M6").
+1. **Adopting the witness role.** Planned as buttons offered when the witness has been silent, with a witness epoch so a returning witness
+   demotes itself. Not built: groups with a second backup no longer depend on the witness alone, and the others wait for the owner.
+2. **A witness-silence alert.** The status page shows the witness down, but nothing tells the owner that the groups it decides now have no
+   decider.
+3. **The status page and the catalog.** The status page reads the heartbeat pages and its own service catalog, not `/v1/fleet`.
+4. **A deploy from CI.** Every deploy needs a touch of the owner's key to sign the manifest, so an unattended deploy would need a signing
+   arrangement of its own.
+5. **Persisting the fleet view** across restarts, and a metrics endpoint, when something needs them.

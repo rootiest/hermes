@@ -1,6 +1,6 @@
-# M3.5: one notification function
+# Notifications: one notification function (M3.5)
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of [design.md](design.md), section 12, between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) M3.5c (outbox, relay, the endpoint) and M3.5d (action tokens, still switched off) are built, and so are the email kind, fallback groups in routes and Mattermost bot posts (2026-12, see "Email" and "Mattermost as a bot"); the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of the rollout ([rollout/README.md](rollout/README.md)), between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) M3.5c (outbox, relay, the endpoint) and M3.5d (action tokens, still switched off) are built, and so are the email kind, fallback groups in routes and Mattermost bot posts (2026-12, see "Email" and "Mattermost as a bot"); the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
 **Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost, email) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
@@ -116,7 +116,7 @@ Dedupe and rate limits live in the same function, so a flapping condition cannot
 
 ## Actions and approvals
 
-Some messages are questions: "the witness has been silent, adopt it on Atlas or Prometheus, or keep as is?" (design.md section 6). A message carries them as `actions`, and this milestone owns **how an action is carried and who may press it**. What an operation does when pressed (`witness adopt`, flip, failback) is M4.
+Some messages are questions: "Atlas is down: promote group A on Heracles?". A message carries them as `actions`, and this milestone owns **how an action is carried and who may press it**. What an operation does when pressed (`witness adopt`, flip, failback) is M4.
 
 ### Rendering
 

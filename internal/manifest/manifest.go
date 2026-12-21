@@ -24,7 +24,7 @@ const Version = 1
 // Roles a host can have.
 const (
 	RoleWorker     = "worker"     // runs services, can be a home or a fallback
-	RoleWitness    = "witness"    // controller and watchers; also an edge fallback and may run light services
+	RoleWitness    = "witness"    // the default decider of the groups it is not home to; also an edge fallback and may run light services
 	RoleStandalone = "standalone" // observed and monitored, never failed over
 )
 

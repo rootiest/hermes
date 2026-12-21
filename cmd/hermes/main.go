@@ -113,6 +113,6 @@ Commands:
   completion fish            print fish completions: hermes completion fish > ~/.config/fish/completions/hermes.fish
   help                       print this help
 
-More commands arrive with each milestone (see docs/design.md, section 12).
+Every command is documented under docs/ (docs/README.md lists them).
 `)
 }

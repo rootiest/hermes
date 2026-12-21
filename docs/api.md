@@ -8,7 +8,7 @@ the previous view. Design: [design.md](design.md), section 5.
 hermes run [--manifest FILE] [--host NAME] [--docker SOCKET] [--listen ADDR] [--interval 15s]
 ```
 
-- It listens on **this host's tailnet address** from the manifest, port **8421** (a placeholder, see design.md section 13). If the address
+- It listens on **this host's tailnet address** from the manifest, port **8421**. If the address
   does not exist yet (at boot, before Tailscale is up) it retries every five seconds while scanning continues.
 - `--host` is found from the tailnet address by default. `--listen` overrides the address (tests, local checks).
 - `SIGTERM` or `SIGINT` shuts down cleanly.
@@ -26,7 +26,7 @@ The listener binds only the tailnet address, so a connection can only arrive ove
 - **Without it**: the manifest's hosts and `devices` are admitted by their tailnet addresses (the earlier mode, kept as the way back).
 
 Only `/healthz` is open. The startup log says which mode is in use. Tag and ownership are the tailnet's facts, so a stolen address on another node does
-not help, and an untagged or differently owned machine cannot read anything. There are no write endpoints yet; any that come will require the tag mode.
+not help, and an untagged or differently owned machine cannot read anything. Writes require the tag mode, and each carries a signature as well: a host's identity key, or an action token for a button press ([security.md](security.md)).
 
 ## Endpoints
 

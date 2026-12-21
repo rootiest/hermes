@@ -18,7 +18,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/statuspage"
 )
 
-// Server is the read-only API (docs/design.md, section 5.3).
+// Server is the API (docs/api.md; docs/design.md, section 5.3).
 type Server struct {
 	Self     string
 	Manifest *manifest.Manifest

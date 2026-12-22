@@ -426,6 +426,10 @@ printf '{"ok": true, "version": "%s", "manifest": "%s"}\n' "\$("\$HOME/.local/sh
 EOF
 printf '#!/bin/sh\necho yes\n' > "$D/bin/loginctl"
 chmod +x "$D/bin/"*
+# deploy.sh builds Hermes with make build (-trimpath, so not the cache the builds above filled) inside each test deploy's timeout. Build it once
+# here, untimed: from a cold cache (the CI image's weekly --no-cache rebuild) that compile alone took the first deploy past its 120 s, and the
+# deploys after it then find it cached.
+make build >/dev/null
 deploy() {
   DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY=${SK:-} \
     HERMES_YK_KEY=${YK-} HERMES_SIGN_KEY_DIR=${SKD:-$D/nokeys} \

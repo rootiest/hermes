@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sync"
 
 	"git.rootiest.dev/rootiest/hermes/internal/update"
@@ -89,4 +91,26 @@ func withReport(ctx context.Context, r *updateReport) context.Context {
 func reportOf(ctx context.Context) *updateReport {
 	r, _ := ctx.Value(reportKey{}).(*updateReport)
 	return r
+}
+
+type stopKey struct{}
+
+// withStop gives an update run the question it asks before each service: stop, when it says true, and the services left are taken by the next run.
+// The update task asks it when Hermes is stopping (tasks.Finisher, hermes #366): the run itself is never canceled, since a service stopped between
+// its steps could not be undone.
+func withStop(ctx context.Context, stop func() bool) context.Context {
+	return context.WithValue(ctx, stopKey{}, stop)
+}
+
+// stopBefore reports whether the run must stop before it updates what, and when it must, says so on stderr and in the report: what is not reached
+// is skipped with that reason. The command line carries no question: it never stops here.
+func stopBefore(ctx context.Context, what string, stderr io.Writer) bool {
+	stop, _ := ctx.Value(stopKey{}).(func() bool)
+	if stop == nil || !stop() {
+		return false
+	}
+	why := "hermes was stopped before " + what + "; the next run takes it"
+	fmt.Fprintf(stderr, "hermes: %s\n", why)
+	reportOf(ctx).note(why)
+	return true
 }

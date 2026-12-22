@@ -127,6 +127,9 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	win := &updateWindow{path: defaultMaintenancePath(), reason: "updating group " + group + "'s services"}
 	defer win.close()
 	for _, items := range update.Batches(plan.Items) {
+		if stopBefore(ctx, items[0].Service+" (group "+group+")", stderr) {
+			return 1
+		}
 		win.cover(u.BudgetAll(items, len(g.Backups) > 0))
 		id := "update-" + group + "-" + items[0].Service + "-" + time.Now().UTC().Format("20060102T150405")
 		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); code != 0 {

@@ -68,6 +68,14 @@ type Reporter interface {
 	Report(ctx context.Context, run state.Run)
 }
 
+// Finisher is a task whose Apply must not be cut off between its steps (the update task: a service stopped halfway through its update could not be
+// undone, hermes #366). When Hermes is stopped during its Apply, ctx is canceled (context.Canceled, never the timeout's DeadlineExceeded) to mean
+// "stop before the next step", and the runner waits up to Grace for Apply to return before it records the run. Grace must stay inside the service
+// unit's TimeoutStopSec (deploy/hermes.service), or systemd kills the process first.
+type Finisher interface {
+	Grace() time.Duration
+}
+
 // CatchUpper is a task on a calendar schedule that wants a slot missed while Hermes was down run at start, instead of skipped (the weekly digest:
 // docs/digest.md, decision 1). It is asked once, when the scheduler first works out when the task is due: a slot between LastDone and now was missed. A zero LastDone is never caught up.
 type CatchUpper interface {

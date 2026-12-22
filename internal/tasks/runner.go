@@ -53,9 +53,9 @@ func (r *Runner) Problems(ctx context.Context) []string {
 			out = append(out, p.Problems(ctx)...)
 		}
 		// A task whose last run did not succeed is shown until a run does (a refused plan, a timeout, a failed removal): otherwise a prune that fails every
-		// week would only ever be found by reading the history.
+		// week would only ever be found by reading the history. A run Hermes's own stop interrupted cleanly is not a failure (hermes #366).
 		if e.Cfg.Mode != manifest.ModeOff {
-			if last, err := r.State.Last(ctx, e.Task.Name()); err == nil && last != nil && last.Status != state.StatusOK {
+			if last, err := r.State.Last(ctx, e.Task.Name()); err == nil && last != nil && last.Status != state.StatusOK && last.Status != state.StatusInterrupted {
 				out = append(out, taskFailedLine(*last))
 			}
 		}
@@ -198,6 +198,9 @@ func (r *Runner) execute(ctx context.Context, e Entry, mode string, apply bool, 
 
 	var plan Plan
 	if err := r.guarded(tctx, name, func() (err error) { plan, err = e.Task.Plan(tctx); return }); err != nil {
+		if hermesStopped(ctx) {
+			return finish(state.StatusInterrupted, "interrupted: hermes was stopped while the run was planning; nothing was changed")
+		}
 		return finish(statusOf(err), err.Error())
 	}
 	run.Objects, run.Bytes = len(plan.Items), plan.Bytes()
@@ -224,30 +227,65 @@ func (r *Runner) execute(ctx context.Context, e Entry, mode string, apply bool, 
 	}
 
 	var outcomes []Outcome
-	if err := r.guarded(tctx, name, func() (err error) { outcomes, err = e.Task.Apply(tctx, plan); return }); err != nil {
+	var grace time.Duration
+	if f, ok := e.Task.(Finisher); ok {
+		grace = f.Grace()
+	}
+	if err := r.guardedFor(tctx, name, grace, func() (err error) { outcomes, err = e.Task.Apply(tctx, plan); return }); err != nil {
 		// What was done before the error is not known to the framework; the items stay "planned" and the error says why.
+		switch {
+		case errors.Is(err, errStillApplying):
+			// a failure, not an interruption: a step may be half-done (the update task carries such an update on at its next run)
+			return finish(state.StatusFailed, fmt.Sprintf("interrupted: hermes was stopped while the run was applying, and the step in progress did not end within %v: what it did is not known; the next run carries on a half-done update", grace))
+		case hermesStopped(ctx):
+			return finish(state.StatusInterrupted, "interrupted: hermes was stopped while the run was applying; the next run takes what it did not reach")
+		}
 		return finish(statusOf(err), err.Error())
 	}
-	failed := 0
+	failed, skipped := 0, 0
 	for i := range run.Items {
 		o := Outcome{State: state.ItemFailed, Err: "the task reported no outcome for this item"}
 		if i < len(outcomes) {
 			o = outcomes[i]
 		}
 		run.Items[i].Outcome, run.Items[i].Error = o.State, o.Err
-		if o.State == state.ItemFailed {
+		switch o.State {
+		case state.ItemFailed:
 			failed++
+		case state.ItemSkipped:
+			skipped++
 		}
 	}
 	if failed > 0 {
 		return finish(state.StatusFailed, fmt.Sprintf("%d of %d objects failed", failed, len(plan.Items)))
 	}
+	if skipped > 0 && ctx.Err() != nil {
+		// a Finisher that stopped before its next step because Hermes was stopping
+		return finish(state.StatusInterrupted, fmt.Sprintf("interrupted: hermes was stopped during the run; %d of %d objects were not reached, and the next run takes them", skipped, len(plan.Items)))
+	}
 	return finish(state.StatusOK, "")
 }
+
+// hermesStopped reports whether a stage that ended with an error ended because Hermes is stopping: the run's own context (ctx, the scheduler's or the
+// command line's) was canceled. The task's timeout ends only the run's inner context, so it is not one. Whatever the task said then is put down to
+// the stop: a task that notices a canceled context may wrap it in an error of its own (the update task's plan does).
+func hermesStopped(ctx context.Context) bool {
+	return ctx.Err() != nil
+}
+
+// errStillApplying is what guardedFor returns when Hermes is stopping and the task's step in progress did not end within its grace.
+var errStillApplying = errors.New("the step in progress did not end in time")
 
 // guarded runs f in its own goroutine so that a panic fails only this task and a task that ignores its timeout does not hold up the caller. A task
 // whose goroutine is still running cannot be started again.
 func (r *Runner) guarded(ctx context.Context, name string, f func() error) error {
+	return r.guardedFor(ctx, name, 0, f)
+}
+
+// guardedFor is guarded, except that when ctx is canceled because Hermes is stopping (context.Canceled; the timeout's DeadlineExceeded still returns
+// at once), it waits up to grace for f to return and returns f's own result: a Finisher's step in progress can end. It returns errStillApplying when
+// grace passes first.
+func (r *Runner) guardedFor(ctx context.Context, name string, grace time.Duration, f func() error) error {
 	r.mu.Lock()
 	if r.busy == nil {
 		r.busy = map[string]bool{}
@@ -279,7 +317,19 @@ func (r *Runner) guarded(ctx context.Context, name string, f func() error) error
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+	}
+	if grace <= 0 || !errors.Is(ctx.Err(), context.Canceled) {
 		return ctx.Err()
+	}
+	r.logf("task %s: hermes is stopping: waiting up to %v for the step in progress to end", name, grace)
+	t := time.NewTimer(grace)
+	defer t.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-t.C:
+		r.logf("task %s: the step in progress did not end within %v", name, grace)
+		return errStillApplying
 	}
 }
 

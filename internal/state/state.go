@@ -25,6 +25,10 @@ const (
 	StatusFailed  = "failed"  // the task returned an error, or its plan was refused
 	StatusTimeout = "timeout" // it ran past its timeout
 	StatusPanic   = "panic"   // it panicked; only that task was affected
+	// StatusInterrupted: Hermes was stopped (a restart, a deploy) during the run, and the run ended cleanly: nothing it started was left half-done, and
+	// what it did not reach is taken by the next run. Not a failure: it is not shown on /problems. A run whose step in progress did not end in time is
+	// a failure instead (tasks.Finisher).
+	StatusInterrupted = "interrupted"
 )
 
 // Item outcomes.

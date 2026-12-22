@@ -126,6 +126,14 @@ var errNoNotifier = errors.New("this process has no notification engine")
 
 func (*updateTask) Name() string { return "update" }
 
+// updateGrace is how long a stopping Hermes waits for the service update in progress to end (tasks.Finisher). It covers a typical update with its
+// archive and health wait, not a service's whole budget: one still going after it is carried on by the next run (the pending record). It must stay
+// inside TimeoutStopSec in deploy/hermes.service.
+const updateGrace = 15 * time.Minute
+
+// Grace makes the update task a tasks.Finisher: a restart lets the service in progress finish its update instead of cutting it off.
+func (*updateTask) Grace() time.Duration { return updateGrace }
+
 // Plan is the dry run of `hermes update all`: one item per service it would update.
 func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 	rep := &updateReport{}
@@ -180,7 +188,10 @@ func (t *updateTask) Apply(ctx context.Context, p tasks.Plan) ([]tasks.Outcome, 
 	rep := &updateReport{}
 	// not canceled by the task's timeout: a service's update stopped between its steps would be undone on a canceled context, which fails, and
 	// leave a plan that needs a person. Each service is bounded by its own budget; a run past the timeout is recorded as one, and carries on.
-	t.run(withReport(context.WithoutCancel(ctx), rep), true, io.Discard, io.Discard)
+	// Nor by Hermes stopping (a restart, a deploy: hermes #366): ctx canceled, not timed out, means stop before the next service, and the runner
+	// waits for the one in progress (Grace).
+	stop := func() bool { return errors.Is(ctx.Err(), context.Canceled) }
+	t.run(withStop(withReport(context.WithoutCancel(ctx), rep), stop), true, io.Discard, io.Discard)
 	t.applyR = rep
 	ended := map[string]updateOutcome{}
 	for _, o := range rep.Outcomes {
@@ -276,7 +287,7 @@ func (t *updateTask) digestLines(run state.Run) ([]digestLine, map[string]bool) 
 		seen[key] = true
 		out = append(out, digestLine{section: section, text: text, key: key})
 	}
-	if run.Status != state.StatusOK && len(run.Items) == 0 {
+	if run.Status != state.StatusOK && run.Status != state.StatusInterrupted && len(run.Items) == 0 {
 		out = append(out, digestLine{section: "Failed, needs a person", text: "the update task " + run.Status + ": " + run.Error})
 	}
 	what := map[string]string{}

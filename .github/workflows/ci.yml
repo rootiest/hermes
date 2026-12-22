@@ -11,9 +11,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  test:
+  # The workstation runner (zephyrus) when it is online and free, else ubuntu-latest: rootiest/runner-picker, its README.
+  pick:
     if: github.server_url != 'https://github.com'
     runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        uses: https://git.rootiest.dev/rootiest/runner-picker@v1
+        with:
+          token: ${{ secrets.RUNNER_PICKER_TOKEN }}
+  test:
+    if: github.server_url != 'https://github.com'
+    needs: pick
+    runs-on: ${{ needs.pick.outputs.runner }}
     # The warm CI image (ci/, built by ci-image.yml): Go from go.mod, shellcheck and node, with module and build caches already warm (race and plain), so the pure-Go
     # SQLite driver is not recompiled with the race detector on every run (that froze Iolaus on 2026-10-16 when it ran uncached on a 1 GB runner).
     container:

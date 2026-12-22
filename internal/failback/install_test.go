@@ -331,6 +331,27 @@ func TestAnEarlierFailbacksLeftoversAreInTheWayUntilCleared(t *testing.T) {
 	w.installed()
 }
 
+func TestClearRemovesWhatWasSetAsideForAServiceThatLeftTheGroup(t *testing.T) {
+	w := newInstallWorld(t)
+	w.file(".hermes-failback/a/old/moved-away/d1/x", "set aside before the service left group a")
+	w.file(".hermes-failback/a/rejected/moved-away/d0.db", "rejected before it left")
+	w.file(".hermes-failback/b/old/other/x", "another group's")
+	if err := w.in.Clear(w.spec); err != nil {
+		t.Fatal(err)
+	}
+	if w.read(".hermes-failback/a/old/moved-away/d1/x") != "<none>" || w.read(".hermes-failback/a/rejected/moved-away/d0.db") != "<none>" {
+		t.Error("cleared: what no entry of the spec names any more")
+	}
+	if w.read(".hermes-failback/b/old/other/x") != "another group's" {
+		t.Error("another group's leftovers are left alone")
+	}
+	for _, g := range []string{"", "..", "a/../b", "/abs"} {
+		if err := w.in.Clear(InstallSpec{Group: g}); err == nil {
+			t.Errorf("group %q: refused", g)
+		}
+	}
+}
+
 func TestInstallRefusesPathsOutsideTheHome(t *testing.T) {
 	w := newInstallWorld(t)
 	for _, e := range []InstallEntry{

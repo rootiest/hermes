@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -423,5 +424,7 @@ func startTasks(ctx context.Context, m *manifest.Manifest, self, dockerSocket st
 	if ht.Observer != nil {
 		notices = ht.Observer.Notices
 	}
-	return status, problems, notices, func() { cancel(); <-done; ht.close() }
+	var once sync.Once
+	// safe to call twice: the daemon drains the tasks first when it stops (a run in progress may wait for its step, hermes #366), then defers it
+	return status, problems, notices, func() { once.Do(func() { cancel(); <-done; ht.close() }) }
 }

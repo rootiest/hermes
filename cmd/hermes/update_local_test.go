@@ -360,3 +360,33 @@ func TestTwoImagesOfOneProjectAreArchivedOnce(t *testing.T) {
 		t.Errorf("one archive: %v", files)
 	}
 }
+
+// hermes #366: a run asked to stop (the update task, when Hermes stops) finishes the service in progress and stops before the next one, saying why.
+func TestUpdateAllStopsBeforeTheNextServiceWhenAsked(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	rep := &updateReport{}
+	pulled := func() int {
+		n := 0
+		for _, s := range c.log {
+			if strings.HasPrefix(s, "pull ") {
+				n++
+			}
+		}
+		return n
+	}
+	ctx := withStop(withReport(context.Background(), rep), func() bool { return pulled() > 0 }) // Hermes stops during the first update
+	var out, errb bytes.Buffer
+	if code := l.run(ctx, "all", true, false, &out, &errb); code != 1 {
+		t.Fatalf("exit %d: %s\n%s", code, errb.String(), out.String())
+	}
+	if pulled() != 1 || len(rep.Outcomes) != 1 || rep.Outcomes[0].Result != updApplied {
+		t.Errorf("the first service is updated to the end, the second not started: %v %+v", c.log, rep.Outcomes)
+	}
+	if len(rep.Notes) != 1 || !strings.HasPrefix(rep.Notes[0], "hermes was stopped before ") || !strings.HasSuffix(rep.Notes[0], "; the next run takes it") ||
+		!strings.Contains(errb.String(), rep.Notes[0]) {
+		t.Errorf("notes %q, stderr %s", rep.Notes, errb.String())
+	}
+	if files, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*")); len(files) != 0 {
+		t.Errorf("nothing is left half-done: %v", files)
+	}
+}

@@ -159,6 +159,9 @@ A manifest-only deploy **restarts** each daemon; `SIGHUP` (`systemctl --user rel
 - **The restart is not what cost the time.** A full deploy for one changed line built Hermes, staged and swapped a binary on every host and waited for
   all of them; the restart itself is seconds per host. A manifest-only deploy drops the build and the release, keeps the single touch, and skips the
   restart on a host that already runs the manifest.
+- **A restart waits for a scheduled update in progress.** A daemon stopped while its update task is applying finishes the service it is on before it
+  exits (up to 15 minutes; the unit's `TimeoutStopSec` is 20 minutes), so `systemctl --user restart hermes`, and the deploy with it, can take that long
+  on that host. The services after it are taken by the next run (hermes #366; [tasks.md](tasks.md), "Stopping").
 
 Worth revisiting if a restart ever becomes disruptive in itself (a long start, or state that a restart loses); `/healthz`'s `manifest` field is what a
 reload would report through as well.

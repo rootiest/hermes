@@ -39,6 +39,8 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 			upd(state.Item{ID: "molly", Reason: "a new image", Outcome: state.ItemDone})}}, "all clean", "updated molly: a new image (2 times)"},
 		"a rollback is told once, not also as a failed run or by its alert": {History{Runs: []state.Run{bad}, Notifications: []Note{
 			{Created: at, Source: "atlas/update", Severity: "warn", Title: "Updates on atlas: 1 rolled back", Status: "delivered"}}}, "1 rollback", "ROLLED BACK gitea: 1 -> 2: unhealthy"},
+		"a restart that interrupted a task is not an issue (hermes #366)": {History{Runs: []state.Run{{Task: "update", Applied: true, Started: at, Status: state.StatusInterrupted,
+			Error: "interrupted: hermes was stopped while the run was applying; the next run takes what it did not reach"}}}, "all clean", ""},
 		"repeats are one issue": {History{Notifications: []Note{{Created: at, Severity: "warn", Key: "k", Title: "backup failed", Status: "delivered"},
 			{Created: at, Severity: "warn", Key: "k", Title: "backup failed", Status: "suppressed", SuppressedCount: 1}}}, "1 issue", "(2 times"},
 		"the digest's own push":           {History{Notifications: []Note{{Created: at, Source: "heracles/digest", Severity: "warn", Title: "Weekly digest: 1 issue", Status: "delivered"}}}, "all clean", ""},

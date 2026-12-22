@@ -202,7 +202,7 @@ func Render(in Input) Report {
 		done := map[string]int{} // a moving tag is updated again and again to "a new image": one line, with how many times
 		var doneOrder []string
 		for _, r := range h.Runs {
-			if r.Status != state.StatusOK && !failedItems(r) {
+			if r.Status != state.StatusOK && r.Status != state.StatusInterrupted && !failedItems(r) { // a clean stop of Hermes is not an issue (hermes #366)
 				issue(&issues, SecIssues, h.Host, "task "+r.Task, "warn", r.Started, slices.Contains(h.Healthy, r.Task),
 					fmt.Sprintf("task %s %s: %s (%s)", r.Task, r.Status, oneLine(first(r.Error, r.Summary)), r.Started.Format("Mon 15:04")))
 			}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -282,5 +283,97 @@ func TestAQuietUpdateTaskTellsOnlyWhatNeedsAPerson(t *testing.T) {
 	}
 	if got := g.last(); !strings.HasPrefix(got, "warn | ") || !strings.Contains(got, "joplin") || strings.Contains(got, "memos") {
 		t.Errorf("a rollback is sent at once, alone: %q", got)
+	}
+}
+
+// hermes #366: Hermes stopped while the run applies. The service in progress (memos) ends, the run stops before the next (joplin), and the run is
+// recorded as interrupted with those outcomes. The digest tells what was updated and what the next run takes, not a failure.
+func TestAStopDuringTheRunFinishesTheServiceInProgress(t *testing.T) {
+	g := newTaskRig(t)
+	r := g.runner(t, manifest.ModeOn)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	g.t.run = func(ctx context.Context, apply bool, _, stderr io.Writer) int {
+		rep := reportOf(ctx)
+		for _, p := range g.plans {
+			rep.plan(p)
+		}
+		if !apply {
+			return 0
+		}
+		if stopBefore(ctx, "memos (group a)", stderr) {
+			t.Error("nothing asked the run to stop yet")
+		}
+		stop() // SIGTERM while memos is updating
+		if ctx.Err() != nil {
+			t.Error("the run itself is never canceled: a service stopped between its steps could not be undone")
+		}
+		rep.outcome("a", taskMemos, updApplied, "")
+		if !stopBefore(ctx, "joplin", stderr) {
+			t.Error("the run is asked to stop before its next service")
+		}
+		return 1
+	}
+	run, err := r.Run(ctx, "update", tasks.RunOptions{})
+	if err != nil || run.Status != state.StatusInterrupted || !strings.Contains(run.Error, "1 of 2 objects were not reached") {
+		t.Fatalf("%+v %v", run, err)
+	}
+	if run.Items[0].Outcome != state.ItemDone || run.Items[1].Outcome != state.ItemSkipped ||
+		run.Items[1].Error != "not reached: hermes was stopped before joplin; the next run takes it" {
+		t.Errorf("items: %+v", run.Items)
+	}
+	got := g.last()
+	if !strings.HasPrefix(got, "notice | Updates on atlas: 1 updated") || strings.Contains(got, "Failed, needs a person") ||
+		!strings.Contains(got, "Not updated now:\n- joplin/joplin-app: 3.7.6 -> 3.7.7: not reached: hermes was stopped before joplin") {
+		t.Errorf("digest:\n%s", got)
+	}
+	if lines := r.Problems(context.Background()); len(lines) != 0 {
+		t.Errorf("a clean interruption is not a problem: %q", lines)
+	}
+}
+
+// Hermes stopped while the run plans: nothing was changed, and the digest does not call it a failure that needs a person.
+func TestAStopWhileTheUpdateTaskPlansIsNotAFailure(t *testing.T) {
+	g := newTaskRig(t)
+	r := g.runner(t, manifest.ModeOn)
+	ctx, stop := context.WithCancel(context.Background())
+	g.t.run = func(ctx context.Context, _ bool, _, stderr io.Writer) int {
+		stop()
+		<-ctx.Done()
+		io.WriteString(stderr, "hermes: "+ctx.Err().Error()+"\n") // the plan's error wraps the cancellation in its own words
+		return 1
+	}
+	run, err := r.Run(ctx, "update", tasks.RunOptions{})
+	if err != nil || run.Status != state.StatusInterrupted || g.applied != 0 {
+		t.Fatalf("%+v %v", run, err)
+	}
+	for _, s := range g.sent {
+		if strings.Contains(s, "Failed, needs a person") {
+			t.Errorf("an interrupted plan is not a failure: %s", s)
+		}
+	}
+}
+
+// The update task waits for its service in progress when Hermes stops, inside the unit's stop timeout.
+func TestTheUpdateTaskIsAFinisherInsideTheUnitsStopTimeout(t *testing.T) {
+	var task tasks.Task = &updateTask{}
+	f, ok := task.(tasks.Finisher)
+	if !ok || f.Grace() <= 0 {
+		t.Fatal("the update task must be a tasks.Finisher")
+	}
+	b, err := os.ReadFile("../../deploy/hermes.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stop time.Duration
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "TimeoutStopSec="); ok {
+			if stop, err = time.ParseDuration(strings.Replace(v, "min", "m", 1)); err != nil {
+				t.Fatalf("TimeoutStopSec=%s: %v", v, err)
+			}
+		}
+	}
+	if stop < f.Grace()+time.Minute {
+		t.Errorf("TimeoutStopSec (%v) must leave the update's grace (%v) a margin, or systemd kills Hermes mid-update", stop, f.Grace())
 	}
 }

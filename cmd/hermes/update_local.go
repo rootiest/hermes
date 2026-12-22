@@ -239,6 +239,9 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	defer win.close()
 	for _, items := range update.Batches(localItems(plan.Items)) {
 		svc := items[0].Service
+		if stopBefore(ctx, svc, stderr) {
+			return 1
+		}
 		if problems := l.problems(ctx, svc); len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: %s: not now: %s\n", svc, p)
@@ -261,6 +264,9 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	for _, pp := range pairs {
 		if pp.Action != update.HomeUpdate {
 			continue
+		}
+		if stopBefore(ctx, pp.Service+"'s pair", stderr) {
+			return 1
 		}
 		if l.killed() {
 			fmt.Fprintln(stderr, "hermes: not now: the kill switch is set")

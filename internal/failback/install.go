@@ -392,8 +392,22 @@ func (in *Installer) restoreBegun(e InstallEntry, ep entryPaths) error {
 	return nil
 }
 
-// Clear removes what an earlier failback set aside or rejected (the receive plan's first step: the lasting backup is the archive it takes next).
+// Clear removes what an earlier failback set aside or rejected (the receive plan's first step: the lasting backup is the archive it takes next):
+// the group's whole old and rejected folders, so that what was set aside for a service that has since left the group goes too (Gitea's 6.5 GB
+// tree stayed on Atlas for two months after it moved from group a to c), and each entry's own paths, wherever the spec puts them.
 func (in *Installer) Clear(spec InstallSpec) error {
+	if spec.Group == "" || !filepath.IsLocal(spec.Group) || strings.ContainsRune(spec.Group, filepath.Separator) {
+		return fmt.Errorf("not a group name: %q", spec.Group)
+	}
+	for _, dir := range []string{"old", "rejected"} {
+		p, err := in.abs(filepath.Join(".hermes-failback", spec.Group, dir))
+		if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(p); err != nil {
+			return err
+		}
+	}
 	for _, e := range spec.Entries {
 		for _, rel := range []string{e.Aside, e.Rejected} {
 			p, err := in.abs(rel)

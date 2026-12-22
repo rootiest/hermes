@@ -654,7 +654,8 @@ The set-aside tree is the home's data until the services start; after, a file le
 backup is E3a's archive. `go test -tags docker ./internal/failback/` runs the install, restore and clear in a real helper container over root-owned and
 uid 10001 files. E3c-2 (built 2026-10-19): the home's receive plan (`failback.ReceivePlan`, the Go form of failback-recv-*.sh), named
 `<group>-receive-<the backup's plan id>` so that the same request is always the same plan (asked again it is resumed, or its end reported):
-clear an earlier failback's leftovers; stop the group's services here (undone by nothing: until the data is in, the backup's copies are the ones
+clear an earlier failback's leftovers (the group's whole `old/` and `rejected/` folders, so also what was set aside for a service that has
+since left the group); stop the group's services here (undone by nothing: until the data is in, the backup's copies are the ones
 to run); pause the jobs that read the data; archive the data (`~/.hermes-failback/<group>/before-<plan>.tgz`; a `no_archive` service's databases
 only: Gitea's 6.5 GB tree is kept as its set-aside copy, git writing new files rather than changing old ones, which is what the bash script
 does too); stage; install; start the services that go first and wait until they are healthy (the point of no return; without one, the first

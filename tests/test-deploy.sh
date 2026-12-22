@@ -453,14 +453,17 @@ check "deploy: and installs the release as this workstation's hermes" \
   test "$("$HERMES_LOCAL_BIN" version 2>/dev/null)" = "hermes $V"
 check "deploy: and says what it replaced" grep -q "^deploy: this workstation's hermes ($HERMES_LOCAL_BIN): none -> $V\$" <<<"$out"
 
-printf '#!/bin/sh\necho "hermes before"\n' > "$HERMES_LOCAL_BIN"
+# A just-run binary can stay busy for writing a moment after it exits (seen on Linux 7 over overlayfs: "Text file busy"), so each stub below
+# replaces the file instead of writing into it, as deploy.sh does.
+rm -f -- "$HERMES_LOCAL_BIN"
+printf '#!/bin/sh\necho "hermes before"\n' > "$HERMES_LOCAL_BIN"; chmod +x "$HERMES_LOCAL_BIN"
 out=$(deploy) && r=0 || r=$?
 check "deploy: a workstation hermes of another version is replaced" \
   test "$r $("$HERMES_LOCAL_BIN" version) $(grep -c "): before -> $V\$" <<<"$out")" = "0 hermes $V 1"
 
 mkdir -p "$T/workstation-link"
-mv "$HERMES_LOCAL_BIN" "$T/workstation-link/hermes"
-printf '#!/bin/sh\necho "hermes linked"\n' > "$T/workstation-link/hermes"
+rm -f -- "$HERMES_LOCAL_BIN"
+printf '#!/bin/sh\necho "hermes linked"\n' > "$T/workstation-link/hermes"; chmod +x "$T/workstation-link/hermes"
 ln -s "$T/workstation-link/hermes" "$HERMES_LOCAL_BIN"
 out=$(deploy) && r=0 || r=$?
 check "deploy: a workstation hermes that is a link is left as it is" \
@@ -691,7 +694,7 @@ out=$(deploy -n -M -m "$D/fleet2.yaml") && r=0 || r=$?
 check "manifest only: a dry run asks every host and changes nothing" \
   test "$r $(grep -c 'accepts it' <<<"$out") $(mf a1) $(find "$D/hosts" -path '*staging/manifest-*' | wc -l)" = "0 3 $(sum12 "$D/fleet.yaml") 0"
 
-printf '#!/bin/sh\necho "hermes kept"\n' > "$HERMES_LOCAL_BIN"; chmod +x "$HERMES_LOCAL_BIN"
+rm -f -- "$HERMES_LOCAL_BIN"; printf '#!/bin/sh\necho "hermes kept"\n' > "$HERMES_LOCAL_BIN"; chmod +x "$HERMES_LOCAL_BIN"
 r1=$(restarts a1); rels=$(rel a1)
 out=$(deploy -M -m "$D/fleet2.yaml") && r=0 || r=$?
 check "manifest only: every host takes the new manifest" test "$r $(mf a1) $(mf a2) $(mf a3)" = "0 $S2 $S2 $S2"

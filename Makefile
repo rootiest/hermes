@@ -14,7 +14,7 @@ test:
 #                                  SIGN_KEY=~/.ssh/<key> signs the manifest (default $HERMES_SIGN_KEY, else a pinned key it finds);
 #                                  MANIFEST_ONLY=1 ships only the manifest to the Hermes each host runs: no build, no new release;
 #                                  CANARY=heracles takes that host as the canary for this deploy (the rest keep their order);
-#                                  AS_OWNER=1 logs in with the owner's keys from an agent session (one touch per host)
+#                                  AS_OWNER=1 logs in with the owner's keys, one touch per host (an agent session does so anyway)
 deploy:
 	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(CANARY),-c $(CANARY)) $(if $(AS_OWNER),-o) $(if $(DRY),-n) $(HOSTS)
 

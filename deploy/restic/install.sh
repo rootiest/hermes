@@ -11,7 +11,7 @@
 #      (s3:<endpoint>/<bucket>/<host>; with MIGRATE_FROM, copying the older repository's snapshots), and puts run.sh in the
 #      crontab wrapped in hermes-job, replacing the job before B2
 #   4. starts the first backup in the background (log: ~/<DIR>/backup.log)
-# -o logs in with the owner's keys even from an agent session, over connections of its own closed at the end (../owner-ssh.sh).
+# -o logs in with the owner's keys over connections of its own closed at the end (../owner-ssh.sh); an agent session does so without it.
 # Re-running updates the scripts and keeps the secrets. Every file it replaces is copied to .bak/<file>.<timestamp> (compose standard C5).
 # The repository password exists only in the host's .env: keep a copy in Vaultwarden, or the backups cannot be restored
 # without the host.
@@ -34,7 +34,7 @@ ep=$(sed -n 's/^B2_S3_ENDPOINT=//p' "$keys" 2>/dev/null | tail -1)
 ep=${ep:-https://s3.us-east-005.backblazeb2.com}
 # -o: the owner's keys from an agent session, over connections of this run's own; else none are shared
 CTL=(-o ControlPath=none)
-[ "$AS_OWNER" != 1 ] || { owner_ssh_begin; CTL=("${OWNER_SSH_OPTS[@]}"); }
+if owner_ssh_wanted "$AS_OWNER"; then owner_ssh_begin; CTL=("${OWNER_SSH_OPTS[@]}"); fi
 # Agent sessions (ROOTIEST_AGENT=1) route to the agent key in ~/.ssh/config; otherwise the plain key (no YubiKey touch).
 ID=(-i "$HOME/.ssh/id_ed25519" -o IdentitiesOnly=yes); [ -z "${ROOTIEST_AGENT:-}" ] || ID=()
 # As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.

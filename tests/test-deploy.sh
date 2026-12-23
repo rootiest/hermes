@@ -486,8 +486,18 @@ cmdir=$(grep -m1 '^ControlPath=' "$D/ssh-opts.log" | sed 's|^ControlPath=||; s|/
 check "deploy -o: and its directory is gone after the deploy" test ! -e "$cmdir"
 rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
 out=$(ROOTIEST_AGENT=1 deploy) && r=0 || r=$?
-check "deploy without -o: leaves the session's flag and ssh config alone" \
+check "deploy from an agent session: logs in with the owner's keys without -o" \
+  test "$r $(sort -u "$D/ssh-env.log") $(grep -c '^ControlPath=' "$D/ssh-opts.log")" = "0 agent= $(grep -c '^User=' "$D/ssh-opts.log")"
+check "deploy from an agent session: and says when each host may ask for a touch" \
+  test "$(grep -c 'logging in to h[123] with the owner' <<<"$out")" = 3
+rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
+out=$(ROOTIEST_AGENT=1 HERMES_DEPLOY_USER=someone deploy) && r=0 || r=$?
+check "deploy from an agent session: HERMES_DEPLOY_USER keeps the session's keys" \
   test "$r $(sort -u "$D/ssh-env.log") $(grep -c '^Control' "$D/ssh-opts.log")" = "0 agent=1 0"
+rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
+out=$(unset ROOTIEST_AGENT; deploy) && r=0 || r=$?
+check "deploy elsewhere without -o: leaves the ssh config alone" \
+  test "$r $(grep -c '^Control' "$D/ssh-opts.log") $(grep -c 'logging in to' <<<"$out")" = "0 0 0"
 rm -f "$D/ssh-env.log" "$D/ssh-opts.log"
 
 # owner-ssh.sh, which -o in deploy.sh, pin-owner-keys.sh and restic/install.sh share
@@ -500,7 +510,7 @@ out=$(XDG_RUNTIME_DIR=$T ROOTIEST_AGENT=1 bash -c '
   echo "after end: $([ -e "$d" ] && echo left || echo gone)"')
 check "owner-ssh: ending before it began does nothing" grep -qx 'end before begin: 0' <<<"$out"
 check "owner-ssh: begin drops the agent flag and makes a private directory for its connections" \
-  grep -q "^agent= dir=700 opts=-o ControlMaster=auto -o ControlPath=$T/hermes-owner-ssh\..*/%C -o ControlPersist=yes$" <<<"$out"
+  grep -q "^agent= dir=700 opts=-o ControlMaster=auto -o ControlPath=$T/hermes-owner-ssh\..*/%C -o ControlPersist=10m$" <<<"$out"
 check "owner-ssh: end removes the directory, and can run twice" grep -qx 'after end: gone' <<<"$out"
 out=$(HERMES_DEPLOY_USER=someone deploy h1) || true
 check "deploy: HERMES_DEPLOY_USER picks another account" test "$(grep '^User=' "$D/ssh-opts.log" | sort -u)" = "User=someone"

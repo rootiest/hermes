@@ -13,8 +13,9 @@
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
 #   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy CANARY=...)
-#   -o            log in with the owner's keys (the hardware token and the post-quantum key) even from an agent session, over one connection
-#                 per host that this deploy opens and closes: one touch per host, and no connection outlives the deploy (make deploy AS_OWNER=1)
+#   -o            log in with the owner's keys (the hardware token and the post-quantum key) over one connection per host that this deploy
+#                 opens and closes: one touch per host, and no connection outlives the deploy (make deploy AS_OWNER=1). An agent session
+#                 (ROOTIEST_AGENT set) does this without -o, unless $HERMES_DEPLOY_USER is set: the hosts refuse its own keys for rootiest.
 #   -n            dry run: build and check, print the plan, change nothing
 #   host ...      manifest host names; default is every host, in the manifest's deploy_order (hosts it leaves out come after, by name, each
 #                 with a warning). The first one named (else the first in deploy order) is the canary.
@@ -87,6 +88,7 @@ tmp=$(mktemp -d)
 src=""
 # shellcheck source=deploy/owner-ssh.sh
 . deploy/owner-ssh.sh   # -o: the owner's keys over this deploy's own connections
+if owner_ssh_wanted "$AS_OWNER"; then AS_OWNER=1; fi
 cleanup() {
   owner_ssh_end "$SSH"
   [ -z "$src" ] || git -C "$REPO" worktree remove --force "$src" >/dev/null 2>&1 || true
@@ -290,6 +292,7 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
     alias=$(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h { print $2 }')
     host_opts "$h"
     stage=$(stage_dir)
+    [ "$AS_OWNER" != 1 ] || echo "   logging in to $h with the owner's keys (touch the key if it asks)"
     ans=""
     if "$SSH" "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage" </dev/null 2>/dev/null &&
       "$SCP" -q "${SSH_OPTS[@]}" "$MANIFEST" "${alias}:$stage/manifest.yaml" &&
@@ -362,6 +365,7 @@ attempt() {
   plat=$(platform "$h")
   host_opts "$h"
   stage=$(stage_dir)
+  [ "$AS_OWNER" != 1 ] || echo "   logging in to $h with the owner's keys (touch the key if it asks)"
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env bash). `env bash`, not `bash`: fish may
   # shadow bash with a function (fish-config's, which on some hosts loses bash's exit status), and env runs the real one. Nothing here trusts a
   # remote exit status anyway: only what run-install.sh prints (done <status>, running) counts, anything else is "not started".

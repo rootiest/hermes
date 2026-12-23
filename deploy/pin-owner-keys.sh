@@ -5,7 +5,7 @@
 #
 #   -m MANIFEST   the manifest whose host list is used (default: $HERMES_MANIFEST, else ../rootiest-infra/manifest/manifest.yaml)
 #   -k KEY.pub    an owner public key (an authorized_keys line: sk-ssh-ed25519@openssh.com or ssh-ed25519); 1 to 4, a token and a backup
-#   -o            log in with the owner's keys even from an agent session, over connections of its own closed at the end (make pin AS_OWNER=1)
+#   -o            log in with the owner's keys over connections of its own closed at the end (make pin AS_OWNER=1); an agent session does so anyway
 #   -n            dry run: check on every host that its installed manifest verifies with the keys, change nothing
 #   host ...      manifest host names; default is every host. The first one named (else the first by name) is the canary.
 #
@@ -63,7 +63,7 @@ done
 echo "pin: owner keys:"
 ssh-keygen -l -f "$keys" | sed 's/^/pin:   /'
 # -o: the owner's keys from an agent session, over connections of this run's own (deploy/owner-ssh.sh)
-[ "$AS_OWNER" != 1 ] || owner_ssh_begin
+if owner_ssh_wanted "$AS_OWNER"; then AS_OWNER=1; owner_ssh_begin; fi
 echo "pin: to: ${want[*]} (canary: ${want[0]})$([ "$DRY" = 1 ] && echo ', dry run')"
 
 # As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.
@@ -75,6 +75,7 @@ for h in "${want[@]}"; do
   SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$user" ${OWNER_SSH_OPTS[@]+"${OWNER_SSH_OPTS[@]}"})
   stage=".local/share/hermes/staging/pin"
   echo "== $h ($alias)"
+  [ "$AS_OWNER" != 1 ] || echo "   logging in to $h with the owner's keys (touch the key if it asks)"
   # The remote login shell is fish on these hosts: keep the remote commands to plain words (mkdir, env, bash).
   ssh "${SSH_OPTS[@]}" "$alias" mkdir -p "$stage"
   scp -q "${SSH_OPTS[@]}" "$keys" deploy/pin-on-host.sh "${alias}:$stage/"

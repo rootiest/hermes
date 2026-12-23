@@ -24,6 +24,7 @@ way to say "I am working on this host" so planned restarts, deploys and reboots 
   |---|---|
   | severity `critical` | a failover, a full disk, a silent witness: a planned restart must not hide a real one |
   | a message with buttons (`actions`) | it is a question the owner has to answer; holding it would stall a failover decision |
+  | a message with a link to open | the request to approve a deploy ([passkey-deploys.md](passkey-deploys.md)): it expires in minutes |
   | a message another host *relayed* here | that host chose to send it and reached this one only because its own channels failed; it is not about this host's work |
 
 - **Fail open.** A missing, expired, empty or unreadable window file is no window. An alert wrongly sent costs a glance; one wrongly held can cost an outage. The
@@ -176,7 +177,7 @@ Built one pull request at a time, each useful alone.
   limits `Min` (1 minute) and `Max` (24 hours). `Read` returns a `State` with `Active` and `Expired`; the end of the window is outside it (a window until 13:00 is over at 13:00).
 - **The engine** has one new field, `Engine.Maintenance func(now) maintenance.State`, nil meaning never. Both places an engine is made (the CLI and the daemon) set it
   with `useMaintenance`, which reads the default file at each send. The decision is `heldByMaintenance`, in `Send` after the origin check and before dedupe: not for a
-  relayed message, a message with actions, or severity `critical`.
+  relayed message, a message with actions or a link, or severity `critical`.
 - **No schema change.** `held` is a new value of the existing `status` column, which has no constraint, so `state.db` stays at its schema version and an older binary reading a
   newer database sees an unknown status and shows it as it is. `DB.HeldSince(since)` lists the held messages for `off` and `status`.
 - **`off` counts from the window's start**, not from the last 24 hours, so a message held by an earlier window is not reported as this one's. A host with no state database

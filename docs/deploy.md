@@ -27,6 +27,7 @@ make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead 
 make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
 make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
 make deploy MANIFEST_ONLY=1       # only the manifest, to the Hermes each host already runs: no build, no new release (below)
+make deploy APPROVE=1             # nobody at the workstation: the owner approves it from a phone with a passkey (passkey-deploys.md)
 ```
 
 **Order.** A full deploy takes the hosts in the manifest's `deploy_order`, and the first one is the canary. Hosts the list leaves out come after the
@@ -55,6 +56,11 @@ pinned `yk-key` (or `$HERMES_YK_KEY`, a command that prints a key file) names on
 key with a key file in `~/.ssh` (`$HERMES_SIGN_KEY_DIR`) in name order. A FIDO2 key that is not plugged in fails at once without asking for a touch,
 so only the plugged-in one asks. An inserted key that is not pinned, or no pinned key file at all, stops the deploy with nothing changed and names
 the pinned keys. A canary that pins no keys gets the manifest unsigned, with a warning. `DRY=1` says which key it would use.
+
+When the workstation has a release key (`$HERMES_RELEASE_KEY`, default `~/.config/hermes/release.key`), it signs beside the owner's key, with the
+same touches, and both signatures cover the whole release: the binaries as well as the manifest ([passkey-deploys.md](passkey-deploys.md)). A host that
+pins the release key takes nothing without it, so a deploy from a workstation that lacks it stops before it signs. A manifest-only deploy to a host
+whose Hermes is too old to read a release's signature signs the manifest alone, and stops before it signs when the canary pins a release key.
 
 #### The pinned yk-key
 
@@ -189,7 +195,8 @@ down, or cut off from every peer, raises none (its other alerts do). A peer that
 the same through the Supervisor: [haos.md](haos.md), "Deploying".
 
 1. Verifies the binary's SHA-256, that it reports the expected version, that the manifest passes `hermes manifest check`, and (when the host pins owner keys)
-   that the owner signed it and not before the manifest in use. Any failure here changes nothing.
+   that the owner signed it and not before the manifest in use. The release in use checks this, not the new one, and a signed release must name the very
+   binary that was staged (a first install, or one over a Hermes that cannot read a release, leaves it to the new one). Any failure here changes nothing.
 2. Installs the release into `~/.local/share/hermes/releases/<version>/`, the manifest and its signature into `~/.config/hermes/manifest.yaml` and `.sig`
    (the previous ones are kept as `manifest.yaml.bak` and `manifest.yaml.sig.bak`), and the unit into `~/.config/systemd/user/hermes.service`.
 3. Swaps the `current` symlink atomically (the previous release stays as `previous`), enables and restarts the service.
@@ -239,7 +246,9 @@ and the lingering warning; the manifest-only install (installed, unchanged and n
 the running release refuses, an older Hermes, no Hermes); and `deploy.sh` against three sandbox hosts, `-M` included (a dry run, every host taking it
 and confirming it, a host whose Hermes refuses it or that has none stopping the deploy before it signs). It is part of `make test`.
 
+`internal/release`'s tests run whole deploys approved with a passkey against three sandbox hosts, with the real installer and a passkey in software.
+
 ## Later
 
 A CI deploy (build and test on merge, canary host, then the rest, through a deploy key limited to the installer) is planned; it will call the same
-scripts and never be required for a deploy to be possible. Signing the manifest needs a touch of the owner's key, so an unattended deploy is an open question of its own ([design.md](design.md), section 14).
+scripts and never be required for a deploy to be possible. Every deploy needs the owner, at the hardware token or with a passkey ([passkey-deploys.md](passkey-deploys.md)), so an unattended deploy is an open question of its own ([design.md](design.md), section 14).

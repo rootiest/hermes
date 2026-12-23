@@ -1,0 +1,161 @@
+// Copyright (C) 2026 Rootiest
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package release is a deploy approved with a passkey (docs/passkey-deploys.md), in its three parts: a host that takes and installs a release (Host), the
+// page the owner approves it on (Page), and the workstation that sends it and follows it (Deploy). The signatures are checked by internal/trust.
+package release
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"time"
+
+	"git.rootiest.dev/rootiest/hermes/internal/trust"
+)
+
+// StageRequest is a release the workstation offers a host, before anybody has approved it.
+type StageRequest struct {
+	Statement  []byte `json:"statement"`
+	ReleaseSig []byte `json:"release_sig"`
+	Manifest   []byte `json:"manifest"`
+}
+
+// StageReply is what the host answers: what it runs now, for the approval page, and whether it needs the binary sent.
+type StageReply struct {
+	Host       string `json:"host"`
+	Version    string `json:"version"`
+	Platform   string `json:"platform"`
+	Manifest   []byte `json:"manifest"` // the one in use
+	NeedBinary bool   `json:"need_binary"`
+}
+
+// The states of a release on a host.
+const (
+	StateStaged   = "staged"   // files taken, not approved
+	StateApproved = "approved" // the approval verified, not installed yet
+	StateRunning  = "running"  // the install runs
+	StateDone     = "done"     // it ended: RC says how
+	StateDied     = "died"     // it was started and ended without saying how
+)
+
+// Status is where a release is on a host.
+type Status struct {
+	State string `json:"state"`
+	RC    int    `json:"rc"`
+	Log   string `json:"log,omitempty"`
+}
+
+// Request asks the owner to approve a release: the signed statement, and what the page shows about it.
+type Request struct {
+	Page       string   `json:"page"` // names the page: random, so only who has the link finds it
+	Statement  []byte   `json:"statement"`
+	ReleaseSig []byte   `json:"release_sig"`
+	Source     []string `json:"source,omitempty"`  // where the release comes from
+	Skipped    []string `json:"skipped,omitempty"` // hosts that will not get it, and why
+	Commits    []string `json:"commits,omitempty"`
+	Changes    string   `json:"changes,omitempty"` // the manifest's diff
+	Notify     bool     `json:"notify,omitempty"`  // send the owner the link
+}
+
+// The states of a request.
+const (
+	RequestWaiting  = "waiting"
+	RequestApproved = "approved"
+	RequestRejected = "rejected"
+)
+
+// RequestStatus is where a request is.
+type RequestStatus struct {
+	State    string          `json:"state"`
+	Approval *trust.Approval `json:"approval,omitempty"`
+	Notified bool            `json:"notified,omitempty"`
+	Link     string          `json:"link,omitempty"` // where the owner opens it
+}
+
+// Result is how a deploy ended, for the owner, who may be nowhere near the workstation.
+type Result struct {
+	Statement  []byte `json:"statement"`
+	ReleaseSig []byte `json:"release_sig"`
+	OK         bool   `json:"ok"`
+	Text       string `json:"text"`
+}
+
+const (
+	maxJSON   = 4 << 20   // a request's body: the manifest and a statement, or an approval page's texts
+	maxBinary = 256 << 20 // a Hermes binary
+)
+
+var idRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// refusal is an answer of "no", and the HTTP status that says so.
+type refusal struct {
+	code int
+	msg  string
+}
+
+func (r *refusal) Error() string { return r.msg }
+
+func refuse(code int, format string, args ...any) error {
+	return &refusal{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+func answer(w http.ResponseWriter, v any, err error) {
+	code := http.StatusOK
+	if err != nil {
+		code = http.StatusInternalServerError
+		var r *refusal
+		if errors.As(err, &r) {
+			code = r.code
+		}
+		v = map[string]string{"error": err.Error()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// decode reads a JSON body of a limited size, with no field it does not know and nothing after it.
+func decode(w http.ResponseWriter, r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSON))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return refuse(http.StatusBadRequest, "not a request: %v", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return refuse(http.StatusBadRequest, "not a request: more than one JSON value")
+	}
+	return nil
+}
+
+// offered checks a statement nobody has approved yet: it is in its one form, a pinned release key signed it, and it is in time.
+func offered(statement, sig []byte, keys trust.OwnerKeys, site string, now time.Time) (trust.Release, error) {
+	rel, err := trust.ParseRelease(statement)
+	if err != nil {
+		return rel, refuse(http.StatusBadRequest, "%v", err)
+	}
+	if err := trust.VerifyReleaseSig(statement, sig, keys); err != nil {
+		return rel, refuse(http.StatusForbidden, "%v", err)
+	}
+	if err := rel.CheckTime(now); err != nil {
+		return rel, refuse(http.StatusConflict, "%v", err)
+	}
+	if len(sitePasskeys(keys, site)) == 0 {
+		return rel, refuse(http.StatusPreconditionFailed, "no passkey for %s is pinned here (docs/passkey-deploys.md)", site)
+	}
+	return rel, nil
+}
+
+func sitePasskeys(keys trust.OwnerKeys, site string) []trust.Passkey {
+	var out []trust.Passkey
+	for _, k := range keys.Passkeys {
+		if k.RPID == site {
+			out = append(out, k)
+		}
+	}
+	return out
+}

@@ -15,8 +15,9 @@ test:
 #                                  MANIFEST_ONLY=1 ships only the manifest to the Hermes each host runs: no build, no new release;
 #                                  CANARY=heracles takes that host as the canary for this deploy (the rest keep their order);
 #                                  AS_OWNER=1 logs in with the owner's keys, one touch per host (an agent session does so anyway)
+#                                  APPROVE=1 asks for approval with a passkey, from a phone (docs/passkey-deploys.md)
 deploy:
-	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(CANARY),-c $(CANARY)) $(if $(AS_OWNER),-o) $(if $(DRY),-n) $(HOSTS)
+	deploy/deploy.sh $(if $(MANIFEST_ONLY),-M) $(if $(MANIFEST),-m $(MANIFEST)) $(if $(LOCAL),-w) $(if $(APPROVE),-a) $(if $(SIGN_KEY),-k $(SIGN_KEY)) $(if $(CANARY),-c $(CANARY)) $(if $(AS_OWNER),-o) $(if $(DRY),-n) $(HOSTS)
 
 # make pin OWNER_KEYS="a.pub b.pub"   pin the owner keys on every host (after a signed deploy); DRY=1, HOSTS=..., MANIFEST=..., AS_OWNER=1 as for deploy
 pin:

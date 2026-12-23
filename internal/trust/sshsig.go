@@ -1,7 +1,8 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package trust checks that the manifest a host runs is one its owner signed (docs/security.md). The owner signs with an SSH key, typically a FIDO2 token
+// Package trust checks that the manifest a host runs, and the release it installs, are ones its owner signed (docs/security.md,
+// docs/passkey-deploys.md). The owner signs with an SSH key, typically a FIDO2 token
 // (`ssh-keygen -Y sign`), so the private key never leaves the token and each signature takes a touch. Each host pins the owner's public keys in a file of
 // its own, never in the manifest, which cannot vouch for itself.
 package trust
@@ -37,18 +38,10 @@ type PublicKey struct {
 }
 
 // Fingerprint is the key as ssh-keygen -l prints it: "SHA256:<unpadded base64>".
-func (k PublicKey) Fingerprint() string {
-	h := sha256.Sum256(k.Blob)
-	return "SHA256:" + base64.RawStdEncoding.EncodeToString(h[:])
-}
+func (k PublicKey) Fingerprint() string { return fingerprint(k.Blob) }
 
 // String is the key and its comment, for logs.
-func (k PublicKey) String() string {
-	if k.Comment != "" {
-		return k.Fingerprint() + " (" + k.Comment + ")"
-	}
-	return k.Fingerprint()
-}
+func (k PublicKey) String() string { return named(k.Fingerprint(), k.Comment) }
 
 // reader takes SSH wire fields off a byte slice.
 type reader struct {

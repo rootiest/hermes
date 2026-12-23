@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Approve a deploy</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main data-page="{{.Page}}" data-site="{{.Site}}" data-credentials="{{.Credentials}}" data-expires="{{.Expires}}" data-state="{{.State}}">
+<h1>Deploy {{.Version}}?</h1>
+<p class="muted">{{if .ManifestOnly}}The manifest only, for the Hermes each host runs.{{else}}Hermes and the manifest.{{end}} <strong id="left"></strong></p>
+<h2>Compare this with the deploy's output</h2>
+<p class="digest">{{.Digest}}</p>
+{{with .Source}}<h2>From</h2>
+<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+<h2>Hosts, in order</h2>
+<p>{{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{if not $i}} (canary){{end}}{{end}}</p>
+{{with .Skipped}}<ul class="muted">{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+{{if not .ManifestOnly}}<h2>Commits</h2>
+{{with .Commits}}<ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="muted">None that the hosts do not run already.</p>{{end}}{{end}}
+<h2>Manifest changes</h2>
+{{if .Changes}}<pre>{{range .Changes}}{{if .Class}}<span class="{{.Class}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}
+{{end}}</pre>{{else}}<p class="muted">None.</p>{{end}}
+<details><summary>What the key signs</summary><pre id="statement">{{.Statement}}</pre></details>
+</main>
+<div class="bar"><div>
+<p id="status" role="status"></p>
+<div class="buttons"><button id="approve" class="primary" type="button">Approve with your key</button><button id="reject" type="button">Reject</button></div>
+</div></div>
+<script src="/page.js"></script>
+</body>
+</html>

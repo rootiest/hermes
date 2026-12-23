@@ -17,6 +17,7 @@ the source and regenerate.
 - [security.md](security.md): identities and credentials: each host's own keys and secrets, the signed manifest and owner keys, and how a host is revoked.
 - [api.md](api.md): `hermes run`, the endpoints and who may call them.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
+- [passkey-deploys.md](passkey-deploys.md): `make deploy APPROVE=1`, a deploy approved from a phone with a passkey: the two signatures, what a host checks, what it protects against, setting it up and revoking a key.
 - [ship-it.md](ship-it.md): the rules for pull requests, merging and deploying, step by step.
 - [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
 - [netprobe.md](netprobe.md): the connectivity probe: each host's public IP, latency to a few anchors, boot time and a speed test now and then, at `/net.json` and over MQTT with a presence topic the broker marks offline.

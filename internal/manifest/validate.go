@@ -237,6 +237,7 @@ func (m *Manifest) Validate() error {
 	}
 	m.validateNotify(add)
 	m.validateStatusPage(add)
+	m.validateRelease(add)
 	m.validateNetProbe(add)
 	m.validatePlatform(add)
 	m.validateHostKeys(add)

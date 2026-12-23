@@ -1,0 +1,53 @@
+/* The Rootiest palette, as internal/api/confirm.go has it: Catppuccin Mocha with a green accent, Latte with flamingo when the system is light. */
+:root {
+  --bg: #1e1e2e; --card: #181825; --line: #313244; --text: #cdd6f4; --muted: #a6adc8;
+  --accent: #a6e3a1; --on-accent: #11111b; --bad: #f38ba8; --good: #a6e3a1; --warn: #f9e2af;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #eff1f5; --card: #e6e9ef; --line: #ccd0da; --text: #4c4f69; --muted: #5c5f77;
+    --accent: #dd7878; --on-accent: #11111b; --bad: #d20f39; --good: #40a02b; --warn: #df8e1d;
+    color-scheme: light;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 44rem; margin: 0 auto; padding: 1.25rem 1rem 9rem; }
+h1 { font-size: 1.4rem; margin: 0 0 .25rem; overflow-wrap: anywhere; }
+h2 { font-size: 1rem; margin: 1.5rem 0 .4rem; }
+p { margin: .4rem 0; }
+.muted { color: var(--muted); }
+.digest { font: 600 1.25rem/1.4 ui-monospace, monospace; letter-spacing: .04em; }
+ul { margin: 0; padding-left: 1.2rem; }
+li { overflow-wrap: anywhere; }
+pre {
+  margin: 0; padding: .75rem; overflow-x: auto; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; font: .8rem/1.45 ui-monospace, monospace;
+}
+pre .add { color: var(--good); }
+pre .del { color: var(--bad); }
+summary { cursor: pointer; padding: .5rem 0; }
+code { overflow-wrap: anywhere; }
+label { display: block; margin: 1rem 0 .3rem; }
+input, textarea {
+  width: 100%; font: inherit; padding: .6rem; color: var(--text); background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px;
+}
+textarea { font: .8rem/1.4 ui-monospace, monospace; }
+.bar {
+  position: fixed; inset: auto 0 0; padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom));
+  background: var(--card); border-top: 1px solid var(--line);
+}
+.bar > div { max-width: 44rem; margin: 0 auto; }
+.buttons { display: flex; gap: .75rem; }
+button {
+  font: inherit; font-weight: 600; min-height: 3rem; padding: .6rem 1.2rem; border-radius: 8px;
+  border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer;
+}
+button.primary { flex: 1; border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+#status { min-height: 1.5rem; margin: 0 0 .5rem; }
+#status.bad { color: var(--bad); }
+#status.good { color: var(--good); }

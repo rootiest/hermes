@@ -58,6 +58,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBackup(args[1:], stdout, stderr)
 	case "keys":
 		return runKeys(args[1:], stdout, stderr)
+	case "release":
+		return runRelease(args[1:], stdout, stderr)
 	case "update":
 		return runUpdate(args[1:], stdout, stderr)
 	case "dns":
@@ -98,6 +100,7 @@ Commands:
   placement [--json]         who serves each failover group, as this host last heard it (docs/rollout/failover.md)
   backup job                 what this host's restic job adds and leaves unreported, from the placement (docs/rollout/backups-and-icon-deploys.md, M5d)
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
+  release keygen|keys|sign|deploy   a deploy's signatures: the release key, the pinned keys, signing, and approval with a passkey (docs/passkey-deploys.md)
   dns plan                   the public names' DNS records against the manifest's dns section, read-only (docs/flip.md)
   update services <group>    whether the standby holds its home's images; --sync-standby pulls them; --home [--apply] updates the home (docs/rollout/failover.md)
   update [--dry-run] all|<service>   update every service on this host within its tag, one at a time, rolled back on failure (docs/rollout/failover.md)

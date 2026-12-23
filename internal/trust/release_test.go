@@ -353,7 +353,7 @@ func TestOwnerKeysWithAPasskey(t *testing.T) {
 		"no SSH key":                      {pass, rel},
 		"only a release key":              {rel},
 		"a passkey twice":                 {ssh, pass, pass, rel},
-		"too many owner keys":             {ssh, pass, other(), other(), other(), rel},
+		"too many owner keys":             {ssh, pass, other(), other(), other(), other(), other(), other(), rel},
 		"a type that lies":                {ssh, strings.Replace(rel, TypeRelease, TypePasskey, 1)},
 		"a passkey cut short":             {ssh, rel, pass[:200]},
 	} {

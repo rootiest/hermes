@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -969,5 +970,81 @@ func TestAPageWhoseAnswerIsLost(t *testing.T) {
 	link := <-f.link
 	if w := f.browse(http.MethodGet, strings.TrimPrefix(link, "https://"+site), nil); w.Code != http.StatusNotFound {
 		t.Errorf("the page still offers it: %d", w.Code)
+	}
+}
+
+// hang is a page host that takes connections and never answers, as one that is off does.
+func hang(t *testing.T) Target {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // nothing accepts: a connection waits in the backlog
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return Target{"off", "http://" + ln.Addr().String()}
+}
+
+func TestAPageHostThatHangsHoldsNothingUp(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t)
+	d := f.deploy(&bytes.Buffer{})
+	d.askFor, d.tellFor = time.Second, 2*time.Second
+	if err := d.sign(d.Targets); err != nil {
+		t.Fatal(err)
+	}
+	live, off := d.Pages[0], hang(t)
+	d.Pages = []Target{off, live}
+	at := make(chan time.Time, 1)
+	go func() { f.owner(true); at <- time.Now() }()
+	if _, err := d.ask(t.Context(), d.Targets, map[string]StageReply{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	seen := time.Now()
+	if late := seen.Sub(<-at); late > 2*d.askFor {
+		t.Errorf("the approval was seen %s later", late)
+	}
+	d.tidying.Wait()
+
+	// the result reaches the owner through the page that works
+	d.tell(true, "Installed on a.")
+	if last := f.lastTold(); !strings.Contains(last, "Installed on a.") {
+		t.Errorf("told %q", last)
+	}
+
+	// an interruption takes the request off the page that works
+	d = f.deploy(&bytes.Buffer{})
+	d.askFor, d.tellFor = time.Second, 2*time.Second
+	d.Pages = []Target{off, live}
+	ctx, cancel := context.WithCancel(t.Context())
+	var link string
+	go func() { link = <-f.link; time.Sleep(200 * time.Millisecond); cancel() }()
+	if err := d.Run(ctx); !errors.Is(err, ErrNothingChanged) {
+		t.Fatalf("%v", err)
+	}
+	if w := f.browse(http.MethodGet, strings.TrimPrefix(link, "https://"+site), nil); w.Code != http.StatusNotFound {
+		t.Errorf("the page still offers it: %d", w.Code)
+	}
+}
+
+func TestAnInstallNotSeenToEndIsNotCalledFailed(t *testing.T) {
+	t.Parallel()
+	f := newFleet(t)
+	for i, s := range f.hosts {
+		s.host.Start = func(_ context.Context, _, stage string) error {
+			if i == 1 {
+				return nil // it takes its time
+			}
+			return os.WriteFile(filepath.Join(stage, "install.rc"), []byte("0\n"), 0o600)
+		}
+	}
+	var out bytes.Buffer
+	go f.owner(true)
+	d := f.deploy(&out)
+	d.InstallWait = 300 * time.Millisecond
+	if err := d.Run(t.Context()); !errors.Is(err, ErrIncomplete) {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if last := f.lastTold(); !strings.Contains(last, "Installed on a, c. Still installing on b.") || strings.Contains(out.String(), "NOT installed") {
+		t.Errorf("told %q\n%s", last, out.String())
 	}
 }

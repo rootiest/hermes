@@ -5,7 +5,7 @@
 #
 #   -m MANIFEST   the manifest whose host list is used (default: $HERMES_MANIFEST, else ../rootiest-infra/manifest/manifest.yaml)
 #   -k KEY.pub    a public key to pin, one line in a file: an owner's SSH key (sk-ssh-ed25519@openssh.com or ssh-ed25519), a passkey (passkey-mldsa87)
-#                 or the workstation's release key (release-mldsa87); docs/passkey-deploys.md. 1 to 4 SSH keys and passkeys together, a token and a
+#                 or the workstation's release key (release-mldsa87); docs/passkey-deploys.md. 1 to 7 SSH keys and passkeys together, a token and a
 #                 backup, and up to 2 release keys
 #   -o            log in with the owner's keys over connections of its own closed at the end (make pin AS_OWNER=1); an agent session does so anyway
 #   -n            dry run: check on every host that its installed manifest verifies with the keys, change nothing
@@ -34,7 +34,7 @@ done
 shift $((OPTIND - 1))
 
 [ -f "$MANIFEST" ] || { echo "pin: no manifest at $MANIFEST (use -m)" >&2; exit 1; }
-if [ ${#pubs[@]} -lt 1 ] || [ ${#pubs[@]} -gt 6 ]; then echo "pin: give 1 to 4 owner keys with -k (a token and a backup), and up to 2 release keys" >&2; exit 2; fi
+if [ ${#pubs[@]} -lt 1 ] || [ ${#pubs[@]} -gt 9 ]; then echo "pin: give 1 to 7 owner keys with -k (a token and a backup), and up to 2 release keys" >&2; exit 2; fi
 
 # shellcheck source=deploy/owner-ssh.sh
 . deploy/owner-ssh.sh

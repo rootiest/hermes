@@ -227,7 +227,7 @@ func TestOwnerKeysFile(t *testing.T) {
 		"an RSA key":            {"ssh-rsa " + base64.StdEncoding.EncodeToString(appendString(nil, []byte("ssh-rsa"))) + " x", 0o644},
 		"a type that lies":      {strings.Replace(b.line(), TypeEd25519, TypeSKEd25519, 1), 0o644},
 		"options":               {`restrict ` + a.line(), 0o644},
-		"five":                  {strings.Repeat(newTestKey(t, false).line()+"\n", 1) + newTestKey(t, false).line() + "\n" + newTestKey(t, false).line() + "\n" + newTestKey(t, false).line() + "\n" + newTestKey(t, false).line(), 0o644},
+		"eight":                 {someKeys(t, maxOwnerKeys+1), 0o644},
 	} {
 		if _, err := LoadOwnerKeys(write(c.body, c.mode)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -355,5 +355,24 @@ func TestARealTokenSignature(t *testing.T) {
 	forged := statement + armorBegin + "\n" + base64.StdEncoding.EncodeToString(blob) + "\n" + armorEnd + "\n"
 	if _, err := VerifyManifest(manifest, []byte(forged), OwnerKeys{SSH: []PublicKey{owner}}, at); !errors.Is(err, ErrBadSig) {
 		t.Errorf("flags changed after signing: %v", err)
+	}
+}
+
+// someKeys is n SSH keys' lines, all different.
+func someKeys(t *testing.T, n int) string {
+	var b strings.Builder
+	for range n {
+		b.WriteString(newTestKey(t, false).line() + "\n")
+	}
+	return b.String()
+}
+
+func TestSevenOwnerKeysMayBePinned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "owner.keys")
+	if err := os.WriteFile(path, []byte(someKeys(t, 7)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := LoadOwnerKeys(path); err != nil || len(keys.SSH) != 7 {
+		t.Errorf("%d keys, %v", len(keys.SSH), err)
 	}
 }

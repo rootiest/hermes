@@ -51,16 +51,28 @@ type Deploy struct {
 	Poll          time.Duration // between questions (2 s)
 	Settle        time.Duration // how long it waits for hosts that do not answer before it starts with the canary (30 s)
 	InstallWait   time.Duration // how long an install is followed (25 min: a daemon may take 20 to stop)
+	askFor        time.Duration // askTimeout
+	tellFor       time.Duration // tellTimeout
 	stmt, sig     []byte
 	rel           trust.Release
 	mu            sync.Mutex
 	deliveries    map[string]chan error
 	withdrawLater map[string]Target
+	tidying       sync.WaitGroup // requests being taken off the pages
 }
+
+const (
+	// askTimeout bounds one look at a page. With the wait between looks it stays well under deliveryMargin, so an approval taken in time is seen in time.
+	askTimeout = 5 * time.Second
+	// tellTimeout bounds one try to have the owner told, of a request or of a result: a little more than the page gives its notifiers.
+	tellTimeout = notifyTimeout + 3*time.Second
+)
 
 var (
 	// errUnreachable is a host that gave no answer.
 	errUnreachable = errors.New("could not be reached")
+	// errGoesOn is an install that was started and is not known to have ended: the host may well have the release a little later.
+	errGoesOn = errors.New("its install was started and goes on there")
 	// ErrNothingChanged ends a deploy that left every host as it was.
 	ErrNothingChanged = errors.New("nothing was changed on any host")
 	// ErrIncomplete ends a deploy that did not reach every host, or failed on one.
@@ -139,6 +151,10 @@ func (d *Deploy) call(ctx context.Context, timeout time.Duration, method, url st
 }
 
 func (d *Deploy) callJSON(ctx context.Context, method, url string, in, out any) error {
+	return d.callJSONIn(ctx, 30*time.Second, method, url, in, out)
+}
+
+func (d *Deploy) callJSONIn(ctx context.Context, timeout time.Duration, method, url string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
@@ -147,7 +163,7 @@ func (d *Deploy) callJSON(ctx context.Context, method, url string, in, out any) 
 		}
 		body = bytes.NewReader(b)
 	}
-	return d.call(ctx, 30*time.Second, method, url, body, out)
+	return d.call(ctx, timeout, method, url, body, out)
 }
 
 // sign makes the statement of this release for targets, dated now.
@@ -230,6 +246,7 @@ func (d *Deploy) installed(t Target) {
 func (d *Deploy) Run(ctx context.Context) error {
 	d.withdrawLater = map[string]Target{}
 	d.deliveries = map[string]chan error{}
+	defer d.tidying.Wait()
 	defer d.withdraw()
 
 	// The files first, under a statement that nobody is asked to approve, so that a slow upload takes none of the time to approve.
@@ -306,12 +323,13 @@ func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]S
 	}
 	answered := ""
 	defer func() {
-		// the page that was answered on says so for a while; everywhere else the request goes with the deploy, even one whose sending was cut off
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		// the page that was answered on says so for a while; everywhere else the request goes with the deploy, even one whose sending was cut off. An
+		// approval does not wait for this.
 		for _, p := range d.Pages {
 			if p.Name != answered {
-				_ = d.callJSON(c, http.MethodDelete, p.URL+"/v1/release/request/"+req.Page, nil, nil)
+				d.tidying.Go(func() {
+					_ = d.callJSONIn(context.Background(), orDefault(d.askFor, askTimeout), http.MethodDelete, p.URL+"/v1/release/request/"+req.Page, nil, nil)
+				})
 			}
 		}
 	}()
@@ -320,7 +338,7 @@ func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]S
 	for _, p := range d.Pages {
 		req.Notify = !notified
 		var st RequestStatus
-		if err := d.callJSON(ctx, http.MethodPost, p.URL+"/v1/release/request", req, &st); err != nil {
+		if err := d.callJSONIn(ctx, orDefault(d.tellFor, tellTimeout), http.MethodPost, p.URL+"/v1/release/request", req, &st); err != nil {
 			d.say("the approval page on %s: %v", p.Name, err)
 			if errors.Is(err, errUnreachable) {
 				on = append(on, p)
@@ -345,21 +363,33 @@ func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]S
 	if !notified {
 		d.say("the notification could not be sent: open the link yourself")
 	}
+	type look struct {
+		page string
+		st   RequestStatus
+	}
 	for {
+		// all at once: one that does not answer must not keep an approval on another waiting until it is too late
+		looks := make(chan look, len(on))
 		for _, p := range on {
-			var st RequestStatus
-			if err := d.callJSON(ctx, http.MethodGet, p.URL+"/v1/release/request/"+req.Page, nil, &st); err != nil {
-				continue
-			}
+			go func() {
+				l := look{page: p.Name}
+				if err := d.callJSONIn(ctx, orDefault(d.askFor, askTimeout), http.MethodGet, p.URL+"/v1/release/request/"+req.Page, nil, &l.st); err != nil {
+					l.st = RequestStatus{}
+				}
+				looks <- l
+			}()
+		}
+		for range on {
+			l := <-looks
 			switch {
-			case st.State == RequestRejected:
-				answered = p.Name
+			case l.st.State == RequestRejected:
+				answered = l.page
 				d.say("rejected")
 				return nil, ErrNothingChanged
-			case st.State == RequestApproved && st.Approval != nil:
-				answered = p.Name
+			case l.st.State == RequestApproved && l.st.Approval != nil:
+				answered = l.page
 				d.say("approved")
-				return st.Approval, nil
+				return l.st.Approval, nil
 			}
 		}
 		if !d.now().Before(d.rel.Expires) {
@@ -426,7 +456,7 @@ wait:
 		}
 	}
 
-	var done, failed []string
+	var done, failed, goesOn []string
 	for i, t := range targets {
 		mark := ""
 		if i == 0 {
@@ -446,7 +476,11 @@ wait:
 			d.tell(false, "It ended at the canary "+t.Name+": "+err.Error()+". No other host was touched.")
 			return fmt.Errorf("the deploy ended at the canary %s, and no other host was touched", t.Name)
 		}
-		failed = append(failed, t.Name)
+		if errors.Is(err, errGoesOn) {
+			goesOn = append(goesOn, t.Name)
+		} else {
+			failed = append(failed, t.Name)
+		}
 		if ctx.Err() != nil {
 			for _, o := range targets[i+1:] {
 				failed = append(failed, o.Name)
@@ -457,12 +491,21 @@ wait:
 	if len(done) > 0 {
 		d.say("installed on: %s", strings.Join(done, ", "))
 	}
-	if missing := append(failed, left...); len(missing) > 0 {
+	missing := append(failed, left...)
+	text := "Installed on " + strings.Join(done, ", ") + "."
+	if len(goesOn) > 0 {
+		d.say("STILL INSTALLING on: %s (how it ends is on the host: hermes version)", strings.Join(goesOn, ", "))
+		text += " Still installing on " + strings.Join(goesOn, ", ") + "."
+	}
+	if len(missing) > 0 {
 		d.say("NOT installed on: %s (each needs a new deploy: an approval is used once)", strings.Join(missing, ", "))
-		d.tell(false, "Installed on "+strings.Join(done, ", ")+". Not on "+strings.Join(missing, ", ")+".")
+		text += " Not on " + strings.Join(missing, ", ") + "."
+	}
+	if len(missing)+len(goesOn) > 0 {
+		d.tell(false, text)
 		return ErrIncomplete
 	}
-	d.tell(true, "Installed on "+strings.Join(done, ", ")+".")
+	d.tell(true, text)
 	return nil
 }
 
@@ -503,7 +546,7 @@ func (d *Deploy) install(ctx context.Context, t Target) error {
 			if err != nil {
 				return err
 			}
-			return errors.New("its install has not finished; it goes on there")
+			return fmt.Errorf("not finished in time: %w", errGoesOn)
 		}
 		if serr := sleep(ctx, orDefault(d.Poll, 2*time.Second)); serr != nil {
 			if !started {
@@ -511,7 +554,7 @@ func (d *Deploy) install(ctx context.Context, t Target) error {
 			}
 			if started {
 				d.installed(t)
-				return errors.New("interrupted; its install was started and goes on there")
+				return fmt.Errorf("interrupted: %w", errGoesOn)
 			}
 			return errors.New("interrupted before its install started")
 		}
@@ -533,15 +576,15 @@ func (d *Deploy) startedAnyway(t Target) bool {
 }
 
 // tell has a page host send the owner how it ended. The page hosts were restarted by the deploy, so it tries one that does not answer for a little while; one
-// that answered it cannot is not asked again.
+// that answered it cannot is not asked again. They are asked one after another, so that the owner is told once, and each has its own time.
 func (d *Deploy) tell(ok bool, text string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+time.Duration(len(d.Pages))*orDefault(d.tellFor, tellTimeout))
 	defer cancel()
 	pages := d.Pages
 	for ctx.Err() == nil && len(pages) > 0 {
 		var again []Target
 		for _, p := range pages {
-			err := d.callJSON(ctx, http.MethodPost, p.URL+"/v1/release/result", Result{Statement: d.stmt, ReleaseSig: d.sig, OK: ok, Text: text}, nil)
+			err := d.callJSONIn(ctx, orDefault(d.tellFor, tellTimeout), http.MethodPost, p.URL+"/v1/release/result", Result{Statement: d.stmt, ReleaseSig: d.sig, OK: ok, Text: text}, nil)
 			if err == nil {
 				return
 			}

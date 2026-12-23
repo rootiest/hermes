@@ -24,8 +24,8 @@ const (
 )
 
 const (
-	// maxOwnerKeys is how many owner keys, SSH keys and passkeys together, a host may pin: a token and a backup, for each way to approve.
-	maxOwnerKeys = 4
+	// maxOwnerKeys is how many owner keys, SSH keys and passkeys together, a host may pin.
+	maxOwnerKeys = 7
 	// maxReleaseKeys is how many release keys: one, and the next while it is rotated.
 	maxReleaseKeys = 2
 )
@@ -183,7 +183,7 @@ func ParsePasskey(line string) (Passkey, error) {
 	return Passkey{Blob: blob, RPID: rpID, Key: pub, CredentialID: cred, Comment: comment}, nil
 }
 
-// LoadOwnerKeys reads a host's pinned keys: one line each (blank lines and # comments skipped). There are one to four owner keys, SSH keys and passkeys
+// LoadOwnerKeys reads a host's pinned keys: one line each (blank lines and # comments skipped). There are one to seven owner keys, SSH keys and passkeys
 // together, and at least one is an SSH key, so that a host can always be deployed to from the workstation. A passkey needs a release key beside it: a
 // release approved with one carries both signatures. The file must not be writable by group or others: it is what decides what the host runs.
 func LoadOwnerKeys(path string) (OwnerKeys, error) {

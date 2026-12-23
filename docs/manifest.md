@@ -23,6 +23,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | `services` | Map of service id to service (below), same naming rule |
 | `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
 | `netprobe` | Optional: the connectivity probe, which hosts run it and where it publishes ([below](#netprobe), [netprobe.md](netprobe.md)) |
+| `release` | Optional: deploys approved with a passkey, the page they are approved on and who may send one ([below](#release), [passkey-deploys.md](passkey-deploys.md)) |
 | `deploy_order` | Optional list of host names: the order `make deploy` takes the hosts in, the first being the canary ([deploy.md](deploy.md)). Each must be a host, listed once. Hosts it leaves out are deployed after the listed ones, by name, with a warning, and `manifest check` notes each. Needs a Hermes that knows the field on every host before the manifest uses it |
 | `tooling_images` | Images that must never be removed even though no container or compose file names them: the restic, standby and failback helpers. Each entry is a repository (`restic-backup`, which protects every tag) or `repository:tag`, either with `path.Match` wildcards (`restic-*`). Not nothing but wildcards. Used by the maintenance tasks as a second guard (below) |
 
@@ -215,6 +216,18 @@ status_page:
 ```
 
 `command_secret` needs a mattermost notifier with `server` and `users`, which say who may use the command.
+
+### `release`
+
+A deploy approved with a passkey ([passkey-deploys.md](passkey-deploys.md)). Optional: without it no host takes a release over the API.
+
+```yaml
+release:
+  site: hermes.example.org   # the approval page's host name: https, no port. The passkeys are bound to it
+  hosts: [atlas, heracles]   # the hosts that serve the page
+  port: 8422                 # the page's port on each host's tailnet address (default 8422)
+  from: [workstation]        # the devices that may send a release, by their tailnet address
+```
 
 ### `netprobe`
 

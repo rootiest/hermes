@@ -380,6 +380,6 @@ Open:
 2. **A witness-silence alert.** The status page shows the witness down, but nothing tells the owner that the groups it decides now have no
    decider.
 3. **The status page and the catalog.** The status page reads the heartbeat pages and its own service catalog, not `/v1/fleet`.
-4. **A deploy from CI.** Every deploy needs a touch of the owner's key to sign the manifest, so an unattended deploy would need a signing
-   arrangement of its own.
+4. **A deploy from CI.** Every deploy needs the owner, by a touch of the hardware token at the workstation or a passkey on a phone
+   ([passkey-deploys.md](passkey-deploys.md)), so an unattended deploy would need a signing arrangement of its own.
 5. **Persisting the fleet view** across restarts, and a metrics endpoint, when something needs them.

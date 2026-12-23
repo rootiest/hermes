@@ -39,7 +39,7 @@ func (a *NtfyAdapter) Send(ctx context.Context, endpoint, secret string, m Messa
 		body = m.Title
 	}
 	s := &ntfy.Sender{URL: strings.TrimRight(endpoint, "/"), Topic: strings.Trim(a.Topic, "/"), Token: secret, HTTP: a.Client}
-	return s.Send(ctx, ntfy.Message{Title: headerText(m.Title), Body: body, Tags: plainTags(m.Tags), Priority: sev.NtfyPriority, Actions: ntfyActions(m.Rendered)})
+	return s.Send(ctx, ntfy.Message{Title: headerText(m.Title), Body: body, Tags: plainTags(m.Tags), Priority: sev.NtfyPriority, Actions: ntfyActions(m.Rendered), Click: m.Link})
 }
 
 // ntfyActions is the Actions header: one http button per action that POSTs the token to the target host's /v1/act (the phone is an owner device on the

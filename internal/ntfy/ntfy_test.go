@@ -137,3 +137,19 @@ func TestATransportErrorFromASenderWithoutATokenIsLeftAlone(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestALinkOpensWhenTheNotificationIsTapped(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = append(got, r.Header.Get("Click")) }))
+	defer srv.Close()
+	s := &Sender{URL: srv.URL, Topic: "t"}
+	if err := s.Send(context.Background(), Message{Body: "b", Click: "https://hermes.example.org/r/1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send(context.Background(), Message{Body: "b", Click: "https://x/\r\nEvil: 1"}); err == nil {
+		t.Error("a link with a line break")
+	}
+	if len(got) != 1 || got[0] != "https://hermes.example.org/r/1" {
+		t.Errorf("%q", got)
+	}
+}

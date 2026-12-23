@@ -60,7 +60,19 @@ if [ -f "$STAGE/manifest.yaml" ]; then
   "$BIN" manifest check "$STAGE/manifest.yaml" >/dev/null || die "the manifest is not valid; nothing was changed"
   if [ -f "$CONFIG/owner.keys" ]; then
     [ -f "$STAGE/manifest.yaml.sig" ] || die "this host runs only a manifest its owner signed, and this one is not signed (deploy with SIGN_KEY=...); nothing was changed"
-    signed=$("$BIN" manifest verify --owner-keys "$CONFIG/owner.keys" --current "$CONFIG/manifest.yaml.sig" "$STAGE/manifest.yaml") ||
+    # The release that runs here checks the signature, and that it covers the binary, not the staged one that is being checked. Only a first install, or a
+    # Hermes from before signed releases (it cannot read one, and does not start with a release key pinned), leaves that to the staged one.
+    VERIFIER=$BIN
+    covers=()
+    if [ "$MANIFEST_ONLY" != 1 ]; then
+      if "$ROOT/current/hermes" release help >/dev/null 2>&1; then
+        VERIFIER=$ROOT/current/hermes
+      elif [ -e "$ROOT/current/hermes" ] && grep -q release-mldsa87 "$CONFIG/owner.keys"; then
+        die "a release key is pinned here, and the Hermes that runs here ($ROOT/current/hermes) does not work or is too old to check a release; nothing was changed"
+      fi
+      if "$VERIFIER" release help >/dev/null 2>&1; then covers=(--binary "$STAGE/hermes"); fi
+    fi
+    signed=$("$VERIFIER" manifest verify --owner-keys "$CONFIG/owner.keys" --current "$CONFIG/manifest.yaml.sig" "${covers[@]+"${covers[@]}"}" "$STAGE/manifest.yaml") ||
       die "the manifest's signature is refused; nothing was changed"
     say "install: manifest $signed"
   else

@@ -64,6 +64,8 @@ type Manifest struct {
 	Notifications *Notifications      `yaml:"notifications,omitempty"`
 	// StatusPage is where the status page runs, for posting on its Recent events list (docs/status-messages.md).
 	StatusPage *StatusPage `yaml:"status_page,omitempty"`
+	// Release is how a deploy is approved with a passkey, from a phone (docs/passkey-deploys.md).
+	Release *Release `yaml:"release,omitempty"`
 	// NetProbe is the connectivity probe: which hosts measure their public IP and their latency to a few anchors, and where they publish it
 	// (docs/netprobe.md).
 	NetProbe *NetProbe `yaml:"netprobe,omitempty"`

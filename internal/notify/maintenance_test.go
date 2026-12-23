@@ -63,6 +63,10 @@ func TestMaintenanceLetsRelayedAndActionMessagesThrough(t *testing.T) {
 	if _, held := r.e.heldByMaintenance(Message{Actions: []Action{{Label: "Allow"}}}, manifest.Severity{Name: "warn"}, t0); held {
 		t.Fatal("a message with actions must not be held")
 	}
+	// so is one with a link: a deploy waits minutes for its approval
+	if rc := r.send(Message{Body: "approve? https://hermes.example.org/r/1", Severity: "warn", Link: "https://hermes.example.org/r/1"}); rc.Status != state.NotifyDelivered {
+		t.Fatalf("a message with a link must not be held: %+v", rc)
+	}
 }
 
 func TestMaintenanceEndsByItself(t *testing.T) {

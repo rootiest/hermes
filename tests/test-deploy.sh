@@ -7,6 +7,7 @@ REPO=$PWD
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export HERMES_LOCAL_BIN=$T/workstation/hermes # deploy.sh installs the release here: never the real ~/.local/bin/hermes
+export HERMES_RELEASE_KEY=$T/no-release.key   # and signs with this workstation's release key only where a test makes one
 fail=0
 ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1" >&2; fail=1; }
@@ -55,6 +56,19 @@ cat > "$T/bin/loginctl" <<EOF
 cat "$T/linger"
 EOF
 chmod +x "$T/bin/"*
+
+# older_hermes FILE REAL [VERSION]: a Hermes from before signed releases: it knows no `release` command and cannot read a release's signature
+older_hermes() {
+  cat > "$1" <<EOF
+#!/bin/sh
+case "\$1" in release) exit 2 ;; version) [ -z "${3:-}" ] || { echo "hermes ${3:-}"; exit 0; } ;; esac
+for a; do for f in "\$a" "\$a.sig"; do
+  if [ -f "\$f" ] && grep -qx hermes-release-v1 "\$f"; then echo "\$f: not a Hermes manifest signature" >&2; exit 1; fi
+done; done
+exec "$2" "\$@"
+EOF
+  chmod +x "$1"
+}
 
 # install VERSION [manifest] [sha-override]: stage a release and run the installer; echoes its output, returns its status.
 install_release() {
@@ -268,6 +282,51 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   check "the old manifest is back" bash -c "head -c -9 '$T/three.yaml' | cmp -s - '$T/config/manifest.yaml'"
   check "with its own signature" bash -c "\"$H\" manifest verify --owner-keys '$T/config/owner.keys' '$T/config/manifest.yaml' >/dev/null"
   rm -f "$T/config/owner.keys"
+
+  echo t6 > "$T/health"
+  # a host that pins the workstation's release key: the signature must cover the binary, and the release in use checks it, not the staged one
+  "$H" release keygen --release-key "$T/release.key" --comment ws >/dev/null
+  cat "$T/owner.pub" "$T/release.key.pub" > "$T/config/owner.keys"
+  sign "$T/three.yaml" "$T/owner"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "release key: a manifest signed without it is refused" test "$r $(grep -c 'not signed by a release key' <<<"$out")" = "1 1"
+  sign_release() { # BINARY-VERSION: signs three.yaml with the release binary of that version
+    "$H" release sign --key "$T/owner" --release-key "$T/release.key" --version t6 --binary "$(go env GOOS)/$(go env GOARCH)=$T/hermes-$1" "$T/three.yaml" >/dev/null
+  }
+  sign_release t5
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "release key: another binary than the signed one is refused" test "$r $(grep -c 'not the one the release was signed for' <<<"$out") $(cur)" = "1 1 releases/t6"
+  { cat "$T/owner.pub"; tr ' ' '\t' < "$T/release.key.pub"; } > "$T/config/owner.keys"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "release key: also when its line was written by hand, with a tab" test "$r $(grep -c 'not the one the release was signed for' <<<"$out")" = "1 1"
+  cat "$T/owner.pub" "$T/release.key.pub" > "$T/config/owner.keys"
+  sign_release t6
+  mv "$T/root/current/hermes" "$T/current.real"
+  printf '#!/bin/sh\necho "$*" >> "%s/verifier.log"\nexec "%s/current.real" "$@"\n' "$T" "$T" > "$T/root/current/hermes"; chmod +x "$T/root/current/hermes"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "release key: a release signed whole is installed" test "$r" = 0
+  check "release key: checked by the release that was in use" grep -q -- '^manifest verify .*--binary' "$T/verifier.log"
+  check "release key: pin-on-host.sh would accept the keys with it" "$H" manifest verify --owner-keys "$T/config/owner.keys" "$T/config/manifest.yaml"
+  mv "$T/root/current/hermes" "$T/current.real"
+  printf '#!/bin/sh\nexit 1\n' > "$T/root/current/hermes"; chmod +x "$T/root/current/hermes"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "release key: a staged release never checks itself in place of a broken one" test "$r $(grep -c 'too old to check a release' <<<"$out")" = "1 1"
+  mv -f "$T/current.real" "$T/root/current/hermes"
+  # back to a Hermes from before signed releases: the one that runs here checks its signature, as the older one cannot read the signature in use
+  older_hermes "$T/hermes-t0" "$T/hermes-t6" t0
+  cp "$T/owner.pub" "$T/config/owner.keys"
+  sleep 1
+  sign "$T/three.yaml" "$T/owner"
+  echo t0 > "$T/health"
+  out=$(install_signed t0 "$T/three.yaml") && r=0 || r=$?
+  check "release key: with it unpinned, an older Hermes can be installed again" test "$r $(cur)" = "0 releases/t0"
+  sign_release t6
+  echo t6 > "$T/health"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
+  check "release key: and over the older one, the staged release checks its own" test "$r $(cur)" = "0 releases/t6"
+  rm -f "$T/config/owner.keys"
+  sign "$T/three.yaml" "$T/owner"
+  out=$(install_signed t6 "$T/three.yaml") && r=0 || r=$?
 
   # 13. pin-on-host.sh: pins only keys the installed manifest verifies with, restarts, and puts the old keys back if Hermes does not come up
   printf '#!/bin/sh\ncat "%s/journal" 2>/dev/null\n' "$T" > "$T/bin/journalctl"; chmod +x "$T/bin/journalctl"
@@ -672,6 +731,97 @@ check "sign key: no pinned key file stops the deploy, nothing changed" test "$r 
 pin_canary
 out=$(YK="echo $K/owner" deploy -n) && r=0 || r=$?
 check "sign key: a dry run names the key and signs nothing" test "$r $(grep -c "would sign with the first of: $K/owner" <<<"$out") $(grep -c 'signing the manifest' <<<"$out")" = "0 1 0"
+
+# With a release key on the workstation, it signs beside the owner's key, over the binary too; a canary that pins one stops a workstation without it.
+"$T/hermes-t6" release keygen --release-key "$D/release.key" --comment ws >/dev/null
+pin_release() { pin_canary; cat "$D/release.key.pub" >> "$D/hosts/a1/.config/hermes/owner.keys"; }
+pin_release
+out=$(HERMES_RELEASE_KEY=$D/release.key YK="echo $K/owner" deploy) && r=0 || r=$?
+check "release key: the whole release is signed with both, and every host installs" \
+  test "$r $(all_have a1 a2 a3 && echo yes) $(grep -c "signing the release with $K/owner" <<<"$out")" = "0 yes 1"
+check "release key: the installed signature names the binary" grep -q "^binary $(go env GOOS)/$(go env GOARCH) sha512 " "$D/hosts/a1/.config/hermes/manifest.yaml.sig"
+{ cat "$D/fleet.yaml"; echo '# signed whole'; } > "$D/fleet-r.yaml"
+out=$(HERMES_RELEASE_KEY=$D/release.key YK="echo $K/owner" deploy -M -m "$D/fleet-r.yaml") && r=0 || r=$?
+check "release key: a manifest-only deploy is signed with both too" \
+  test "$r $(grep -c "signing the release with" <<<"$out") $(sha256sum < "$D/hosts/a1/.config/hermes/manifest.yaml")" = "0 1 $(sha256sum < "$D/fleet-r.yaml")"
+pin_release
+out=$(YK="echo $K/owner" deploy) && r=0 || r=$?
+check "release key: a workstation without the key the canary pins stops, nothing changed" \
+  test "$r $(grep -c 'this workstation has none' <<<"$out") $(find "$D/hosts" -name hermes -type f | wc -l)" = "1 1 0"
+
+pin_release
+out=$(SK=$K/owner deploy) && r=0 || r=$?
+check "release key: also when the signing key is named" \
+  test "$r $(grep -c 'this workstation has none' <<<"$out") $(grep -c 'signing the' <<<"$out")" = "1 1 0"
+
+# a manifest-only deploy to a host whose Hermes is older than signed releases
+pin_canary
+out=$(YK="echo $K/owner" deploy) && r=0 || r=$?
+a2=$(readlink -f "$D/hosts/a2/.local/share/hermes/current/hermes")
+mv "$a2" "$a2.real"
+older_hermes "$a2" "$a2.real"
+cp "$D/hosts/a1/.config/hermes/owner.keys" "$D/ssh.keys"
+cat "$D/release.key.pub" >> "$D/hosts/a1/.config/hermes/owner.keys"
+out=$(HERMES_RELEASE_KEY=$D/release.key YK="echo $K/owner" deploy -M -m "$D/fleet-r.yaml") && r=0 || r=$?
+check "release key: a host whose Hermes cannot read what the canary asks for stops it before the touch" \
+  test "$r $(grep -c 'the Hermes on h2 cannot read its signature' <<<"$out") $(grep -c 'signing the' <<<"$out")" = "1 1 0"
+cp "$D/ssh.keys" "$D/hosts/a1/.config/hermes/owner.keys"
+out=$(HERMES_RELEASE_KEY=$D/release.key YK="echo $K/owner" deploy -M -m "$D/fleet-r.yaml") && r=0 || r=$?
+check "release key: with none pinned such a host gets the manifest signed as before" \
+  test "$r $(grep -c "signing the manifest with $K/owner" <<<"$out") $(sha256sum < "$D/hosts/a2/.config/hermes/manifest.yaml")" = "0 1 $(sha256sum < "$D/fleet-r.yaml")"
+
+# -a hands the release to `hermes release deploy`: no SSH and no hardware token (internal/release's tests run a whole one).
+{ cat "$D/fleet.yaml"; printf 'devices:\n  desk: {tailnet: 100.64.0.9}\nservices: {}\nrelease: {site: hermes.example.org, hosts: [h1], from: [desk]}\n'; } > "$D/fleet-a.yaml"
+rm -rf "$D/hosts"; rm -f "$D/ssh-opts.log"
+out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -n -m "$D/fleet-a.yaml" -c h2) && r=0 || r=$?
+check "approve: a dry run says what it would send and where it would ask" \
+  test "$r $(grep -c 'to 3 host(s) and ask for approval on https://hermes.example.org; dry run' <<<"$out")" = "0 1"
+check "approve: and reaches no host over SSH" test ! -e "$D/hosts" -a ! -e "$D/ssh-opts.log"
+out=$(deploy -a -n -m "$D/fleet-a.yaml") && r=0 || r=$?
+check "approve: without a release key it stops and says how to make one" test "$r $(grep -c 'hermes release keygen' <<<"$out")" = "1 1"
+
+# Stopped, it takes the release back from the hosts: a signal to deploy.sh alone reaches `hermes release deploy`, and a closed terminal ends that as Ctrl-C does.
+mkdir -p "$D/hang"
+cat > "$D/hang/main.go" <<'EOF'
+// A host that never answers an offered release, and writes down what it is asked.
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+)
+
+func main() {
+	f, _ := os.OpenFile(os.Args[1], os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	panic(http.ListenAndServe("127.0.0.77:8421", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(f, r.Method)
+		if r.Method == http.MethodPost {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+		}
+	})))
+}
+EOF
+go build -o "$D/hang/hang" "$D/hang/main.go"
+"$D/hang/hang" "$D/hang/log" 2>/dev/null &
+hang=$!
+printf 'version: 1\nhosts:\n  h1: {tailnet: 127.0.0.77, role: witness, ssh: [a1]}\ndevices:\n  desk: {tailnet: 100.64.0.9}\nservices: {}\n%s\n' \
+  'release: {site: hermes.example.org, hosts: [h1], from: [desk]}' > "$D/fleet-h.yaml"
+asked() { for _ in $(seq 300); do grep -q "$1" "$D/hang/log" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
+pid=$!
+asked POST && kill -TERM "$pid"
+wait "$pid" && r=0 || r=$?
+check "approve: stopped by a signal, it takes the release back and fails" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
+: > "$D/hang/log"
+bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
+pid=$!
+asked POST && kill -HUP "$pid"
+wait "$pid" && r=0 || r=$?
+check "approve: so does a closed terminal" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
+kill "$hang" 2>/dev/null || true
 
 # Without $HERMES_YK_KEY, the pinned yk-key asks gpg for the inserted card and looks it up in its database.
 mkdir -p "$D/gpgbin"

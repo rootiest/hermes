@@ -271,6 +271,11 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	// a host the last deploy did not reach says so on /problems once it has been behind a peer for half an hour
 	behind := &behindWatch{self: self, version: version, signed: signed, collect: srv.Fleet.Collect, now: time.Now}
 	go behind.run(ctx, 5*time.Minute)
+	closePage, err := startRelease(ctx, m, self, o.manifest, srv, notifier)
+	if err != nil {
+		return err
+	}
+	defer closePage()
 	srv.Signed = &hostkey.Verifier{Self: self, Keys: m.HostPublicKeys}
 	srv.HostKeys = func(h string) bool { return len(m.Hosts[h].Keys) > 0 }
 	ln, err := listenRetry(ctx, addr)

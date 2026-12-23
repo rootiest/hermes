@@ -82,6 +82,9 @@ The add-on has no access to Docker or the Supervisor API, and asks for none.
 If any of that fails, it puts back the add-on folder, the manifest pair and the version the Supervisor ran. A manifest-only deploy (`-M`) changes
 only the manifest pair and restarts the add-on. It does nothing when the add-on already runs that manifest.
 
+A deploy approved with a passkey (`make deploy APPROVE=1`, [passkey-deploys.md](passkey-deploys.md)) skips a `haos` host and says so: the add-on serves no
+API to send a release to, and cannot replace itself. Deploy it from the workstation, with the hardware token.
+
 `make pin` pins owner keys in the add-on's home the same way, restarting the add-on through the Supervisor.
 
 ## Setting up a host

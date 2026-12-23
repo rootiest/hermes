@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy.sh: build Hermes, check the manifest, and install both on hosts, one at a time, canary first.
 #
-#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-k KEY] [-c HOST] [-o] [-n] [host ...]
+#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-a] [-k KEY] [-c HOST] [-o] [-n] [host ...]
 #
 #   -M            manifest only: ship the manifest (signed, checked and rolled back as always) to the Hermes each host already runs; nothing is built
 #                 or installed but the manifest, and each daemon restarts to take it up (one that already runs it does not). Before it signs,
@@ -10,6 +10,9 @@
 #                 when missing; never shipped).
 #   -m MANIFEST   ship this manifest file as it is (default: $HERMES_MANIFEST, else manifest/manifest.yaml of rootiest-infra's origin/main)
 #   -w            build Hermes from this working tree (default: from origin/main, whatever is checked out here)
+#   -a            ask for approval with a passkey, from a phone (make deploy APPROVE=1, docs/passkey-deploys.md): no hardware token here and no SSH.
+#                 The release goes to the hosts over Hermes's API, signed with this workstation's release key, and they install it once the owner
+#                 has approved it on the page. It is tried once: a host that does not answer needs another deploy.
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
 #   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy CANARY=...)
@@ -48,6 +51,8 @@
 #      naming the pinned ones;
 #   2. else each pinned key with a private key file in $HERMES_SIGN_KEY_DIR (default ~/.ssh), in name order, until one signs. A FIDO2 key that is
 #      not plugged in fails at once, without asking for a touch, so only the one that is plugged in asks.
+# When this workstation has a release key ($HERMES_RELEASE_KEY, default ~/.config/hermes/release.key; docs/passkey-deploys.md) it signs too, and both
+# signatures cover the whole release, the binaries as well as the manifest. A host that pins the release key takes nothing without it.
 # A canary that pins no keys takes an unsigned manifest, as before. When the canary cannot be read, every key file there is tried.
 #
 # Every host is reached as $HERMES_DEPLOY_USER (default rootiest), whatever ~/.ssh/config would pick: Hermes belongs to that account, and an
@@ -68,11 +73,13 @@ LOCAL=0
 MANIFEST_ONLY=0
 CANARY=""
 AS_OWNER=0
-while getopts "Mm:wk:c:onh" opt; do
+APPROVE=0
+while getopts "Mm:wak:c:onh" opt; do
   case $opt in
     M) MANIFEST_ONLY=1 ;;
     m) MANIFEST=$OPTARG ;;
     w) LOCAL=1 ;;
+    a) APPROVE=1 ;;
     k) SIGN_KEY=$OPTARG ;;
     c) CANARY=$OPTARG ;;
     o) AS_OWNER=1 ;;
@@ -88,9 +95,13 @@ tmp=$(mktemp -d)
 src=""
 # shellcheck source=deploy/owner-ssh.sh
 . deploy/owner-ssh.sh   # -o: the owner's keys over this deploy's own connections
-if owner_ssh_wanted "$AS_OWNER"; then AS_OWNER=1; fi
+if [ "$APPROVE" = 1 ]; then
+  AS_OWNER=0 # no SSH at all
+elif owner_ssh_wanted "$AS_OWNER"; then
+  AS_OWNER=1
+fi
 cleanup() {
-  owner_ssh_end "$SSH"
+  owner_ssh_end "${SSH:-ssh}" # unset when it ends before any host is reached, or with -a
   [ -z "$src" ] || git -C "$REPO" worktree remove --force "$src" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
@@ -107,13 +118,15 @@ if [ -z "$MANIFEST" ]; then
   [ -d "$INFRA/.git" ] || { echo "deploy: no rootiest-infra checkout at $INFRA (set \$HERMES_INFRA, or use -m)" >&2; exit 1; }
   fetch "$INFRA"
   git -C "$INFRA" show origin/main:manifest/manifest.yaml >"$tmp/manifest.yaml"
-  echo "deploy: manifest from rootiest-infra origin/main ($(git -C "$INFRA" log -1 --format='%h %s' origin/main))"
+  from_manifest="manifest: rootiest-infra origin/main ($(git -C "$INFRA" log -1 --format='%h %s' origin/main))"
+  echo "deploy: ${from_manifest/:/ from}"
   cmp -s "$tmp/manifest.yaml" "$INFRA/manifest/manifest.yaml" ||
     echo "deploy: note: $INFRA/manifest/manifest.yaml differs from origin/main ($(git -C "$INFRA" branch --show-current || true)); it is not shipped"
   MANIFEST=$tmp/manifest.yaml
 else
   [ -f "$MANIFEST" ] || { echo "deploy: no manifest at $MANIFEST" >&2; exit 1; }
   MANIFEST=$(realpath -- "$MANIFEST")
+  from_manifest="manifest: the file $MANIFEST as it is, NOT rootiest-infra's main"
   echo "deploy: warning: shipping $MANIFEST as it is, not rootiest-infra's main" >&2
 fi
 
@@ -127,11 +140,13 @@ if [ "$LOCAL" = 0 ]; then
   else
     echo "deploy: hermes from origin/main ($(git -C "$src" log -1 --format='%h %s'))"
   fi
+  from_hermes="hermes: origin/main ($(git -C "$src" log -1 --format='%h %s'))"
   if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "deploy: note: this checkout ($(git branch --show-current || true)) differs from origin/main; it is not shipped (-w ships it)"
   fi
   cd -- "$src"
 else
+  from_hermes="hermes: the working tree ($(git branch --show-current || true)), NOT origin/main"
   if [ "$MANIFEST_ONLY" = 1 ]; then
     echo "deploy: warning: the deploy scripts come from the working tree ($(git branch --show-current || true)), not origin/main" >&2
   else
@@ -190,6 +205,49 @@ for h in "${want[@]}"; do
   if unlisted "$h"; then echo "deploy: warning: $h is not listed in the manifest's deploy_order" >&2; fi
 done
 
+# This workstation's own hermes (manifest check, docs, the Pocket ID icon deploys) becomes the release just shipped, so it never lags the
+# fleet and refuses a manifest the hosts take. $HERMES_LOCAL_BIN names it (default ~/.local/bin/hermes; empty: leave it alone). A link there
+# (a host's, to its current release) is left as it is. A failure here only warns: every host already has the release.
+install_local() {
+  [ "$MANIFEST_ONLY" != 1 ] || return 0
+  local LOCAL_BIN was
+  LOCAL_BIN=${HERMES_LOCAL_BIN-$HOME/.local/bin/hermes}
+  if [ -z "$LOCAL_BIN" ]; then
+    :
+  elif [ -L "$LOCAL_BIN" ]; then
+    echo "deploy: note: $LOCAL_BIN is a link (to $(readlink "$LOCAL_BIN")); left as it is"
+  else
+    was=$("$LOCAL_BIN" version 2>/dev/null | cut -d' ' -f2) || was=""
+    if mkdir -p -- "$(dirname -- "$LOCAL_BIN")" && install -m 755 "$BIN" "$LOCAL_BIN.new" && mv -f -- "$LOCAL_BIN.new" "$LOCAL_BIN"; then
+      echo "deploy: this workstation's hermes ($LOCAL_BIN): ${was:-none} -> $VERSION"
+    else
+      rm -f -- "$LOCAL_BIN.new"
+      echo "deploy: warning: could not install $VERSION as $LOCAL_BIN; it still runs ${was:-nothing}" >&2
+    fi
+  fi
+}
+
+# -a: everything from here is the release's own signatures and Hermes's API (docs/passkey-deploys.md).
+PLATFORM=$(go env GOOS)/$(go env GOARCH)
+if [ "$APPROVE" = 1 ]; then
+  args=(--manifest "$MANIFEST" --source "$from_manifest")
+  if [ "$MANIFEST_ONLY" != 1 ]; then args+=(--version "$VERSION" --binary "$PLATFORM=$BIN" --repo "$PWD" --source "$from_hermes"); fi
+  if [ "$DRY" = 1 ]; then args+=(--dry-run); fi
+  # In the background, so that a signal to this script reaches it: it then takes the release back from the hosts and the page before it ends.
+  "$BIN" release deploy "${args[@]}" "${want[@]}" &
+  pid=$!
+  trap 'signaled=1; kill -TERM "$pid" 2>/dev/null || true' INT TERM HUP
+  while :; do
+    signaled=0 rc=0
+    wait "$pid" || rc=$?
+    [ "$signaled" = 1 ] || break # a signal ends the wait, not the deploy
+  done
+  trap - INT TERM HUP
+  [ "$rc" = 0 ] || exit "$rc"
+  [ "$DRY" = 1 ] || install_local
+  exit 0
+fi
+
 SSH=${DEPLOY_SSH:-ssh}
 SCP=${DEPLOY_SCP:-scp}
 DEPLOY_USER=${HERMES_DEPLOY_USER:-rootiest}
@@ -212,8 +270,12 @@ haos_hosts=()
 for h in "${want[@]}"; do [ "$(platform "$h")" != haos ] || haos_hosts+=("$h"); done
 BIN_HAOS="" SHA256_HAOS=""
 if [ ${#haos_hosts[@]} -gt 0 ] && [ "$MANIFEST_ONLY" != 1 ]; then
-  BIN_HAOS=bin/hermes-linux-$HAOS_ARCH
-  CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_HAOS" ./cmd/hermes
+  if [ "linux/$HAOS_ARCH" = "$PLATFORM" ]; then # a release has one binary for each platform
+    BIN_HAOS=$BIN
+  else
+    BIN_HAOS=bin/hermes-linux-$HAOS_ARCH
+    CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_HAOS" ./cmd/hermes
+  fi
   SHA256_HAOS=$(sha256sum "$BIN_HAOS" | cut -d' ' -f1)
   echo "deploy: hermes $VERSION for $HAOS_ARCH (sha256 ${SHA256_HAOS:0:12}...) for the Home Assistant OS add-on on: ${haos_hosts[*]}"
 fi
@@ -233,7 +295,8 @@ pinned_keys() {
   fi
   [ -n "$keys" ] || return 0
   printf '%s\n' "$keys" >"$tmp/owner.keys"
-  ssh-keygen -lf "$tmp/owner.keys" 2>/dev/null | awk '{print $2}'
+  grep -e '^ssh-' -e '^sk-' "$tmp/owner.keys" >"$tmp/owner.ssh.keys" || true # the release key and passkeys are not ssh-keygen's to read
+  ssh-keygen -lf "$tmp/owner.ssh.keys" 2>/dev/null | awk '{print $2}'
 }
 
 # inserted_key: the SSH key file of the inserted YubiKey, from $HERMES_YK_KEY or the pinned yk-key (third_party/yk-key); empty when there is
@@ -278,6 +341,18 @@ if [ -z "$SIGN_KEY" ]; then
   fi
 fi
 
+# The release key signs beside the owner's key, so the signature covers the binaries too. Without one the owner's key signs the manifest alone, as before.
+RELEASE_KEY=${HERMES_RELEASE_KEY:-$HOME/.config/hermes/release.key}
+[ -f "$RELEASE_KEY" ] || RELEASE_KEY=""
+[ -z "$SIGN_KEY" ] || [ "$SIGN_KEY" = auto ] || pinned_keys >/dev/null || true # with -k they were not read yet
+pins_release=0
+if [ -f "$tmp/owner.keys" ] && grep -q '^release-mldsa87' <<<"$("$BIN" release keys "$tmp/owner.keys" 2>/dev/null)"; then pins_release=1; fi
+if [ -z "$RELEASE_KEY" ] && [ "$pins_release" = 1 ]; then
+  echo "deploy: ${want[0]} pins a release key, and this workstation has none (\$HERMES_RELEASE_KEY, default ~/.config/hermes/release.key): the hosts" \
+    "would refuse the release (docs/passkey-deploys.md, \"When the release key is lost\")" >&2
+  exit 1
+fi
+
 RUN=$(date -u +%Y%m%dT%H%M%S)-$$
 
 # stage_dir: where this deploy stages its files on a host (under ~)
@@ -288,6 +363,7 @@ stage_dir() { printf '.local/share/hermes/staging/%s-%s' "$VERSION" "$RUN"; }
 if [ "$MANIFEST_ONLY" = 1 ]; then
   echo "deploy: asking each host whether the Hermes it runs accepts the manifest"
   refused=()
+  older=() # hosts whose Hermes knows only a manifest's own signature
   for h in "${want[@]}"; do
     alias=$(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h { print $2 }')
     host_opts "$h"
@@ -301,7 +377,11 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
     fi
     [ "$DRY" = 1 ] && { "$SSH" "${SSH_OPTS[@]}" "$alias" rm -rf "$stage" </dev/null >/dev/null 2>&1 || true; }
     case $ans in
-      "check ok "*) echo "   $h: hermes ${ans#check ok } accepts it" ;;
+      "check ok "*)
+        first=${ans%%$'\n'*}
+        echo "   $h: hermes ${first#check ok } accepts it"
+        case $ans in *"reads releases"*) ;; *) older+=("$h") ;; esac
+        ;;
       "check refused "*)
         first=${ans%%$'\n'*}
         echo "   $h: hermes ${first#check refused } refuses it:" >&2
@@ -319,6 +399,15 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
     echo "deploy: ${refused[*]} would not take this manifest with the Hermes they run; nothing was signed or changed." \
       "Deploy Hermes with it instead (make deploy, without MANIFEST_ONLY)" >&2
     exit 1
+  fi
+  if [ ${#older[@]} -gt 0 ] && [ -n "$RELEASE_KEY" ]; then
+    if [ "$pins_release" = 1 ]; then
+      echo "deploy: ${want[0]} pins a release key, and the Hermes on ${older[*]} cannot read its signature; nothing was signed or changed." \
+        "Deploy Hermes there first (make deploy, without MANIFEST_ONLY)" >&2
+      exit 1
+    fi
+    echo "deploy: signing the manifest alone, without the release key: the Hermes on ${older[*]} cannot read a release's signature"
+    RELEASE_KEY=""
   fi
 fi
 
@@ -338,15 +427,25 @@ if [ -n "$SIGN_KEY" ]; then
   SIG="$tmp/sig/manifest.yaml.sig"
   if [ "$SIGN_KEY" != auto ]; then candidates=("$SIGN_KEY"); fi
   signed=""
+  what=manifest
+  sign=("$BIN" manifest sign)
+  if [ -n "$RELEASE_KEY" ]; then
+    what=release
+    sign=("$BIN" release sign --release-key "$RELEASE_KEY")
+    if [ "$MANIFEST_ONLY" != 1 ]; then
+      sign+=(--version "$VERSION" --binary "$PLATFORM=$BIN")
+      [ -z "$BIN_HAOS" ] || [ "$BIN_HAOS" = "$BIN" ] || sign+=(--binary "linux/$HAOS_ARCH=$BIN_HAOS")
+    fi
+  fi
   for key in "${candidates[@]}"; do
-    echo "deploy: signing the manifest with $key (touch the key if it asks)"
-    if "$BIN" manifest sign --key "$key" --out "$SIG" "$MANIFEST" 2>"$tmp/sign.err" | sed 's/^/deploy: /' && [ -s "$SIG" ]; then
+    echo "deploy: signing the $what with $key (touch the key if it asks)"
+    if "${sign[@]}" --key "$key" --out "$SIG" "$MANIFEST" 2>"$tmp/sign.err" | sed 's/^/deploy: /' && [ -s "$SIG" ]; then
       signed=$key; break
     fi
     sed 's/^/deploy:   /' "$tmp/sign.err" >&2
     [ ${#candidates[@]} -gt 1 ] && echo "deploy: $key did not sign (not plugged in?); trying the next" >&2
   done
-  [ -n "$signed" ] || { echo "deploy: no key signed the manifest; nothing was deployed" >&2; exit 1; }
+  [ -n "$signed" ] || { echo "deploy: no key signed the $what; nothing was deployed" >&2; exit 1; }
 fi
 
 WAIT=${DEPLOY_WAIT:-60}
@@ -516,22 +615,4 @@ if [ ${#linger_notes[@]} -gt 0 ]; then
   echo "deploy: lingering is off on: ${linger_notes[*]}. Run once on each: sudo loginctl enable-linger rootiest"
 fi
 
-# This workstation's own hermes (manifest check, docs, the Pocket ID icon deploys) becomes the release just shipped, so it never lags the
-# fleet and refuses a manifest the hosts take. $HERMES_LOCAL_BIN names it (default ~/.local/bin/hermes; empty: leave it alone). A link there
-# (a host's, to its current release) is left as it is. A failure here only warns: every host already has the release.
-if [ "$MANIFEST_ONLY" != 1 ]; then
-  LOCAL_BIN=${HERMES_LOCAL_BIN-$HOME/.local/bin/hermes}
-  if [ -z "$LOCAL_BIN" ]; then
-    :
-  elif [ -L "$LOCAL_BIN" ]; then
-    echo "deploy: note: $LOCAL_BIN is a link (to $(readlink "$LOCAL_BIN")); left as it is"
-  else
-    was=$("$LOCAL_BIN" version 2>/dev/null | cut -d' ' -f2) || was=""
-    if mkdir -p -- "$(dirname -- "$LOCAL_BIN")" && install -m 755 "$BIN" "$LOCAL_BIN.new" && mv -f -- "$LOCAL_BIN.new" "$LOCAL_BIN"; then
-      echo "deploy: this workstation's hermes ($LOCAL_BIN): ${was:-none} -> $VERSION"
-    else
-      rm -f -- "$LOCAL_BIN.new"
-      echo "deploy: warning: could not install $VERSION as $LOCAL_BIN; it still runs ${was:-nothing}" >&2
-    fi
-  fi
-fi
+install_local

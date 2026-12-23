@@ -65,6 +65,11 @@ type Message struct {
 	// event carries no actions.
 	Event string            `json:"event,omitempty"`
 	Data  map[string]string `json:"data,omitempty"`
+	// Link is a page the message is about, which ntfy opens when the notification is tapped. It is for this host's own notifiers and is not kept or
+	// relayed, so the body must name it too.
+	Link string `json:"-"`
+	// NoQueue lets a message that nothing takes now fail, where it would be kept and retried: for one that is worthless later. Local only, as Link is.
+	NoQueue bool `json:"-"`
 	// Rendered is Actions with their signed tokens, made by the engine just before the notifiers get the message: never read from a caller.
 	Rendered []RenderedAction `json:"-"`
 	// ID is what the first host called the message. A relay carries it, so the host that receives it recognises a message it has already taken; a host that
@@ -378,7 +383,7 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 	switch {
 	case delivered:
 		rec.Status, rec.LastError = state.NotifyDelivered, lastErr // under "all" lastErr names the notifiers that did not take it
-	case e.Store != nil && !m.Relay:
+	case e.Store != nil && !m.Relay && !m.NoQueue:
 		// this host owns the message now: it is kept and retried until it expires. A relayed message is never kept by the host it was relayed to: the host
 		// that asked owns it and will ask again, and two owners retrying each other is how a message becomes thousands.
 		rec.Status, rec.LastError = state.NotifyQueued, lastErr
@@ -405,10 +410,10 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 }
 
 // heldByMaintenance says whether m is held back by this host's maintenance window, and why. Three things go through regardless: a critical message
-// (a failover, a full disk: a planned restart must not hide a real one), a message with actions (a question the owner has to answer), and a relayed
+// (a failover, a full disk: a planned restart must not hide a real one), a message with actions or a link (a question the owner has to answer), and a relayed
 // message (another host's, which that host chose to send and which reached this one only because its own channels failed).
 func (e *Engine) heldByMaintenance(m Message, sev manifest.Severity, now time.Time) (string, bool) {
-	if e.Maintenance == nil || m.Relay || len(m.Actions) > 0 || sev.Name == manifest.SeverityCritical {
+	if e.Maintenance == nil || m.Relay || len(m.Actions) > 0 || m.Link != "" || sev.Name == manifest.SeverityCritical {
 		return "", false
 	}
 	st := e.Maintenance(now)

@@ -73,6 +73,9 @@ type Server struct {
 	StatusRelay StatusRelay
 	// Notify sends what POST /v1/notify is given (docs/notify.md); nil on a host with no notifiers.
 	Notify Notifier
+	// Release are the endpoints of a deploy approved with a passkey (docs/passkey-deploys.md): taking a release, and on a page's host asking for the
+	// approval. Only the devices the manifest names in release.from reach them. Empty: this host takes none.
+	Release []ReleaseRoutes
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
 	// unsigned (and logged), so keys can be rolled out a host at a time. Nil: no host has keys yet.
 	Signed *hostkey.Verifier
@@ -129,6 +132,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/act/mattermost", s.actMattermost)
 	mux.HandleFunc("POST /v1/status/mattermost", s.statusMattermost)
 	mux.HandleFunc("GET /v1/failover/receive/{group}/{ref}", s.receiveGet)
+	for _, r := range s.Release {
+		r.Routes(mux, s.fromWorkstation)
+	}
 	return mux
 }
 

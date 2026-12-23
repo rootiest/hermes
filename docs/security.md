@@ -16,6 +16,7 @@ mode-0600 files that never enter git or the deploy.
 | Tailscale identity (`whois`, tag, owner) | The API knows which manifest host or device a caller is; unknown callers get 403 | The same: it is the node, not the program |
 | **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered | It does not encrypt (WireGuard does) |
 | **Owner signature on the manifest** | A host runs and installs only a manifest the owner signed (a FIDO2 key: a touch per deploy), never one signed before the one it runs. Protects the list of hosts, addresses and keys from a compromised Gitea, CI or working copy, and from an edit on a host | Someone who has the owner's account on a host can replace the binary too |
+| **Release key and passkey** ([passkey-deploys.md](passkey-deploys.md)) | A release is signed whole, binaries included, by the workstation's ML-DSA-87 key as well as by the owner. A passkey (ML-DSA-87) lets the owner approve one from a phone; each host checks both signatures itself, and takes an approval once | A compromised workstation can describe a bad release as a good one |
 | **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
 | Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic); a Gitea token per host for the read-only `hermes` user, which can read only the repositories it is added to ([icons.md](icons.md#gitea-token)) | |
 
@@ -51,7 +52,10 @@ mode-0600 files that never enter git or the deploy.
   The SSH signature covers the first three lines. `hermes manifest sign` checks the new signature with the key's `.pub` before it writes it.
 - **Pinning.** Each host lists the owner's public keys in `~/.config/hermes/owner.keys`: one authorized_keys line each (`sk-ssh-ed25519@openssh.com` or
   `ssh-ed25519`, no options), 1 to 4 (a token and a backup), not writable by group or others. They are **pinned by hand, once, and never come with a deploy
-  or the manifest**: something that could replace them could sign for itself.
+  or the manifest**: something that could replace them could sign for itself. The file also takes passkeys (`passkey-mldsa87`, counted with the owner
+  keys) and up to two release keys (`release-mldsa87`); at least one key is an SSH key, so a deploy from the workstation always stays possible.
+- **With a release key pinned** the signature must be a release's (`hermes-release-v1`), signed by the release key and by the owner, with an SSH key or a passkey. The
+  form above is refused then. [passkey-deploys.md](passkey-deploys.md) has the statement, the checks and how to pin, use and revoke these keys.
 - **Checks.** With owner keys pinned, every command that acts on the manifest (the daemon, `hermes job`/tasks, `notify`, `replicate`, `icons`, `catalog`)
   refuses one without a valid signature of exactly the bytes it reads: so the daemon does not start with a manifest edited on the host. The installer runs
   `hermes manifest verify --current` before it changes anything, which also refuses a manifest **signed before the one in use** (an old manifest that
@@ -92,6 +96,8 @@ for `/healthz` and shows the daemon's `the manifest is signed by` line. If Herme
 
 **A lost or retired owner token**: remove its line from every host's `owner.keys` (by hand, as above) and deploy, signed with the other token. Add the
 replacement token's line the same way.
+
+**Pin, revoke or rotate a passkey or the release key**: [passkey-deploys.md](passkey-deploys.md#setting-it-up) and its runbooks.
 
 **Rotate a host's Hermes key**
 

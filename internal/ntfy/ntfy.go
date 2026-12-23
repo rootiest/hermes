@@ -33,6 +33,7 @@ type Message struct {
 	Body     string
 	Tags     []string
 	Priority int
+	Click    string // the address a tap on the notification opens, plain ASCII
 	Actions  string // the value of the Actions header (ntfy's action buttons), plain ASCII on one line
 }
 
@@ -91,8 +92,8 @@ func plain(s string) bool {
 
 // Send publishes the message.
 func (s *Sender) Send(ctx context.Context, m Message) error {
-	if !plain(m.Title) || !plain(strings.Join(m.Tags, ",")) || !plain(m.Actions) {
-		return fmt.Errorf("ntfy: a title, tags and actions must be plain ASCII on one line")
+	if !plain(m.Title) || !plain(strings.Join(m.Tags, ",")) || !plain(m.Actions) || !plain(m.Click) {
+		return fmt.Errorf("ntfy: a title, tags, actions and a link must be plain ASCII on one line")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/"+s.Topic, strings.NewReader(m.Body))
 	if err != nil {
@@ -106,6 +107,9 @@ func (s *Sender) Send(ctx context.Context, m Message) error {
 	}
 	if m.Actions != "" {
 		req.Header.Set("Actions", m.Actions)
+	}
+	if m.Click != "" {
+		req.Header.Set("Click", m.Click)
 	}
 	if m.Priority > 0 {
 		req.Header.Set("Priority", fmt.Sprint(m.Priority))

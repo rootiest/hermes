@@ -112,7 +112,7 @@ func TestAManifestSignatureIsCheckedAgainstTheOwnerKeys(t *testing.T) {
 	manifest := []byte("version: 1\nhosts: {}\n")
 	for _, sk := range []bool{false, true} {
 		owner, backup, stranger := newTestKey(t, sk), newTestKey(t, sk), newTestKey(t, sk)
-		keys := []PublicKey{owner.pub, backup.pub}
+		keys := OwnerKeys{SSH: []PublicKey{owner.pub, backup.pub}}
 		sig := owner.signManifest(manifest, t0)
 		res, err := VerifyManifest(manifest, sig, keys, t0.Add(time.Minute))
 		if err != nil || !res.Signed.Equal(t0) || res.By.Fingerprint() != owner.pub.Fingerprint() {
@@ -162,13 +162,13 @@ func TestAFIDOSignatureNeedsTheTokenTouched(t *testing.T) {
 	manifest := []byte("version: 1\n")
 	k := newTestKey(t, true)
 	k.flags = 0x04 // user verified, not present
-	if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), []PublicKey{k.pub}, t0); !errors.Is(err, ErrNoPresence) {
+	if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), OwnerKeys{SSH: []PublicKey{k.pub}}, t0); !errors.Is(err, ErrNoPresence) {
 		t.Errorf("%v", err)
 	}
 	// a plain key's signature cannot be passed off as from the token, nor the reverse: the key in the signature is what is matched
 	plain := newTestKey(t, false)
 	plain.pub.Blob = k.pub.Blob
-	if _, err := VerifyManifest(manifest, plain.signManifest(manifest, t0), []PublicKey{k.pub}, t0); err == nil {
+	if _, err := VerifyManifest(manifest, plain.signManifest(manifest, t0), OwnerKeys{SSH: []PublicKey{k.pub}}, t0); err == nil {
 		t.Error("a plain signature under the token's key")
 	}
 }
@@ -187,7 +187,7 @@ func TestTheStatementHasOneForm(t *testing.T) {
 		"empty":           "",
 		"a CRLF document": strings.ReplaceAll(good, "\n", "\r\n"),
 	} {
-		if _, err := VerifyManifest(manifest, []byte(sig), []PublicKey{k.pub}, t0); err == nil {
+		if _, err := VerifyManifest(manifest, []byte(sig), OwnerKeys{SSH: []PublicKey{k.pub}}, t0); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
@@ -195,7 +195,7 @@ func TestTheStatementHasOneForm(t *testing.T) {
 	for _, when := range []string{"2026-10-18T18:00:00+02:00", "2026-10-18T16:00:00.5Z"} {
 		st := "hermes-manifest-v1\nsha256 " + NewStatement(manifest, t0).SHA256 + "\nsigned " + when + "\n"
 		sig := append([]byte(st), k.sign([]byte(st), Namespace)...)
-		if _, err := VerifyManifest(manifest, sig, []PublicKey{k.pub}, t0); err == nil || !strings.Contains(err.Error(), "one form") {
+		if _, err := VerifyManifest(manifest, sig, OwnerKeys{SSH: []PublicKey{k.pub}}, t0); err == nil || !strings.Contains(err.Error(), "one form") {
 			t.Errorf("signed %s: %v", when, err)
 		}
 	}
@@ -214,7 +214,7 @@ func TestOwnerKeysFile(t *testing.T) {
 		return p
 	}
 	keys, err := LoadOwnerKeys(write("# the owner's tokens\n"+a.line()+"\n\n"+b.line()+"\n", 0o644))
-	if err != nil || len(keys) != 2 || keys[0].Type != TypeSKEd25519 || keys[0].Application != "ssh:" || keys[1].Comment != "test@owner" {
+	if err != nil || len(keys.SSH) != 2 || keys.SSH[0].Type != TypeSKEd25519 || keys.SSH[0].Application != "ssh:" || keys.SSH[1].Comment != "test@owner" {
 		t.Fatalf("%+v %v", keys, err)
 	}
 	for name, c := range map[string]struct {
@@ -261,7 +261,7 @@ func TestAgainstOpenSSH(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 	armored, _ := os.ReadFile(msg + ".sig")
-	if res, err := VerifyManifest(manifest, SigFile(s, armored), []PublicKey{pub}, t0); err != nil || res.By.Comment != "owner@test" {
+	if res, err := VerifyManifest(manifest, SigFile(s, armored), OwnerKeys{SSH: []PublicKey{pub}}, t0); err != nil || !strings.HasSuffix(res.By.String(), "(owner@test)") {
 		t.Errorf("ssh-keygen's signature: %+v %v", res, err)
 	}
 	if fp, err := exec.Command("ssh-keygen", "-l", "-f", key+".pub").Output(); err != nil || !strings.Contains(string(fp), pub.Fingerprint()) {
@@ -290,7 +290,7 @@ func TestOnlyVersionOneSignaturesAreRead(t *testing.T) {
 	blob, _ := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
 	binary.BigEndian.PutUint32(blob[len(sigMagic):], 2)
 	v2 := armorBegin + "\n" + base64.StdEncoding.EncodeToString(blob) + "\n" + armorEnd + "\n"
-	if _, err := VerifyManifest(manifest, SigFile(st, []byte(v2)), []PublicKey{k.pub}, t0); !errors.Is(err, ErrMalformed) {
+	if _, err := VerifyManifest(manifest, SigFile(st, []byte(v2)), OwnerKeys{SSH: []PublicKey{k.pub}}, t0); !errors.Is(err, ErrMalformed) {
 		t.Errorf("%v", err)
 	}
 }
@@ -308,11 +308,11 @@ func TestTheSignatureNamesItsKeysType(t *testing.T) {
 		{true, "sk-ecdsa-sha2-nistp256@openssh.com"},
 	} {
 		k := newTestKey(t, c.sk)
-		if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), []PublicKey{k.pub}, t0); err != nil {
+		if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), OwnerKeys{SSH: []PublicKey{k.pub}}, t0); err != nil {
 			t.Fatalf("sk=%v: the honest signature: %v", c.sk, err)
 		}
 		k.sigType = c.sigType
-		if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), []PublicKey{k.pub}, t0); !errors.Is(err, ErrMalformed) {
+		if _, err := VerifyManifest(manifest, k.signManifest(manifest, t0), OwnerKeys{SSH: []PublicKey{k.pub}}, t0); !errors.Is(err, ErrMalformed) {
 			t.Errorf("sk=%v labelled %s: %v", c.sk, c.sigType, err)
 		}
 	}
@@ -333,14 +333,14 @@ func TestARealTokenSignature(t *testing.T) {
 		t.Fatalf("%+v %v", owner, err)
 	}
 	at := time.Date(2026, 10, 18, 21, 45, 2, 0, time.UTC)
-	res, err := VerifyManifest(manifest, sig, []PublicKey{owner}, at.Add(time.Hour))
+	res, err := VerifyManifest(manifest, sig, OwnerKeys{SSH: []PublicKey{owner}}, at.Add(time.Hour))
 	if err != nil || !res.Signed.Equal(at) || res.By.Fingerprint() != "SHA256:WW7kZfshD/kebbBuwXlzyeu4SJioIl7IfjXu8GvcXcA" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if _, err := VerifyManifest(append(bytes.Clone(manifest), '#'), sig, []PublicKey{owner}, at); err == nil {
+	if _, err := VerifyManifest(append(bytes.Clone(manifest), '#'), sig, OwnerKeys{SSH: []PublicKey{owner}}, at); err == nil {
 		t.Error("a changed manifest")
 	}
-	if _, err := VerifyManifest(manifest, sig, []PublicKey{newTestKey(t, true).pub}, at); !errors.Is(err, ErrUnknownKey) {
+	if _, err := VerifyManifest(manifest, sig, OwnerKeys{SSH: []PublicKey{newTestKey(t, true).pub}}, at); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("another token: %v", err)
 	}
 	// the flags byte the token signed: clearing "user present" breaks the signature, it does not pass as untouched-but-valid
@@ -353,7 +353,7 @@ func TestARealTokenSignature(t *testing.T) {
 	}
 	blob[flagsAt] &^= skUserPresent
 	forged := statement + armorBegin + "\n" + base64.StdEncoding.EncodeToString(blob) + "\n" + armorEnd + "\n"
-	if _, err := VerifyManifest(manifest, []byte(forged), []PublicKey{owner}, at); !errors.Is(err, ErrBadSig) {
+	if _, err := VerifyManifest(manifest, []byte(forged), OwnerKeys{SSH: []PublicKey{owner}}, at); !errors.Is(err, ErrBadSig) {
 		t.Errorf("flags changed after signing: %v", err)
 	}
 }

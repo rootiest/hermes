@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -27,19 +28,22 @@ func defaultOwnerKeys() string {
 	return filepath.Join(home, ".config", "hermes", "owner.keys")
 }
 
-// ownerKeys are this host's pinned owner keys; none (and no error) when the file does not exist. A file that exists but cannot be used is an error, so a
+// ownerKeys are this host's pinned keys; none (and no error) when the file does not exist. A file that exists but cannot be used is an error, so a
 // broken pin never turns into no check.
-func ownerKeys() ([]trust.PublicKey, string, error) {
+func ownerKeys() (trust.OwnerKeys, string, error) {
 	path := defaultOwnerKeys()
 	if path == "" {
-		return nil, "", nil
+		return trust.OwnerKeys{}, "", nil
 	}
 	keys, err := trust.LoadOwnerKeys(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, path, nil
+		return trust.OwnerKeys{}, path, nil
 	}
 	return keys, path, err
 }
+
+// platform is this machine's, as a signed release names its binaries.
+func platform() string { return runtime.GOOS + "/" + runtime.GOARCH }
 
 // loadManifest reads a manifest as every command on a host must: when the host pins owner keys, the manifest must carry an owner's signature (path + ".sig")
 // of exactly the bytes that are parsed. It also says, for the daemon's log, how the manifest was trusted.
@@ -53,7 +57,7 @@ func loadManifestNote(path string) (*manifest.Manifest, string, error) {
 		return nil, "", fmt.Errorf("owner keys: %w", err)
 	}
 	note := "manifest signatures are not checked on this host (no " + keysPath + ")"
-	if len(keys) > 0 {
+	if !keys.Empty() {
 		sig, err := os.ReadFile(path + ".sig")
 		if err != nil {
 			return nil, "", fmt.Errorf("%s: this host runs only a manifest its owner signed, and there is no signature: %w", path, err)
@@ -71,6 +75,38 @@ func loadManifestNote(path string) (*manifest.Manifest, string, error) {
 func loadManifest(path string) (*manifest.Manifest, error) {
 	m, _, err := loadManifestNote(path)
 	return m, err
+}
+
+// sshSign signs msg with an SSH key for a namespace (`ssh-keygen -Y sign`): the armored signature.
+func sshSign(key, namespace string, msg []byte, stderr io.Writer) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "hermes-sign-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "statement")
+	if err := os.WriteFile(path, msg, 0o600); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command("ssh-keygen", "-Y", "sign", "-n", namespace, "-f", key, path)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stderr, stderr // the touch prompt and a passphrase prompt are the owner's
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ssh-keygen: %w", err)
+	}
+	return os.ReadFile(path + ".sig")
+}
+
+// replaceFile writes a file whole or not at all.
+func replaceFile(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // runManifestSign signs a manifest with an SSH key (`ssh-keygen -Y sign`, so a FIDO2 key asks for a touch) and writes <manifest>.sig. When the key's .pub
@@ -98,24 +134,7 @@ func runManifestSign(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	st := trust.NewStatement(raw, time.Now())
-	dir, err := os.MkdirTemp("", "hermes-sign-")
-	if err != nil {
-		fmt.Fprintf(stderr, "hermes manifest sign: %v\n", err)
-		return 1
-	}
-	defer os.RemoveAll(dir)
-	msg := filepath.Join(dir, "statement")
-	if err := os.WriteFile(msg, st.Bytes(), 0o600); err != nil {
-		fmt.Fprintf(stderr, "hermes manifest sign: %v\n", err)
-		return 1
-	}
-	cmd := exec.Command("ssh-keygen", "-Y", "sign", "-n", trust.Namespace, "-f", *key, msg)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stderr, stderr // the touch prompt and a passphrase prompt are the owner's
-	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(stderr, "hermes manifest sign: ssh-keygen: %v\n", err)
-		return 1
-	}
-	armored, err := os.ReadFile(msg + ".sig")
+	armored, err := sshSign(*key, trust.Namespace, st.Bytes(), stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes manifest sign: %v\n", err)
 		return 1
@@ -128,19 +147,13 @@ func runManifestSign(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "hermes manifest sign: %s.pub: %v\n", *key, err)
 			return 1
 		}
-		if _, err := trust.VerifyManifest(raw, sig, []trust.PublicKey{pub}, time.Now()); err != nil {
+		if _, err := trust.VerifyManifest(raw, sig, trust.OwnerKeys{SSH: []trust.PublicKey{pub}}, time.Now()); err != nil {
 			fmt.Fprintf(stderr, "hermes manifest sign: the new signature does not verify with %s.pub: %v\n", *key, err)
 			return 1
 		}
 		signer = pub.String()
 	}
-	tmp := *out + ".new"
-	if err := os.WriteFile(tmp, sig, 0o644); err != nil {
-		fmt.Fprintf(stderr, "hermes manifest sign: %v\n", err)
-		return 1
-	}
-	if err := os.Rename(tmp, *out); err != nil {
-		os.Remove(tmp)
+	if err := replaceFile(*out, sig, 0o644); err != nil {
 		fmt.Fprintf(stderr, "hermes manifest sign: %v\n", err)
 		return 1
 	}
@@ -153,11 +166,12 @@ func runManifestSign(args []string, stdout, stderr io.Writer) int {
 func runManifestVerify(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("manifest verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	keysPath := fs.String("owner-keys", defaultOwnerKeys(), "the owner keys, one authorized_keys line each")
+	keysPath := fs.String("owner-keys", defaultOwnerKeys(), "the pinned keys, one line each (docs/security.md)")
 	sigPath := fs.String("sig", "", "the signature (default <manifest>.sig)")
 	current := fs.String("current", "", "the signature of the manifest in use: the new one must not be signed before it")
+	binary := fs.String("binary", "", "a Hermes binary for this machine to check too: it must be the one a signed release names")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: hermes manifest verify [--owner-keys file] [--sig file] [--current file] <manifest>")
+		fmt.Fprintln(stderr, "usage: hermes manifest verify [--owner-keys file] [--sig file] [--current file] [--binary file] <manifest>")
 		return 2
 	}
 	path := fs.Arg(0)
@@ -200,6 +214,16 @@ func runManifestVerify(args []string, stdout, stderr io.Writer) int {
 				return fail(fmt.Errorf("it was signed at %s, before the manifest in use (%s): an older manifest is not installed over a newer one (sign it again to roll back)",
 					res.Signed.Format(time.RFC3339), at.Format(time.RFC3339)))
 			}
+		}
+	}
+	if *binary != "" {
+		switch {
+		case res.Release != nil:
+			if err := res.Release.CheckBinary(*binary, platform()); err != nil {
+				return fail(err)
+			}
+		case len(keys.Release) > 0: // not reached: with a release key pinned only a signed release verifies
+			return fail(trust.ErrNoReleaseSig)
 		}
 	}
 	fmt.Fprintf(stdout, "ok: signed by %s at %s\n", res.By, res.Signed.Format(time.RFC3339))

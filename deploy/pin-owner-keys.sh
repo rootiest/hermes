@@ -4,7 +4,9 @@
 #   deploy/pin-owner-keys.sh [-m MANIFEST] -k KEY.pub [-k KEY.pub ...] [-o] [-n] [host ...]
 #
 #   -m MANIFEST   the manifest whose host list is used (default: $HERMES_MANIFEST, else ../rootiest-infra/manifest/manifest.yaml)
-#   -k KEY.pub    an owner public key (an authorized_keys line: sk-ssh-ed25519@openssh.com or ssh-ed25519); 1 to 4, a token and a backup
+#   -k KEY.pub    a public key to pin, one line in a file: an owner's SSH key (sk-ssh-ed25519@openssh.com or ssh-ed25519), a passkey (passkey-mldsa87)
+#                 or the workstation's release key (release-mldsa87); docs/passkey-deploys.md. 1 to 4 SSH keys and passkeys together, a token and a
+#                 backup, and up to 2 release keys
 #   -o            log in with the owner's keys over connections of its own closed at the end (make pin AS_OWNER=1); an agent session does so anyway
 #   -n            dry run: check on every host that its installed manifest verifies with the keys, change nothing
 #   host ...      manifest host names; default is every host. The first one named (else the first by name) is the canary.
@@ -32,7 +34,7 @@ done
 shift $((OPTIND - 1))
 
 [ -f "$MANIFEST" ] || { echo "pin: no manifest at $MANIFEST (use -m)" >&2; exit 1; }
-if [ ${#pubs[@]} -lt 1 ] || [ ${#pubs[@]} -gt 4 ]; then echo "pin: give 1 to 4 owner keys with -k (a token and a backup)" >&2; exit 2; fi
+if [ ${#pubs[@]} -lt 1 ] || [ ${#pubs[@]} -gt 6 ]; then echo "pin: give 1 to 4 owner keys with -k (a token and a backup), and up to 2 release keys" >&2; exit 2; fi
 
 # shellcheck source=deploy/owner-ssh.sh
 . deploy/owner-ssh.sh
@@ -44,7 +46,7 @@ for p in "${pubs[@]}"; do
   case "$p" in *.pub) ;; *) echo "pin: $p is not a .pub file: pin the public half only" >&2; exit 1 ;; esac
   line=$(grep -v -e '^#' -e '^[[:space:]]*$' "$p")
   [ "$(printf '%s\n' "$line" | wc -l)" = 1 ] || { echo "pin: $p must hold one key" >&2; exit 1; }
-  case "$line" in sk-ssh-ed25519@openssh.com\ * | ssh-ed25519\ *) ;; *) echo "pin: $p is not an ed25519 key (plain or FIDO2)" >&2; exit 1 ;; esac
+  case "$line" in sk-ssh-ed25519@openssh.com\ * | ssh-ed25519\ * | passkey-mldsa87\ * | release-mldsa87\ *) ;; *) echo "pin: $p is not an ed25519 key (plain or FIDO2), a passkey or a release key" >&2; exit 1 ;; esac
   printf '%s\n' "$line" >> "$keys"
 done
 chmod 644 "$keys"
@@ -61,7 +63,8 @@ for h in "${want[@]}"; do
 done
 
 echo "pin: owner keys:"
-ssh-keygen -l -f "$keys" | sed 's/^/pin:   /'
+listed=$("$BIN" release keys "$keys") || exit 1 # says what a host would refuse about the set
+printf '%s\n' "$listed" | sed 's/^/pin:   /'
 # -o: the owner's keys from an agent session, over connections of this run's own (deploy/owner-ssh.sh)
 if owner_ssh_wanted "$AS_OWNER"; then AS_OWNER=1; owner_ssh_begin; fi
 echo "pin: to: ${want[*]} (canary: ${want[0]})$([ "$DRY" = 1 ] && echo ', dry run')"

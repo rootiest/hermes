@@ -7,8 +7,10 @@
 #   run-install.sh again    start it again after it finished with a failure (a later round of the deploy)
 #   run-install.sh status   done <exit status> | running | none (never started, or it died without finishing: start it again)
 #   run-install.sh log      the install's output
+#   run-install.sh run      the install itself, in the foreground: what start runs, and Hermes for a release approved with a passkey
 #   run-install.sh check    whether the Hermes running here accepts the staged manifest.yaml, changing nothing (a manifest-only deploy asks every
-#                           host before it signs): check ok <version> | check refused <version>, then why | check none (no Hermes installed)
+#                           host before it signs): check ok <version>, then "reads releases" when it knows a release's signatures
+#                           (docs/passkey-deploys.md) | check refused <version>, then why | check none (no Hermes installed)
 #
 # The install itself runs under a lock (one install on the host at a time) and records its output (install.log) and exit status (install.rc).
 set -euo pipefail
@@ -53,6 +55,7 @@ case ${1:-} in
     exec bash "$STAGE/run-install.sh" start
     ;;
   run)
+    echo $$ >"$STAGE/install.pid" # the same pid `start` wrote; an approved release (docs/passkey-deploys.md) is run directly, in a unit of its own
     set -a
     # shellcheck disable=SC1091  # written by deploy.sh
     . "$STAGE/install.env"
@@ -73,6 +76,7 @@ case ${1:-} in
     v=$("$bin" version 2>/dev/null | cut -d' ' -f2)
     if out=$("$bin" manifest check "$STAGE/manifest.yaml" 2>&1); then
       echo "check ok $v"
+      if "$bin" release help >/dev/null 2>&1; then echo "reads releases"; fi
     else
       echo "check refused $v"
       printf '%s\n' "$out"
@@ -81,7 +85,7 @@ case ${1:-} in
   status) status ;;
   log) cat "$STAGE/install.log" 2>/dev/null || true ;;
   *)
-    echo "usage: run-install.sh start|again|status|log|check" >&2
+    echo "usage: run-install.sh start|again|status|log|run|check" >&2
     exit 2
     ;;
 esac

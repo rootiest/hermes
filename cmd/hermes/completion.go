@@ -41,6 +41,7 @@ var completionCommands = []compCmd{
 	{"placement", "who serves each failover group", nil},
 	{"backup", "what this host's restic job covers", []string{"job"}},
 	{"keys", "this host's identity key", []string{"init", "show"}},
+	{"release", "sign a release, or deploy one approved with a passkey", []string{"keygen", "keys", "sign", "deploy", "unpack"}},
 	{"update", "update this host's services, or a group's on the standby and the home", []string{"all", "services"}},
 	{"dns", "the public names' DNS records against the manifest", []string{"plan", "live", "apply"}},
 	{"docs", "write the estate's reference files from the fleet view", nil},
@@ -154,7 +155,7 @@ func helpDescriptions() map[string]string {
 
 // fileFlag is true for a flag whose value is a path, so fish offers files for it.
 func fileFlag(name string) bool {
-	for _, w := range []string{"manifest", "file", "out", "state", "dir", "checkout", "key", "sig", "current", "files", "backup-dir"} {
+	for _, w := range []string{"manifest", "file", "out", "state", "dir", "checkout", "key", "sig", "current", "files", "backup-dir", "release-key", "repo"} {
 		if name == w {
 			return true
 		}

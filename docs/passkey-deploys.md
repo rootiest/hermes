@@ -60,7 +60,7 @@ The installed manifest's `.sig` is the statement with both signatures, and the d
    manifest, the time left and a digest.
 3. **Compare the digest** with the one the deploy printed when you can see its output, and read the page. Then approve with the key, or reject.
 4. The hosts install it one after another, the canary first and alone. If the canary fails, no other host is touched. Another host that fails does not
-   stop the rest.
+   stop the rest. One whose install was started but not seen to end is reported as still installing.
 5. A second notification says how it ended, also when a host refuses the approval. If the notifiers are down, or the page's host is in a maintenance
    window, it is kept and handled like any other message ([notify.md](notify.md)); the request itself is sent at once or not at all, and the deploy prints
    the link too.
@@ -109,7 +109,7 @@ Every host must run a Hermes that knows these keys **before** they are pinned: a
 
 6. Try it: `make deploy APPROVE=1` and **reject** it, then approve one. An approval that works proves that the pinned passkey is the one on your key.
 
-`owner.keys` holds up to four owner keys, SSH keys and passkeys together, of which at least one is an SSH key, and up to two release keys. A passkey needs a
+`owner.keys` holds up to seven owner keys, SSH keys and passkeys together, of which at least one is an SSH key, and up to two release keys. A passkey needs a
 release key beside it. `hermes release keys` lists what a host pins.
 
 **Once a release key is pinned, a host takes nothing without its signature**, from the hardware token either.

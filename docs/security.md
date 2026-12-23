@@ -51,7 +51,7 @@ mode-0600 files that never enter git or the deploy.
 
   The SSH signature covers the first three lines. `hermes manifest sign` checks the new signature with the key's `.pub` before it writes it.
 - **Pinning.** Each host lists the owner's public keys in `~/.config/hermes/owner.keys`: one authorized_keys line each (`sk-ssh-ed25519@openssh.com` or
-  `ssh-ed25519`, no options), 1 to 4 (a token and a backup), not writable by group or others. They are **pinned by hand, once, and never come with a deploy
+  `ssh-ed25519`, no options), 1 to 7 (a token and its backups), not writable by group or others. They are **pinned by hand, once, and never come with a deploy
   or the manifest**: something that could replace them could sign for itself. The file also takes passkeys (`passkey-mldsa87`, counted with the owner
   keys) and up to two release keys (`release-mldsa87`); at least one key is an SSH key, so a deploy from the workstation always stays possible.
 - **With a release key pinned** the signature must be a release's (`hermes-release-v1`), signed by the release key and by the owner, with an SSH key or a passkey. The

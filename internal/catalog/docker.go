@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"sync"
 	"time"
 )
 
@@ -19,6 +21,11 @@ const DefaultSocket = "/var/run/docker.sock"
 // Docker is a minimal Docker Engine API client: the handful of read-only calls the catalog needs, over the Unix socket.
 type Docker struct {
 	hc *http.Client
+
+	mu        sync.Mutex
+	digests   map[string][]string // the last image list's answer (RepoDigests)
+	digestsOf map[string]bool     // the images in use when it was read
+	digestsAt time.Time
 }
 
 // NewDocker returns a client for the Engine listening on socket.
@@ -119,14 +126,30 @@ func (d *Docker) ContainerIDs(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
+// digestsMaxAge is how old the image list may get while the containers keep using the same images: an image can gain a reference with no
+// container changing (a push, or a pull of the same image under another name).
+const digestsMaxAge = 10 * time.Minute
+
 // RepoDigests is each local image's repository@sha256 references by image ID: what it was pulled as, so a peer can pull exactly it.
-func (d *Docker) RepoDigests(ctx context.Context) (map[string][]string, error) {
+// inUse is the images the containers use now. Docker works out every image's size to answer, seconds of CPU with the containerd image store,
+// so the list is read again only when a container uses an image that none did at the last read, or after digestsMaxAge. A read that fails
+// returns the last answer with the error, and the next call tries again.
+func (d *Docker) RepoDigests(ctx context.Context, inUse []string) (map[string][]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	fresh := d.digests != nil && time.Since(d.digestsAt) < digestsMaxAge
+	for _, id := range inUse {
+		fresh = fresh && d.digestsOf[id]
+	}
+	if fresh {
+		return d.digests, nil
+	}
 	var items []struct {
 		ID          string   `json:"Id"`
 		RepoDigests []string `json:"RepoDigests"`
 	}
 	if err := d.get(ctx, "/images/json", &items); err != nil {
-		return nil, err
+		return d.digests, err
 	}
 	out := map[string][]string{}
 	for _, it := range items {
@@ -134,6 +157,11 @@ func (d *Docker) RepoDigests(ctx context.Context) (map[string][]string, error) {
 			out[it.ID] = it.RepoDigests
 		}
 	}
+	of := make(map[string]bool, len(inUse))
+	for _, id := range inUse {
+		of[id] = true
+	}
+	d.digests, d.digestsOf, d.digestsAt = out, of, time.Now()
 	return out, nil
 }
 
@@ -169,12 +197,16 @@ func (d *Docker) Version(ctx context.Context) (string, error) {
 	return v.Version, nil
 }
 
-// Events calls onEvent for every container event (start, stop, die, health change, ...) until ctx ends or the stream breaks. It is a
-// trigger only: the caller rescans, so the event contents are never kept.
+// eventFilter asks for the events that can change what a scan finds. The exec events are left out: every healthcheck is three of them, so a
+// host with a dozen containers would scan every few seconds for nothing. A changed health is an event of its own (health_status).
+const eventFilter = `{"type":["container"],"event":["create","start","restart","stop","die","kill","oom","pause","unpause","rename","update","destroy","health_status"]}`
+
+// Events calls onEvent for every container event that eventFilter lets through (start, stop, die, health change, ...) until ctx ends or the
+// stream breaks. It is a trigger only: the caller rescans, so the event contents are never kept.
 func (d *Docker) Events(ctx context.Context, onEvent func()) error {
 	// No client timeout: the stream is long-lived.
 	hc := &http.Client{Transport: d.hc.Transport}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, `http://docker/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D`, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/events?filters="+url.QueryEscape(eventFilter), nil)
 	if err != nil {
 		return err
 	}

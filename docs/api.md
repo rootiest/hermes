@@ -1,8 +1,10 @@
 # API and the daemon
 
 `hermes run` is the daemon. It scans Docker and the host every 15 seconds and again, after a two-second quiet period, whenever Docker
-reports a container event, and serves the result over HTTP/JSON. Reads come from memory, never from a fresh scan. A scan that fails keeps
-the previous view. Design: [design.md](design.md), section 5.
+reports that a container changed (started, stopped, changed health, ...; a healthcheck that only ran is not a change), and serves the result
+over HTTP/JSON. Reads come from memory, never from a fresh scan. A scan that fails keeps the previous view. The list of local images, which
+is costly for Docker to make, is read again only when a container uses a new image, and at least every ten minutes. Design:
+[design.md](design.md), section 5.
 
 ```sh
 hermes run [--manifest FILE] [--host NAME] [--docker SOCKET] [--listen ADDR] [--interval 15s]

@@ -111,7 +111,13 @@ func Collect(ctx context.Context, d *Docker, o Options) (*Snapshot, error) {
 		}
 	}
 
-	digests, _ := d.RepoDigests(ctx) // best effort: without them a peer cannot pull exactly this image, and says so
+	inUse := make([]string, 0, len(results))
+	for _, r := range results {
+		if r.insp != nil {
+			inUse = append(inUse, r.insp.Image)
+		}
+	}
+	digests, _ := d.RepoDigests(ctx, inUse) // best effort: without them a peer cannot pull exactly this image, and says so
 	byKey := map[string]*Service{}
 	var order []string
 	inspOf := map[string]*dockerInspect{} // by container name, to find a parked container's compose service and files

@@ -529,7 +529,7 @@ func (r *Runner) Continue(ctx context.Context, p Plan) (Result, error) {
 	}
 	done := last.Done
 	if !strings.HasSuffix(last.Error, pastNoReturn) {
-		done = min(done, standing(*last))
+		done = min(done, max(standing(*last)-1, 0)) // the step whose undo failed may be half undone (some containers stopped): it is done again
 	}
 	if err := r.DB.UpdatePlan(ctx, last.ID, done, state.PlanRunning, "", r.now()); err != nil {
 		return Result{}, err
@@ -631,18 +631,19 @@ func (r *Runner) undoneUnlessKept(ctx context.Context, p Plan, done, stand, earl
 }
 
 // undone undoes the first stand steps, of which done were completed, because of why, and ends the plan: undone, or failed when an undo fails. Such a
-// record counts the steps still done, and its error names the undo that failed (standing).
+// record counts the steps still wholly done, which the one whose undo failed is not, and its error names that one (standing).
 func (r *Runner) undone(ctx context.Context, p Plan, done, stand int, why error) (Result, error) {
 	if left, err := r.undo(ctx, p, stand, why); err != nil {
-		return r.end(ctx, p, min(done, left), state.PlanFailed, errors.Join(why, err))
+		return r.end(ctx, p, min(done, left-1), state.PlanFailed, errors.Join(why, err))
 	}
 	return r.end(ctx, p, 0, state.PlanUndone, why)
 }
 
 // undo undoes the steps before failed, newest first. The failed step is not undone unless it says so (Step.UndoFailed): any other step that fails
 // must leave nothing half done that its own undo would have to put back (it is the next step's job to be safe to run again, not the failed one's
-// to be undone). It returns how many of the plan's steps still stand, and records that number after each undo, so that a plan a crash cuts short
-// here is resumed from what still stands. It goes on while Hermes stops: half an undo is neither one state nor the other.
+// to be undone). It returns how many of the plan's steps still stand, the one whose undo failed among them. Before each undo that step is recorded as
+// not done any more, so that a plan a crash cuts short here does it again when it goes on, and is undone from it when it does not. It goes on while
+// Hermes stops: half an undo is neither one state nor the other.
 func (r *Runner) undo(ctx context.Context, p Plan, failed int, why error) (int, error) {
 	ctx = context.WithoutCancel(ctx)
 	for i := failed - 1; i >= 0; i-- {
@@ -650,15 +651,15 @@ func (r *Runner) undo(ctx context.Context, p Plan, failed int, why error) (int, 
 		if s.Undo == nil {
 			continue
 		}
+		if err := r.DB.UpdatePlan(ctx, p.ID, i, state.PlanRunning, "being undone: "+why.Error(), r.now()); err != nil {
+			r.logf("plan %s: recording that step %d is being undone: %v", p.ID, i+1, err)
+		}
 		if err := s.Undo(ctx); err != nil {
 			err = fmt.Errorf("undoing step %d (%s): %w", i+1, s.Name, err)
 			r.logf("plan %s: %v", p.ID, err)
 			return i + 1, err
 		}
 		r.logf("plan %s: undid step %d: %s", p.ID, i+1, s.Name)
-		if err := r.DB.UpdatePlan(ctx, p.ID, i, state.PlanRunning, "being undone: "+why.Error(), r.now()); err != nil {
-			r.logf("plan %s: recording that step %d is undone: %v", p.ID, i+1, err)
-		}
 	}
 	return 0, nil
 }

@@ -141,8 +141,8 @@ func TestAFailedUndoNeedsAPerson(t *testing.T) {
 	if strings.Contains(strings.Join(w.did, ","), "undo pin") {
 		t.Errorf("it stops at the undo that failed: %v", w.did)
 	}
-	if p, _ := db.GetPlan(context.Background(), res.ID); p.Status != state.PlanFailed || p.Done != 3 {
-		t.Errorf("record keeps where it stopped: %+v", p)
+	if p, _ := db.GetPlan(context.Background(), res.ID); p.Status != state.PlanFailed || p.Done != 2 {
+		t.Errorf("the record counts the steps still wholly done: %+v", p)
 	}
 }
 
@@ -847,11 +847,45 @@ func TestAnUndoGoesOnWhileHermesStopsAndIsRecorded(t *testing.T) {
 	ok := func(context.Context) error { return nil }
 	res, err := r.Run(ctx, Plan{Group: "a", Kind: "promote", Steps: []Step{{Name: "a", Do: ok, Undo: look},
 		{Name: "b", Do: ok, Undo: func(c context.Context) error { stop(); return look(c) }}, {Name: "c", Do: func(context.Context) error { return errors.New("no") }}}})
-	if err != nil || res.Status != state.PlanUndone || len(seen) != 2 || seen[0] != 2 || seen[1] != 1 {
+	if err != nil || res.Status != state.PlanUndone || len(seen) != 2 || seen[0] != 1 || seen[1] != 0 {
 		t.Errorf("%+v %v, done as each undo began: %v", res, err, seen)
 	}
 	if rec, _ := db.GetPlan(context.Background(), id); rec.Status != state.PlanUndone || rec.Done != 0 {
 		t.Errorf("%+v", rec)
+	}
+}
+
+// A copy whose stop was cut short, by a crash or a failure, may be half stopped: a promotion that goes on starts it again before it waits for it.
+func TestAStepWhoseUndoDidNotEndIsDoneAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, crash := range []bool{false, true} {
+		r, _ := runner(t)
+		running, healthy := false, false
+		var starts int
+		plan := func() Plan {
+			return Plan{Group: "a", Kind: "promote", Steps: []Step{{Name: "start", Do: func(context.Context) error { running = true; starts++; return nil },
+				Undo: func(context.Context) error {
+					running = false
+					if crash {
+						panic("the host dies")
+					}
+					return errors.New("docker is gone")
+				}, Keep: func(context.Context, time.Time) (string, error) { return "it ran here", nil }},
+				{Name: "wait", Commit: true, Do: func(context.Context) error {
+					if !running || !healthy {
+						return errors.New("not healthy")
+					}
+					return nil
+				}}}}
+		}
+		func() {
+			defer func() { _ = recover() }()
+			r.Continue(ctx, plan())
+		}()
+		healthy = true
+		if res, err := r.Continue(ctx, plan()); err != nil || res.Status != state.PlanDone || starts != 2 {
+			t.Errorf("crash %v: %+v %v, started %d times", crash, res, err, starts)
+		}
 	}
 }
 

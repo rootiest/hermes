@@ -95,7 +95,14 @@ func (w *readOnlyWatch) run(ctx context.Context) {
 
 // startReadOnlyWatch watches the root file system and the one Hermes keeps its state on until ctx ends, and returns the lines for /problems.
 func startReadOnlyWatch(ctx context.Context, m *manifest.Manifest, self, home string) func(context.Context) []string {
-	w := &readOnlyWatch{host: nicknameOf(m, self), paths: []string{"/", dataDir()}, readOnly: probe.ReadOnly, send: disklessSender(m, self, home), now: time.Now}
+	data := dataDir()
+	readOnly := func(path string) bool {
+		if path == data { // the only one of the two Hermes can try a write on
+			return probe.RefusesWrites(path)
+		}
+		return probe.ReadOnly(path)
+	}
+	w := &readOnlyWatch{host: nicknameOf(m, self), paths: []string{"/", data}, readOnly: readOnly, send: disklessSender(m, self, home), now: time.Now}
 	go w.run(ctx)
 	return w.Problems
 }

@@ -478,6 +478,9 @@ func TestAStepToKeepIsNotUndoneLater(t *testing.T) {
 		if err != nil || res.ID != "a-promote-1" || res.Status != state.PlanRunning || strings.Contains(strings.Join(w.did, ","), "undo") {
 			t.Errorf("%s: it fails again, and stays to be carried on: %+v %v %v", what, res, err, w.did)
 		}
+		if again := rec.Status == state.PlanFailed || rec.Done == 1; strings.Contains(strings.Join(w.did, ","), "start") != again {
+			t.Errorf("%s: a copy that is not wholly started, or half stopped, is started: %v", what, w.did)
+		}
 		healthy = true
 		if res, err := r.Continue(ctx, plan(w)); err != nil || res.ID != "a-promote-1" || res.Status != state.PlanDone || strings.Contains(strings.Join(w.did, ","), "undo") {
 			t.Errorf("%s: carried on: %+v %v %v", what, res, err, w.did)

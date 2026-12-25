@@ -650,6 +650,7 @@ func TestALinkItsLabelAndTheEndAreChecked(t *testing.T) {
 	for name, change := range map[string]func(*Message){
 		"http":                 func(m *Message) { m.Link = "http://hermes.example.org/" },
 		"another scheme":       func(m *Message) { m.Link = "javascript:alert(1)" },
+		"a scheme in capitals": func(m *Message) { m.Link = "HTTPS://hermes.example.org/" }, // an email would leave out its button, and a page refuses it
 		"no scheme":            func(m *Message) { m.Link = "hermes.example.org/r/1" },
 		"no host":              func(m *Message) { m.Link = "https:///r/1" },
 		"a password in it":     func(m *Message) { m.Link = "https://a:b@hermes.example.org/" },

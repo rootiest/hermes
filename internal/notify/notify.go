@@ -287,14 +287,15 @@ func (e *Engine) normalize(m Message) (Message, manifest.Severity, error) {
 	return m, sev, nil
 }
 
-// checkLink bounds the link, its label and the message's end. The link goes into a header (ntfy), a page and a mail, so it is a plain https URL and nothing else.
+// checkLink bounds the link, its label and the message's end. The link goes into a header (ntfy), a page and a mail, so it is a plain https URL and nothing else,
+// its scheme in lower case, as an email's button and a page want it.
 func checkLink(m Message, now time.Time) error {
 	if m.Link != "" {
 		u, err := url.Parse(m.Link)
 		switch {
 		case len(m.Link) > maxLink:
 			return fmt.Errorf("a link is at most %d bytes", maxLink)
-		case err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.ContainsFunc(m.Link, func(r rune) bool { return r <= 0x20 || r > 0x7e }):
+		case err != nil || !strings.HasPrefix(m.Link, "https://") || u.Hostname() == "" || strings.ContainsFunc(m.Link, func(r rune) bool { return r <= 0x20 || r > 0x7e }):
 			return errors.New("a link is an https URL")
 		case u.User != nil:
 			return errors.New("a link carries no user or password")

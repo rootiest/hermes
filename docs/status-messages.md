@@ -40,6 +40,9 @@ The post comes first. A message every page refuses is not notified, and the answ
 A message can also carry a title and a link to open. `hermes status post` sets neither; `hermes status list --json` has them as `title` and `link`, and `sync` copies both. The pages
 must be a version that takes them: an older page refuses the message with `unknown field "title"`. A message without them sends neither, and works with either.
 
+Hermes's own notifications can take this way too: a notifier of `kind: app` posts them on the pages for the groups it names, with a title, sometimes a link, and an end
+([notify.md](notify.md#the-status-app)). They are messages like any other: listed, synced, and withdrawn with `delete`.
+
 A notification alone leaves no message behind: it has no id, is not in `hermes status list` and cannot be withdrawn. `hermes notify log` on the host that sent it records it.
 
 **Who sends it.** A host sends for itself, like `hermes notify`. A device, which holds no notifier credentials, asks a host: `POST /v1/status/notify` on each of `status_page.hosts`, the next only when one could not take it. The same token that posts on the page lets it, so there is nothing new to set up. The exit status is 1 when a notification could not be sent, held by a maintenance window or rate limited, and 0 when it was queued for retry; a machine that cannot send one posts nothing either. Below `critical`, a notification sent during a [maintenance window](maintenance.md) is held like any other.

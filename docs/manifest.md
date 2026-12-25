@@ -215,7 +215,8 @@ status_page:
   command_secret: status-command   # the NAME of the secret holding the slash command's token; leave out to keep the command off
 ```
 
-`command_secret` needs a mattermost notifier with `server` and `users`, which say who may use the command.
+`command_secret` needs a mattermost notifier with `server` and `users`, which say who may use the command. A notifier of `kind: app` posts to these pages with `secret`
+([below](#notifiers-and-notifications)).
 
 ### `release`
 
@@ -257,6 +258,7 @@ Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, to
 | `mqtt` | `mqtt://host:1883` | the publish topic (no wildcards) | the broker password | `user` (needs the secret, and the secret needs it; `{host}` in it is the sending host's name, so `hermes-{host}` is a broker user of its own on every host and one can be revoked alone), `payload: text` (default, what the bash alerts publish) or `json` |
 | `mattermost` | the server's `https://` URL | none | the incoming-webhook id, or with `channel` the bot's access token (required) | `channel`: post as a bot account through the REST API to this channel, a channel id or `team/channel-name` (the names in its URL; the bot must be a member), instead of to the incoming webhook; `server` and `users` for buttons ([notify.md](notify.md)) |
 | `email` | `smtps://host:465` (TLS from the first byte) or `smtp://host:587` (STARTTLS, which is then required: a server that does not offer it is refused) | none | the SMTP password | `user` (the SMTP login; needs the secret, and the secret needs it), `from` (`"Name <address>"`, required: the sender the server lets `user` send as) and `to` (the recipients, at least one) |
+| `app` | none: it posts to every page of [`status_page`](#status_page), which it needs | none | none: it uses `status_page.secret` | `to` (required): who sees it, as groups the status page's catalog names, or `public` or `signed-in` alone. It reaches the phones with the Rootiest Status app ([notify.md](notify.md#the-status-app)). At most one in a route |
 
 `notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`; each entry of `notifiers` is a notifier or a **fallback group**, a list of notifiers tried in order until one takes the message, so `[[mail, mail-resend], mattermost]` with `deliver: all` sends by email through the first mail server that takes it, and to Mattermost), `dedupe: {window: 1h}`, `rate: {per_key: 1/10m, global: 30/h}`, `relay: false` (the default is on: when no notifier of a host takes a message, the other hosts are asked to send it) and `outbox: {alert_after: 1h, expire_after: 24h}` (a message no notifier took is kept and retried; `/problems` says so after `alert_after`, and it is dropped, and counted in `/problems` for a day, after `expire_after`) and `actions: {ops: [...], ttl: 1h}` (the operations a notification may carry a button for; buttons stay switched off until M4). The severities are `info`, `notice`, `warn` and `critical`.
 
@@ -265,10 +267,12 @@ notifiers:
   ntfy:   {kind: ntfy, topic: rootiest-alerts, endpoints: ["https://ntfy.rootiest.dev", "http://100.64.0.5:8080"], secret: ntfy-token}
   mail:   {kind: email, endpoints: ["smtps://mx.example.org:465"], user: noreply@example.org, secret: mail-password,
            from: "Rootiest Hermes <noreply@example.org>", to: [owner@example.org]}
+  status-app: {kind: app, to: [admins]}   # the pages of status_page, with its secret
 notifications:
   routes:
     warn:     {notifiers: [ntfy]}
     critical: {notifiers: [ntfy, mail], deliver: all}
+    deploy-app: {notifiers: [status-app]}   # chosen by name
   dedupe: {window: 1h}
 ```
 

@@ -308,7 +308,7 @@ group served elsewhere), and serves its reports and the weekly restore check's r
 ## 10. Notifications
 
 Every alert and question goes through one function in the binary ([notify.md](notify.md)). The ways to reach the owner (ntfy, MQTT and Home
-Assistant, Mattermost, email) are declared once in the manifest, each with failover endpoints, and routes send each severity to them. Any host
+Assistant, Mattermost, email, the status app) are declared once in the manifest, each with failover endpoints, and routes send each severity to them. Any host
 can send, and any host can ask another to relay; a message that cannot be sent waits in an outbox. Questions carry signed buttons (section 5.4).
 
 ## 11. Testing

@@ -158,7 +158,7 @@ notifications:
 		"mattermost not http":     {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"mqtt://c:1\"], secret: h}"), "http or https"},
 		"user on ntfy":            {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], user: u}"), "belongs on an mqtt or email notifier"},
 		"payload on mattermost":   {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"], secret: h, payload: json}"), "belongs on an mqtt notifier"},
-		"unknown kind lists them": {withNotify("notifiers:\n  n: {kind: pager, topic: t, endpoints: [\"http://x\"]}"), "ntfy, mqtt, mattermost or email"},
+		"unknown kind lists them": {withNotify("notifiers:\n  n: {kind: pager, topic: t, endpoints: [\"http://x\"]}"), "ntfy, mqtt, mattermost, email or app"},
 	} {
 		err := parse(t, c.y).Validate()
 		if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -386,7 +386,7 @@ func TestEmailNotifier(t *testing.T) {
 		"recipient twice":                  {swap(`[a@example.org, "B <b@example.net>"]`, "[a@example.org, A@example.org]"), "listed twice"},
 		"topic on email":                   {swap("kind: email,", "kind: email, topic: t,"), "not a topic"},
 		"payload on email":                 {swap("kind: email,", "kind: email, payload: json,"), "belongs on an mqtt notifier"},
-		"to on ntfy":                       {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], to: [a@example.org]}"), "belongs on an email notifier"},
+		"to on ntfy":                       {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], to: [a@example.org]}"), "belongs on an email or app notifier"},
 		"from on mattermost":               {withNotify("notifiers:\n  n: {kind: mattermost, endpoints: [\"https://c\"], secret: hook, from: a@example.org}"), "belongs on an email notifier"},
 	} {
 		err := parse(t, c.y).Validate()
@@ -411,6 +411,46 @@ func TestMattermostChannel(t *testing.T) {
 	} {
 		err := parse(t, c.y).Validate()
 		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+func TestAppNotifier(t *testing.T) {
+	const page = "status_page: {hosts: [a, b], secret: status-messages}\n"
+	with := func(n, extra string) string { return withNotify(page + "notifiers:\n  app: " + n + "\n" + extra) }
+	for _, y := range []string{
+		with("{kind: app, to: [admins]}", ""),
+		with("{kind: app, to: [admins, home_access]}", "notifications:\n  routes:\n    deploy-app: {notifiers: [app]}"),
+		with("{kind: app, to: [public]}", ""),
+		with("{kind: app, to: [signed-in]}\n  family: {kind: app, to: [family]}", "notifications:\n  routes:\n    one: {notifiers: [app]}\n    two: {notifiers: [family]}"),
+	} {
+		if err := parse(t, y).Validate(); err != nil {
+			t.Errorf("%s: %v", y, err)
+		}
+	}
+	for name, c := range map[string]struct{ y, want string }{
+		"no status page":       {withNotify("notifiers:\n  app: {kind: app, to: [admins]}"), "the manifest has none"},
+		"no audience":          {with("{kind: app}", ""), "notifiers.app.to"},
+		"an empty audience":    {with("{kind: app, to: [\"\"]}", ""), "notifiers.app.to[0]"},
+		"a list in one":        {with("{kind: app, to: [\"admins, family\"]}", ""), "notifiers.app.to[0]"},
+		"twice":                {with("{kind: app, to: [admins, Admins]}", ""), "listed twice"},
+		"public and a group":   {with("{kind: app, to: [admins, public]}", ""), "stands alone"},
+		"signed-in and more":   {with("{kind: app, to: [signed-in, admins]}", ""), "stands alone"},
+		"endpoints":            {with("{kind: app, to: [admins], endpoints: [\"http://x\"]}", ""), "notifiers.app.endpoints"},
+		"a secret":             {with("{kind: app, to: [admins], secret: other}", ""), "notifiers.app.secret"},
+		"a topic":              {with("{kind: app, to: [admins], topic: t}", ""), "notifiers.app.topic"},
+		"a user":               {with("{kind: app, to: [admins], user: u}", ""), "notifiers.app.user"},
+		"a sender":             {with("{kind: app, to: [admins], from: a@example.org}", ""), "notifiers.app.from"},
+		"a payload":            {with("{kind: app, to: [admins], payload: json}", ""), "notifiers.app.payload"},
+		"a server":             {with("{kind: app, to: [admins], server: a}", ""), "server and users belong"},
+		"users":                {with("{kind: app, to: [admins], users: {abcdefghijklmnopqrstuvwxyz: r}}", ""), "server and users belong"},
+		"a channel":            {with("{kind: app, to: [admins], channel: t/c}", ""), "notifiers.app.channel"},
+		"two in one route":     {with("{kind: app, to: [admins]}\n  family: {kind: app, to: [family]}", "notifications:\n  routes:\n    warn: {notifiers: [app, family], deliver: all}"), "a page takes a message once"},
+		"an audience for ntfy": {withNotify("notifiers:\n  n: {kind: ntfy, topic: t, endpoints: [\"http://x\"], to: [admins]}"), "belongs on an email or app notifier"},
+		"an unknown kind":      {withNotify("notifiers:\n  n: {kind: pager, endpoints: [\"http://x\"]}"), "email or app"},
+	} {
+		if err := parse(t, c.y).Validate(); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want a problem naming %q, got %v", name, c.want, err)
 		}
 	}

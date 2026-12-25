@@ -727,7 +727,11 @@ home's receive: the invariants hold every minute and the group ends where it sho
   is resumed; a plan that failed past its point of no return is carried on from the step that failed, never started again (a failback started
   afresh after the home had served moved stale data over it: writes lost); a plan that failed short of it (an undo failed) stops every new plan of
   its kind until a person has looked (`ErrNeedsPerson`). A named plan asked again (the home's receive) carries on the same way.
-- *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`).
+- *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`). A promotion sets
+  its marker again the same way, so that no copy starts without it.
+- *Hermes stopping is not a failure* (2026-12-25): a plan whose context is cancelled undoes nothing and stays `running` for the next start, and the
+  decider says nothing about it. An undo that has begun is finished first, and records each step it undoes. The replica installs nothing over a
+  copy of the group that runs on its backup, marker or not.
 - *The fence* (docs/rollout/failover.md's continuous boot guard, `internal/fence`) leaves a home alone once its receive of the current promotion's
   data has begun (`ReceiveHolds`): the backup's marker is still there until the failback clears it, and fencing then would stop the copies that
   serve.

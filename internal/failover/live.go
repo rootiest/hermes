@@ -143,7 +143,11 @@ type Live struct {
 	AskOnly func(ctx context.Context, st State) string
 	Now     func() time.Time
 	Logf    func(string, ...any)
+	// Grace is how long Run lets a run in progress go on once its context has ended (Hermes stops), so that a plan can finish; one that does not is
+	// left as a crash leaves it. 0: not at all.
+	Grace time.Duration
 
+	stop       context.Context // Run's own context: once it has ended nothing is judged or begun
 	lastObs    string
 	lastTier   string // why the last run was held by Tier ("" when it was not)
 	lastMarker *bool
@@ -162,7 +166,10 @@ func (l *Live) now() time.Time {
 	return time.Now().UTC()
 }
 
+func (l *Live) stopping() bool { return l.stop != nil && l.stop.Err() != nil }
+
 func (l *Live) record(ctx context.Context, kind, detail string) {
+	ctx = context.WithoutCancel(ctx) // what happened is recorded, also while Hermes stops
 	if err := l.DB.RecordFailoverEvent(ctx, state.FailoverEvent{Group: l.Group, At: l.now(), Kind: kind, Detail: detail}); err != nil && l.Logf != nil {
 		l.Logf("live: group %s: recording %s: %v", l.Group, kind, err)
 	}
@@ -227,7 +234,14 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		}
 	} else {
 		l.lastDrill = ""
-		o = l.Observe(ctx)
+		look := ctx
+		if l.stop != nil {
+			look = l.stop
+		}
+		o = l.Observe(look)
+	}
+	if l.stopping() {
+		return nil // the checks were cut short: they say nothing about the home
 	}
 	if txt := o.String(); txt != l.lastObs {
 		l.lastObs = txt
@@ -272,15 +286,17 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		o.AskOnly = l.AskOnly(ctx, st)
 	}
 	next := Step(cfg, st, o, l.now(), fx)
-	if !drilling {
+	if !drilling && !l.stopping() {
 		l.reconcileQuiesced(ctx, next)
 	}
-	l.repairDegraded(ctx, next)
+	if !l.stopping() {
+		l.repairDegraded(ctx, next)
+	}
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
-	return l.DB.SaveShadow(ctx, LiveStateKey(l.Group), b, l.now())
+	return l.DB.SaveShadow(context.WithoutCancel(ctx), LiveStateKey(l.Group), b, l.now())
 }
 
 // RepairEvery is how soon the first repair of a degraded promotion is tried, and the pause it doubles from.
@@ -382,11 +398,15 @@ func (l *Live) runSafely(ctx context.Context) (err error) {
 	return l.RunOnce(ctx)
 }
 
-// Run runs every LiveEvery until ctx ends.
+// Run runs every LiveEvery until ctx ends; a plan in progress then has Grace to finish.
 func (l *Live) Run(ctx context.Context) {
+	l.stop = ctx
+	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(l.Grace, cancel) })()
 	failing := ""
 	for {
-		err := l.runSafely(ctx)
+		err := l.runSafely(run)
 		switch {
 		case err != nil && err.Error() != failing:
 			failing = err.Error()
@@ -440,6 +460,9 @@ func (e *liveEffects) Promote() error { return e.act(KindPromote, e.l.Do.Promote
 func (e *liveEffects) Failback() error { return e.act(KindFailback, e.l.Do.Failback) }
 
 func (e *liveEffects) act(kind Kind, do func(context.Context) error) error {
+	if e.l.stopping() {
+		return ErrStopped
+	}
 	e.l.record(e.ctx, string(kind), "running the "+string(kind)+" plan")
 	if err := do(e.ctx); err != nil {
 		var dp *DegradedPromotion
@@ -452,6 +475,10 @@ func (e *liveEffects) act(kind Kind, do func(context.Context) error) error {
 			e.l.repairNext, e.l.lastNagged = e.l.now().Add(RepairEvery), e.l.now()
 			e.l.record(e.ctx, "notify", "degraded: "+serviceNames(dp.Failed))
 			return nil
+		}
+		if errors.Is(err, ErrStopped) {
+			e.l.record(e.ctx, string(kind), "the "+string(kind)+" plan was cut short: "+err.Error())
+			return err
 		}
 		e.l.record(e.ctx, string(kind), "the "+string(kind)+" plan failed: "+err.Error())
 		return err

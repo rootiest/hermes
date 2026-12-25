@@ -536,3 +536,70 @@ func TestAHeldDeciderForgetsAPromotionItNoLongerHolds(t *testing.T) {
 		t.Errorf("no failback of a copy it no longer holds: %d failbacks, state %+v", r.w.failed, st)
 	}
 }
+
+// liveRun runs the decider's loop with the home down and the request allowed, stops it once its promotion is under way, and waits for the loop to end.
+func liveRun(t *testing.T, grace time.Duration, promote func(ctx context.Context, stop func()) error) (State, *drillWorld) {
+	t.Helper()
+	r := newLiveRig(t)
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.w.notes = nil
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r.l.Grace = grace
+	r.l.Do.Promote = func(ctx context.Context) error { r.w.promoted++; return promote(ctx, stop) }
+	done := make(chan struct{})
+	go func() { r.l.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the loop did not end")
+	}
+	raw, _, err := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	var st State
+	if err != nil || json.Unmarshal(raw, &st) != nil {
+		t.Fatalf("%s %v", raw, err)
+	}
+	return st, r.w
+}
+
+func TestAStopLetsAPromotionUnderWayFinish(t *testing.T) {
+	st, w := liveRun(t, time.Minute, func(ctx context.Context, stop func()) error {
+		stop()
+		time.Sleep(50 * time.Millisecond)
+		return ctx.Err()
+	})
+	if !st.Promoted || len(w.notes) != 1 || !strings.Contains(w.notes[0].Title, "took over") {
+		t.Errorf("finished, saved and told: %+v %+v", st, w.notes)
+	}
+}
+
+func TestAPromotionThatOutlastsAStopIsNoFailure(t *testing.T) {
+	st, w := liveRun(t, 10*time.Millisecond, func(ctx context.Context, stop func()) error {
+		stop()
+		<-ctx.Done()
+		return errors.Join(ErrStopped, ctx.Err())
+	})
+	if st.Promoted || st.Promote == nil || st.PromoteFails != 0 || !st.PromoteRetry.IsZero() || len(w.notes) != 0 {
+		t.Errorf("the request stands for the next start, and nothing is said: %+v %+v", st, w.notes)
+	}
+}
+
+func TestAStoppingDeciderJudgesAndBeginsNothing(t *testing.T) {
+	r := newLiveRig(t)
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	ctx, stop := context.WithCancel(context.Background())
+	r.l.stop = ctx
+	r.minutes(t, 2)
+	before, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	stop()
+	r.minutes(t, 10)
+	after, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	if string(before) != string(after) || len(r.w.asks) != 0 {
+		t.Errorf("checks cut short by the stop are not an outage: %s, then %s, %+v", before, after, r.w.asks)
+	}
+}

@@ -65,6 +65,31 @@ func TestACrashAtEveryStepOfThePromotion(t *testing.T) {
 	})
 }
 
+// Hermes stopped by a deploy in the middle of a step, and back at once: the plan goes on where it was, the marker is there whenever a copy runs,
+// and no one is told of a failure.
+func TestAStopAtEveryStepOfAPlan(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "STOP: "), "Hermes was stopped")
+		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Marker && w.Moved() && w.Epoch == 2, "promoted once, with its marker")
+		traced(t, w, !hasNote(w, "Heracles failover blocked"), "a stop is not a failure")
+	}
+	everyStep(t, "a stop in the promotion", func(k int) (*World, int) {
+		w := promoted(func(w *World) { w.StopIn = k })
+		return w, w.StopIn
+	})
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "STOP: "), "Hermes was stopped")
+		atHomeWithEverything(t, w)
+		traced(t, w, !hasNote(w, "Failback to Atlas failed"), "a stop is not a failure")
+	}
+	everyStep(t, "a stop in the failback", func(k int) (*World, int) {
+		w := failedBack(func(w *World) { w.StopIn = k })
+		return w, w.StopIn
+	})
+}
+
 // failedBack runs a promotion then a failback of group A (atlas back at 15, the owner allowing at once), with the injection set once promoted.
 func failedBack(mod func(*World), events ...Event) *World {
 	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })

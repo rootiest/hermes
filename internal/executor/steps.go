@@ -189,10 +189,11 @@ func (s *Steps) PointTarget(target, addr, host, back string) Step {
 	return st
 }
 
-// SetMarker creates the promoted marker (the boot guards, the pulls and the heartbeats read it); undone by removing it.
+// SetMarker creates the promoted marker (the boot guards, the pulls and the heartbeats read it); undone by removing it. A resumed plan sets it
+// again before it goes on: no copy is started here without it.
 func (s *Steps) SetMarker(marker string) Step {
 	p := s.path(marker)
-	return Step{Name: "set the promoted marker " + marker,
+	return Step{Name: "set the promoted marker " + marker, Redo: true,
 		Do:   func(context.Context) error { return s.mark(p) },
 		Undo: func(context.Context) error { return removeIfThere(p) }}
 }

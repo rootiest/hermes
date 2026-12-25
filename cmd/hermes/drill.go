@@ -94,8 +94,11 @@ func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (execut
 	if err != nil {
 		return err
 	}
+	if errors.Is(res.Err, executor.ErrStopped) {
+		return fmt.Errorf("%w (%w)", failover.ErrStopped, res.Err)
+	}
 	if res.Status != state.PlanDone {
-		return fmt.Errorf("the plan ended %s: %v", res.Status, res.Err)
+		return fmt.Errorf("the plan ended %s: %w", res.Status, res.Err)
 	}
 	if len(res.Degraded) > 0 { // done and promoted, but some services did not start
 		return &failover.DegradedPromotion{Failed: failureSteps(res.Degraded)}

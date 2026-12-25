@@ -100,6 +100,9 @@ start docker/portainer`
 			t.Errorf("%s is undone if the promotion fails before it serves", s.Name)
 		}
 	}
+	if !p.Steps[3].UndoFailed || p.Steps[5].UndoFailed {
+		t.Error("a first start that fails part way stops what it started; the starts after the point of no return are not undone")
+	}
 	p, _ = PromotePlan(Backup{M: m, Group: "b", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
 	if got := names(p); got != "pin the heracles pool\nset the promoted marker docker/failover/PROMOTED-REV\nstart docker/hub (hub-support)\nwait for hub-support to be healthy <" {
 		t.Errorf("group b: the hub's standby container only:\n%s", got)
@@ -341,6 +344,34 @@ func TestAskingTheHomeToReceive(t *testing.T) {
 
 	if err := AskReceive(a, "atlas", "a", time.Second, time.Second, nil).Do(context.Background()); err == nil || !strings.Contains(err.Error(), "not in a plan") {
 		t.Error("outside a plan there is no name for the request")
+	}
+}
+
+// A plan resumed at its request to the home may have been heard before the restart: a home that does not answer now is not taken for one that
+// never had the request, so the copies here are not started beside it.
+func TestAResumedRequestToASilentHomeUndoesNothing(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	undone := false
+	a := &fakeAsker{answers: []api.ReceiveStatus{{Status: "running"}}}
+	plan := func(sleep func(context.Context, time.Duration) error) executor.Plan {
+		return executor.Plan{Group: "a", Kind: KindFailback, Steps: []executor.Step{
+			{Name: "stop the copies", Do: func(context.Context) error { return nil }, Undo: func(context.Context) error { undone = true; return nil }},
+			AskReceive(a, "atlas", "a", 3*time.Second, time.Second, sleep)}}
+	}
+	r := &executor.Runner{DB: db}
+	if res, err := r.Run(ctx, plan(func(ctx context.Context, _ time.Duration) error { stop(); return ctx.Err() })); err != nil || !errors.Is(res.Err, executor.ErrStopped) || undone {
+		t.Fatalf("stopped while it waits: %+v %v %v", res, err, undone)
+	}
+	down := errors.New("connection refused")
+	a.calls, a.errs = nil, []error{down, down, down, down}
+	res, err := r.Continue(context.Background(), plan(func(context.Context, time.Duration) error { return nil }))
+	if err != nil || res.Status != state.PlanFailed || undone || !strings.Contains(res.Err.Error(), "may be serving") {
+		t.Errorf("%+v %v %v", res, err, undone)
 	}
 }
 

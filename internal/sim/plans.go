@@ -24,6 +24,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -190,6 +191,14 @@ func (w *World) guard(p executor.Plan, home bool, d *decider) executor.Plan {
 					panic(crashed{})
 				}
 			}
+			if !home && w.StopIn > 0 {
+				if w.StopIn--; w.StopIn == 0 {
+					w.logf("STOP: the decider's Hermes is stopped as %s begins", name)
+					w.stopPlan()
+					w.restarted(d)
+					return ctx.Err()
+				}
+			}
 			if !home && w.BrokenStep != "" && strings.HasPrefix(name, "start ") && strings.Contains(name, w.BrokenStep) {
 				if w.brokenLogged != w.Minute {
 					w.brokenLogged = w.Minute
@@ -271,7 +280,9 @@ func (w *World) runPlan(d *decider, kind string) (err error) {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	w.stopPlan = stop
 	if running, _ := d.db.RunningPlan(ctx, p.group); running != nil {
 		if running.Kind != kind {
 			return fmt.Errorf("a %s is still running", running.Kind)
@@ -289,6 +300,9 @@ func (w *World) runPlan(d *decider, kind string) (err error) {
 	res, err := (&executor.Runner{DB: d.db, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Continue(ctx, w.guard(plan, false, d))
 	if err != nil {
 		return err
+	}
+	if errors.Is(res.Err, executor.ErrStopped) {
+		return failover.ErrStopped
 	}
 	if res.Status != state.PlanDone {
 		w.logf("the %s plan ended %s: %v", kind, res.Status, res.Err)

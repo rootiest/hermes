@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
@@ -44,6 +45,11 @@ func liveSeverity(n failover.Note) string {
 	return string(manifest.SeverityWarn)
 }
 
+// liveGrace is how long a stopping Hermes waits for a promotion or failback in progress: the home of a failback reads its data from this daemon, and a
+// plan that ends needs no carrying on by a release that may build it otherwise. One that takes longer is left to be resumed. It runs beside
+// updateGrace and must stay, with it, inside the unit's TimeoutStopSec (deploy/hermes.service).
+const liveGrace = 10 * time.Minute
+
 // startLive runs the live decider of each real group this host decides and is the first backup of. A group is judged only once `hermes failover
 // takeover` has taken it over from its bash watcher (the takeover file); until then the runner does nothing and the shadow keeps recording.
 func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine, lender *replicate.Lender) func() {
@@ -65,6 +71,8 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 		log.Printf("live: %v; it cannot take groups over", err)
 		return func() {}
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	var running sync.WaitGroup
 	for _, name := range groups {
 		marker := m.GroupMarker(name)
 		if !filepath.IsAbs(marker) {
@@ -81,13 +89,14 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
 			ReadyFile: failover.ReadyPath(dataDir(), name), DrillFile: failover.DrillPath(dataDir(), name), QuiescedFile: failover.QuiescedPath(dataDir(), name),
 			Tier: tierFor(m, name, self, marker, db, liveTierProbes(m, name, home)), AskOnly: askOnlyFor(m, name, self, db, time.Now),
-			NoPool: probes.Pool == ""}
+			NoPool: probes.Pool == "", Grace: liveGrace}
 		until := "until then the shadow only records"
 		if m.Decider(name) != self {
 			until = "until then nothing is decided here (a later decider runs no shadow)"
 		}
 		log.Printf("live: group %s: this host decides it for real once `hermes failover takeover %s` has taken it over; %s", name, name, until)
-		go l.Run(ctx)
+		running.Add(1)
+		go func() { defer running.Done(); l.Run(ctx) }()
 	}
-	return func() { db.Close() }
+	return sync.OnceFunc(func() { cancel(); running.Wait(); db.Close() })
 }

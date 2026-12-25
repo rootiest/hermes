@@ -173,8 +173,8 @@ func TailnetURL(m *manifest.Manifest) func(string) string {
 // AskReceive asks the home to receive the group's data, named after this plan, and waits for its receive to end (failback-*.sh's ssh to the
 // forced-command key). Done passes; undone or refused (the home put its data back, or never began) fails, and this plan is undone: the backup's
 // copies start again. A receive that failed after the home began to serve ends this plan without undoing it (two writers otherwise), and so
-// does a home that stops answering after it has answered once, since it may be serving; a home that never answered is taken not to have the
-// request, and this plan is undone.
+// does a home that stops answering after it has answered once, since it may be serving, or one a plan resumed at this step cannot reach; a home that
+// never answered is taken not to have the request, and this plan is undone.
 func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep func(context.Context, time.Duration) error) executor.Step {
 	return executor.Step{Name: fmt.Sprintf("ask %s to receive group %s's data, and wait", home, group), Do: func(ctx context.Context) error {
 		if sleep == nil {
@@ -191,7 +191,8 @@ func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep fu
 		if ref == "" {
 			return errors.New("not in a plan: the request is named after it")
 		}
-		heard, asked := false, false
+		// a plan resumed at this step may have asked before the restart: a home that does not answer now may be serving
+		heard, asked := executor.Again(ctx), false
 		var last error
 		for waited := time.Duration(0); ; waited += every {
 			var st api.ReceiveStatus
@@ -425,7 +426,15 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	for _, id := range b.stopHere(g) {
 		steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
 	}
-	steps = append(steps, b.startCopies(g)...)
+	copies := b.startCopies(g)
+	for i := range copies {
+		// a start that fails part way leaves some of its containers running, and the undo clears the marker that keeps the replica off their data
+		copies[i].UndoFailed = copies[i].Undo != nil
+		if copies[i].Commit {
+			break
+		}
+	}
+	steps = append(steps, copies...)
 	if target != "" && p != "" {
 		// while a load balancer answers for the target, the pin routes and the record only follows (for when the load balancer goes): last, and
 		// a failure is the plan's to report, not to undo the promotion for

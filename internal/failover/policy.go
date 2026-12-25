@@ -111,6 +111,10 @@ const (
 	StatusCancelled    = "cancelled"
 )
 
+// ErrStopped is what an effect returns when Hermes stops before its plan has ended (or as it would begin): nothing failed, nothing is said, and the
+// next start's run comes to the same decision and carries the plan on.
+var ErrStopped = errors.New("Hermes is stopping: the plan is carried on at the next start")
+
 // Effects is everything the policy does to the world.
 type Effects interface {
 	NewID() string
@@ -409,7 +413,12 @@ func (m *machine) promote(why string, n int) {
 		return // a failed promotion waits out its backoff; the request stands
 	}
 	m.logf("down %d min: promoting (%s)", n, why)
-	if err := m.fx.Promote(); err != nil {
+	err := m.fx.Promote()
+	if errors.Is(err, ErrStopped) {
+		m.logf("promotion: %v", err)
+		return
+	}
+	if err != nil {
 		// the request stands, so it is tried again, after a backoff (hermes #94; core.sh tried every run, with a notice each time)
 		m.s.PromoteFails++
 		wait := promoteBackoff(m.s.PromoteFails)
@@ -433,7 +442,12 @@ func (m *machine) failback(why string, n int) {
 	m.logf("healthy %d min: failing back (%s)", n, why)
 	m.fx.Notify(Note{Title: "Moving " + m.c.What + " back to " + m.c.Home, Priority: "default", Tags: []string{"arrows_counterclockwise"},
 		Body: fmt.Sprintf("Starting now (%s). Expect a short interruption.", why)})
-	if err := m.fx.Failback(); err != nil {
+	err := m.fx.Failback()
+	if errors.Is(err, ErrStopped) {
+		m.logf("failback: %v", err)
+		return
+	}
+	if err != nil {
 		m.logf("failback failed: %v", err)
 		m.fx.Notify(Note{Title: "Failback to " + m.c.Home + " failed", Priority: "high", Tags: []string{"warning"},
 			Body: fmt.Sprintf("%s is still serving %s (%v). It will try again after the next reminder interval.", m.c.Backup, m.c.What, err)})

@@ -18,14 +18,13 @@ way to say "I am working on this host" so planned restarts, deploys and reboots 
 - **Hold, not delay.** A held message is logged with the status `held` and is gone: it is not queued and not replayed when the window ends. A held alert about
   something that is still wrong is raised again by the thing that raises it (the check runs every minute); one about something that fixed itself is exactly the
   noise the window is for.
-- **What is not held.** These are sent as usual, window or not:
+- **What is not held.** Three things are sent as usual, window or not:
 
   | Message | Why it goes through |
   |---|---|
   | severity `critical` | a failover, a full disk, a silent witness: a planned restart must not hide a real one |
   | a message with buttons (`actions`) | it is a question the owner has to answer; holding it would stall a failover decision |
   | a message with a link to open | the request to approve a deploy ([passkey-deploys.md](passkey-deploys.md)): it expires in minutes |
-  | how such a deploy ended, on the manifest's `release.channels` | the owner approved it and is waiting to hear |
   | a message another host *relayed* here | that host chose to send it and reached this one only because its own channels failed; it is not about this host's work |
 
 - **Fail open.** A missing, expired, empty or unreadable window file is no window. An alert wrongly sent costs a glance; one wrongly held can cost an outage. The

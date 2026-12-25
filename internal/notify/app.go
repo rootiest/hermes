@@ -19,7 +19,7 @@ import (
 
 const (
 	// appFor is how long a message that says no end stays on the status page: it is a notification, not a post to keep there.
-	appFor = 24 * time.Hour
+	appFor = 6 * time.Hour
 	// probeFor is how long the message of `hermes notify check --send` stays there.
 	probeFor = 5 * time.Minute
 

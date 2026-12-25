@@ -98,7 +98,7 @@ the channels it would use.
   taken.
 - Once the request is approved, rejected or withdrawn, the message is taken back from the status page, and with it the app's notification. When nobody
   answers it goes by itself when the request expires. An email or a push message stays: its link then leads to a page that says how it ended, or that there
-  is no such request.
+  is no such request. How the deploy ended stays in the app for 6 hours.
 
 Without `release.channels` both messages go by severity, the request at `warn` and the result at `notice`, as one message each, and a maintenance window
 holds the result.

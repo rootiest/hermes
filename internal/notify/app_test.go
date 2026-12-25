@@ -179,10 +179,10 @@ func TestAppPostsToEveryPage(t *testing.T) {
 
 func TestAppMessageFitsThePage(t *testing.T) {
 	a := &AppAdapter{To: []string{"public"}, At: t0.Add(300 * time.Millisecond)}
-	// no link and no end: it leaves the page by itself after a day, and a page older than title and link is sent neither when there is neither
+	// no link and no end: it leaves the page by itself after six hours, and a page older than title and link is sent neither when there is neither
 	m := a.message(Message{ID: "h1-0123456789", Severity: "info", Body: "just\ta\nbody\x00 with\x1b[1m control"})
 	b, _ := json.Marshal(m)
-	if m.Text != "just a body with [1m control" || !m.At.Equal(t0) || !m.Until.Equal(t0.Add(24*time.Hour)) || strings.Contains(string(b), `"title"`) || strings.Contains(string(b), `"link"`) {
+	if m.Text != "just a body with [1m control" || !m.At.Equal(t0) || !m.Until.Equal(t0.Add(6*time.Hour)) || strings.Contains(string(b), `"title"`) || strings.Contains(string(b), `"link"`) {
 		t.Errorf("%s", b)
 	}
 	// no body: the title is the text too

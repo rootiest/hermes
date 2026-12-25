@@ -528,20 +528,16 @@ func (a *pairAgent) rollback(ctx context.Context, req api.PairRequest) (pairAppl
 	} else if rec == nil || rec.Status != state.PlanDone {
 		return pairApplied{}, fmt.Errorf("the update %s did not commit here: there is nothing to take back", upd)
 	}
-	// as applyOne: once started it runs to its end
-	res, err := (&executor.Runner{DB: db, KillSwitch: a.killed}).Run(context.WithoutCancel(ctx), a.updater.RollbackPlanFor(id, upd, items))
+	p := pendingOf(id, items)
+	p.Of = upd
+	record := func(detail string) { a.record(ctx, db, req.Service, detail+" (pair update "+req.Pair+")") }
+	res, err := takeBack(ctx, a.updater, &executor.Runner{DB: db, KillSwitch: a.killed}, record, filepath.Join(a.data, rollbackPendingPrefix+req.Service+".json"), p)
 	if err != nil {
 		return pairApplied{Plan: id, Status: pairRefused, Error: err.Error()}, nil
 	}
 	ans := pairApplied{Plan: id, Status: res.Status}
 	if res.Err != nil {
 		ans.Error = res.Err.Error()
-	}
-	if res.Status == state.PlanDone {
-		a.record(ctx, db, req.Service, fmt.Sprintf("taken back from the update %s, which committed here, because a copy after it failed (pair update %s): "+
-			"it runs %s again on its data from before", upd, req.Pair, update.Short(items[0].OldID)))
-	} else {
-		a.record(ctx, db, req.Service, fmt.Sprintf("the rollback %s of the update %s failed and needs a person (pair update %s): %s", id, upd, req.Pair, ans.Error))
 	}
 	return ans, nil
 }

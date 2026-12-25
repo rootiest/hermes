@@ -52,7 +52,7 @@ func (g *phaseGate) isStopping() bool {
 	return g.stopping
 }
 
-// wait waits until no phase runs, at most d, and lets none begin after it: false when one still runs.
+// wait waits until no phase runs, at most d, and lets none begin after it, a copy's rollback neither: false when one still runs.
 func (g *phaseGate) wait(d time.Duration) bool {
 	g.mu.Lock()
 	g.stopping = true
@@ -68,6 +68,9 @@ func (g *phaseGate) wait(d time.Duration) bool {
 	case <-idle:
 		return true
 	case <-time.After(d):
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.closed, g.idle = true, nil
 		return false
 	}
 }

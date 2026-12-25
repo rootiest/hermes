@@ -148,7 +148,7 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 	for _, u := range rep.Interrupted { // carried on first, so they are items even when nothing else has an update
 		for _, it := range u.Pending.all() {
 			resumed[itemLabel(it)] = true
-			p.Items = append(p.Items, tasks.Item{Kind: "update", ID: itemLabel(it), Reason: "carries on the interrupted update: " + updateWhat(u.Group, it)})
+			p.Items = append(p.Items, tasks.Item{Kind: "update", ID: itemLabel(it), Reason: "carries on the interrupted " + u.Pending.what() + ": " + updateWhat(u.Group, it)})
 		}
 	}
 	for _, hp := range rep.Plans {

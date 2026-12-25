@@ -29,6 +29,21 @@ const updateLocalUsage = `usage: hermes update [--dry-run] [--json] [--manifest 
 // localPendingPrefix starts the file that holds the update of a service outside the groups while its plan runs (beside update-<group>.json).
 const localPendingPrefix = "update-service-"
 
+// rollbackPendingPrefix starts the file that holds the rollback of a live pair's copy while its plan runs. An older Hermes does not know it, and must not
+// take it for an update.
+const rollbackPendingPrefix = "rollback-service-"
+
+// localPendings are the pending files of the services outside the groups.
+func localPendings() []string {
+	var out []string
+	for _, prefix := range []string{localPendingPrefix, rollbackPendingPrefix} {
+		files, _ := filepath.Glob(filepath.Join(dataDir(), prefix+"*.json"))
+		out = append(out, files...)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func localPendingPath(service string) string {
 	return filepath.Join(dataDir(), localPendingPrefix+service+".json")
 }
@@ -347,9 +362,7 @@ func localProblems(ctx context.Context, db *state.DB, service string) []string {
 // never started.
 func (l *localUpdate) resume(ctx context.Context, stdout, stderr io.Writer) int {
 	runner, code := l.runner(), 0
-	files, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*.json"))
-	sort.Strings(files)
-	for _, f := range files {
+	for _, f := range localPendings() {
 		b, err := os.ReadFile(f)
 		var p pendingUpdate
 		if err == nil {
@@ -369,12 +382,16 @@ func (l *localUpdate) resume(ctx context.Context, stdout, stderr io.Writer) int 
 			_ = os.Remove(f) // its plan never started: it is planned afresh
 			continue
 		}
-		if stopBefore(ctx, "the interrupted update of "+labels(p.all()), stderr) {
+		if stopBefore(ctx, "the interrupted "+p.what()+" of "+labels(p.all()), stderr) {
 			return 1
 		}
-		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
+		fmt.Fprintf(stdout, "carrying on the %s of %s that was interrupted (plan %s)\n", p.what(), labels(p.all()), p.ID)
 		// the others are still carried on, however this one ends: a service one of them stopped is down until then
-		switch applyOne(ctx, l.updater, runner, l.record(ctx, p.Item.Service), f, p, stdout, stderr) {
+		apply := applyOne
+		if p.Of != "" {
+			apply = resumeTakeBack
+		}
+		switch apply(ctx, l.updater, runner, l.record(ctx, p.Item.Service), f, p, stdout, stderr) {
 		case updApplied:
 		case updRolledBack:
 			if code == 0 {
@@ -385,6 +402,27 @@ func (l *localUpdate) resume(ctx context.Context, stdout, stderr io.Writer) int 
 		}
 	}
 	return code
+}
+
+// resumeTakeBack carries on the rollback of a pair's copy that was cut off, and says how it ended as applyOne does: updRolledBack when the copy runs its
+// version from before.
+func resumeTakeBack(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) string {
+	res, err := takeBack(ctx, u, runner, record, pending, p)
+	if err == nil && res.Status == state.PlanDone {
+		fmt.Fprintf(stdout, "%s is taken back to its version from before (plan %s)\n", labels(p.all()), p.ID)
+		for _, it := range p.all() {
+			reportOf(ctx).outcome(u.Group, it, updRolledBack, "taken back, since another copy of its pair could not be updated (plan "+p.ID+")")
+		}
+		return updRolledBack
+	}
+	if err == nil {
+		err = res.Err
+	}
+	fmt.Fprintf(stderr, "hermes: taking %s back failed (plan %s): %v\n", labels(p.all()), p.ID, err)
+	for _, it := range p.all() {
+		reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("its rollback did not end (plan %s): %v", p.ID, err))
+	}
+	return updFailed
 }
 
 func (l *localUpdate) runner() *executor.Runner {

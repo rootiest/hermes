@@ -21,6 +21,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
 const (
@@ -92,7 +93,7 @@ func failoverPlans(args []string, stdout, stderr io.Writer) int {
 	tw.Flush()
 	for _, p := range plans {
 		if p.Error != "" && (p.Status == state.PlanFailed || p.Status == state.PlanRunning) {
-			fmt.Fprintf(stdout, "%s: %s\n", p.ID, strings.ReplaceAll(p.Error, "\n", "; "))
+			fmt.Fprintf(stdout, "%s: %s\n", p.ID, strings.ReplaceAll(executor.ErrorText(p.Error), "\n", "; "))
 		}
 	}
 	return 0
@@ -226,6 +227,10 @@ func failoverResolve(args []string, stdout, stderr io.Writer) int {
 	p, err := db.GetPlan(ctx, rest[0])
 	if err != nil || p == nil {
 		fmt.Fprintf(stderr, "hermes: no plan %q here (hermes failover plans)\n", rest[0])
+		return 1
+	}
+	if isUpdatePlan(*p) {
+		fmt.Fprintf(stderr, "hermes: plan %s is an update's: `hermes update resolve %s` releases it\n", p.ID, strings.TrimPrefix(p.Group, update.LocalPrefix))
 		return 1
 	}
 	g, ok := m.FailoverGroups[p.Group]

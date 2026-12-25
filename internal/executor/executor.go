@@ -15,7 +15,8 @@
 // finish. An undo is the exception: once begun it is carried to its end. The record says that it has begun, why, and what still stands, so a resume
 // finishes an undo that a crash cut short and never turns it round into going forward, but for one case: a step that still stands and must be kept
 // (Step.Keep) is done again, and the plan goes forward from it. This is the same for every kind of plan. What differs is who resumes it: the
-// decider a promotion or a failback, the backup's next request a receive, Hermes after its start (or the next hermes update) an update.
+// decider a promotion or a failback, the backup's next request a receive, Hermes after its start (or the next hermes update) an update or the rollback of
+// a pair's copy.
 package executor
 
 import (
@@ -545,6 +546,43 @@ func (r *Runner) Abandon(ctx context.Context, p Plan, why string, force bool) (R
 	}
 	r.logf("plan %s: undoing what stands of it: %s", rec.ID, why)
 	return r.undoLeft(ctx, p, *rec, errors.New(why))
+}
+
+// Withdraw undoes what stands of the recorded plan p.ID, for a caller whose plan ends without its reason to exist (an update of a group that another host
+// serves by now): p has the recorded plan's steps, and its undos may do less than those the plan was run with. An undo that fails is not a person's
+// here: the plan stays running, being undone, and the caller asks again.
+func (r *Runner) Withdraw(ctx context.Context, p Plan, why string) (Result, error) {
+	if err := r.mayRun(ctx); err != nil {
+		return Result{}, err
+	}
+	rec, err := r.DB.GetPlan(ctx, p.ID)
+	switch {
+	case err != nil:
+		return Result{}, err
+	case rec == nil:
+		return Result{}, fmt.Errorf("no plan %s is recorded", p.ID)
+	case rec.Kind != p.Kind || !slices.Equal(rec.Steps, p.Names()):
+		return Result{}, fmt.Errorf("%w: recorded %s %v, given %s %v", ErrChanged, rec.Kind, rec.Steps, p.Kind, p.Names())
+	}
+	switch left, kept, err := r.left(ctx, p, *rec); {
+	case err != nil:
+		return Result{}, err
+	case left == LeftNothing:
+		return Result{}, fmt.Errorf("plan %s ended %s: there is nothing to undo", rec.ID, rec.Status)
+	case left == LeftBegun:
+		return Result{}, fmt.Errorf("plan %s is not undone: %s", rec.ID, kept)
+	}
+	r.logf("plan %s: withdrawing it: %s", rec.ID, why)
+	res, err := r.undoLeft(ctx, p, *rec, errors.New(why))
+	if err != nil || res.Status != state.PlanFailed {
+		return res, err
+	}
+	kept := context.WithoutCancel(ctx)
+	if rec, err = r.DB.GetPlan(kept, p.ID); err == nil && rec != nil {
+		err = r.DB.UpdatePlan(kept, p.ID, rec.Done, state.PlanRunning, encodeUndoing(Failure{Step: res.Step, Err: firstLine(rec.Error)}), r.now())
+	}
+	res.Status, res.Err = state.PlanRunning, errors.Join(res.Err, err)
+	return res, nil
 }
 
 // undoLeft undoes what stands of a recorded plan, now, and ends it: because of why, or of what its undo had begun for.

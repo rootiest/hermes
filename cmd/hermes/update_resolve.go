@@ -10,9 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/update"
@@ -79,11 +82,11 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 	}
 	p := plans[0]
 	if !isUpdatePlan(p) {
-		fmt.Fprintf(stderr, "hermes: what holds %s is not an update: plan %s, a %s that is %s (`hermes failover status`)\n", target, p.ID, p.Kind, p.Status)
+		fmt.Fprintf(stderr, "hermes: what holds %s is not an update: plan %s, a %s that is %s (%s)\n", target, p.ID, p.Kind, p.Status, failoverHint(p))
 		return 1
 	}
 	if p.Status == state.PlanRunning && pendingFor(ctx, db, group, p.ID) {
-		fmt.Fprintf(stderr, "hermes: the update of %s (plan %s) was cut off, and the next `hermes update` carries it on: there is nothing to release yet\n", target, p.ID)
+		fmt.Fprintf(stderr, "hermes: the %s of %s (plan %s) was cut off, and the next `hermes update` carries it on: there is nothing to release yet\n", planNoun(p), target, p.ID)
 		return 1
 	}
 	fmt.Fprintf(stdout, "plan %s (%s) %s on %s UTC", p.ID, p.Kind, map[string]string{state.PlanFailed: "failed", state.PlanRunning: "was cut off"}[p.Status], p.Updated.Format("2006-01-02 15:04"))
@@ -92,7 +95,7 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 	}
 	fmt.Fprintln(stdout)
 	if p.Error != "" {
-		fmt.Fprintf(stdout, "  %s\n", strings.Join(strings.Fields(p.Error), " "))
+		fmt.Fprintf(stdout, "  %s\n", strings.Join(strings.Fields(executor.ErrorText(p.Error)), " "))
 	}
 	home, _ := os.UserHomeDir()
 	u := update.Updater{Group: group, HomeDir: home}
@@ -116,7 +119,7 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 	why := "released by a person after it " + map[string]string{state.PlanFailed: "failed", state.PlanRunning: "was cut off"}[p.Status]
 	text := why
 	if p.Error != "" {
-		text += ": " + p.Error
+		text += ": " + executor.ErrorText(p.Error)
 	}
 	now := time.Now().UTC()
 	if err := db.UpdatePlan(ctx, p.ID, p.Done, state.PlanUndone, text, now); err != nil {
@@ -129,6 +132,22 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 }
 
 func isUpdatePlan(p state.Plan) bool { return p.Kind == "update" || p.Kind == "update-rollback" }
+
+// planNoun names a plan of an update for a person.
+func planNoun(p state.Plan) string {
+	if p.Kind == "update" {
+		return "update"
+	}
+	return "rollback"
+}
+
+// failoverHint is where a person looks after a plan that is not an update's.
+func failoverHint(p state.Plan) string {
+	if slices.Contains([]string{failback.KindPromote, failback.KindFailback, failback.KindMove}, p.Kind) {
+		return "`hermes failover resolve " + p.ID + "`"
+	}
+	return "`hermes failover plans " + p.Group + "`"
+}
 
 func isFile(path string) bool {
 	st, err := os.Stat(path)
@@ -162,13 +181,13 @@ func failedPlan(ctx context.Context, db *state.DB, key string) *state.Plan {
 func needsPerson(p *state.Plan) string {
 	s := "plan " + p.ID + " (" + p.Kind + ") failed and needs a person"
 	if isUpdatePlan(*p) {
-		s += " (`hermes update resolve " + strings.TrimPrefix(p.Group, update.LocalPrefix) + "`)"
+		return s + " (`hermes update resolve " + strings.TrimPrefix(p.Group, update.LocalPrefix) + "`)"
 	}
-	return s
+	return s + " (" + failoverHint(*p) + ")"
 }
 
-// heldProblems are the /problems lines of the updates that hold their service or group until a person has looked: a failed one, and the rollback of
-// a pair's copy that was cut off, which nothing carries on.
+// heldProblems are the /problems lines of the updates that hold their service or group until a person has looked: a failed one, and one that was
+// cut off and has no pending file to be carried on from (the rollback of a pair's copy by an older Hermes).
 func heldProblems(ctx context.Context, m *manifest.Manifest, db *state.DB) []string {
 	plans, err := db.StuckUpdates(ctx)
 	if err != nil {
@@ -198,7 +217,7 @@ func heldProblems(ctx context.Context, m *manifest.Manifest, db *state.DB) []str
 			what = "was cut off"
 		}
 		out = append(out, fmt.Sprintf("the %s of %s %s and needs a person: `hermes update resolve %s` (plan %s)",
-			map[bool]string{true: "update", false: "rollback"}[p.Kind == "update"], target, what, target, p.ID))
+			planNoun(p), target, what, target, p.ID))
 	}
 	return out
 }

@@ -12,7 +12,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +39,7 @@ func (u interruptedUpdate) at() string {
 	case p.Status != state.PlanRunning:
 		return "after its plan ended (" + p.Status + ")"
 	case executor.DecodeUndoing(p.Error) != nil:
-		return "while it was rolled back"
+		return "while it was being undone"
 	case p.Done < len(p.Steps):
 		step, _, _ := strings.Cut(p.Steps[p.Done], " to /") // the archive's path is long, and the plan's id names it
 		return fmt.Sprintf("at step %d of %d (%s)", p.Done+1, len(p.Steps), step)
@@ -56,8 +55,7 @@ func pendingPaths(groups []string) map[string]string {
 			out[pendingPath(g)] = g
 		}
 	}
-	local, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*.json"))
-	for _, f := range local {
+	for _, f := range localPendings() {
 		out[f] = ""
 	}
 	return out
@@ -106,7 +104,7 @@ func interruptedUpdates(ctx context.Context, db *state.DB, groups []string) (fou
 // sayInterrupted has a dry run name the updates its applying run carries on first, in what it prints and in its report.
 func sayInterrupted(ctx context.Context, found []interruptedUpdate, stdout io.Writer) {
 	for _, u := range found {
-		fmt.Fprintf(stdout, "interrupted: the update of %s (plan %s) was cut off %s: the next run that applies carries it on first\n", labels(u.Pending.all()), u.Plan.ID, u.at())
+		fmt.Fprintf(stdout, "interrupted: the %s of %s (plan %s) was cut off %s: the next run that applies carries it on first\n", u.Pending.what(), labels(u.Pending.all()), u.Plan.ID, u.at())
 		reportOf(ctx).interrupted(u)
 	}
 }
@@ -119,7 +117,7 @@ func updateProblems(m *manifest.Manifest, self string, db *state.DB) func(contex
 		var out []string
 		found, unread := interruptedUpdates(ctx, db, groups)
 		for _, u := range found {
-			out = append(out, fmt.Sprintf("the update of %s was cut off %s: the next hermes update carries it on (plan %s)", labels(u.Pending.all()), u.at(), u.Plan.ID))
+			out = append(out, fmt.Sprintf("the %s of %s was cut off %s: the next hermes update carries it on (plan %s)", u.Pending.what(), labels(u.Pending.all()), u.at(), u.Plan.ID))
 		}
 		for _, f := range unread {
 			out = append(out, "an update that was cut off: "+f)
@@ -129,19 +127,19 @@ func updateProblems(m *manifest.Manifest, self string, db *state.DB) func(contex
 }
 
 // carryOn carries on every update that was cut off, as an applying run does before it plans anything: each group's first, then those of the
-// services outside the groups. One that does not end well does not keep the others from it.
-func (l *localUpdate) carryOn(ctx context.Context, ready func(group string) bool, stdout, stderr io.Writer) {
+// services outside the groups. One that does not end well does not keep the others from it, and is said by false: it may be left to try again.
+func (l *localUpdate) carryOn(ctx context.Context, ready func(group string) bool, stdout, stderr io.Writer) bool {
 	ctx, release, ok := holdOrSay(ctx, l.self, stderr)
 	if !ok {
-		return
+		return false
 	}
 	defer release()
 	for _, g := range update.ScopeOf(l.m, l.self).GroupNames() {
 		if _, err := os.Stat(pendingPath(g)); err == nil && ready(g) {
-			l.homeResume(ctx, g, stdout, stderr)
+			ok = l.homeResume(ctx, g, stdout, stderr) != 1 && ok
 		}
 	}
-	l.resume(ctx, stdout, stderr)
+	return l.resume(ctx, stdout, stderr) != 1 && ok
 }
 
 // updateResumer carries on, once Hermes has started, the updates a crash or a reboot cut off: a service stopped for its update must not stay down
@@ -198,24 +196,35 @@ func (r *updateResumer) look(ctx context.Context) bool {
 	}
 	var out bytes.Buffer
 	stop := func() bool { return ctx.Err() != nil }
-	r.l.carryOn(withStop(context.WithoutCancel(ctx), stop), ready, &out, &out)
+	well := r.l.carryOn(withStop(context.WithoutCancel(ctx), stop), ready, &out, &out)
 	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		if line != "" {
 			r.logf("update: %s", strings.TrimPrefix(line, "hermes: "))
 		}
 	}
-	return !waits
+	return well && !waits // one that ended, however it did, has no pending file at the next look
 }
 
 // heard says whether every backup of the group has said since Hermes started whether it serves the group: what was recorded before a crash may
-// be older than a promotion.
+// be older than a promotion. One that says it does is enough: the update is then only withdrawn, which a failback waits for.
 func (r *updateResumer) heard(ctx context.Context, group string) bool {
 	words, err := r.l.db.GroupMarkers(ctx)
 	if err != nil {
 		return false
 	}
+	fresh := func(host string) (state.GroupMarker, bool) {
+		w, ok := words[placement.WordKey(r.l.m, group, host)]
+		return w, ok && !w.Seen.Before(r.started.Truncate(time.Second))
+	}
+	if owner, err := servedElsewhere(ctx, group, r.l.self, r.l.db); err != nil {
+		return false
+	} else if owner != "" {
+		if w, ok := fresh(owner); ok && w.Present {
+			return true
+		}
+	}
 	for _, b := range r.l.m.FailoverGroups[group].Backups {
-		if w, ok := words[placement.WordKey(r.l.m, group, b)]; !ok || w.Seen.Before(r.started.Truncate(time.Second)) {
+		if _, ok := fresh(b); !ok {
 			return false
 		}
 	}

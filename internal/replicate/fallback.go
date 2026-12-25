@@ -35,6 +35,7 @@ type FallbackSubject struct {
 // FallbackService is what this host does for one service whose live data is elsewhere.
 type FallbackService struct {
 	Name           string
+	Owner          string // the owner's name in the manifest: what a request to it is signed for
 	OwnerURL       string // http://<tailnet address>:<port> of the owner's API
 	InstalledStamp string // the old pull's copy of the owner's stamp (absolute), or "" to compare without pairing the copies
 	Subjects       []FallbackSubject
@@ -64,8 +65,10 @@ type Fallback struct {
 	RootReplace func(ctx context.Context, src, dst string) error
 	// RootChown hands a standby tree back to Hermes's user through the helper container before Hermes installs into it.
 	RootChown func(ctx context.Context, dir string) error
-	Now       func() time.Time
-	Logf      func(format string, args ...any)
+	// Sign signs a request to the host target as this host (docs/security.md); nil: this host has no key and asks the owners unsigned.
+	Sign func(req *http.Request, body []byte, target string) error
+	Now  func() time.Time
+	Logf func(format string, args ...any)
 
 	mu         sync.Mutex
 	done       map[string]string    // the generation last compared, per service
@@ -208,12 +211,22 @@ const (
 	maxManifestBytes = 64 << 20
 )
 
-func (f *Fallback) getJSON(ctx context.Context, u string, v any, limit int64) (int, error) {
+// get asks a service's owner for u, a URL of its API, signed when this host has a key. An owner that does not check signatures ignores it.
+func (f *Fallback) get(ctx context.Context, s FallbackService, u string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	resp, err := f.client().Do(req)
+	if f.Sign != nil {
+		if err := f.Sign(req, nil, s.Owner); err != nil {
+			return nil, fmt.Errorf("signing the request: %w", err)
+		}
+	}
+	return f.client().Do(req)
+}
+
+func (f *Fallback) getJSON(ctx context.Context, s FallbackService, u string, v any, limit int64) (int, error) {
+	resp, err := f.get(ctx, s, u)
 	if err != nil {
 		return 0, err
 	}
@@ -235,7 +248,7 @@ func (f *Fallback) getJSON(ctx context.Context, u string, v any, limit int64) (i
 func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	started := f.now()
 	var idx Index
-	if _, err := f.getJSON(ctx, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
+	if _, err := f.getJSON(ctx, s, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
 		for _, sub := range s.Subjects {
 			f.fetchError(s, sub.Name, started, fmt.Errorf("asking the owner for the index: %w", err))
 		}
@@ -334,11 +347,7 @@ func (f *Fallback) markDone(s FallbackService, idx Index, started time.Time) {
 // sends it compressed: Go's transport asks for gzip and unpacks it, so everything here, the limit on what is written included, is about the plain file.
 func (f *Fallback) fetch(ctx context.Context, s FallbackService, gen string, sn Snapshot, dir string) (string, error) {
 	u := fmt.Sprintf("%s/%s/%s/%s", f.base(s), url.PathEscape(s.Name), url.PathEscape(gen), url.PathEscape(sn.Name))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := f.client().Do(req)
+	resp, err := f.get(ctx, s, u)
 	if err != nil {
 		return "", err
 	}

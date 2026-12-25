@@ -423,7 +423,7 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 	}
 	started := f.now()
 	var idx Index
-	if _, err := f.getJSON(ctx, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
+	if _, err := f.getJSON(ctx, s, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
 		return fmt.Errorf("asking the owner for the index: %w", err)
 	}
 	if idx.TakenAt.Before(after) {

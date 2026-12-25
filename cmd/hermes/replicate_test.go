@@ -4,10 +4,12 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"net/http"
 	"net/http/httptest"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"os"
 	"time"
@@ -320,6 +322,26 @@ services:
 	out.Reset()
 	if code := run(append([]string{"replicate", "sync", "--apply"}, append(base, "svc", "data")...), &out, &errb); code != 1 || !strings.Contains(out.String(), "mismatch") || !strings.Contains(out.String(), "top.txt") {
 		t.Errorf("a mismatch: code %d out %q", code, out.String())
+	}
+	// The reads are signed once this host has a key: an owner that requires that serves them, and served nothing before.
+	keys := map[string][]ed25519.PublicKey{}
+	strict := httptest.NewServer((&api.Server{Auth: asHost{"h2"}, Replica: o, RequireSignedReads: true,
+		Signed: &hostkey.Verifier{Self: "h1", Keys: func(h string) []ed25519.PublicKey { return keys[h] }}}).Handler())
+	defer strict.Close()
+	signed := []string{"replicate", "sync", "--manifest", mf, "--host", "h2", "--state", sp, "--owner", strict.URL, "svc", "data"}
+	errb.Reset()
+	if code := run(signed, &out, &errb); code != 1 || !strings.Contains(errb.String(), "401") {
+		t.Errorf("without a key: %d %q", code, errb.String())
+	}
+	k, err := hostkey.Generate(defaultHostKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := hostkey.ParsePublic(k.Public())
+	keys["h2"] = []ed25519.PublicKey{pub}
+	errb.Reset()
+	if run(signed, &out, &errb); strings.Contains(errb.String(), "401") {
+		t.Errorf("with a key: %q", errb.String())
 	}
 	// Errors: an unknown tree, a host that keeps nothing, usage.
 	if code := run(append([]string{"replicate", "sync"}, append(base, "svc", "nope")...), &out, &errb); code != 1 {

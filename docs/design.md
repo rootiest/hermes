@@ -136,7 +136,7 @@ HTTP/JSON on the tailnet address only, port `8421`, versioned under `/v1`. Any h
 with a short timeout, a peer that does not answer shown with its last-known data marked stale, so no single host has to be up for the answer.
 Reads cover the host, services, drift, placement, tasks, icons, history, replicas and the checks' second opinions. Writes are few and narrow:
 host-to-host calls (a group's receive, quiesce and hold, a replica's copy, an update's pairing, a notification relayed), always signed, and the
-owner's button presses. Drills, moves, pruning and DNS changes are commands run on a host, not API actions. The endpoints are in [api.md](api.md).
+owner's button presses. Reads of replicas are signed too, and a host can require it. Drills, moves, pruning and DNS changes are commands run on a host, not API actions. The endpoints are in [api.md](api.md).
 
 ### 5.4 Who may call
 

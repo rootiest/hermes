@@ -41,6 +41,7 @@ func (m *Manifest) validatePlatform(add func(path, format string, args ...any)) 
 				add(where+"."+field, "not on a %s host (no Docker, systemd or cron there)", PlatformHAOS)
 			}
 		}
+		refuse("require_signed_reads", h.RequireSignedReads)
 		refuse("units", len(h.Units) > 0)
 		refuse("backups", len(h.Backups) > 0)
 		refuse("backup_job", h.BackupJob != nil)

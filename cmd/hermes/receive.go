@@ -38,6 +38,7 @@ type receiver struct {
 	runner  *executor.Runner
 	steps   *executor.Steps
 	client  *http.Client
+	sign    func(req *http.Request, body []byte, target string) error // the reads of the backup's lent copies; nil: no host key
 	logf    func(string, ...any)
 	// build is failback.ReceivePlan unless a test sets it
 	build func(failback.Receive, string) (executor.Plan, error)
@@ -73,7 +74,7 @@ func startReceiver(ctx context.Context, m *manifest.Manifest, self, home string)
 	r := &receiver{ctx: ctx, m: m, self: self, home: home, dataDir: dataDir(), bin: bin, db: db, logf: log.Printf,
 		runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf},
 		steps:  &executor.Steps{Home: home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}},
-		client: &http.Client{Timeout: 10 * time.Minute}}
+		client: &http.Client{Timeout: 10 * time.Minute}, sign: replicaSigner(m, self)}
 	return r, func() { db.Close() }
 }
 
@@ -101,7 +102,7 @@ func (r *receiver) plan(group, caller, id string) (executor.Plan, error) {
 	}
 	return build(failback.Receive{M: r.m, Group: group, HomeDir: r.home, DataDir: r.dataDir, Bin: r.bin, Steps: r.steps,
 		Stager: &replicate.Stager{From: "http://" + net.JoinHostPort(r.m.Hosts[caller].Tailnet, strconv.Itoa(api.DefaultPort)),
-			Dir: failback.StageDir(r.home, group), Client: r.client, Logf: r.logf}}, id)
+			Dir: failback.StageDir(r.home, group), Host: caller, Client: r.client, Sign: r.sign, Logf: r.logf}}, id)
 }
 
 // Receive starts the plan, or resumes it when it is recorded as running and not running here (a restart interrupted it).

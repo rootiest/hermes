@@ -31,7 +31,7 @@ Both pulls refuse to run once the standby has been **promoted** (`PROMOTED` mark
 
 ## How the copy is made
 
-**Transport: the Hermes API.** The owner's Hermes serves read-only `GET /v1/replica/<service>/...` (a snapshot's manifest, then each file or database by name) to hosts the manifest names as that service's fallbacks, checked with the existing Tailscale identity. The fallback's Hermes pulls on its schedule. This replaces the SSH key and `rrsync` pin, so the authorisation lives in the manifest (`fallbacks`) and not in `authorized_keys`. The API stays read-only and no write endpoint is added (the `POST /v1/notify` of M3.5 is separate).
+**Transport: the Hermes API.** The owner's Hermes serves read-only `GET /v1/replica/<service>/...` (a snapshot's manifest, then each file or database by name) to hosts the manifest names as that service's fallbacks, checked with the existing Tailscale identity (since host keys exist the reads are signed too, and a host can require it: [security.md](../security.md#signed-reads)). The fallback's Hermes pulls on its schedule. This replaces the SSH key and `rrsync` pin, so the authorisation lives in the manifest (`fallbacks`) and not in `authorized_keys`. The API stays read-only and no write endpoint is added (the `POST /v1/notify` of M3.5 is separate).
 
 **SQLite** (six databases, plus Kutt's and the hub's): a consistent snapshot with `VACUUM INTO` through the SQLite driver Hermes already links (one read transaction on a read-only connection, as the online backup does), written to a temporary name, checked with `PRAGMA quick_check`, then renamed. The fallback fetches the file whole (the largest is 72 MB), verifies the hash and keeps it.
 

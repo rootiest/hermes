@@ -277,6 +277,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	defer closePage()
 	srv.Signed = &hostkey.Verifier{Self: self, Keys: m.HostPublicKeys}
+	srv.RequireSignedReads = m.Hosts[self].RequireSignedReads
 	srv.HostKeys = func(h string) bool { return len(m.Hosts[h].Keys) > 0 }
 	ln, err := listenRetry(ctx, addr)
 	if err != nil {

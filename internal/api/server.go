@@ -79,6 +79,9 @@ type Server struct {
 	// Signed checks the signature on a write from another host (docs/security.md). A host the manifest lists keys for must sign; one with none is let through
 	// unsigned (and logged), so keys can be rolled out a host at a time. Nil: no host has keys yet.
 	Signed *hostkey.Verifier
+	// RequireSignedReads refuses a host's read of a replica or a lent copy that is not signed by it (the manifest's hosts.<h>.require_signed_reads). Off, a
+	// signature is checked when there is one and the read is served either way; what is missing is logged (docs/security.md).
+	RequireSignedReads bool
 	// HostKeys says whether the manifest lists keys for a host.
 	HostKeys func(host string) bool
 
@@ -86,6 +89,7 @@ type Server struct {
 	reachMu      reachCacheMap
 	edgeMu       edgeCacheMap
 	unsignedOnce sync.Once
+	reads        readSignatures
 }
 
 // Handler returns the HTTP handler. Every endpoint except /healthz requires a caller the Authorizer knows.

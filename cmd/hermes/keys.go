@@ -83,6 +83,14 @@ func hostSigner(k *hostkey.Key, self string) func(req *http.Request, body []byte
 	}
 }
 
+// replicaSigner is what signs this host's reads of the copies other hosts hold; nil when it has no key.
+func replicaSigner(m *manifest.Manifest, self string) func(req *http.Request, body []byte, target string) error {
+	if k := loadHostKey(m, self, defaultHostKey()); k != nil {
+		return hostSigner(k, self)
+	}
+	return nil
+}
+
 // loadHostKey loads this host's key; nil when there is no key yet. A key that the manifest does not list for this host is logged: the other hosts will
 // refuse what it signs.
 func loadHostKey(m *manifest.Manifest, self, path string) *hostkey.Key {

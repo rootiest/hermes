@@ -196,6 +196,10 @@ Re-ignores the Home Assistant Repairs notices that Supervisor raises again after
 
 The public halves of the host's Hermes identity keys, `["ed25519:<base64>"]` (at most two, while one is rotated; a key may belong to one host only). `hermes keys init` on the host makes the key and prints the line. A host with keys must sign what it asks other hosts to do ([security.md](security.md)).
 
+### `require_signed_reads`
+
+`true` makes this host refuse a read of a replica (`/v1/replica/<service>...`) or of a lent copy (`/v1/lend/...`) that is not signed by the host that asks. Absent or `false`, such a read is served and logged. Every host that copies from this one, and the home of every group it is a backup of (with a `receive` block), needs `keys`. Not on a `haos` host. Turn it on only after every host runs a Hermes that signs its reads and knows the field: [security.md](security.md#signed-reads) has the order.
+
 ### `notify`
 
 Where a host finds its notification credentials. **No credential enters the manifest.**

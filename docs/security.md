@@ -12,9 +12,9 @@ mode-0600 files that never enter git or the deploy.
 
 | Layer | What it gives | What it does not |
 |---|---|---|
-| Tailscale (WireGuard) | Every byte between hosts is encrypted and authenticated to a node; the API binds only the tailnet address | It trusts everything on a node: a container on the host network, or a stolen node key, is "that host" |
+| Tailscale (WireGuard) | Every byte between hosts is encrypted and authenticated to a node; the API binds only the tailnet address | It names the node, not the program on it that asks; a stolen node key is "that host" |
 | Tailscale identity (`whois`, tag, owner) | The API knows which manifest host or device a caller is; unknown callers get 403 | The same: it is the node, not the program |
-| **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered | It does not encrypt (WireGuard does) |
+| **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered. Reads of replicas and lent copies are signed the same way, and a host can require it ([below](#signed-reads)) | It does not encrypt (WireGuard does) |
 | **Owner signature on the manifest** | A host runs and installs only a manifest the owner signed (a FIDO2 key: a touch per deploy), never one signed before the one it runs. Protects the list of hosts, addresses and keys from a compromised Gitea, CI or working copy, and from an edit on a host | Someone who has the owner's account on a host can replace the binary too |
 | **Release key and passkey** ([passkey-deploys.md](passkey-deploys.md)) | A release is signed whole, binaries included, by the workstation's ML-DSA-87 key as well as by the owner. A passkey (ML-DSA-87) lets the owner approve one from a phone; each host checks both signatures itself, and takes an approval once | A compromised workstation can describe a bad release as a good one |
 | **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
@@ -30,10 +30,36 @@ mode-0600 files that never enter git or the deploy.
   `hermes-request-v1`, method, **target host**, path and query, created, nonce, SHA-256 of the body and the signer, one per line.
 - **The receiver checks**, in order: the header is well formed; the signer is the host the Tailscale identity says sent it; the time is within 5 minutes of
   its clock; the signature verifies with one of the signer's manifest keys; the nonce is new (nonces are kept until they could no longer pass the time check).
-  A refused request never uses up a nonce.
+  A refused request never uses up a nonce. Nonces that can be forgotten are cleared every 30 seconds, not on each request, so a check costs the same however
+  many were received lately.
 - **Roll-out.** A host with keys in the manifest **must** sign; one with none is let through unsigned and logged once. So keys go out a host at a time and the
   check is on for a host the moment its key is listed. A daemon whose key the manifest does not list (or that lists keys but has no key file) says so in its
   log: the other hosts will refuse it.
+
+### Signed reads
+
+A host's Hermes signs every read of a replica (`GET /v1/replica/<service>...`) and of a lent copy (`GET /v1/lend/...`) with its host key, a new signature
+for each request. The host that serves them checks the signature after the usual access rule (only the hosts the manifest names for that service or window):
+
+- **`require_signed_reads` off (the default):** every read the access rule allows is served, and a signature is only checked and noted. The log says once
+  `api: replica reads from <host> are signed`, and at most once an hour for each host `api: served N replica read(s) from <host> without a good signature`,
+  with the last path and the reason. So hosts can be deployed in any order: an older Hermes sends no signature and ignores one it is sent.
+- **`hosts.<h>.require_signed_reads: true`:** that host answers `401` to a read that is not signed by the host that sent it, and logs it at the same rate
+  (`api: refused N replica read(s) ...`). `hermes manifest check` refuses the switch while a host that copies from this one has no key.
+
+**Turning it on**
+
+1. Deploy a Hermes that signs reads to **every** host, with the switch in no manifest. (A Hermes that does not know the field refuses a manifest that has it.)
+2. Wait until each host that serves copies has logged `replica reads from <host> are signed` for every host that copies from it, and has logged no
+   `without a good signature` line for a day: `journalctl --user -u hermes | grep 'replica read'`. The count is of reads since the last line, so one line after
+   the restart of an older host is expected. A reason other than `the request is not signed` is a key the manifest does not list or a clock that is off.
+   Lent copies are read only during a failback or a drill; a host that signs its replica reads signs those with the same key.
+3. Set `require_signed_reads: true` on one host that serves copies and deploy the manifest. Check on each host that copies from it that
+   `hermes replicate report` shows new runs without errors, then do the next host. Set it on a failover group's backups as well as its home: a backup lends the home
+   its data back.
+4. To go back, remove the line and deploy the manifest.
+
+With the switch on, a key is rotated as always ([Runbooks](#runbooks)): every host has the next key in its manifest before the host uses it.
 
 ## The signed manifest
 
@@ -102,7 +128,8 @@ replacement token's line the same way.
 **Rotate a host's Hermes key**
 
 1. On the host: `hermes keys init --key ~/.config/hermes/host.key.next` and add the printed key to its `keys` (two are allowed). Deploy.
-2. On the host: `mv ~/.config/hermes/host.key.next ~/.config/hermes/host.key` and reload Hermes (`systemctl --user reload hermes`).
+2. On the host: `mv ~/.config/hermes/host.key.next ~/.config/hermes/host.key` and restart Hermes (`systemctl --user restart hermes`): a reload gives the new key to the
+   notifications only, and what the daemon signs otherwise (its reads of replicas, a decider's requests) keeps the key it started with.
 3. Remove the old key from the manifest and deploy.
 
 **Rotate a host's service credentials**

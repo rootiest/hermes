@@ -53,10 +53,13 @@ type Staged struct {
 // so the home's own files are never touched. The staging copy is then walked again and must be the backup's manifest exactly.
 type Stager struct {
 	From   string // the backup's API, http://<tailnet address>:<port>
+	Host   string // the backup's name in the manifest: what a request to it is signed for
 	Dir    string // the staging folder: <Dir>/<service>/<name>
 	Client *http.Client
 	Wait   time.Duration // reading a SQLite file (default 60 s)
 	Logf   func(format string, args ...any)
+	// Sign signs a request to the host target as this host; nil: this host has no key and asks the backup unsigned.
+	Sign func(req *http.Request, body []byte, target string) error
 }
 
 // ErrChangedWhileStaging is returned when a lent file was not what its manifest said: the backup's copy is meant to be at rest.
@@ -72,11 +75,11 @@ func (st *Stager) Stage(ctx context.Context, s StagedService) (Staged, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return out, err
 	}
-	f := &Fallback{Client: st.Client, Wait: st.Wait, Logf: st.Logf, api: "/v1/lend"}
-	src := FallbackService{Name: s.Name, OwnerURL: st.From}
+	f := &Fallback{Client: st.Client, Sign: st.Sign, Wait: st.Wait, Logf: st.Logf, api: "/v1/lend"}
+	src := FallbackService{Name: s.Name, Owner: st.Host, OwnerURL: st.From}
 	if len(s.Subjects) > 0 {
 		var idx Index
-		if _, err := f.getJSON(ctx, f.base(src)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
+		if _, err := f.getJSON(ctx, src, f.base(src)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
 			return out, fmt.Errorf("asking the backup for %s's databases: %w", s.Name, err)
 		}
 		byName := map[string]Snapshot{}

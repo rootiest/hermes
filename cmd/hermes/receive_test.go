@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -111,6 +113,23 @@ func TestTheReceiverRefusesAllButTheGroupsBackup(t *testing.T) {
 	}
 	if len(*froms) != 0 {
 		t.Error("nothing was built")
+	}
+}
+
+func TestTheReceiversReadsAreSignedForTheBackup(t *testing.T) {
+	r, _ := testReceiver(t, "atlas", make(chan struct{}))
+	var st *replicate.Stager
+	r.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+		st = rc.Stager
+		return executor.Plan{}, nil
+	}
+	var target string
+	r.sign = func(_ *http.Request, _ []byte, to string) error { target = to; return nil }
+	if _, err := r.plan("a", "heracles", "x"); err != nil || st.Sign == nil || st.Host != "heracles" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if st.Sign(nil, nil, st.Host); target != "heracles" {
+		t.Errorf("signed for %q", target)
 	}
 }
 

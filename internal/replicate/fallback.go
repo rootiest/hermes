@@ -65,6 +65,8 @@ type Fallback struct {
 	RootReplace func(ctx context.Context, src, dst string) error
 	// RootChown hands a standby tree back to Hermes's user through the helper container before Hermes installs into it.
 	RootChown func(ctx context.Context, dir string) error
+	// PromotedGrace is how long an install goes on once this host is promoted (default PromotedGrace; the tests shorten it).
+	PromotedGrace time.Duration
 	// Sign signs a request to the host target as this host (docs/security.md); nil: this host has no key and asks the owners unsigned.
 	Sign func(req *http.Request, body []byte, target string) error
 	Now  func() time.Time

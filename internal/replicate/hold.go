@@ -81,3 +81,16 @@ func WaitInstalls(ctx context.Context, dir, service string, wait time.Duration) 
 	unlock()
 	return nil
 }
+
+// WaitAllInstalls is WaitInstalls for several services with one limit for them all: a promotion's, once the promoted marker is set (an install that
+// starts after it sees it). The error names the services whose install still runs.
+func WaitAllInstalls(ctx context.Context, dir string, services []string, wait time.Duration) error {
+	end := time.Now().Add(wait)
+	var errs []error
+	for _, id := range services {
+		if err := WaitInstalls(ctx, dir, id, max(0, time.Until(end))); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}

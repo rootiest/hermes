@@ -96,7 +96,8 @@ Sections, in this order, each left out when empty:
 3. **Issues this week**: the `warn` and `critical` notifications from every host, grouped by host and key (or title, for a message without a key),
    with how many times, first and last; failed task runs; failover events. Already-told issues are included on purpose. When Updates says what went
    wrong, the update task's own alert is listed there, not here. The digest's own push is left out, or one bad week would make the
-   next one unclean.
+   next one unclean, and so are the requests to approve a deploy ([passkey-deploys.md](passkey-deploys.md)). Either one is still listed when it
+   did not arrive.
 4. **Updates**: per host, what was updated (`gitea: 1.25.2 -> 1.25.3`), rolled back (with the reason) or failed.
 5. **Held and newer**: updates a check held, and newer versions outside the range, as each host's findings say now.
 6. **Icons**: the icon findings that need attention (what the `icon-digest` task sent).

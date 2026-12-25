@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -85,8 +86,17 @@ func (p groupPlans) backup() failback.Backup {
 		Asker: p.asker(), Ran: copiesRan(p.m, p.group, p.self, p.home)}
 }
 
+// waitInstalls gives the installs that run on this host replicate.PromotedWait to end, all together.
+func waitInstalls(ctx context.Context, services []string) {
+	if err := replicate.WaitAllInstalls(ctx, filepath.Join(dataDir(), "replicas"), services, replicate.PromotedWait); err != nil {
+		log.Printf("hermes: the promotion goes on without waiting any longer for: %v", err)
+	}
+}
+
 func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (executor.Plan, error)) error {
-	plan, err := build(p.backup())
+	b := p.backup()
+	b.WaitInstalls = waitInstalls
+	plan, err := build(b)
 	if err != nil {
 		return err
 	}

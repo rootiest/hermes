@@ -48,7 +48,7 @@ type Finding struct {
 }
 
 // Shadow judges the recorded comparisons: it writes a line to the log when a subject's state changes and once for every day it stays clean, and it keeps the
-// findings for a mismatch, a gap or a silence that lasts. It only reads state.db.
+// findings for a mismatch, a gap or a silence that lasts. It reads the runs in state.db, and deletes the old ones.
 type Shadow struct {
 	State    *state.DB
 	Subjects []ShadowSubject
@@ -61,6 +61,33 @@ type Shadow struct {
 	mu       sync.Mutex
 	findings []Finding
 	last     map[string]string // service/subject -> the last thing logged about it
+	pruned   time.Time         // when old runs were last deleted; only Check uses it
+}
+
+// RunRetention is how long the runs are kept, and pruneEvery how often older ones are deleted. The judgements look back over the window and a day.
+const (
+	RunRetention = 14 * 24 * time.Hour
+	pruneEvery   = 24 * time.Hour
+)
+
+// prune deletes the runs past their retention, once a day, and gives their space back.
+func (s *Shadow) prune(ctx context.Context, now time.Time) error {
+	if !s.pruned.IsZero() && now.Sub(s.pruned) < pruneEvery {
+		return nil
+	}
+	n, err := s.State.PruneReplicaRuns(ctx, now.Add(-max(RunRetention, s.window()+48*time.Hour)))
+	if err != nil {
+		return fmt.Errorf("deleting old replica runs: %w", err)
+	}
+	s.pruned = now
+	compacted, err := s.State.Compact(ctx)
+	if err != nil {
+		return fmt.Errorf("compacting the state database: %w", err)
+	}
+	if s.Logf != nil && (n > 0 || compacted) {
+		s.Logf("hermes: shadow: deleted %d replica run(s) older than %s%s", n, ago(RunRetention), map[bool]string{true: ", and compacted the state database"}[compacted])
+	}
+	return nil
 }
 
 func (s *Shadow) now() time.Time {
@@ -118,6 +145,9 @@ func silentFor(every time.Duration) time.Duration {
 // Check looks at the comparisons recorded so far: it logs what changed and replaces the findings.
 func (s *Shadow) Check(ctx context.Context) error {
 	now := s.now()
+	if err := s.prune(ctx, now); err != nil && s.Logf != nil && ctx.Err() == nil {
+		s.Logf("hermes: shadow: %v", err) // tried again later: the judgement does not depend on it
+	}
 	window := s.window()
 	every := map[string]time.Duration{}
 	for _, sub := range s.Subjects {

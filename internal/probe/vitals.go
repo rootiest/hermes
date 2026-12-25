@@ -5,6 +5,7 @@ package probe
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,41 @@ type Vitals struct {
 	Load        string
 	Cores       int
 	DiskUsedPct *int // root filesystem, as df rounds it (up)
+	RootRO      *int // 1 when the root filesystem is marked read-only, else 0
+}
+
+// statfs is syscall.Statfs (a variable for the tests).
+var statfs = syscall.Statfs
+
+// stRDONLY is the mount flag of a read-only filesystem (ST_RDONLY, statvfs(3)). btrfs sets it too when it stops writing after an error; ext4 did until
+// Linux 6.12 (and its stable backports), and now only refuses the writes: see RefusesWrites.
+const stRDONLY = 1
+
+// ReadOnly says whether the filesystem of path is read-only; one that cannot be asked is not said to be.
+func ReadOnly(path string) bool {
+	var st syscall.Statfs_t
+	return statfs(path, &st) == nil && st.Flags&stRDONLY != 0
+}
+
+// makeFile makes an empty file in dir and removes it (a variable for the tests).
+var makeFile = func(dir string) error {
+	p := filepath.Join(dir, ".write-check")
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Remove(p)
+}
+
+// RefusesWrites says whether the filesystem of dir, a folder of Hermes's own, takes no writes: it is read-only, or a file cannot be made there because the
+// kernel stopped writing after an error, which not every filesystem shows in its flags. Another failure (no such folder, a full disk) is not that.
+func RefusesWrites(dir string) bool {
+	if ReadOnly(dir) {
+		return true
+	}
+	err := makeFile(dir)
+	return errors.Is(err, syscall.EROFS) || errors.Is(err, syscall.EIO)
 }
 
 // ReadVitals reads the numbers. proc is "/proc", sys is "/sys", root the filesystem to measure; tests point them at fixtures.
@@ -77,7 +113,9 @@ func ReadVitals(proc, sys, root string) Vitals {
 		v.Load = f[0]
 	}
 	var st syscall.Statfs_t
-	if err := syscall.Statfs(root, &st); err == nil {
+	if err := statfs(root, &st); err == nil {
+		ro := int(st.Flags & stRDONLY)
+		v.RootRO = &ro
 		if p, ok := ceilPercent(uint64(st.Blocks-st.Bfree), uint64(st.Bavail)); ok {
 			v.DiskUsedPct = &p
 		}
@@ -109,6 +147,9 @@ func (v Vitals) Lines() []string {
 	}
 	if v.DiskUsedPct != nil {
 		add("disk_used_pct", *v.DiskUsedPct)
+	}
+	if v.RootRO != nil {
+		add("root_ro", *v.RootRO)
 	}
 	return out
 }

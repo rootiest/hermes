@@ -4,14 +4,18 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +86,60 @@ func TestAFallbackHostCanReadTheIndexAndFetchASnapshot(t *testing.T) {
 		t.Errorf("range: %d, %d bytes", part.Code, part.Body.Len())
 	}
 	_ = o
+}
+
+func TestASnapshotIsCompressedOnlyForACallerThatTakesGzip(t *testing.T) {
+	s, o := replicaServer(t, fallback(), true)
+	idx := o.Current("svc")
+	path, want := "/v1/replica/svc/"+idx.Gen+"/live.db", idx.Snapshots[0]
+	ask := func(method string, header map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	for accept, compressed := range map[string]bool{
+		"gzip": true, "br, GZIP;q=0.5": true, "zstd,gzip ; q=1": true,
+		"": false, "identity": false, "br, zstd": false, "gzip;q=0": false, "gzip;q=0.000": false, "gzip;q=lots": false, "x-gzip-not": false,
+	} {
+		rec := ask(http.MethodGet, map[string]string{"Accept-Encoding": accept})
+		body := rec.Body.Bytes()
+		if rec.Code != http.StatusOK || rec.Header().Get("X-Hermes-SHA256") != want.SHA256 {
+			t.Errorf("%q: %d %v", accept, rec.Code, rec.Header())
+		}
+		if got := rec.Header().Get("Content-Encoding"); (got == "gzip") != compressed || (got != "" && !compressed) {
+			t.Errorf("%q: encoding %q", accept, got)
+			continue
+		}
+		if compressed {
+			if int64(len(body)) > want.Bytes/3 {
+				t.Errorf("%q: %d bytes sent for %d", accept, len(body), want.Bytes)
+			}
+			z, err := gzip.NewReader(bytes.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body, err = io.ReadAll(z); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != want.SHA256 {
+			t.Errorf("%q: the file does not hash to what the index says", accept)
+		}
+	}
+	// a part of a file is a part of the plain one, whatever the caller takes
+	rec := ask(http.MethodGet, map[string]string{"Accept-Encoding": "gzip", "Range": "bytes=100-"})
+	if rec.Code != http.StatusPartialContent || rec.Header().Get("Content-Encoding") != "" || int64(rec.Body.Len()) != want.Bytes-100 {
+		t.Errorf("range: %d %v, %d bytes", rec.Code, rec.Header(), rec.Body.Len())
+	}
+	// HEAD tells the plain file's size and compresses nothing
+	rec = ask(http.MethodHead, map[string]string{"Accept-Encoding": "gzip"})
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "" || rec.Header().Get("Content-Length") != strconv.FormatInt(want.Bytes, 10) || rec.Body.Len() != 0 {
+		t.Errorf("HEAD: %d %v, %d bytes", rec.Code, rec.Header(), rec.Body.Len())
+	}
 }
 
 func TestEveryoneElseIsRefusedTheSameWay(t *testing.T) {
@@ -290,6 +348,12 @@ func TestTheLendingWindowIsServedAtV1LendOnly(t *testing.T) {
 	}
 	if rec := get(t, s, "/v1/lend/gitea/"+idx.Gen+"/d0.db"); rec.Code != http.StatusOK || rec.Header().Get("X-Hermes-SHA256") != idx.Snapshots[0].SHA256 {
 		t.Errorf("snapshot: %d", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/lend/gitea/"+idx.Gen+"/d0.db", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	packed := httptest.NewRecorder()
+	if s.Handler().ServeHTTP(packed, req); packed.Code != http.StatusOK || packed.Header().Get("Content-Encoding") != "gzip" {
+		t.Errorf("a lent snapshot is compressed too: %d %v", packed.Code, packed.Header())
 	}
 	if rec := get(t, s, "/v1/lend/gitea/tree/d1"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"a"`) {
 		t.Errorf("tree: %d %s", rec.Code, rec.Body)

@@ -32,7 +32,8 @@ const replicateUsage = `usage:
   hermes replicate manifest [--exclude P]... [--no-hash] [--json] DIR   what a tree holds: files, sizes and hashes (symlinks recorded, never followed)
   hermes replicate trees    [--exclude P]... [--moving D] A B   byte-level comparison of two trees; files changed in the last D (default 0: none) are "moving"
   hermes replicate report   [--days N] [--manifest FILE] [--host H] [--state FILE] [--json]  what the recorded comparisons say about the exit criterion (a clean window per subject, 3 days by default; with the manifest, what this host compares and when each will be ready)
-  hermes replicate sync     [--apply] [--large] [--owner URL] SERVICE TREE   compare (and with --apply copy) one tree now, by hand: the first big copy needs --large
+  hermes replicate sync     [--apply] [--large] [--owner URL] SERVICE TREE   compare (and with --apply copy) one tree now, by hand: the first big copy needs --large, and so does a
+                                                            source that lost most of its data; for a service Hermes installs, TREE may also be a database
 Local only: nothing is transferred and nothing but DST is written (docs/rollout/replication.md).
 `
 
@@ -69,7 +70,7 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 		moving = fs.Duration("moving", 0, "a file that differs and was modified within this long is moving, not a mismatch")
 	case "sync":
 		apply = fs.Bool("apply", false, "copy the tree even though the manifest says dry-run (the kill switch still stops it)")
-		large = fs.Bool("large", false, "allow more than the byte bound (the first copy of a big tree)")
+		large = fs.Bool("large", false, "allow more than the byte bound (the first copy of a big tree), and a source that lost most of the data the standby copy has")
 		owner = fs.String("owner", "", "the owner's API URL (default: from the manifest)")
 		mf = fs.String("manifest", "", "manifest file (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
 		host = fs.String("host", "", "this host's name in the manifest (default: found from the tailnet address)")
@@ -174,7 +175,7 @@ func runReplicate(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	case "sync":
-		return runReplicateSync(ctx, *mf, *host, *statePath, *owner, rest[0], rest[1], replicate.TreeOptions{Apply: *apply, Large: *large}, stdout, stderr)
+		return runReplicateSync(ctx, *mf, *host, *statePath, *owner, rest[0], rest[1], replicate.TreeOptions{Apply: *apply, Large: *large, Shrink: *large}, stdout, stderr)
 	case "report":
 		db, err := state.Open(*statePath)
 		if err != nil {

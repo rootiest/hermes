@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -150,7 +151,7 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 			f.fetchError(s, sub.Name, started, fmt.Errorf("%s", why))
 			continue
 		}
-		_ = f.installOne(ctx, s, idx, sub, sn, false) // recorded: the daemon goes on with the others
+		_ = f.installOne(ctx, s, idx, sub, sn, false, false) // recorded: the daemon goes on with the others
 	}
 	for _, t := range s.Trees {
 		f.installTree(ctx, s, t, TreeOptions{})
@@ -164,8 +165,9 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 }
 
 // installOne installs one database (the error is also recorded and logged, as the daemon has it). Unless always is set (a planned move's last copy), a
-// service that runs here live is not stopped for a copy that differs only in what the subject's InstallIgnore names.
-func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot, always bool) error {
+// service that runs here live is not stopped for a copy that differs only in what the subject's InstallIgnore names. Unless shrink is set, a copy under a
+// quarter of the standby copy's size is refused.
+func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot, always, shrink bool) error {
 	started := f.now()
 	in := s.Install
 	have, err := f.hashOf(ctx, sub.Standby, in.Root)
@@ -179,6 +181,12 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 		run.Finished, run.Summary = f.now(), "unchanged: the standby copy is already generation "+idx.Gen
 		f.record(s, run)
 		return nil
+	}
+	if st, err := os.Stat(sub.Standby); err == nil && !shrink && sn.Bytes < st.Size()/minDatabasePart {
+		err := fmt.Errorf("not installing %s: the owner's copy has %d bytes and the standby copy %d, so most of the data is gone there. If that is right, run `hermes replicate sync %s %s --apply --large` by hand",
+			sub.Name, sn.Bytes, st.Size(), s.Name, sub.Name)
+		f.fetchError(s, sub.Name, started, err)
+		return err
 	}
 	dir := filepath.Join(f.Dir, s.Name)
 	tmp, err := f.fetch(ctx, s, idx.Gen, sn, dir)
@@ -223,6 +231,31 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 	f.record(s, run)
 	f.logf("hermes: replica %s: %s", s.Name, run.Summary)
 	return nil
+}
+
+// An owner whose data is gone (an empty folder where a mount should be, a restore into the wrong place) must not empty its standby copies too: unless a
+// person asks for it (TreeOptions.Shrink), nothing is installed from a tree that is empty, or that lacks more than half of the standby's files and at
+// least minLostFiles of them, or from a database under 1/minDatabasePart of the standby copy's size (both are compact copies, so size is content).
+const (
+	minLostFiles    = 10
+	minDatabasePart = 4
+)
+
+// lostFiles is how many files the plan would delete from the standby tree have, of how many, and whether that is too much to be believed.
+func lostFiles(have, want *Manifest, plan CopyPlan) (lost, of int, tooMany bool) {
+	files := map[string]bool{}
+	for _, e := range have.Entries {
+		if e.Type != "dir" {
+			files[e.Path] = true
+		}
+	}
+	for _, p := range plan.Delete {
+		if files[p] {
+			lost++
+		}
+	}
+	empty := !slices.ContainsFunc(want.Entries, func(e Entry) bool { return e.Type != "dir" })
+	return lost, len(files), lost > 0 && empty || lost >= minLostFiles && 2*lost > len(files)
 }
 
 // sameButIgnored says whether the fetched copy and the standby copy hold the same data apart from the subject's InstallIgnore. A copy that cannot be
@@ -341,7 +374,7 @@ func ReplaceFile(src, dst string) error {
 // installTree installs one file tree into its standby path: the standby walked with the tree's excludes (so what is excluded, the service's
 // database among it, is never deleted), anything not Hermes's user's handed back to it through the helper container first (as the old pull
 // re-owned what a standby container had chowned), the plan applied in place, and the result checked against the owner's manifest.
-// opt.Large (a sync by hand) allows more than the byte bound: a first copy.
+// opt.Large (a sync by hand) allows more than the byte bound: a first copy. opt.Shrink allows a tree that lost most of its files.
 func (f *Fallback) installTree(ctx context.Context, s FallbackService, t FallbackTree, opt TreeOptions) (state.ReplicaRun, error) {
 	started := f.now()
 	subject := t.Name + "/"
@@ -388,6 +421,9 @@ func (f *Fallback) installTree(ctx context.Context, s FallbackService, t Fallbac
 	}
 	if plan.Bytes() > max && !opt.Large {
 		return fail(fmt.Errorf("installing %s needs %d bytes, over the bound of %d: run `hermes replicate sync %s %s --apply --large` by hand", t.Name, plan.Bytes(), max, s.Name, t.Name))
+	}
+	if lost, of, tooMany := lostFiles(have, want, plan); tooMany && !opt.Shrink {
+		return fail(fmt.Errorf("not installing %s: the owner's tree lacks %d of the standby's %d files. If that is right, run `hermes replicate sync %s %s --apply --large` by hand", t.Name, lost, of, s.Name, t.Name))
 	}
 	var applied treeApplied
 	if !plan.Empty() {
@@ -452,7 +488,7 @@ func notOurs(root string) (bool, error) {
 // InstallNow installs one service's newest generation and its trees here at once, whatever the schedule (a planned move, docs/rollout/gitea-move.md P2): the
 // stopped home's last copy. The generation must have been taken at or after `after` (the home's stop), so nothing older than the stop is
 // started, and it must hold every subject. It does not wait on this host's promoted marker (the move sets it first, so that the daemon keeps
-// away from what it installs), but it does on the kill switch and a running standby container. opt.Large lets a tree pass the byte bound. It holds
+// away from what it installs), but it does on the kill switch and a running standby container. opt.Large lets a tree pass the byte bound, opt.Shrink a home that lost most of its data. It holds
 // the service's install lock, so a scheduled install that began before the marker ends first. A service with several databases could be left
 // with some of them installed when one fails: the move is undone, and the next scheduled install puts the standby right (Gitea has one).
 func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Time, opt TreeOptions) error {
@@ -511,7 +547,7 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 		if !ok {
 			return fmt.Errorf("the owner's generation %s has no %s", idx.Gen, sub.Name)
 		}
-		if err := f.installOne(ctx, s, idx, sub, sn, true); err != nil {
+		if err := f.installOne(ctx, s, idx, sub, sn, true, opt.Shrink); err != nil {
 			return err
 		}
 	}

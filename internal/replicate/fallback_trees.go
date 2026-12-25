@@ -262,6 +262,8 @@ func (f *Fallback) treeApply(ctx context.Context, s FallbackService, tree, dir s
 type TreeOptions struct {
 	Apply bool // copy even though the manifest says dry-run (a person ran it)
 	Large bool // allow more than the byte bound
+	// Shrink allows an install that takes most of the data out of the standby copy (a person ran it, and knows why)
+	Shrink bool
 }
 
 // treeVerdict compares Hermes's view of the tree (the source, or after a copy the replica) with the old pull's copy and records the run.
@@ -368,7 +370,7 @@ func (s FallbackService) moving() time.Duration {
 	return DefaultMoving
 }
 
-// SyncTree runs one tree comparison now, for a person at the command line.
+// SyncTree runs one tree comparison now, for a person at the command line; for a service Hermes installs here, the install of one tree or database.
 func (f *Fallback) SyncTree(ctx context.Context, service, tree string, opt TreeOptions) (state.ReplicaRun, error) {
 	f.initMaps() // a sync by hand has no tick to make them: its first error wrote to a nil map (found 2026-10-23, Gitea's first copy to Prometheus)
 	for _, s := range f.Services {
@@ -386,29 +388,61 @@ func (f *Fallback) SyncTree(ctx context.Context, service, tree string, opt TreeO
 				if s.Install != nil {
 					// Hermes installs this service's copies: a sync by hand is the install, with --large for a first copy over the bound
 					// (the daemon's message says to run this; it compared only, and nothing was installed: 2026-10-23, Gitea on Prometheus)
-					if s.Mode != manifest.ModeOn && !opt.Apply {
-						return state.ReplicaRun{}, fmt.Errorf("the manifest says %s for %s: add --apply to install by hand", s.Mode, s.Name)
-					}
-					if err := f.canInstallByHand(ctx, s); err != nil {
-						return state.ReplicaRun{}, err
-					}
-					unlock, err := f.installLock(ctx, s.Name, 30*time.Minute)
-					if err != nil {
-						return state.ReplicaRun{}, err
-					}
-					defer unlock()
-					if err := f.canInstallByHand(ctx, s); err != nil { // again: the wait for the lock can be long
-						return state.ReplicaRun{}, err
-					}
-					ctx, over := f.untilPromoted(ctx, s.Install)
-					defer over()
-					return f.installTree(ctx, s, t, opt)
+					return f.installByHand(ctx, s, opt, func(ctx context.Context) (state.ReplicaRun, error) { return f.installTree(ctx, s, t, opt) })
 				}
 				return f.compareTree(ctx, s, t, stampAt, opt)
 			}
 		}
+		for _, sub := range s.Subjects {
+			if sub.Name == tree && s.Install != nil { // a database: what the daemon refused to install, once a person has looked
+				return f.installByHand(ctx, s, opt, func(ctx context.Context) (state.ReplicaRun, error) { return f.installDatabase(ctx, s, sub, opt) })
+			}
+		}
 	}
-	return state.ReplicaRun{}, fmt.Errorf("no tree %q of service %q is replicated to this host", tree, service)
+	return state.ReplicaRun{}, fmt.Errorf("no tree (or installed database) %q of service %q is replicated to this host", tree, service)
+}
+
+// installByHand runs one install of a service for a person: as the daemon would, under the service's lock.
+func (f *Fallback) installByHand(ctx context.Context, s FallbackService, opt TreeOptions, install func(context.Context) (state.ReplicaRun, error)) (state.ReplicaRun, error) {
+	if s.Mode != manifest.ModeOn && !opt.Apply {
+		return state.ReplicaRun{}, fmt.Errorf("the manifest says %s for %s: add --apply to install by hand", s.Mode, s.Name)
+	}
+	if err := f.canInstallByHand(ctx, s); err != nil {
+		return state.ReplicaRun{}, err
+	}
+	unlock, err := f.installLock(ctx, s.Name, 30*time.Minute)
+	if err != nil {
+		return state.ReplicaRun{}, err
+	}
+	defer unlock()
+	if err := f.canInstallByHand(ctx, s); err != nil { // again: the wait for the lock can be long
+		return state.ReplicaRun{}, err
+	}
+	ctx, over := f.untilPromoted(ctx, s.Install)
+	defer over()
+	return install(ctx)
+}
+
+// installDatabase installs the owner's newest generation of one database.
+func (f *Fallback) installDatabase(ctx context.Context, s FallbackService, sub FallbackSubject, opt TreeOptions) (state.ReplicaRun, error) {
+	var idx Index
+	if _, err := f.getJSON(ctx, s, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {
+		return state.ReplicaRun{}, fmt.Errorf("asking the owner for the index: %w", err)
+	}
+	for _, sn := range idx.Snapshots {
+		if sn.Name != sub.Name {
+			continue
+		}
+		if err := f.installOne(ctx, s, idx, sub, sn, true, opt.Shrink); err != nil {
+			return state.ReplicaRun{}, err
+		}
+		runs, err := f.State.ReplicaRuns(ctx, s.Name, sub.Name, time.Unix(0, 0), 1)
+		if err != nil || len(runs) == 0 {
+			return state.ReplicaRun{Verdict: state.VerdictInstalled}, err
+		}
+		return runs[0], nil
+	}
+	return state.ReplicaRun{}, fmt.Errorf("the owner's generation %s has no %s", idx.Gen, sub.Name)
 }
 
 // canInstallByHand refuses a sync by hand into the standby when the daemon would not install: this host promoted, the standby container running,

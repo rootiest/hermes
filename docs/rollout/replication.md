@@ -153,6 +153,13 @@ manifest. A file that cannot be written makes the run an `error`; a file that ch
 differing for now (an `error` saying so) and the next generation takes it. After three files in a row that the owner gave no answer for, the rest is left. Over the byte bound (2 GiB unless `max_gb`) nothing is installed:
 the first big copy is made by hand with `hermes replicate sync --apply --large`.
 
+**A source that lost its data** (a mount that did not come up, a restore into the wrong place) does not empty its standby copies. Nothing is installed
+from a tree with no files while the standby has some, or from one that lacks more than half of the standby's files (and at least 10 of them); nor from
+a database under a quarter of the standby copy's size (both are compact snapshots, so the size follows what is in them). The run is an `error` that
+says how much is missing, and the standby goes out of date and says so (C4). When the source is right, install it by hand:
+`hermes replicate sync <service> <tree or database> --apply --large`. A planned move takes the same care with the home's last copy: it is refused, and
+the move undone, until such a sync has been run.
+
 **The shadow copies go.** A service that installs keeps nothing in `~/.local/share/hermes/replicas/<service>/` but its install lock and the
 temporary file of a fetch, so at every install run (under the lock) Hermes removes what the comparison kept there: each subject's database copy and
 every `tree-*` directory, also one whose tree has left the manifest. Nothing else in the directory is touched, and a service that still compares keeps

@@ -741,6 +741,24 @@ home's receive: the invariants hold every minute and the group ends where it sho
   data has begun (`ReceiveHolds`): the backup's marker is still there until the failback clears it, and fencing then would stop the copies that
   serve.
 
+*A plan the decider did not see the end of* (2026-12-25). The policy's state is saved once a run has ended, so a Hermes that dies in a plan comes
+back to a state that does not know of it. The plan's own record does, and every run reads it before it judges the home (`failback.Unsettled`,
+`failover.Obs.Left`, `internal/failover/left.go`):
+
+- *Short of the first copy's start* (or an undo that failed): while the home is down the decision carries it on, as before. Once any check sees the
+  home, it is undone instead (`Runner.Abandon`): the target points home, the marker goes. The home's fence may have stopped the home's copies while
+  the marker stood, and a fence starts nothing, so the decider asks the home to start them two and a half minutes later, when that fence cannot act
+  on the marker any more (the request a drill ends with; asked again every minute, and told after the third failure). An undo that fails is told and
+  tried again with the promotion's backoff.
+- *A copy runs on the backup, or ran since the promotion began, or the point of no return is past:* the promotion is finished, whatever the home does,
+  since that copy may hold writes no other has. The group is then promoted, the home's fence stops the home's copies, and a failback is offered.
+- *Done:* the group is promoted.
+- *Unclear* (another host was given the group since, by where its target points; a superseded promotion; steps a deploy changed): nothing is done, and
+  the owner is told every hour until `hermes failover resolve` or a person settles it.
+
+A hold, drill mode and the kill switch apply as to any decision. The simulator crashes the decider before every step, and as the plan ends, with the
+home back first, with a client writing to the home over the tailnet, and with a second backup that took the group meanwhile.
+
 *Room* (design.md 7.3; the rule is the owner's choice of 2026-10-19). A promotion's first step, before anything is pinned, checks that the
 group's memory budgets and those of what keeps running on the backup (its own services and the live ones, less what `promote.stop` stops) fit
 in the backup's memory (`ram_mb` in the manifest) less a margin of 15 %, at least 300 MB, for the host and Hermes. A service without a budget

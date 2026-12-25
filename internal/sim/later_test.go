@@ -265,3 +265,31 @@ func firstLine(w *World, s string) int {
 	}
 	return -1
 }
+
+// The first backup dies in its promotion and the home, or the second backup's promotion, comes before it is back: what its plan left is settled only
+// while no other host holds the group, and never against it.
+func TestTheFirstBackupReturnsToAPromotionItDidNotFinish(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the first backup died in its promotion")
+		if hasLine(w, "Prometheus answers, but Gitea needs a look") {
+			// atlas has served the group and brought it home since: the first backup's old copy never goes home over it
+			traced(t, w, w.Hosts["prometheus"].Copies["gitea"].Version == w.Latest("gitea") && w.KeptAside["gitea"] == 0, "the newest writes are still at home")
+			traced(t, w, hasLine(w, "Gitea is back on Prometheus") && !w.Moved(), "after atlas's failback")
+			return
+		}
+		home(t, w)
+		traced(t, w, !w.Hosts["heracles"].Copies["gitea"].Running && !w.Hosts["atlas"].Copies["gitea"].Running, "no copy runs on a backup")
+	}
+	for _, back := range []struct{ home, first int }{{11, 13}, {30, 40}, {60, 45}} {
+		everyStep(t, fmt.Sprintf("a crash, prometheus back at %d and heracles at %d,", back.home, back.first), func(k int) (*World, int) {
+			w := groupC(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+			w.CrashIn = k
+			w.Run(10, at(5, crash("prometheus")))
+			left := w.CrashIn
+			w.CrashIn = 0
+			w.Run(120, at(back.home, restore("prometheus")), at(back.first, restore("heracles")))
+			return w, left
+		})
+	}
+}

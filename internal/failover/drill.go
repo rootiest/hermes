@@ -80,8 +80,12 @@ type Actions struct {
 	Answers  func(id string) []Answer
 	Promote  func(ctx context.Context) error
 	Failback func(ctx context.Context) error
-	Notify   func(Note)
-	Status   func(id, status string)
+	// Left says what a plan of the group left that the state does not know the end of (promoted is what the state says), and why when that is
+	// unclear; Abandon undoes what stands of the group's last plan of a kind. nil: not looked at.
+	Left    func(ctx context.Context, promoted bool) (Left, string)
+	Abandon func(ctx context.Context, kind Kind) error
+	Notify  func(Note)
+	Status  func(id, status string)
 	// Repair runs again the services a degraded promotion could not start; the zero Repaired and a nil error when there is nothing to repair. nil: a
 	// decider that never repairs (a drill group).
 	Repair func(ctx context.Context) (Repaired, error)
@@ -196,6 +200,9 @@ func (d *Drill) RunOnce(ctx context.Context) error {
 			return fmt.Errorf("drill state of group %s: %w", d.Group, err)
 		}
 	}
+	if d.Do.Left != nil {
+		o.Left, o.LeftWhy = d.Do.Left(ctx, st.Promoted)
+	}
 	next := Step(d.Config, st, o, d.now(), &drillEffects{d: d, ctx: ctx})
 	b, err := json.Marshal(next)
 	if err != nil {
@@ -290,6 +297,10 @@ func (e *drillEffects) act(kind Kind, do func(context.Context) error) error {
 	}
 	e.d.record(e.ctx, string(kind), "the "+string(kind)+" plan is done")
 	return nil
+}
+
+func (e *drillEffects) Abandon(kind Kind) error {
+	return e.act("undo", func(ctx context.Context) error { return e.d.Do.Abandon(ctx, kind) })
 }
 
 func (e *drillEffects) Notify(n Note) {

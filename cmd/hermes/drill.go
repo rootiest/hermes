@@ -156,6 +156,12 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 		Promote:  func(ctx context.Context) error { return plans.run(ctx, failback.PromotePlan) },
 		Failback: func(ctx context.Context) error { return plans.run(ctx, failback.FailbackPlan) },
 		Repair:   plans.repair,
+		Left: func(ctx context.Context, promoted bool) (failover.Left, string) {
+			return failback.Unsettled(ctx, plans.runner, plans.backup(), promoted)
+		},
+		Abandon: func(ctx context.Context, _ failover.Kind) error {
+			return plans.abandon(ctx, "the home answers again", false)
+		},
 		Unquiesce: func(ctx context.Context, ref string) error {
 			return failback.QuiesceHome(ctx, plans.asker(), m.FailoverGroups[name].Home, name, ref, true, 3*time.Second, 3*time.Minute)
 		},

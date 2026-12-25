@@ -133,7 +133,7 @@ func (r resolver) resolve(ctx context.Context, id string, undo bool, stdout, std
 		if err := r.undo(ctx); err != nil {
 			return refuse("%v", err)
 		}
-		fmt.Fprintf(stdout, "plan %s is undone: no copy of group %s runs here, its marker is gone and its target points home\n", id, r.group)
+		fmt.Fprintf(stdout, "plan %s is undone: no copy of group %s runs here, its marker is gone and its target points home (the live decider has the home start its services again in a few minutes)\n", id, r.group)
 		return 0
 	}
 	var here, away []string
@@ -242,7 +242,14 @@ func failoverResolve(args []string, stdout, stderr io.Writer) int {
 		runner: &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }, Logf: log.Printf}}
 	r := resolver{db: db, group: p.Group, self: self, marker: absUnder(home, m.GroupMarker(p.Group)), copies: fenceCopies(m, p.Group, self, home, standbyDocker()),
 		target: m.DNS.GroupTarget(p.Group), here: m.Hosts[self].Public,
-		undo: func(ctx context.Context) error { return plans.abandon(ctx, "undone by hand", true) }}
+		undo: func(ctx context.Context) error {
+			if !g.Drill { // the live decider has the home start what its fence stopped meanwhile
+				if err := failover.StartHomeLater(failover.QuiescedPath(dataDir(), p.Group), time.Now().UTC()); err != nil {
+					return err
+				}
+			}
+			return plans.abandon(ctx, "undone by hand", true)
+		}}
 	if r.target != "" {
 		dns := executor.CloudflareDNS{Token: edgeTokenFile(m, home), TTL: m.DNS.TargetTTL()}
 		r.points = func(ctx context.Context) (string, error) { return dns.Address(ctx, r.target) }

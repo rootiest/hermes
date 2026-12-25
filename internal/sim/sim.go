@@ -136,7 +136,8 @@ type World struct {
 	Unreplicated map[string]int
 	KeptAside    map[string]int // the home's copy a failback set aside, by its newest write
 
-	// CrashIn crashes the decider before the CrashIn-th step its executor runs next (0: no crash); FailIn fails the decider's FailIn-th step once,
+	// CrashIn crashes the decider before the CrashIn-th step its executor runs next (0: no crash), the end of a plan counting as one: it is done and
+	// the policy's state is not saved; FailIn fails the decider's FailIn-th step once,
 	// HomeFailIn the home's receive's (plans.go).
 	CrashIn, FailIn, HomeFailIn int
 	// FailUndo fails that many undos of the decider's plans, the next ones.
@@ -177,6 +178,10 @@ type decider struct {
 	// words are what it last heard of each backup's marker (its own read from its file, the others' when it reaches them): a marker set while a
 	// backup cannot be reached is not known to it (docs/rollout/second-backup.md, D3)
 	words map[string]markerWord
+	// startHome says that a promotion was undone under whose marker the home's fence may have stopped its copies: the home is asked to start them
+	startHome bool
+	// finishing: the plan this run carries on was decided before, so the checks of a decision do not apply to it
+	finishing bool
 	// hold is its hold file (hermes failover hold, docs/rollout/second-backup.md "A hold on every decider"): it survives a restart
 	hold failover.HoldWord
 }
@@ -582,13 +587,26 @@ func (w *World) decide() {
 		}
 		// The decider's own saved state says whether it promoted, not the marker: a promotion that died after setting the marker but before
 		// starting the services is then still to be finished (docs/rollout/failover.md, rule 5: every action is a plan first, recorded).
+		if !o.Held {
+			o.Left, o.LeftWhy = failback.Unsettled(context.Background(), w.runner(d), w.backup(d), d.state.Promoted)
+		}
+		d.finishing = o.Left != failover.LeftNothing
 		next := failover.Step(d.cfg, d.state, o, w.Now, &effects{w, d})
 		if !h.Up { // it died during the run: what it did is done, what it decided is not saved
 			w.logf("the decider died during its run; its state is as it was")
 			continue
 		}
+		switch {
+		case next.Promoted && !d.state.Promoted:
+			w.Promotions++
+			w.lastAction = w.Now
+		case !next.Promoted && d.state.Promoted:
+			w.Failbacks++
+			w.lastAction = w.Now
+		}
 		d.state = next
 		w.repair(d)
+		w.startHome(d, o)
 	}
 }
 
@@ -635,26 +653,24 @@ func (e *effects) Log(s string)         { e.w.logf("policy: %s", s) }
 // Promote is the real promotion plan (plans.go), after the checks of a human decision and of blindness.
 func (e *effects) Promote() error {
 	w := e.w
-	w.checkHumanDecided(e.d, failover.KindPromote)
-	w.checkNotBlind(e.d)
-	if err := w.runPlan(e.d, failback.KindPromote); err != nil {
-		return err
+	if !e.d.finishing {
+		w.checkHumanDecided(e.d, failover.KindPromote)
+		w.checkNotBlind(e.d)
 	}
-	w.Promotions++
-	w.lastAction = w.Now
-	return nil
+	return w.runPlan(e.d, failback.KindPromote)
 }
 
 // Failback is the real failback plan, the home's receive with it.
 func (e *effects) Failback() error {
 	w := e.w
 	w.checkHumanDecided(e.d, failover.KindFailback)
-	if err := w.runPlan(e.d, failback.KindFailback); err != nil {
-		return err
-	}
-	w.Failbacks++
-	w.lastAction = w.Now
-	return nil
+	return w.runPlan(e.d, failback.KindFailback)
+}
+
+// Abandon undoes what stands of the decider's last promotion.
+func (e *effects) Abandon(kind failover.Kind) error {
+	e.d.startHome = e.d.startHome || kind == failover.KindPromote
+	return e.w.abandon(e.d, string(kind))
 }
 
 // checkHumanDecided is invariant 5: an action follows a delivered request that was allowed, or went unanswered for the approval time.

@@ -195,5 +195,9 @@ func UnquiescePlan(r Receive, id string) (executor.Plan, error) {
 	if every <= 0 {
 		every = 3 * time.Second
 	}
-	return executor.Plan{ID: id, Named: true, Group: r.Group, Kind: KindUnquiesce, Steps: startSteps(r, g.Home, g.Receive, r.M.GroupServices(r.Group), tries, every, false)}, nil
+	steps := startSteps(r, g.Home, g.Receive, r.M.GroupServices(r.Group), tries, every, false)
+	for i := range steps {
+		steps[i].Undo = nil // what is started again here stays up when another service does not start: it may have been running all along
+	}
+	return executor.Plan{ID: id, Named: true, Group: r.Group, Kind: KindUnquiesce, Steps: steps}, nil
 }

@@ -234,15 +234,63 @@ func (w *World) guard(p executor.Plan, home bool, d *decider) executor.Plan {
 	return p
 }
 
+// runner runs decider d's plans.
+func (w *World) runner(d *decider) *executor.Runner {
+	return &executor.Runner{DB: d.db, Now: func() time.Time { return w.Now }, Logf: w.planLog}
+}
+
+// abandon undoes what stands of d's last plan of kind, as the live decider does.
+func (w *World) abandon(d *decider, kind string) (err error) {
+	defer w.syncMarker()
+	plan, err := w.buildPlan(d, kind)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(crashed); !ok {
+				panic(r)
+			}
+			err = errCrashed
+		}
+	}()
+	res, err := w.runner(d).Abandon(context.Background(), w.guard(plan, false, d), "the home answers again", false)
+	if err != nil {
+		return err
+	}
+	if res.Status != state.PlanUndone {
+		return fmt.Errorf("%s: %w", res.Status, res.Err)
+	}
+	w.logf("the %s plan is undone", kind)
+	return nil
+}
+
+// startHome is the live decider's reconcileQuiesced: after an undone promotion the home starts its copies, once it can hear that the marker is gone.
+func (w *World) startHome(d *decider, o failover.Obs) {
+	home := w.Hosts[w.c.Home]
+	if !d.startHome || d.state.Promoted || d.state.Promote != nil || o.Held || o.Left != failover.LeftNothing || w.Marker || !home.Up || !w.tailnet(d.host, w.c.Home) {
+		return
+	}
+	d.startHome = false
+	for _, s := range w.c.Services {
+		_ = compose{w, w.c.Home}.Up(context.Background(), s)
+	}
+}
+
 // buildPlan is decider d's plan of kind, built from the manifest as the decider builds it, on its backup.
 func (w *World) buildPlan(d *decider, kind string) (executor.Plan, error) {
-	p := w.plans
-	b := failback.Backup{M: p.m, Group: p.group, Self: d.backup, HomeDir: d.steps.Home, Steps: d.steps, Lender: d.lender,
-		Asker: asker{w, d.backup}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute, Ran: w.ran(d.backup)}
+	b := w.backup(d)
 	if kind == failback.KindPromote {
 		return failback.PromotePlan(b)
 	}
 	return failback.FailbackPlan(b)
+}
+
+// backup is what d's plans are built from.
+func (w *World) backup(d *decider) failback.Backup {
+	p := w.plans
+	return failback.Backup{M: p.m, Group: p.group, Self: d.backup, HomeDir: d.steps.Home, Steps: d.steps, Lender: d.lender,
+		Asker: asker{w, d.backup}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute, Ran: w.ran(d.backup)}
 }
 
 // ran is failback.Backup.Ran on a backup: a copy that runs there, or has been started since.
@@ -274,7 +322,7 @@ func (w *World) repair(d *decider) {
 			}
 		}
 	}()
-	res, err := (&executor.Runner{DB: d.db, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Repair(context.Background(), w.guard(plan, false, d))
+	res, err := w.runner(d).Repair(context.Background(), w.guard(plan, false, d))
 	switch {
 	case errors.Is(err, executor.ErrNothingToRepair):
 	case err != nil:
@@ -319,7 +367,7 @@ func (w *World) runPlan(d *decider, kind string) (err error) {
 			err = errCrashed
 		}
 	}()
-	res, err := (&executor.Runner{DB: d.db, Now: func() time.Time { return w.Now }, Logf: w.planLog}).Continue(ctx, w.guard(plan, false, d))
+	res, err := w.runner(d).Continue(ctx, w.guard(plan, false, d))
 	if err != nil {
 		return err
 	}
@@ -329,6 +377,13 @@ func (w *World) runPlan(d *decider, kind string) (err error) {
 	if res.Status != state.PlanDone {
 		w.logf("the %s plan ended %s: %v", kind, res.Status, res.Err)
 		return fmt.Errorf("%s: %w", res.Status, res.Err)
+	}
+	if w.CrashIn > 0 {
+		if w.CrashIn--; w.CrashIn == 0 {
+			w.Hosts[d.host].Up = false
+			w.logf("CRASH: the decider dies as its %s plan is done", kind)
+			return errCrashed
+		}
 	}
 	if len(res.Degraded) > 0 { // done, and promoted: the policy does not see it as a failure, the repair loop picks the rest up
 		w.logf("the %s plan is done, degraded: not started: %s", kind, degradedNames(res.Degraded))

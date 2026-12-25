@@ -202,3 +202,57 @@ func TestAFailbackFromADegradedPromotionGoesHomeWithEverything(t *testing.T) {
 	w.Run(130)
 	traced(t, w, countLines(w, "repair: ") == n, "no repair is attempted once the group is home")
 }
+
+// The home answers again before the crashed decider is back: nothing goes on with the promotion by itself, since the home is not down any more. What
+// it had begun is undone while no copy ran on the backup, and the home starts what its fence stopped meanwhile; from then on it is finished, and
+// a failback is offered. Either way the group is served, by one host, and nothing is lost.
+func TestTheHomeReturnsBeforeTheCrashedDecider(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		if w.c.TailnetClient && w.Promotions == 1 {
+			// both hosts took writes while neither heard the other: the backup's go home, and what the home took meanwhile is kept aside
+			traced(t, w, w.KeptAside["gitea"] > 0, "the home's own writes are kept")
+		} else {
+			clean(t, w)
+		}
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		for _, s := range services {
+			traced(t, w, w.Serving(s) == "atlas", s+" is served from home")
+			traced(t, w, w.Hosts["atlas"].Copies[s].Version == w.Latest(s), s+": the newest write is at home")
+			traced(t, w, !w.Hosts["heracles"].Copies[s].Running, s+": no copy runs on the backup")
+		}
+		traced(t, w, !w.Moved() && !w.Marker, "the target and the marker are the home's")
+		traced(t, w, w.Promotions == w.Failbacks, "a promotion that was finished was failed back")
+	}
+	for _, client := range []bool{false, true} {
+		everyStep(t, fmt.Sprintf("a crash, client %v,", client), func(k int) (*World, int) {
+			w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute); c.TailnetClient = client })
+			w.CrashIn = k
+			w.Run(14, at(5, crash("atlas")))
+			left := w.CrashIn
+			w.CrashIn = 0
+			w.Run(60, at(15, restore("atlas")), at(20, restore("heracles")))
+			return w, left
+		})
+	}
+}
+
+// The same when it is an undo that fails as the home comes back: it is tried again until the group is home.
+func TestTheHomeReturnsWhileAFailedPromotionIsNotUndone(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
+		for _, s := range services {
+			traced(t, w, w.Serving(s) == "atlas" && w.Hosts["atlas"].Copies[s].Version == w.Latest(s) && !w.Hosts["heracles"].Copies[s].Running, s+" is served from home")
+		}
+		traced(t, w, !w.Moved() && !w.Marker, "the target and the marker are the home's")
+	}
+	everyStep(t, "a failure", func(k int) (*World, int) {
+		w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+		w.FailIn, w.FailUndo = k, 3
+		w.Run(10, at(5, crash("atlas")))
+		left := w.FailIn
+		w.FailIn = 0
+		w.Run(90, at(10, restore("atlas")))
+		return w, left
+	})
+}

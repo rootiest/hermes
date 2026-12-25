@@ -603,3 +603,122 @@ func TestAStoppingDeciderJudgesAndBeginsNothing(t *testing.T) {
 		t.Errorf("checks cut short by the stop are not an outage: %s, then %s, %+v", before, after, r.w.asks)
 	}
 }
+
+// leftRig is a live decider at home, whose last promotion left what the test says.
+func leftRig(t *testing.T, left Left) (liveRig, *Left, *[]Kind, *error) {
+	t.Helper()
+	r := newLiveRig(t)
+	r.takeover(t)
+	var undone []Kind
+	var fail error
+	r.l.QuiescedFile = QuiescedPath(t.TempDir(), "b")
+	r.l.Do.Left = func(context.Context, bool) (Left, string) { return left, "" }
+	r.l.Do.Abandon = func(_ context.Context, k Kind) error {
+		undone = append(undone, k)
+		if fail == nil {
+			left = LeftNothing
+		}
+		return fail
+	}
+	return r, &left, &undone, &fail
+}
+
+func TestAPromotionCutShortIsUndoneOnceTheHomeAnswersAndTheHomeStartsAgain(t *testing.T) {
+	r, _, undone, _ := leftRig(t, LeftShort)
+	var started []string
+	bad := 4
+	r.l.Do.Unquiesce = func(_ context.Context, ref string) error {
+		if started = append(started, ref); len(started) <= bad {
+			return errors.New("gitea is not healthy")
+		}
+		return nil
+	}
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	if len(*undone) != 0 || len(r.w.asks) == 0 {
+		t.Fatalf("while the home is down the policy decides, as ever: %v %+v", *undone, r.w.asks)
+	}
+	*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+	r.minutes(t, 1)
+	if len(*undone) != 1 || (*undone)[0] != KindPromote || len(r.w.notes) != 1 || !strings.Contains(r.w.notes[0].Body, "is undone") {
+		t.Fatalf("undone, and said: %v %+v", *undone, r.w.notes)
+	}
+	if !strings.HasSuffix(r.w.statuses[len(r.w.statuses)-1], StatusCancelled) {
+		t.Errorf("the request is cancelled: %v", r.w.statuses)
+	}
+	r.minutes(t, 2)
+	if len(started) != 0 {
+		t.Errorf("the home is not asked before its fence can know: %v", started)
+	}
+	r.minutes(t, 10)
+	if len(started) != bad+1 || started[1] == started[0] || started[2] == started[1] {
+		t.Errorf("asked until it does, each time by a new name: %v", started)
+	}
+	if n := r.w.notes[len(r.w.notes)-1]; len(r.w.notes) != 2 || !strings.Contains(n.Title, "does not start") || n.Priority != "high" {
+		t.Errorf("a home that does not start them is told, once: %+v", r.w.notes)
+	}
+	if _, on, _ := ReadQuiesced(r.l.QuiescedFile); on {
+		t.Error("done: the record is gone")
+	}
+}
+
+func TestAnUndoThatFailsIsTriedAgainAndTold(t *testing.T) {
+	r, _, undone, fail := leftRig(t, LeftShort)
+	*fail = errors.New("Cloudflare unreachable")
+	started := 0
+	r.l.Do.Unquiesce = func(context.Context, string) error { started++; return nil }
+	r.minutes(t, 14) // at 0, 1, 3 and 7
+	if len(*undone) != 4 || len(r.w.notes) != 1 || r.w.notes[0].Priority != "high" || strings.Contains(r.w.notes[0].Body, "nothing was promoted") {
+		t.Errorf("tried after 1, 2, 4 min, told once: %d %+v", len(*undone), r.w.notes)
+	}
+	if started != 0 {
+		t.Error("while the marker may still be there the home is not asked to start")
+	}
+	*fail = nil
+	r.minutes(t, 10)
+	if len(*undone) != 5 || started != 1 {
+		t.Errorf("then undone, and the home started: %d %d", len(*undone), started)
+	}
+}
+
+func TestAPromotionThisDeciderDidNotSeeTheEndOf(t *testing.T) {
+	saved := func(r liveRig) (st State) {
+		raw, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+		_ = json.Unmarshal(raw, &st)
+		return st
+	}
+	r, left, undone, _ := leftRig(t, LeftDone)
+	r.minutes(t, 1)
+	if !saved(r).Promoted || r.w.promoted != 0 || len(r.w.notes) != 1 || !strings.Contains(r.w.notes[0].Title, "took over") {
+		t.Errorf("done: the group is promoted, and nothing is run again: %+v %+v", saved(r), r.w.notes)
+	}
+	r, left, undone, _ = leftRig(t, LeftBegun)
+	r.w.promoteErr = errors.New("docker is starting")
+	r.l.Do.Promote = r.w.actions().Promote
+	r.minutes(t, 1)
+	r.w.promoteErr = nil
+	if saved(r).Promoted || len(*undone) != 0 {
+		t.Errorf("a failure to finish it: %+v", saved(r))
+	}
+	r.minutes(t, 2)
+	if !saved(r).Promoted || r.w.promoted != 2 || len(*undone) != 0 {
+		t.Errorf("finished although the home answers: %+v, %d", saved(r), r.w.promoted)
+	}
+	r, left, undone, _ = leftRig(t, LeftUnclear)
+	r.minutes(t, 70)
+	if len(*undone) != 0 || r.w.promoted != 0 || len(r.w.notes) != 2 || r.w.notes[0].Priority != "high" || saved(r).Promoted {
+		t.Errorf("unclear: nothing is done, and a person is told every hour: %+v", r.w.notes)
+	}
+	*left = LeftNothing
+	r.minutes(t, 5)
+	if len(r.w.notes) != 2 {
+		t.Errorf("settled: %+v", r.w.notes)
+	}
+	// a group in a person's hands is left alone
+	r, _, undone, _ = leftRig(t, LeftShort)
+	r.obs.Held = true
+	r.minutes(t, 5)
+	if len(*undone) != 0 || len(r.w.notes) != 0 {
+		t.Errorf("held: %v %+v", *undone, r.w.notes)
+	}
+}

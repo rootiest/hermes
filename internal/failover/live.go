@@ -66,12 +66,22 @@ func WriteTakeover(path string, t Takeover) error {
 // ReadyPath is the file a live runner touches each run.
 func ReadyPath(dataDir, group string) string { return filepath.Join(dataDir, "live-"+group+".ready") }
 
-// Quiesced is the record that a drill stopped the home's services (docs/rollout/failover.md, M4e), by the request named Ref. While it is there and no drill is on and
-// the group is not promoted, the live runner has the home start them again: a drill that ends without a failback leaves nothing stopped.
+// Quiesced is the record that a drill stopped the home's services (docs/rollout/failover.md, M4e), by the request named Ref, or that a promotion under which the
+// home's fence may have stopped them was undone. While it is there and no drill is on and the group is not promoted, the live runner has the home
+// start them again: a drill that ends without a failback, or a promotion that is undone, leaves nothing stopped.
 type Quiesced struct {
 	Since time.Time `json:"since"`
 	Ref   string    `json:"ref"`
+	// NotBefore is when the home may be asked at the earliest: until it has heard that the marker is gone its fence would stop them again.
+	NotBefore time.Time `json:"not_before,omitzero"`
+	// Tries counts the requests that failed: each next one has a name of its own, since the home answers a name it knows with how that one ended.
+	Tries int       `json:"tries,omitempty"`
+	Told  time.Time `json:"told,omitzero"` // when a person was last told that they do not start
 }
+
+// HomeStartAfter is how long after an undone promotion the home is asked to start its services: by then its fence has heard that the marker is gone,
+// or takes what it last heard for too old to act on (fence.DefaultParams.FreshFor, and one look more).
+const HomeStartAfter = 150 * time.Second
 
 // QuiescedPath is the quiesced file of a group.
 func QuiescedPath(dataDir, group string) string {
@@ -105,6 +115,20 @@ func WriteQuiesced(path string, q Quiesced) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// StartHomeLater writes at path that the home is to start its services once a promotion undone at now is forgotten (HomeStartAfter). A record a drill
+// left keeps its request.
+func StartHomeLater(path string, now time.Time) error {
+	q, on, err := ReadQuiesced(path)
+	if err != nil {
+		return err
+	}
+	if !on {
+		q = Quiesced{Since: now, Ref: "undo-" + now.Format("20060102T150405")}
+	}
+	q.NotBefore = now.Add(HomeStartAfter)
+	return WriteQuiesced(path, q)
 }
 
 // LiveStateKey is where the live decider keeps its policy state: the shadow's is under the group's name, and its state is "as if it had acted",
@@ -149,6 +173,7 @@ type Live struct {
 
 	stop       context.Context // Run's own context: once it has ended nothing is judged or begun
 	lastObs    string
+	lastLeft   Left
 	lastTier   string // why the last run was held by Tier ("" when it was not)
 	lastMarker *bool
 	wasLive    bool
@@ -254,8 +279,10 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		}
 	}
 	fx := &liveEffects{l: l, ctx: ctx, drill: drilling}
+	elsewhere := false // another decider or backup has the group
 	if l.Tier != nil {
 		held, why := l.Tier(ctx, st, drilling)
+		elsewhere = held
 		switch {
 		case held && why != l.lastTier:
 			l.record(ctx, "tier", "held: "+why)
@@ -285,8 +312,17 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	if l.AskOnly != nil && !drilling && !o.Held {
 		o.AskOnly = l.AskOnly(ctx, st)
 	}
+	if l.Do.Left != nil && !o.Held {
+		if o.Left, o.LeftWhy = l.Do.Left(ctx, st.Promoted); o.Left != l.lastLeft {
+			l.lastLeft = o.Left
+			if what := map[Left]string{LeftShort: "stopped short of its end and can be undone", LeftBegun: "is to be finished", LeftDone: "is done",
+				LeftUnclear: "is unclear: " + o.LeftWhy}[o.Left]; what != "" {
+				l.record(ctx, "plan", "a plan this decider did not see the end of "+what)
+			}
+		}
+	}
 	next := Step(cfg, st, o, l.now(), fx)
-	if !drilling && !l.stopping() {
+	if marked := l.Marker != nil && l.Marker(); !drilling && !l.stopping() && !elsewhere && !marked && (o.Left == LeftNothing || o.Left == LeftDone) {
 		l.reconcileQuiesced(ctx, next)
 	}
 	if !l.stopping() {
@@ -372,11 +408,23 @@ func (l *Live) reconcileQuiesced(ctx context.Context, st State) {
 		l.record(ctx, "drill", "the quiesced file cannot be read: "+err.Error())
 		return
 	}
-	if !on {
+	if !on || l.now().Before(q.NotBefore) {
 		return
 	}
-	if err := l.Do.Unquiesce(ctx, q.Ref); err != nil {
+	ref := q.Ref
+	if q.Tries > 0 {
+		ref = fmt.Sprintf("%s-%d", q.Ref, q.Tries+1)
+	}
+	if err := l.Do.Unquiesce(ctx, ref); err != nil {
 		l.record(ctx, "drill", "starting the home's services again failed (it is tried again next run): "+err.Error())
+		if q.Tries++; q.Tries >= 3 && l.now().Sub(q.Told) >= BlockedEvery {
+			q.Told = l.now()
+			l.Do.Notify(Note{Title: l.Config.Home + " does not start " + l.Config.What, Priority: "high", Tags: []string{"warning"},
+				Body: fmt.Sprintf("%s is at home, but %s's services were stopped and do not start again: %v. Hermes asks again every minute.", l.Config.What, l.Config.Home, err)})
+		}
+		if err := WriteQuiesced(l.QuiescedFile, q); err != nil {
+			l.record(ctx, "drill", "the quiesced file cannot be written: "+err.Error())
+		}
 		return
 	}
 	_ = os.Remove(l.QuiescedFile)
@@ -458,6 +506,17 @@ func (e *liveEffects) Answers(id string) []Answer { return e.l.Do.Answers(id) }
 func (e *liveEffects) Promote() error { return e.act(KindPromote, e.l.Do.Promote) }
 
 func (e *liveEffects) Failback() error { return e.act(KindFailback, e.l.Do.Failback) }
+
+// Abandon undoes a promotion. While its marker stood the home's fence may have stopped the home's copies, and a fence starts nothing: the home is
+// asked to start them once it knows the marker is gone. That is written down first, so that a crash after the undo does not forget it.
+func (e *liveEffects) Abandon(kind Kind) error {
+	if l := e.l; kind == KindPromote && l.QuiescedFile != "" && l.Do.Unquiesce != nil && !l.stopping() {
+		if err := StartHomeLater(l.QuiescedFile, l.now()); err != nil {
+			return err
+		}
+	}
+	return e.act("undo", func(ctx context.Context) error { return e.l.Do.Abandon(ctx, kind) })
+}
 
 func (e *liveEffects) act(kind Kind, do func(context.Context) error) error {
 	if e.l.stopping() {

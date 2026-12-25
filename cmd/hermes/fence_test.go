@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
+	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
@@ -22,6 +24,13 @@ func (f fakeContainers) Containers(context.Context) ([]dockeract.Container, erro
 func labelled(name, state, dir, svc string) dockeract.Container {
 	return dockeract.Container{Name: name, State: state, Labels: map[string]string{
 		"com.docker.compose.project.working_dir": dir, "com.docker.compose.service": svc}}
+}
+
+// The home is asked to start what its fence stopped only once the fence can no longer act on the marker that is gone.
+func TestTheHomeIsAskedAfterItsFenceForgetsAnUndonePromotion(t *testing.T) {
+	if failover.HomeStartAfter < fence.DefaultParams.FreshFor+fence.Every {
+		t.Errorf("%s is sooner than the fence's %s and a look", failover.HomeStartAfter, fence.DefaultParams.FreshFor)
+	}
 }
 
 func TestTheFenceFindsTheGroupsCopiesRunningOnThisHost(t *testing.T) {

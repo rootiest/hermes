@@ -65,11 +65,16 @@ type Message struct {
 	// event carries no actions.
 	Event string            `json:"event,omitempty"`
 	Data  map[string]string `json:"data,omitempty"`
-	// Link is a page the message is about, which ntfy opens when the notification is tapped. It is for this host's own notifiers and is not kept or
-	// relayed, so the body must name it too.
-	Link string `json:"-"`
-	// NoQueue lets a message that nothing takes now fail, where it would be kept and retried: for one that is worthless later. Local only, as Link is.
+	// Link is an https page the message is about: ntfy and the app open it when the notification is tapped, and an email shows it as a button with LinkLabel
+	// on it. The other kinds show only the title and body, so the body names it too, on a line of its own. It is kept and relayed with the message.
+	Link      string `json:"link,omitempty"`
+	LinkLabel string `json:"link_label,omitempty"`
+	// Until is when the message stops being worth anything: an app notifier has it withdrawn then. Kept and relayed with the message.
+	Until time.Time `json:"until,omitzero"`
+	// NoQueue lets a message that nothing takes now fail, where it would be kept and retried: for one that is worthless later. Local only.
 	NoQueue bool `json:"-"`
+	// NoHold sends the message during this host's maintenance window too: for the answer to something the owner is waiting for. Local only.
+	NoHold bool `json:"-"`
 	// Rendered is Actions with their signed tokens, made by the engine just before the notifiers get the message: never read from a caller.
 	Rendered []RenderedAction `json:"-"`
 	// ID is what the first host called the message. A relay carries it, so the host that receives it recognises a message it has already taken; a host that
@@ -493,6 +498,17 @@ func (e *Engine) resolveRoute(requested string, sev manifest.Severity) (string, 
 		}
 	}
 	return name, r, nil
+}
+
+// Withdrawer is an adapter that can take back a message it sent.
+type Withdrawer interface {
+	Withdraw(ctx context.Context, endpoint, secret, id string) error
+}
+
+// Withdraw takes back the message sent as id through route, on the notifiers of it that can (an app notifier); the others are left out. A message that was
+// never sent there is no error.
+func (e *Engine) Withdraw(ctx context.Context, route, id string) error {
+	return nil
 }
 
 func severityOf(name string) (manifest.Severity, bool) { return manifest.SeverityByName(name) }

@@ -40,7 +40,8 @@ left no snapshots and stale reports (the status rows warned after 26 hours). Now
 when it also prunes) and each `ls` 10 minutes, killed after a 30 s grace. A forget that times out only skips retention that run; a
 `ls` that times out leaves that service's report as it was; a backup that times out fails the run. Override with
 `RESTIC_TIMEOUT_BACKUP`, `_FORGET`, `_PRUNE` and `_LS` (seconds) in the host's `.env`. Each database dump gets 30 minutes
-(`RESTIC_TIMEOUT_DUMP` in `dumps.sh`'s environment); one over it counts as a failed dump.
+(`RESTIC_TIMEOUT_DUMP` in `dumps.sh`'s environment); one over it counts as a failed dump. Each SQLite copy has one too
+(`RESTIC_TIMEOUT_SQLITE` in `.env`, below).
 
 Those stalls came from restic's native `b2:` backend: restic's documentation recommends B2's S3 API instead ("Due to issues with error handling in
 the current B2 library that restic uses"), and between 2026-10-15 and 2026-11-08 the native backend stalled seven runs across Hestia,
@@ -121,7 +122,10 @@ logs in with the owner's keys: [deploy.md](deploy.md)):
 - Then `backup.sh` runs in the `restic-backup` image (restic 0.19, sqlite3, jq) with the paths mounted at their real
   locations: every SQLite database found is copied with `VACUUM INTO` into `stage/sqlite/<its path>`, checked with
   `PRAGMA quick_check`, and the live file left out. A database that cannot be read within 15 seconds (Music Assistant
-  holds its own in exclusive mode) is backed up as it is, with a warning in the log.
+  holds its own in exclusive mode) is backed up as it is, with a warning in the log. So is one whose copy, dump or check takes longer than
+  `RESTIC_TIMEOUT_SQLITE` seconds (1800 by default, for each), whose `-wal`, `-shm` or `-journal` is a link, or whose path holds a line break.
+  Any other file name works: a copy is made under a fixed name in `stage/sqlite.work` and then moved to its path, and the exclude file gets
+  the name with restic's pattern characters escaped.
 - **A database named in `SQLITE_DUMP`** (job.env; the status page's `status.db` on Atlas and Heracles) is written as SQL text instead, into
   `stage/sqlite/<its path>.sql` (hermes #223). A `VACUUM INTO` copy lays the tables out one after another; when a table near the front (the
   page's 48-hour samples) changes size, every interior b-tree page behind it changes too, since those hold page numbers, and they sit about one

@@ -225,6 +225,16 @@ func (w *World) guard(p executor.Plan, home bool, d *decider) executor.Plan {
 					w.logf("FAIL: undoing %s fails", name)
 					return errors.New("injected failure")
 				}
+				if w.CrashUndo > 0 {
+					if w.CrashUndo--; w.CrashUndo == 0 {
+						if w.UndoDone {
+							_ = undo(ctx)
+						}
+						w.Hosts[d.host].Up = false
+						w.logf("CRASH: the decider dies in the undo of %s", name)
+						panic(crashed{})
+					}
+				}
 				return undo(ctx)
 			}
 		}

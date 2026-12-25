@@ -23,6 +23,7 @@ hosts:
 
 func TestAHAOSHostServesTheHeartbeatPagesAndNoAPI(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
 	mf := filepath.Join(dir, "m.yaml")
 	if err := os.WriteFile(mf, []byte(haosManifest), 0o600); err != nil {
 		t.Fatal(err)

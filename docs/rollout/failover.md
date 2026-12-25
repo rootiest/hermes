@@ -665,6 +665,16 @@ a group without one cannot receive. The backup asks with `POST /v1/failover/rece
 /v1/failover/receive/<group>/<ref>` (docs/api.md); E4 builds the backup's plan around it. Not yet moved: ntfy's user.db, which failback-recv-rev.sh
 brings back with group B's desk, is not in group B in the manifest (E4).
 
+*Old archives go* (hermes #377, 2026-12-24). Nothing used to delete `before-<plan>.tgz`: three of Gitea's, from group C's drills, held 18 GB of
+Prometheus's disk for two months. Once a receive has ended with every step done, the home removes the group's older archives and keeps the newest
+(`failback.ArchivesKept`, 1: an older one is the data from before an earlier failback, which nothing goes back to). The archive of a receive that
+failed, still runs, or left a service not started is kept whatever its age, and a receive that did not succeed removes nothing. Only files named as
+a receive of the group leaves them are touched. `old/`, the set-aside copy, stays until the next receive clears it: one copy at most, and the only
+way back to the tree of a `no_archive` service.
+
+`hermes failover archives [--verify] [--json] [group ...]` lists what is kept, newest first, as `hermes update archives` does for updates. It is
+read-only, and it is how the `agents` user, which cannot read the owner's home, sees them.
+
 **The first backup's plans (E4a, built 2026-10-19).** `failback.PromotePlan` and `failback.FailbackPlan`, from the manifest; `hermes failover plan
 <group> promote|failback|receive [--host H]` prints any of them as the host would run it, the point of no return marked, and runs nothing.
 

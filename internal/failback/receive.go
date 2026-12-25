@@ -131,7 +131,7 @@ func ReceivePlan(r Receive, id string) (executor.Plan, error) {
 		steps = append(steps, r.Steps.PauseJob(r.DataDir, j, pauseMax))
 	}
 	if paths := ArchivePaths(r.M, r.Group); len(paths) > 0 {
-		steps = append(steps, r.Steps.BackupData(paths, filepath.Join(r.HomeDir, ".hermes-failback", r.Group, "before-"+id+".tgz")))
+		steps = append(steps, r.Steps.BackupData(paths, Archive(r.HomeDir, r.Group, id)))
 	}
 	steps = append(steps, Stage(r.Stager, r.M, r.Group, r.HomeDir), InstallStep(r.Steps.Root, r.Bin, r.M, r.Group, r.HomeDir))
 	steps = append(steps, startSteps(r, g.Home, rc, svcs, tries, every, true)...)

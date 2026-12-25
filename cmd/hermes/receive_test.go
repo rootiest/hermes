@@ -6,7 +6,9 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,5 +181,73 @@ func TestTheReceiverStopsAndStartsTheHomesServicesForADrill(t *testing.T) {
 		if _, err := r.Quiesce(c.group, c.caller, "x", false); !errors.Is(err, api.ErrNotAllowed) {
 			t.Errorf("%+v: %v", c, err)
 		}
+	}
+}
+
+// A receive that succeeds leaves the group with its own archive only; one that fails, or leaves a service not started, removes nothing, and the archive
+// of a receive that needs a person is kept (hermes #377).
+func TestAReceiveRemovesTheArchivesOfEarlierOnes(t *testing.T) {
+	const (
+		oldest = "a-receive-a-failback-20261025T235040-08db4b"
+		failed = "a-receive-a-failback-20261026T022255-525ac5"
+		older  = "a-receive-a-failback-20261026T130456-3b886d"
+		ref    = "a-failback-20261225T010203-aabbcc"
+	)
+	boom := errors.New("boom")
+	for _, c := range []struct {
+		name  string
+		steps []executor.Step
+		want  string // the plan's end
+		left  []string
+	}{
+		{"done", []executor.Step{{Name: "ok", Do: func(context.Context) error { return nil }}}, state.PlanDone, []string{failed, "a-receive-" + ref}},
+		{"undone", []executor.Step{{Name: "no", Do: func(context.Context) error { return boom }}}, state.PlanUndone,
+			[]string{oldest, failed, older, "a-receive-" + ref}},
+		{"degraded", []executor.Step{{Name: "ok", Do: func(context.Context) error { return nil }, Commit: true},
+			{Name: "no", Optional: true, Do: func(context.Context) error { return boom }}}, state.PlanDone,
+			[]string{oldest, failed, older, "a-receive-" + ref}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, _ := testReceiver(t, "atlas", nil)
+			r.home = t.TempDir()
+			dir := filepath.Join(r.home, ".hermes-failback", "a")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{oldest, failed, older, "a-receive-" + ref} {
+				if err := os.WriteFile(failback.Archive(r.home, "a", id), []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// one of the earlier receives failed and needs a person
+			if err := r.db.CreatePlan(r.ctx, state.Plan{ID: failed, Group: "a", Kind: failback.KindReceive, Steps: []string{"x"}, Status: state.PlanRunning}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.db.UpdatePlan(r.ctx, failed, 0, state.PlanFailed, "boom", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			r.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+				return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: c.steps}, nil
+			}
+			if _, err := r.Receive("a", "heracles", ref); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return !r.active["a-receive-"+ref] })
+			if st, _ := r.Status("a", "heracles", ref); st.Status != c.want {
+				t.Errorf("ended %+v, want %s", st, c.want)
+			}
+			es, _ := os.ReadDir(dir)
+			var got, want []string
+			for _, e := range es {
+				got = append(got, e.Name())
+			}
+			for _, id := range c.left {
+				want = append(want, "before-"+id+".tgz")
+			}
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("left %v, want %v", got, want)
+			}
+		})
 	}
 }

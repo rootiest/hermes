@@ -44,10 +44,27 @@ func (a Archive) Size() int64 {
 	return n
 }
 
+// NameParser reads the name of a file kept from before a change: the plan that left it, what the plan is of, and its time (20060102T150405). ok is
+// false for any other file.
+type NameParser func(name string) (plan, key, when string, ok bool)
+
+func updateName(name string) (plan, key, when string, ok bool) {
+	m := archiveFile.FindStringSubmatch(name)
+	if m == nil {
+		return "", "", "", false
+	}
+	return m[1] + "-" + m[2], m[1], m[2], true
+}
+
 // ListArchives lists the updates whose files are in root's subfolders (root is ~/.hermes-update), newest first within each folder. dirs limits it
 // to those subfolders; empty means every one. Only files named as an update leaves them are listed; a missing root or folder has none. With
 // verify, every .tgz is read through to its end: the gzip checksum and every tar entry, so a truncated or corrupt archive is named.
 func ListArchives(root string, dirs []string, verify bool) ([]Archive, error) {
+	return ListArchivesNamed(root, dirs, verify, updateName)
+}
+
+// ListArchivesNamed is ListArchives for files named otherwise (a failback's, failback.ListArchives): parse says which files count.
+func ListArchivesNamed(root string, dirs []string, verify bool, parse NameParser) ([]Archive, error) {
 	if len(dirs) == 0 {
 		es, err := os.ReadDir(root)
 		if errors.Is(err, os.ErrNotExist) {
@@ -80,19 +97,18 @@ func ListArchives(root string, dirs []string, verify bool) ([]Archive, error) {
 			if !e.Type().IsRegular() {
 				continue
 			}
-			m := archiveFile.FindStringSubmatch(e.Name())
-			if m == nil {
+			id, key, when, ok := parse(e.Name())
+			if !ok {
 				continue
 			}
 			info, err := e.Info()
 			if err != nil {
 				return nil, err
 			}
-			id := m[1] + "-" + m[2]
 			a := byPlan[id]
 			if a == nil {
-				t, _ := time.Parse("20060102T150405", m[2])
-				a = &Archive{Dir: d, Plan: id, Key: m[1], Time: t.UTC()}
+				t, _ := time.Parse("20060102T150405", when)
+				a = &Archive{Dir: d, Plan: id, Key: key, Time: t.UTC()}
 				byPlan[id] = a
 			}
 			f := ArchiveFile{Name: e.Name(), Size: info.Size(), Mode: fmt.Sprintf("%04o", info.Mode().Perm()), MTime: info.ModTime().UTC()}

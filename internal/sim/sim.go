@@ -42,6 +42,7 @@ type Host struct {
 // Copy is one host's copy of a service: running or not, and the newest write it holds.
 type Copy struct {
 	Running bool
+	Started time.Time // when it was last started
 	Version int
 	Writes  int // how many of the service's writes it holds
 }
@@ -138,6 +139,8 @@ type World struct {
 	// CrashIn crashes the decider before the CrashIn-th step its executor runs next (0: no crash); FailIn fails the decider's FailIn-th step once,
 	// HomeFailIn the home's receive's (plans.go).
 	CrashIn, FailIn, HomeFailIn int
+	// FailUndo fails that many undos of the decider's plans, the next ones.
+	FailUndo int
 	// StopIn stops the decider's Hermes (a deploy: its plans' context is cancelled) as the StopIn-th step begins; it is back the next minute.
 	StopIn   int
 	stopPlan context.CancelFunc // stops the decider's plan in progress

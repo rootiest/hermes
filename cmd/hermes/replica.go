@@ -294,7 +294,7 @@ func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, h
 	return in
 }
 
-// standbyDocker is the Docker a standby install looks for running copies in (a variable for the tests).
+// standbyDocker is the Docker this host looks for a group's copies in (a variable for the tests).
 var standbyDocker = func() dockeract.API { return dockeract.New(dockeract.DefaultSocket) }
 
 // anyRunning says whether one of the containers runs.

@@ -725,8 +725,13 @@ home's receive: the invariants hold every minute and the group ends where it sho
   person, and undo nothing.
 - *Only forward past the point of no return* (`executor.Runner.Continue`, which the decider uses for every decision): a plan a crash left running
   is resumed; a plan that failed past its point of no return is carried on from the step that failed, never started again (a failback started
-  afresh after the home had served moved stale data over it: writes lost); a plan that failed short of it (an undo failed) stops every new plan of
-  its kind until a person has looked (`ErrNeedsPerson`). A named plan asked again (the home's receive) carries on the same way.
+  afresh after the home had served moved stale data over it: writes lost). A plan that failed short of it because an undo failed has its undo finished
+  first, from the step it stopped at, and then a new plan starts (2026-12-25; it used to stop every new plan of its kind). Two things are never
+  undone by a later run: a copy that runs on the backup, or has run there since the promotion began (`Step.Keep`: it may hold writes no other copy
+  has), whose promotion is carried on instead; and a failback the home may have begun to receive. What is left to a person (`ErrNeedsPerson`) is a
+  promotion another backup's superseded and a plan whose steps a deploy changed: `hermes failover plans` lists the plans, and `hermes failover
+  resolve <plan>` ends one by what the host holds (marker, copies, DNS target; refused while they disagree; `--undo` undoes a promotion whose copy
+  may go). A plan is history once a done plan of the other direction is newer. A named plan asked again (the home's receive) carries on the same way.
 - *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`). A promotion sets
   its marker again the same way, so that no copy starts without it.
 - *Hermes stopping is not a failure* (2026-12-25): a plan whose context is cancelled undoes nothing and stays `running` for the next start, and the

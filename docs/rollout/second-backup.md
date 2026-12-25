@@ -212,7 +212,8 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
      its copies, marks its marker superseded (`superseded by atlas at <time>` added to the file), marks a promotion plan a crash left running
      `failed`, and tells the owner at critical; dry-run first, as the home's (`fence:`). A superseded marker is answered as not present, so it
      makes no owner; the file stays, so the replica keeps away from the writes only that backup has, and its decider is held (and forgets a
-     state that said it held the group) until a person reconciles and removes the marker. `hermes failover fence <group>` on such a backup
+     state that said it held the group) until a person reconciles and removes the marker (and ends the failed plan, where there is one, with
+     `hermes failover resolve <plan>`, which the notice names). `hermes failover fence <group>` on such a backup
      shows what it sees. Scenario 6: the race, heracles promoting and dying before atlas can hear it, atlas promoting later and serving,
      heracles superseded when it returns, and atlas failing back with the home's fence never stopping the home after it. Mutation-checked:
      with a superseded marker still taken for an owner, the home's fence stops the home after the failback and nothing serves. *A rolled-back

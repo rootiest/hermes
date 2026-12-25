@@ -53,6 +53,22 @@ func TestAFailureAtEveryStepOfThePromotion(t *testing.T) {
 	})
 }
 
+// The undo of a failed promotion fails too (Cloudflare or Docker, for a moment): the next try finishes it, and the group is promoted without anyone.
+func TestAFailedUndoOfThePromotionIsFinished(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
+		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Moved() && w.Marker,
+			"tried again, and promoted")
+	}
+	for _, undos := range []int{1, 2} {
+		everyStep(t, fmt.Sprintf("a failure, with %d of its undo", undos), func(k int) (*World, int) {
+			w := promoted(func(w *World) { w.FailIn, w.FailUndo = k, undos })
+			return w, w.FailIn
+		})
+	}
+}
+
 func TestACrashAtEveryStepOfThePromotion(t *testing.T) {
 	check = func(t *testing.T, w *World) {
 		clean(t, w)

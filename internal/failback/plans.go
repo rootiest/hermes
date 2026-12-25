@@ -264,8 +264,11 @@ type Backup struct {
 	Quiet Quiescer
 	// LastCopy takes the stopped home's last copy of a service's data and installs it here: a move's (docs/rollout/gitea-move.md).
 	LastCopy func(ctx context.Context, service string) error
-	UID      int // Hermes's user, for MakeReadable
-	GID      int
+	// Ran says which copy of the group has run on this host since a time ("" for none): a promotion that has started one is not undone by a later run,
+	// since that copy may hold writes no other has. nil: not looked at.
+	Ran func(ctx context.Context, since time.Time) (string, error)
+	UID int // Hermes's user, for MakeReadable
+	GID int
 	// waits (defaults: 20 tries 3 s apart for a container's health, 12 tries 5 s apart for a URL, 2 h for the lending window, 1 h for the
 	// home's receive, polled every 10 s)
 	HealthTries int
@@ -430,6 +433,9 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	for i := range copies {
 		// a start that fails part way leaves some of its containers running, and the undo clears the marker that keeps the replica off their data
 		copies[i].UndoFailed = copies[i].Undo != nil
+		if copies[i].Undo != nil {
+			copies[i].Keep = b.Ran
+		}
 		if copies[i].Commit {
 			break
 		}
@@ -442,7 +448,7 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		st.Optional = true
 		steps = append(steps, st)
 	}
-	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps}, nil
+	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps, Over: []string{KindFailback, KindMove}}, nil
 }
 
 // MovePlan is a planned move of the group to its first backup (docs/rollout/gitea-move.md, P2): the owner's command, not a decision, and a promotion's steps but
@@ -598,6 +604,9 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 	// after it could make two writers. A home that then does not answer at its public address is a person's to look at, not undone.
 	ask := AskReceive(b.Asker, g.Home, b.Group, b.ReceiveWait, b.PollEvery, b.Steps.Sleep)
 	ask.Commit = true
+	ask.Keep = func(context.Context, time.Time) (string, error) {
+		return g.Home + " may have the data, and serve it", nil
+	}
 	steps = append(steps, Lend(b.Lender, b.M, b.Group, g.Home, b.HomeDir, b.LendFor), ask)
 	public := b.M.Hosts[g.Home].Public
 	for _, v := range g.Failback.Verify {
@@ -632,7 +641,7 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 		st.Undo = nil
 		steps = append(steps, st)
 	}
-	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps}, nil
+	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps, Over: []string{KindPromote}}, nil
 }
 
 // Describe is a plan in one line, for a record: how many steps, each by name, and where the point of no return is.

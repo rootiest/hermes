@@ -218,6 +218,16 @@ func (w *World) guard(p executor.Plan, home bool, d *decider) executor.Plan {
 			}
 			return do(ctx)
 		}
+		if undo := st.Undo; undo != nil && !home {
+			st.Undo = func(ctx context.Context) error {
+				if w.FailUndo > 0 {
+					w.FailUndo--
+					w.logf("FAIL: undoing %s fails", name)
+					return errors.New("injected failure")
+				}
+				return undo(ctx)
+			}
+		}
 		steps[i] = st
 	}
 	p.Steps = steps
@@ -228,11 +238,23 @@ func (w *World) guard(p executor.Plan, home bool, d *decider) executor.Plan {
 func (w *World) buildPlan(d *decider, kind string) (executor.Plan, error) {
 	p := w.plans
 	b := failback.Backup{M: p.m, Group: p.group, Self: d.backup, HomeDir: d.steps.Home, Steps: d.steps, Lender: d.lender,
-		Asker: asker{w, d.backup}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute}
+		Asker: asker{w, d.backup}, HealthTries: 1, HTTPTries: 1, ReceiveWait: time.Minute, PollEvery: time.Minute, Ran: w.ran(d.backup)}
 	if kind == failback.KindPromote {
 		return failback.PromotePlan(b)
 	}
 	return failback.FailbackPlan(b)
+}
+
+// ran is failback.Backup.Ran on a backup: a copy that runs there, or has been started since.
+func (w *World) ran(host string) func(context.Context, time.Time) (string, error) {
+	return func(_ context.Context, since time.Time) (string, error) {
+		for _, s := range w.c.Services {
+			if c := w.Hosts[host].Copies[s]; c.Running || (!c.Started.IsZero() && !c.Started.Before(since)) {
+				return s + " runs on " + host, nil
+			}
+		}
+		return "", nil
+	}
 }
 
 // repair is the decider's minute-by-minute repair of a degraded promotion (docs/rollout/failover.md): while the group is promoted and no failback is under
@@ -411,7 +433,9 @@ func (c compose) Up(_ context.Context, dir string, _ ...string) error {
 		w.promotedFrom[s] = cp.Version
 		h.Capacity--
 	}
-	cp.Running = true
+	if !cp.Running {
+		cp.Running, cp.Started = true, w.Now
+	}
 	w.logf("start %s %s", s, c.where())
 	return nil
 }

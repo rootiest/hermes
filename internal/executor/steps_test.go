@@ -109,6 +109,13 @@ func TestMarkers(t *testing.T) {
 	if there() {
 		t.Error("set undone")
 	}
+	set.Do(ctx)
+	if err := Supersede(filepath.Join(s.Home, m), "atlas", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Undo(ctx); err == nil || !there() {
+		t.Errorf("a superseded marker is a person's to remove: %v", err)
+	}
 }
 
 func TestComposeSteps(t *testing.T) {

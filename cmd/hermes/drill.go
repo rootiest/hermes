@@ -82,7 +82,7 @@ func (p groupPlans) backup() failback.Backup {
 		steps.DNS = executor.CloudflareDNS{Token: edgeTokenFile(p.m, p.home), TTL: p.m.DNS.TargetTTL()}
 	}
 	return failback.Backup{M: p.m, Group: p.group, Self: p.self, HomeDir: p.home, Steps: steps, StandbyReport: p.report, Lender: p.lender, UID: os.Getuid(), GID: os.Getgid(),
-		Asker: p.asker()}
+		Asker: p.asker(), Ran: copiesRan(p.m, p.group, p.self, p.home)}
 }
 
 func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (executor.Plan, error)) error {

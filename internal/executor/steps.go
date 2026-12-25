@@ -148,7 +148,8 @@ func (s *Steps) Unpin(pool, name string) Step {
 var ErrNoDNS = errors.New("this host has no Cloudflare DNS access (the manifest's dns section and this host's DNS token)")
 
 // PointTarget points a group's target name at a host (docs/flip.md, step 4) and reads it back; undone by pointing it at back (the home, for a
-// promotion): an address the plan knows, not one remembered, so an undo after a restart puts the same thing back.
+// promotion): an address the plan knows, not one remembered, so an undo after a restart puts the same thing back. A target that by then points at
+// neither is another host's, and the undo leaves it.
 func (s *Steps) PointTarget(target, addr, host, back string) Step {
 	point := func(ctx context.Context, addr string) error {
 		if s.DNS == nil {
@@ -184,7 +185,15 @@ func (s *Steps) PointTarget(target, addr, host, back string) Step {
 	}
 	st := Step{Name: "point " + target + " at " + host, Do: func(ctx context.Context) error { return point(ctx, addr) }}
 	if back != "" {
-		st.Undo = func(ctx context.Context) error { return point(ctx, back) }
+		st.Undo = func(ctx context.Context) error {
+			if s.DNS == nil {
+				return ErrNoDNS
+			}
+			if now, err := s.DNS.Address(ctx, target); err != nil || (now != addr && now != "") {
+				return err
+			}
+			return point(ctx, back)
+		}
 	}
 	return st
 }
@@ -194,8 +203,13 @@ func (s *Steps) PointTarget(target, addr, host, back string) Step {
 func (s *Steps) SetMarker(marker string) Step {
 	p := s.path(marker)
 	return Step{Name: "set the promoted marker " + marker, Redo: true,
-		Do:   func(context.Context) error { return s.mark(p) },
-		Undo: func(context.Context) error { return removeIfThere(p) }}
+		Do: func(context.Context) error { return s.mark(p) },
+		Undo: func(context.Context) error {
+			if b, err := os.ReadFile(p); err == nil && MarkerSuperseded(b) != "" {
+				return fmt.Errorf("%s was superseded by %s's promotion: it keeps the replica off the writes only this host has, until a person removes it", marker, MarkerSuperseded(b))
+			}
+			return removeIfThere(p)
+		}}
 }
 
 // ClearMarker removes the promoted marker; undone by creating it.

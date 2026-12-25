@@ -8,6 +8,7 @@ package failover
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -358,4 +359,124 @@ func TestAHeldGroupIsAPersonsWhetherPromotedOrNot(t *testing.T) {
 	}
 	expect(t, "no failback asked while held", p.failbackCleared(), true)
 	expect(t, "nothing failed back", p.failbacks, 0)
+}
+
+// A failback that failed once the home had the data leaves nothing serving: the owner is told so, and it is tried again with the promotion's backoff,
+// with nobody asked again, although nobody ever answered.
+func TestAFailbackTheHomeHasTheDataOfGoesOnByItself(t *testing.T) {
+	w := newWorld(t)
+	var notes []Note
+	left := LeftNothing
+	run := func(up Check) {
+		w.s.Promoted = true
+		w.s = Step(w.cfg(), w.s, Obs{HTTP: up, Tailscale: up, Left: left}, w.now, noted{w, &notes})
+	}
+	w.fbErr = fmt.Errorf("%w: step 9 (point the target): Cloudflare down", ErrHomeHasIt)
+	run(Up)
+	w.min(5)
+	run(Up)
+	w.min(30)
+	run(Up) // silence is a yes
+	expect(t, "tried", w.failbacks, 1)
+	last := notes[len(notes)-1]
+	expect(t, "it says nothing may serve", strings.Contains(last.Body, "may NOT be reachable") && !strings.Contains(last.Body, "still serving") && last.Priority == "high", true)
+	expect(t, "the request is not held", w.s.Failback != nil && !w.s.Failback.Rejected, true)
+	left = LeftBegun
+	n, asked := len(notes), w.sent()
+	for i := 0; i < 15; i++ { // after 1, 2, 4 and 8 minutes
+		w.min(1)
+		run(Up)
+	}
+	expect(t, "tried after a growing pause", w.failbacks, 5)
+	expect(t, "said once", len(notes), n)
+	expect(t, "not asked again", w.sent(), asked)
+	w.fbErr = nil
+	w.min(15)
+	w.s.Promoted = true
+	w.s = Step(w.cfg(), w.s, Obs{HTTP: Up, Tailscale: Up, Left: left}, w.now, noted{w, &notes})
+	expect(t, "home", w.s.Promoted, false)
+	expect(t, "told", notes[len(notes)-1].Title, "things is back on Home")
+	expect(t, "the request is answered", w.said(StatusFailbackDone), true)
+	expect(t, "nothing is kept", w.s.Finish, Retry{})
+}
+
+// noted keeps the notices whole.
+type noted struct {
+	*world
+	notes *[]Note
+}
+
+func (n noted) Notify(x Note) { *n.notes = append(*n.notes, x); n.world.Notify(x) }
+
+// A failback whose undo failed is undone by itself while the next one waits for the owner, also when the home goes away.
+func TestAFailbackThatIsNotUndoneIsUndoneByItself(t *testing.T) {
+	w := newWorld(t)
+	w.fbErr = fmt.Errorf("%w: undoing step 1 (stop docker/gitea): docker", ErrNotUndone)
+	w.homeUp()
+	w.min(5)
+	w.homeUp()
+	w.ntfy.reply = Allow
+	w.min(1)
+	w.homeUp()
+	w.ntfy.reply = ""
+	expect(t, "it does not say the backup serves", w.s.Failback.Rejected && w.noted("Failback to Home failed"), true)
+	w.undoErr = errors.New("docker")
+	for i := 0; i < 3; i++ { // after 0 and 1 minute
+		w.min(1)
+		w.run(true, Obs{HTTP: Down, Tailscale: Down, Left: LeftShort})
+	}
+	expect(t, "tried again with a pause", w.abandons, 2)
+	w.undoErr = nil
+	w.min(1)
+	w.run(true, Obs{HTTP: Up, Tailscale: Up, Left: LeftShort})
+	expect(t, "undone", w.abandons, 3)
+	expect(t, "and said", w.noted("Backup serves things again"), true)
+	expect(t, "no second failback meanwhile", w.failbacks, 1)
+}
+
+// The home had not begun after all: the plan is undone, the backup serves, and the next failback waits for the owner as after any failure.
+func TestAFailbackCarriedOnThatIsUndoneWaitsAgain(t *testing.T) {
+	w := newWorld(t)
+	w.s.Failback = &Request{ID: "r", At: w.now, Sent: w.now}
+	w.fbErr = fmt.Errorf("the home refused; %w", ErrUndone)
+	w.run(true, Obs{HTTP: Up, Tailscale: Up, Left: LeftBegun})
+	expect(t, "held until the reminder", w.s.Failback.Rejected && w.noted("Failback to Home failed"), true)
+	// one that ran nothing says nothing about who serves, and is paused like any other
+	w = newWorld(t)
+	w.fbErr = errors.New("the kill switch is on")
+	for i := 0; i < 8; i++ {
+		w.run(true, Obs{HTTP: Up, Tailscale: Up, Left: LeftBegun})
+		w.min(1)
+	}
+	expect(t, "after 1, 2 and 4 minutes", w.failbacks, 4)
+	expect(t, "told once", len(w.notes), 1)
+	expect(t, "as not finished", w.noted("Failback to Home is not finished"), true)
+}
+
+// This host's marker and copy may be from a promotion that is over: in the next outage a person decides whether that copy may serve.
+func TestAnUnclearPromotionIsNeverAutomatic(t *testing.T) {
+	w := newWorld(t)
+	for i := 0; i < 60; i++ {
+		w.run(false, Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy, Left: LeftUnclear, LeftWhy: "its copy may be an old one"})
+		w.min(1)
+	}
+	expect(t, "asked, and not done on silence", w.sent() > 0 && w.promotes == 0, true)
+	// and one look that failed is not told
+	w = newWorld(t)
+	for _, l := range []Left{LeftUnclear, LeftUnclear, LeftNothing, LeftUnclear} {
+		w.run(false, Obs{HTTP: Up, Tailscale: Up, Left: l, LeftWhy: "Cloudflare did not answer"})
+		w.min(1)
+	}
+	expect(t, "a look or two that failed are not told", len(w.notes), 0)
+}
+
+func TestAPromotedGroupThatIsElsewhereIsNotMovedHome(t *testing.T) {
+	w := newWorld(t)
+	for i := 0; i < 70; i++ {
+		w.run(true, Obs{HTTP: Up, Tailscale: Up, Left: LeftUnclear, LeftWhy: "its target points at atlas"})
+		w.min(1)
+	}
+	expect(t, "nothing is asked", w.sent(), 0)
+	expect(t, "nothing is done", w.failbacks+w.abandons, 0)
+	expect(t, "told every hour", len(w.notes), 2)
 }

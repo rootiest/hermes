@@ -293,3 +293,16 @@ func TestTheFirstBackupReturnsToAPromotionItDidNotFinish(t *testing.T) {
 		})
 	}
 }
+
+// The first backup promotes and dies before the second hears of it; the second takes the group and brings it home; then the first is back, its marker the only one. Its copy
+// is the older one: it is never moved home over the newer data, and the owner is told.
+func TestAFirstBackupBackAfterTheGroupWentHomeMovesNothing(t *testing.T) {
+	w := groupC(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	defer w.Close()
+	w.Run(200, at(5, crash("prometheus")), at(9, func(w *World) { w.Cut("heracles", "atlas") }), at(10, crash("heracles")), at(40, restore("prometheus")),
+		at(80, restore("heracles")), at(80, func(w *World) { w.Heal("heracles", "atlas") }))
+	clean(t, w)
+	traced(t, w, w.Promotions == 2 && w.Failbacks == 1, "heracles promoted, then atlas, which failed back")
+	traced(t, w, w.Hosts["prometheus"].Copies["gitea"].Version == w.Latest("gitea") && w.KeptAside["gitea"] == 0, "the newest writes are still at home")
+	traced(t, w, hasNote(w, "Gitea needs a look before it moves home"), "told")
+}

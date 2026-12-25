@@ -51,8 +51,8 @@ type Step struct {
 	// plan runs it again before it goes on. It must be safe to run twice, as every step is.
 	Redo bool
 	// Keep says why the step must not be undone by a later run than the one that did it ("" when it may be): what it began may hold data no other copy
-	// has by then. since is when the plan began. It is asked of the steps that would be undone, the one a crash interrupted among them; an error is
-	// taken as a reason to keep. nil: the step may always be undone.
+	// has by then. since is when the plan began. It is asked of the steps that would be undone, the one a crash interrupted among them; on an error
+	// nothing is undone. nil: the step may always be undone.
 	Keep func(ctx context.Context, since time.Time) (string, error)
 }
 
@@ -91,6 +91,14 @@ type Runner struct {
 // pastNoReturn ends the error of a plan that failed past its point of no return; Continue and a named plan asked again carry such a plan on.
 const pastNoReturn = "past the point of no return, nothing is undone"
 
+// ErrPastNoReturn is among the errors of a plan that failed past its point of no return.
+var ErrPastNoReturn = errors.New(pastNoReturn)
+
+// pastError marks the error of a plan whose text says so already (a NoReturn from a plan elsewhere).
+type pastError struct{ error }
+
+func (e pastError) Unwrap() []error { return []error{e.error, ErrPastNoReturn} }
+
 // planKey carries the running plan's id in its steps' context, againKey that the step may have run before.
 type (
 	planKey  struct{}
@@ -128,7 +136,7 @@ var (
 	ErrNeedsPerson = errors.New("the last plan has not ended well: a person has to look (hermes failover plans, hermes failover resolve)")
 	ErrKillSwitch  = errors.New("the kill switch is on (tasks.off): no plan runs")
 	ErrBusy        = errors.New("another plan of this group is running")
-	ErrChanged     = errors.New("the plan to resume has other steps than the recorded one")
+	ErrChanged     = errors.New("the plan to resume has other steps than the recorded one (hermes failover plans, hermes failover resolve)")
 	// ErrStopped is the error of a plan that was left running because its context was cancelled; it is resumed as after a crash.
 	ErrStopped = errors.New("stopped before the plan's end, which is carried on at the next start")
 )
@@ -279,7 +287,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			err = fmt.Errorf("redoing step %d (%s) on resuming: %w", i+1, s.Name, err)
 			r.logf("plan %s: %v", p.ID, err)
 			if committed {
-				return r.end(ctx, p, start, state.PlanFailed, fmt.Errorf("%w; "+pastNoReturn, err))
+				return r.end(ctx, p, start, state.PlanFailed, fmt.Errorf("%w; %w", err, ErrPastNoReturn))
 			}
 			return r.undoneUnlessKept(ctx, p, start, start, start+1, running, err)
 		}
@@ -307,8 +315,10 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			err = fmt.Errorf("step %d (%s): %w", i+1, s.Name, err)
 			r.logf("plan %s: %v", p.ID, err)
 			if committed {
-				if !strings.HasSuffix(err.Error(), pastNoReturn) { // a NoReturn from a plan elsewhere says so already
-					err = fmt.Errorf("%w; "+pastNoReturn, err)
+				if strings.HasSuffix(err.Error(), pastNoReturn) { // a NoReturn from a plan elsewhere says so already
+					err = pastError{err}
+				} else {
+					err = fmt.Errorf("%w; %w", err, ErrPastNoReturn)
 				}
 				return r.end(ctx, p, i, state.PlanFailed, err)
 			}
@@ -387,8 +397,9 @@ func standing(rec state.Plan) int {
 	return min(n, len(rec.Steps))
 }
 
-// keep is why the first n steps of p, begun at since, must not be undone now ("" when they may).
-func keep(ctx context.Context, p Plan, n int, since time.Time) string {
+// keep is why the first n steps of p, begun at since, must not be undone now ("" when they may); an error when that cannot be told, which is no leave
+// to undo them.
+func keep(ctx context.Context, p Plan, n int, since time.Time) (string, error) {
 	for i := n - 1; i >= 0; i-- {
 		s := p.Steps[i]
 		if s.Keep == nil {
@@ -396,17 +407,17 @@ func keep(ctx context.Context, p Plan, n int, since time.Time) string {
 		}
 		why, err := s.Keep(ctx, since)
 		if err != nil {
-			why = "it cannot be told whether it may be: " + err.Error()
+			return "", fmt.Errorf("it cannot be told whether step %d (%s) may be undone: %w", i+1, s.Name, err)
 		}
 		if why != "" {
-			return fmt.Sprintf("step %d (%s) is not undone: %s", i+1, s.Name, why)
+			return fmt.Sprintf("step %d (%s) is not undone: %s", i+1, s.Name, why), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // Left says what the group's last plan of p's kind left, and its record (nil for none). p is built afresh, as for a resume; ErrNeedsPerson when the
-// record cannot be judged by it, or was superseded.
+// record cannot be judged by it, or was superseded; another error when it cannot be told now.
 func (r *Runner) Left(ctx context.Context, p Plan) (Left, *state.Plan, error) {
 	rec, err := r.last(ctx, p)
 	if err != nil || rec == nil {
@@ -432,7 +443,11 @@ func (r *Runner) left(ctx context.Context, p Plan, rec state.Plan) (Left, string
 			return LeftBegun, "it is past its point of no return", nil
 		}
 	}
-	if why := keep(ctx, p, standing(rec), rec.Created); why != "" {
+	why, err := keep(ctx, p, standing(rec), rec.Created)
+	switch {
+	case err != nil:
+		return LeftNothing, "", fmt.Errorf("plan %s: %w", rec.ID, err)
+	case why != "":
 		return LeftBegun, why, nil
 	}
 	return LeftShort, "", nil
@@ -603,7 +618,11 @@ func (r *Runner) stopped(p Plan, err error) Result {
 // have begun, must be kept, nothing is undone and the plan stays running, to be carried on again.
 func (r *Runner) undoneUnlessKept(ctx context.Context, p Plan, done, stand, earlier int, rec *state.Plan, why error) (Result, error) {
 	if rec != nil {
-		if kept := keep(ctx, p, min(earlier, len(p.Steps)), rec.Created); kept != "" {
+		kept, err := keep(ctx, p, min(earlier, len(p.Steps)), rec.Created)
+		if err != nil {
+			kept = err.Error()
+		}
+		if kept != "" {
 			r.logf("plan %s: %s", p.ID, kept)
 			return Result{ID: p.ID, Status: state.PlanRunning, Err: fmt.Errorf("%w; %s", why, kept)}, nil
 		}

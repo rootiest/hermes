@@ -605,7 +605,9 @@ func (w *World) decide() {
 			w.lastAction = w.Now
 		}
 		d.state = next
-		w.repair(d)
+		if o.Left == failover.LeftNothing {
+			w.repair(d)
+		}
 		w.startHome(d, o)
 	}
 }

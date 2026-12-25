@@ -721,8 +721,8 @@ home's receive: the invariants hold every minute and the group ends where it sho
   would have been refused.
 - *The failback's point of no return* was the home answering at its public address, as failback-*.sh have it (they start the backup's copies again
   when that check fails). But by then the home's receive is done and its copies serve: starting the backup's again can make two writers, and a
-  crash in that window left none (the home fenced, the backup stopped). It is now the home's receive done; the checks after it fail the plan for a
-  person, and undo nothing.
+  crash in that window left none (the home fenced, the backup stopped). It is now the home's receive done; the checks after it
+  undo nothing.
 - *Only forward past the point of no return* (`executor.Runner.Continue`, which the decider uses for every decision): a plan a crash left running
   is resumed; a plan that failed past its point of no return is carried on from the step that failed, never started again (a failback started
   afresh after the home had served moved stale data over it: writes lost). A plan that failed short of it because an undo failed has its undo finished
@@ -756,8 +756,22 @@ back to a state that does not know of it. The plan's own record does, and every 
 - *Unclear* (another host was given the group since, by where its target points; a superseded promotion; steps a deploy changed): nothing is done, and
   the owner is told every hour until `hermes failover resolve` or a person settles it.
 
+The same for a failback, of a group that is promoted (2026-12-25):
+
+- *The home has the data* (its receive is done, or the request may have reached it): the failback only goes forward. A failure there leaves the
+  backup's copies stopped, so it does not wait for the next reminder: the notice says that the group may not be reachable, and the plan is carried on
+  from the step that failed after 1, 2, 4, 8, then every 15 minutes, with nobody asked again. Pointing the group's target is itself tried three
+  times, five seconds apart, as the pool was.
+- *The home goes away in that state:* the owner is told, every hour, that nothing serves and that the newest data is on the home. Nothing is started
+  on the backup: its copies are from before the move. The failback is finished as soon as the home answers.
+- *Short of that,* when the undo failed, or Hermes died in it and the home is gone again: the backup's copies are started again, tried with the same
+  backoff. With the home there and the owner's decision standing, the failback is carried on.
+- *Done:* the group is at home; a second failback would put the backup's older data over it. For the same reason none is asked for while the group's
+  target points at another host than this backup (another one has served it since): the owner is told.
+
 A hold, drill mode and the kill switch apply as to any decision. The simulator crashes the decider before every step, and as the plan ends, with the
-home back first, with a client writing to the home over the tailnet, and with a second backup that took the group meanwhile.
+home back first, with a client writing to the home over the tailnet, and with a second backup that took the group meanwhile; and it fails every step of
+a failback under an owner who never answers.
 
 *Room* (design.md 7.3; the rule is the owner's choice of 2026-10-19). A promotion's first step, before anything is pinned, checks that the
 group's memory budgets and those of what keeps running on the backup (its own services and the live ones, less what `promote.stop` stops) fit

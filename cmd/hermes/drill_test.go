@@ -232,3 +232,30 @@ func TestAPlanCutShortByAStopIsToldApartFromAFailure(t *testing.T) {
 		t.Errorf("failed: %v", err)
 	}
 }
+
+func TestHowAPlanFailedIsToldToThePolicy(t *testing.T) {
+	no := func(context.Context) error { return errors.New("no") }
+	ok := func(context.Context) error { return nil }
+	p, build := planRig(t)
+	for name, c := range map[string]struct {
+		steps []executor.Step
+		want  error
+	}{
+		"undone":                      {[]executor.Step{{Name: "stop", Do: ok, Undo: ok}, {Name: "ask", Do: no}}, failover.ErrUndone},
+		"past the point of no return": {[]executor.Step{{Name: "ask", Do: ok, Commit: true}, {Name: "point", Do: no}}, failover.ErrHomeHasIt},
+		"the home began to serve":     {[]executor.Step{{Name: "ask it", Do: func(context.Context) error { return executor.NoReturn(errors.New("no")) }}}, failover.ErrHomeHasIt},
+		"its undo failed":             {[]executor.Step{{Name: "stop them", Do: ok, Undo: no}, {Name: "ask", Do: no}}, failover.ErrNotUndone},
+	} {
+		p.group = strings.ReplaceAll(name, " ", "-")
+		err := p.run(context.Background(), func(b failback.Backup) (executor.Plan, error) {
+			plan, err := build(c.steps...)(b)
+			plan.Group = p.group
+			return plan, err
+		})
+		for _, is := range []error{failover.ErrUndone, failover.ErrHomeHasIt, failover.ErrNotUndone} {
+			if errors.Is(err, is) != (is == c.want) {
+				t.Errorf("%s: %v, want %v", name, err, c.want)
+			}
+		}
+	}
+}

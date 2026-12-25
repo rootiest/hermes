@@ -120,25 +120,27 @@ func (s *Steps) Pin(pool, name string) Step {
 		Undo: func(ctx context.Context) error { return s.setEnabled(ctx, pool, true) }}
 }
 
-// Unpin enables the pool again, three times five seconds apart as failback-*.sh; undone by disabling it.
+// thrice tries what asks Cloudflare three times, five seconds apart, as failback-*.sh did for a pool.
+func (s *Steps) thrice(ctx context.Context, do func() error) error {
+	for i := 0; ; i++ {
+		err := do()
+		if err == nil || i == 2 || ctx.Err() != nil {
+			return err
+		}
+		if serr := s.sleep(ctx, 5*time.Second); serr != nil {
+			return serr
+		}
+	}
+}
+
+// Unpin enables the pool again, in three tries; undone by disabling it.
 func (s *Steps) Unpin(pool, name string) Step {
 	return Step{Name: "unpin the " + name + " pool",
 		Do: func(ctx context.Context) error {
 			if s.Pools == nil {
 				return ErrNoPools // not three tries with a pause between
 			}
-			var err error
-			for i := 0; i < 3; i++ {
-				if err = s.setEnabled(ctx, pool, true); err == nil {
-					return nil
-				}
-				if i < 2 {
-					if serr := s.sleep(ctx, 5*time.Second); serr != nil {
-						return serr
-					}
-				}
-			}
-			return err
+			return s.thrice(ctx, func() error { return s.setEnabled(ctx, pool, true) })
 		},
 		Undo: func(ctx context.Context) error { return s.setEnabled(ctx, pool, false) }}
 }
@@ -147,20 +149,18 @@ func (s *Steps) Unpin(pool, name string) Step {
 // DNS token).
 var ErrNoDNS = errors.New("this host has no Cloudflare DNS access (the manifest's dns section and this host's DNS token)")
 
-// PointTarget points a group's target name at a host (docs/flip.md, step 4) and reads it back; undone by pointing it at back (the home, for a
+// PointTarget points a group's target name at a host (docs/flip.md, step 4) and reads it back, in three tries; undone by pointing it at back (the home, for a
 // promotion): an address the plan knows, not one remembered, so an undo after a restart puts the same thing back. A target that by then points at
 // neither is another host's, and the undo leaves it.
 func (s *Steps) PointTarget(target, addr, host, back string) Step {
-	point := func(ctx context.Context, addr string) error {
-		if s.DNS == nil {
-			return ErrNoDNS
-		}
-		if addr == "" {
-			return fmt.Errorf("no address to point %s at (the host has no public address in the manifest)", target)
-		}
-		now, err := s.DNS.Address(ctx, target)
+	once := func(ctx context.Context, addr string, was *string) error {
+		at, err := s.DNS.Address(ctx, target)
 		if err != nil {
 			return err
+		}
+		now := at
+		if *was == "" {
+			*was = at // what the first of the tries found is what is put back
 		}
 		if now == addr {
 			return nil
@@ -173,7 +173,7 @@ func (s *Steps) PointTarget(target, addr, host, back string) Step {
 			return nil
 		}
 		// a failed step's own Undo is never run: put back what was there, so the plan's undo of the steps before is the whole of it
-		if now != "" {
+		if now = *was; now != "" {
 			if rerr := s.DNS.Point(ctx, target, now); rerr != nil {
 				return fmt.Errorf("%s: the change could not be read back (%v), and pointing it back at %s failed: %w", target, err, now, rerr)
 			}
@@ -183,13 +183,28 @@ func (s *Steps) PointTarget(target, addr, host, back string) Step {
 		}
 		return fmt.Errorf("%s points at %q after the change, not %s (pointed back at %s)", target, got, addr, now)
 	}
+	point := func(ctx context.Context, addr string) error {
+		if s.DNS == nil {
+			return ErrNoDNS
+		}
+		if addr == "" {
+			return fmt.Errorf("no address to point %s at (the host has no public address in the manifest)", target)
+		}
+		was := ""
+		return s.thrice(ctx, func() error { return once(ctx, addr, &was) })
+	}
 	st := Step{Name: "point " + target + " at " + host, Do: func(ctx context.Context) error { return point(ctx, addr) }}
 	if back != "" {
 		st.Undo = func(ctx context.Context) error {
 			if s.DNS == nil {
 				return ErrNoDNS
 			}
-			if now, err := s.DNS.Address(ctx, target); err != nil || (now != addr && now != "") {
+			elsewhere := false
+			if err := s.thrice(ctx, func() error {
+				now, err := s.DNS.Address(ctx, target)
+				elsewhere = now != addr && now != ""
+				return err
+			}); err != nil || elsewhere {
 				return err
 			}
 			return point(ctx, back)

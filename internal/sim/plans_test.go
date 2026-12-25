@@ -256,3 +256,92 @@ func TestTheHomeReturnsWhileAFailedPromotionIsNotUndone(t *testing.T) {
 		return w, left
 	})
 }
+
+// silentFailback runs a promotion and a failback of group A with an owner who never answers (promoted at 38, atlas back at 45, asked at 50, moved at
+// 80), with the injection set once promoted. It returns the minutes no host served gitea from 81 on.
+func silentFailback(t *testing.T, minutes int, mod func(*World), events ...Event) (*World, int) {
+	t.Helper()
+	w := groupA(nil)
+	w.Run(44, at(5, crash("atlas")))
+	if w.Promotions != 1 {
+		t.Fatal("not promoted")
+	}
+	mod(w)
+	down := 0
+	events = append(events, at(45, restore("atlas")))
+	for m := 45; m <= minutes; m++ {
+		w.Run(m, events...)
+		if m > 81 && w.Serving("gitea") == "" {
+			down++
+		}
+	}
+	return w, down
+}
+
+// Nobody answers at night: a failback that fails once, wherever it does, still ends with the group served, in minutes and without a new request.
+func TestAFailedFailbackWithASilentOwnerIsServedAgainInMinutes(t *testing.T) {
+	var down int
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
+		traced(t, w, down <= 5, fmt.Sprintf("nobody served it for %d minutes", down))
+		traced(t, w, w.Serving("gitea") != "" && w.Serving("vaultwarden") != "", "served")
+		if hasLine(w, "past the point of no return (1 in a row)") {
+			atHomeWithEverything(t, w)
+			traced(t, w, countLines(w, "ask failback") <= 7 && countLines(w, "notify: Moving Gitea back") == 1, "asked and announced once")
+			traced(t, w, !hasNote(w, "Failback to Atlas failed"), "it is not said to be served from the backup")
+		}
+	}
+	for _, undos := range []int{0, 1} {
+		everyStep(t, fmt.Sprintf("a failure, %d of its undo,", undos), func(k int) (w *World, left int) {
+			w, down = silentFailback(t, 130, func(w *World) { w.FailIn, w.FailUndo = k, undos })
+			return w, w.FailIn
+		})
+	}
+	everyStep(t, "a failure on the home", func(k int) (w *World, left int) {
+		w, down = silentFailback(t, 130, func(w *World) { w.HomeFailIn = k })
+		return w, w.HomeFailIn
+	})
+}
+
+// Cloudflare's DNS stays away while the failback is past the point of no return: it is tried with a growing pause, told once an hour, and done as
+// soon as it can be.
+func TestAFailbackThatCannotBeFinishedIsTriedUntilItCan(t *testing.T) {
+	cut := func(w *World) { w.DNSDown = true }
+	w, _ := silentFailback(t, 200, func(*World) {}, at(80, cut), at(170, func(w *World) { w.DNSDown = false }))
+	clean(t, w)
+	atHomeWithEverything(t, w)
+	n := 0
+	for _, note := range w.Notes {
+		if note == "Failback to Atlas is not finished" {
+			n++
+		}
+	}
+	traced(t, w, n == 2, fmt.Sprintf("told %d times in an hour and a half", n))
+	traced(t, w, countLines(w, "notify: Moving Gitea back") == 1, "announced once")
+}
+
+// The home goes away again after it took the data: nothing is started over it, the owner is told that nothing serves, and the failback is finished
+// when the home answers, with nobody asked again.
+func TestTheHomeGoesAwayWithTheData(t *testing.T) {
+	// step 5 is the check of the home's public address, the one after the receive
+	w, _ := silentFailback(t, 200, func(w *World) { w.FailIn = 5 }, at(81, crash("atlas")), at(150, restore("atlas")))
+	clean(t, w)
+	traced(t, w, hasNote(w, "Gitea is down: Atlas went away with its data"), "told")
+	traced(t, w, hasLine(w, "150 point the target home"), "finished as soon as the home answers")
+	atHomeWithEverything(t, w)
+}
+
+// A failback cut short before the home was asked, and the home gone again: the backup's copies are started, not left stopped.
+func TestTheHomeGoesAwayBeforeItHasTheData(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		traced(t, w, w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Marker, "the backup serves again")
+	}
+	for k := 1; k <= 3; k++ { // both stops and the lending window; from the request on, the home may have the data
+		w, _ := silentFailback(t, 120, func(w *World) { w.CrashIn = k }, at(82, crash("atlas")), at(85, restore("heracles")))
+		t.Run(fmt.Sprintf("before step %d", k), func(t *testing.T) { check(t, w) })
+		w.Close()
+	}
+}

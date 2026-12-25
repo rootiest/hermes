@@ -16,7 +16,8 @@
 //     fails is tried again after a backoff (1, 2, 4, 8, then every 15 minutes) and said once, again on a new error or after an hour (hermes #94).
 //   - A promotion that did not end (Hermes died in it) is settled first (left.go): finished when it only goes forward, undone once the home is seen.
 //   - Promoted, the home healthy for Failback: the owner is asked about failback the same way. The home going down again cancels it. A failback that
-//     fails keeps serving and waits for the next reminder.
+//     fails keeps serving and waits for the next reminder; one that fails once the home has the data is tried again after the same backoff, with
+//     nobody asked again, until the home serves (left.go).
 package failover
 
 import (
@@ -193,8 +194,9 @@ type State struct {
 	PromoteRetry time.Time `json:",omitzero"`
 	BlockedAt    time.Time `json:",omitzero"`
 	BlockedErr   string    `json:",omitempty"`
-	// Undo is the undo of a plan that was cut short, tried again while it fails.
-	Undo Retry `json:",omitzero"`
+	// Undo is the undo of a plan that was cut short, tried again while it fails; Finish a failback the home has the data of.
+	Undo   Retry `json:",omitzero"`
+	Finish Retry `json:",omitzero"`
 }
 
 // Step is one run of the watcher. The state it is given is not changed: a run that dies half-way leaves the caller's copy as it was.
@@ -235,7 +237,9 @@ func (m *machine) step(o Obs) {
 	}
 	if m.s.Promoted {
 		// the pool is pinned on purpose, so Cloudflare's view is irrelevant: watch for the home coming back
-		m.stepPromoted(o.HTTP == Up && o.Tailscale == Up)
+		if up := o.HTTP == Up && o.Tailscale == Up; !m.settleFailback(o, up) {
+			m.stepPromoted(up)
+		}
 		return
 	}
 	if o.Pool == PoolUnknown {
@@ -470,19 +474,10 @@ func (m *machine) failback(why string, n int) {
 		return
 	}
 	if err != nil {
-		m.logf("failback failed: %v", err)
-		m.fx.Notify(Note{Title: "Failback to " + m.c.Home + " failed", Priority: "high", Tags: []string{"warning"},
-			Body: fmt.Sprintf("%s is still serving %s (%v). It will try again after the next reminder interval.", m.c.Backup, m.c.What, err)})
-		// keep serving; ask again later instead of retrying every run
-		r := m.s.Failback
-		r.Rejected, r.Remind, r.Ignore = true, m.now, m.now
+		m.failbackFailed(err)
 		return
 	}
-	m.fx.Status(m.s.Failback.ID, StatusFailbackDone)
-	m.clearFailback()
-	m.s.Promoted = false
-	m.fx.Notify(Note{Title: m.c.What + " is back on " + m.c.Home, Priority: "default", Tags: []string{"white_check_mark"},
-		Body: fmt.Sprintf("Failback complete (%s).", why)})
+	m.wentHome(fmt.Sprintf("Failback complete (%s).", why))
 }
 
 func (c Check) String() string {

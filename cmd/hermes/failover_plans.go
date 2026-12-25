@@ -248,7 +248,7 @@ func failoverResolve(args []string, stdout, stderr io.Writer) int {
 					return err
 				}
 			}
-			return plans.abandon(ctx, "undone by hand", true)
+			return plans.abandon(ctx, failback.KindPromote, "undone by hand", true)
 		}}
 	if r.target != "" {
 		dns := executor.CloudflareDNS{Token: edgeTokenFile(m, home), TTL: m.DNS.TargetTTL()}
@@ -257,9 +257,13 @@ func failoverResolve(args []string, stdout, stderr io.Writer) int {
 	return r.resolve(ctx, p.ID, *undo, stdout, stderr)
 }
 
-// abandon undoes what stands of the group's last promotion (executor.Runner.Abandon).
-func (p groupPlans) abandon(ctx context.Context, why string, force bool) error {
-	plan, err := failback.PromotePlan(p.backup())
+// abandon undoes what stands of the group's last plan of kind (executor.Runner.Abandon).
+func (p groupPlans) abandon(ctx context.Context, kind, why string, force bool) error {
+	build := failback.PromotePlan
+	if kind == failback.KindFailback {
+		build = failback.FailbackPlan
+	}
+	plan, err := build(p.backup())
 	if err != nil {
 		return err
 	}

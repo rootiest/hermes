@@ -325,7 +325,7 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	if marked := l.Marker != nil && l.Marker(); !drilling && !l.stopping() && !elsewhere && !marked && (o.Left == LeftNothing || o.Left == LeftDone) {
 		l.reconcileQuiesced(ctx, next)
 	}
-	if !l.stopping() {
+	if !l.stopping() && o.Left == LeftNothing { // never beside a failback that has not ended
 		l.repairDegraded(ctx, next)
 	}
 	b, err := json.Marshal(next)

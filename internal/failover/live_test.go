@@ -612,7 +612,12 @@ func leftRig(t *testing.T, left Left) (liveRig, *Left, *[]Kind, *error) {
 	var undone []Kind
 	var fail error
 	r.l.QuiescedFile = QuiescedPath(t.TempDir(), "b")
-	r.l.Do.Left = func(context.Context, bool) (Left, string) { return left, "" }
+	r.l.Do.Left = func(_ context.Context, promoted bool) (Left, string) {
+		if promoted {
+			return LeftNothing, "" // no failback
+		}
+		return left, ""
+	}
 	r.l.Do.Abandon = func(_ context.Context, k Kind) error {
 		undone = append(undone, k)
 		if fail == nil {

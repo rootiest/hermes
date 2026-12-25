@@ -376,7 +376,16 @@ func (w *World) runPlan(d *decider, kind string) (err error) {
 	}
 	if res.Status != state.PlanDone {
 		w.logf("the %s plan ended %s: %v", kind, res.Status, res.Err)
-		return fmt.Errorf("%s: %w", res.Status, res.Err)
+		err := fmt.Errorf("%s: %w", res.Status, res.Err)
+		switch {
+		case kind != failback.KindFailback:
+			return err
+		case errors.Is(err, executor.ErrPastNoReturn):
+			return fmt.Errorf("%w: %w", failover.ErrHomeHasIt, err)
+		case res.Status != state.PlanUndone:
+			return fmt.Errorf("%w: %w", failover.ErrNotUndone, err)
+		}
+		return fmt.Errorf("%w; %w", err, failover.ErrUndone)
 	}
 	if w.CrashIn > 0 {
 		if w.CrashIn--; w.CrashIn == 0 {

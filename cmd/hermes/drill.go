@@ -91,19 +91,34 @@ func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (execut
 		return err
 	}
 	res, err := p.runner.Continue(ctx, plan)
+	if err == nil && res.Status != state.PlanDone {
+		err = fmt.Errorf("the plan ended %s: %w", res.Status, res.Err)
+	}
 	if err != nil {
-		return err
-	}
-	if errors.Is(res.Err, executor.ErrStopped) {
-		return fmt.Errorf("%w (%w)", failover.ErrStopped, res.Err)
-	}
-	if res.Status != state.PlanDone {
-		return fmt.Errorf("the plan ended %s: %w", res.Status, res.Err)
+		return failedPlan(plan.Kind, res, err)
 	}
 	if len(res.Degraded) > 0 { // done and promoted, but some services did not start
 		return &failover.DegradedPromotion{Failed: failureSteps(res.Degraded)}
 	}
 	return nil
+}
+
+// failedPlan says what a failed plan means to the policy: Hermes stopped, or, of a failback, the home has the data, something here is not as it was, or
+// all is. An error with none of these ran nothing.
+func failedPlan(kind string, res executor.Result, err error) error {
+	switch {
+	case errors.Is(err, executor.ErrStopped):
+		return fmt.Errorf("%w (%w)", failover.ErrStopped, err)
+	case kind != failback.KindFailback:
+		return err
+	case errors.Is(err, executor.ErrPastNoReturn):
+		return fmt.Errorf("%w: %w", failover.ErrHomeHasIt, err)
+	case res.Status == state.PlanFailed || res.Status == state.PlanRunning || errors.Is(err, executor.ErrNeedsPerson):
+		return fmt.Errorf("%w: %w", failover.ErrNotUndone, err)
+	case res.Status == state.PlanUndone:
+		return fmt.Errorf("%w; %w", err, failover.ErrUndone)
+	}
+	return err
 }
 
 func failureSteps(f []executor.Failure) []string {
@@ -159,8 +174,12 @@ func groupActions(m *manifest.Manifest, name, self, home string, e *notify.Engin
 		Left: func(ctx context.Context, promoted bool) (failover.Left, string) {
 			return failback.Unsettled(ctx, plans.runner, plans.backup(), promoted)
 		},
-		Abandon: func(ctx context.Context, _ failover.Kind) error {
-			return plans.abandon(ctx, "the home answers again", false)
+		Abandon: func(ctx context.Context, kind failover.Kind) error {
+			why := "the home answers again"
+			if kind == failover.KindFailback {
+				why = "the failback does not go on"
+			}
+			return plans.abandon(ctx, string(kind), why, false)
 		},
 		Unquiesce: func(ctx context.Context, ref string) error {
 			return failback.QuiesceHome(ctx, plans.asker(), m.FailoverGroups[name].Home, name, ref, true, 3*time.Second, 3*time.Minute)

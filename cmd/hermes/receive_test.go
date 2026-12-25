@@ -349,3 +349,66 @@ func TestAReceiveTheHomesRestartInterruptedIsResumed(t *testing.T) {
 		}
 	}
 }
+
+// A home whose Hermes is from before "interrupted" says "running" of a receive its restart cut short: the backup waits out its time, undoes nothing,
+// and its next try sends the request again, which carries the receive on.
+func TestAReceiveInterruptedOnAnOlderHomeIsCarriedOnByTheNextTry(t *testing.T) {
+	r, _ := testReceiver(t, "atlas", nil)
+	ran := 0
+	r.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+		return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{
+			{Name: "install", Do: func(context.Context) error { ran++; return nil }}}}, nil
+	}
+	db, err := state.Open(filepath.Join(t.TempDir(), "backup.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	home := &olderHome{directAsker: directAsker{r: func() *receiver { return r }}, lost: true}
+	undone := false
+	plan := func() executor.Plan {
+		ask := failback.AskReceive(home, "atlas", "a", time.Minute, 10*time.Second, func(context.Context, time.Duration) error {
+			if !home.lost { // the receive runs in the background
+				waitFor(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.active) == 0 })
+			}
+			return nil
+		})
+		ask.Commit = true
+		return executor.Plan{Group: "a", Kind: failback.KindFailback, Steps: []executor.Step{
+			{Name: "stop", Do: func(context.Context) error { return nil }, Undo: func(context.Context) error { undone = true; return nil }}, ask}}
+	}
+	back := &executor.Runner{DB: db}
+	res, err := back.Continue(context.Background(), plan())
+	if err != nil || !errors.Is(res.Err, executor.ErrPastNoReturn) || undone || ran != 0 || home.posts != 1 {
+		t.Fatalf("it may be serving: %+v %v, undone %v, ran %d, %d posts", res, err, undone, ran, home.posts)
+	}
+	home.lost = false
+	res2, err := back.Continue(context.Background(), plan())
+	if err != nil || res2.ID != res.ID || res2.Status != state.PlanDone || ran != 1 || home.posts != 2 {
+		t.Errorf("the next try: %+v %v, ran %d, %d posts", res2, err, ran, home.posts)
+	}
+}
+
+// olderHome records the first request as running and runs nothing (lost: its Hermes restarted at once), and never says "interrupted".
+type olderHome struct {
+	directAsker
+	lost bool
+}
+
+func (h *olderHome) Receive(ctx context.Context, host, group, ref string) (api.ReceiveStatus, error) {
+	if !h.lost {
+		return h.directAsker.Receive(ctx, host, group, ref)
+	}
+	h.posts++
+	id, _ := failback.ReceiveID(group, ref)
+	err := h.r().db.CreatePlan(ctx, state.Plan{ID: id, Group: group, Kind: failback.KindReceive, Steps: []string{"install"}, Created: time.Now()})
+	return api.ReceiveStatus{Plan: id, Status: state.PlanRunning}, err
+}
+
+func (h *olderHome) Status(ctx context.Context, host, group, ref string) (api.ReceiveStatus, error) {
+	st, err := h.directAsker.Status(ctx, host, group, ref)
+	if st.Status == api.ReceiveInterrupted {
+		st.Status = state.PlanRunning
+	}
+	return st, err
+}

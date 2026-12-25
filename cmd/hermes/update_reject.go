@@ -76,7 +76,7 @@ func (r *rejection) holds(items []update.HomeItem) (string, bool) {
 			return "", false
 		}
 	}
-	return fmt.Sprintf("rolled back on %s (%s): held until the registry offers another image; `hermes update %s` tries it again",
+	return fmt.Sprintf("it did not work here on %s (%s): held until the registry offers another image; `hermes update %s` tries it again",
 		r.At.Format("2006-01-02"), strings.Join(strings.Fields(r.Why), " "), items[0].Service), true
 }
 
@@ -84,8 +84,8 @@ func (r *rejection) holds(items []update.HomeItem) (string, bool) {
 func holdRejected(ctx context.Context, db *state.DB, plan *update.HomePlan) {
 	for _, items := range update.Batches(plan.Items) {
 		why, held := rejectionOf(ctx, db, items[0].Service).holds(items)
-		if !held {
-			continue
+		if key := (update.Updater{Group: plan.Group}).PlanGroup(items[0].Service); !held || failedPlan(ctx, db, key) != nil {
+			continue // one that waits for a person is refused with that reason
 		}
 		for i := range plan.Items {
 			if it := &plan.Items[i]; it.Service == items[0].Service && it.Dir == items[0].Dir && it.Action == update.HomeUpdate {

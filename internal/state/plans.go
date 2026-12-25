@@ -112,3 +112,23 @@ func (d *DB) Plans(ctx context.Context, group string, limit int) ([]Plan, error)
 	}
 	return out, rows.Err()
 }
+
+// StuckUpdates are the plans of updates that hold their service or group, newest first: the last plan of each when it is an update or the
+// rollback of one and it failed or never ended.
+func (d *DB) StuckUpdates(ctx context.Context) ([]Plan, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT `+planColumns+` FROM failover_plans AS p WHERE status IN (?, ?) AND kind IN ('update', 'update-rollback')
+		AND NOT EXISTS (SELECT 1 FROM failover_plans AS q WHERE q.grp = p.grp AND q.created > p.created) ORDER BY created DESC`, PlanFailed, PlanRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Plan
+	for rows.Next() {
+		p, err := scanPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

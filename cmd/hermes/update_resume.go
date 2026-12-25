@@ -111,7 +111,8 @@ func sayInterrupted(ctx context.Context, found []interruptedUpdate, stdout io.Wr
 	}
 }
 
-// updateProblems are this host's /problems lines about its updates: each one that was cut off and waits to be carried on.
+// updateProblems are this host's /problems lines about its updates: each one that was cut off and waits to be carried on, and each that needs a
+// person.
 func updateProblems(m *manifest.Manifest, self string, db *state.DB) func(context.Context) []string {
 	groups := update.ScopeOf(m, self).GroupNames()
 	return func(ctx context.Context) []string {
@@ -123,7 +124,7 @@ func updateProblems(m *manifest.Manifest, self string, db *state.DB) func(contex
 		for _, f := range unread {
 			out = append(out, "an update that was cut off: "+f)
 		}
-		return out
+		return append(out, heldProblems(ctx, m, db)...)
 	}
 }
 

@@ -36,7 +36,7 @@ const (
 	HomeOutside  = "outside"  // its moving tag points at a version outside the range now (a major, a pre-release): reported, not applied
 	HomeManual   = "manual"   // update: none: it is updated by hand, so an update it could take is reported, not applied
 	HomeNoFollow = "nofollow" // a backup's compose file could not follow the move of its tag: the home does not move alone
-	HomeRejected = "rejected" // the update to this image was rolled back: held until the registry has another one, or the service is named
+	HomeRejected = "rejected" // the new version did not work here: held until the registry has another one, or the service is named
 	HomePair     = "pair"     // a copy of a live pair that another host updates with every copy together (hermes #310): reported there, not here
 )
 

@@ -13,7 +13,7 @@ Each host's heartbeat answers on its tailnet address, port 8099, unauthenticated
 | Page | Content | Judged by the hub as |
 |---|---|---|
 | `/` | `ok`, or `unhealthy` when the host cannot reach the internet | host up or degraded |
-| `/problems` | one line per thing that should run and does not: `container <name> exited (code N)`, `... unhealthy`, `... no network`, `unit <name> <state>`, `runner <name> offline in Gitea since <time> UTC`, `docker daemon not answering`, `the update of <service> was cut off at step <n> of <m> (...)`; or `report heartbeat stale (...)` | one status row per problem |
+| `/problems` | one line per thing that should run and does not: `container <name> exited (code N)`, `... unhealthy`, `... no network`, `unit <name> <state>`, `runner <name> offline in Gitea since <time> UTC`, `docker daemon not answering`, `the update of <service> was cut off at step <n> of <m> (...)`, `the update of <service> failed and needs a person (...)`; or `report heartbeat stale (...)` | one status row per problem |
 | `/vitals` | `beat <epoch>` then `mem_avail_pct`, `swap_used_pct`, `psi_some`, `psi_full`, `temp`, `load <1m> <cores>`, `disk_used_pct` | frozen-host detection and the "memory 37% free" line |
 | `/checks` | `id up\|down [<n>ms] detail` per component (Hestia's Zigbee, Thread and Matter) | component rows and response charts |
 | `/backup/<id>.json` | a backup report, passed through by Caddy's `import backup` | the backup line under a service |

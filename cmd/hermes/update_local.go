@@ -212,7 +212,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			return 1
 		}
 		// an update a crash interrupted is carried on first, as it was planned
-		if code = l.resume(ctx, stdout, stderr); code == 1 {
+		if code = l.resume(ctx, stdout, stderr); code == 1 || (named && code != 0) { // a version just rolled back is not tried again at once
 			return code
 		}
 	} else {
@@ -275,7 +275,8 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			for _, it := range items {
 				reportOf(ctx).outcome("", it, updRefused, strings.Join(problems, "; "))
 			}
-			return 1
+			code = codeGoOn // it waits for a person: the services after it do not
+			continue
 		}
 		win.cover(l.updater.BudgetAll(items, false))
 		// one plan per project, named after the service (as a group's are) so that its archives are pruned together however many images move
@@ -336,8 +337,8 @@ func localProblems(ctx context.Context, db *state.DB, service string) []string {
 	} else if run != nil {
 		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
 	}
-	if plans, err := db.Plans(ctx, key, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
-		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
+	if f := failedPlan(ctx, db, key); f != nil {
+		p = append(p, needsPerson(f))
 	}
 	return p
 }

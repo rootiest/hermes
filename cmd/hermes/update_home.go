@@ -92,13 +92,16 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		defer release()
 		ctx = held
 		// an update a crash interrupted is carried on first, as it was planned
-		if code = h.resume(ctx, stdout, stderr); code == 1 {
+		if code = h.resume(ctx, stdout, stderr); code == 1 || (len(only) > 0 && code != 0) { // a version just rolled back is not tried again at once
 			return code
 		}
 		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
 				reportOf(ctx).note(fmt.Sprintf("group %s: not now: %s", group, p))
+			}
+			if len(problems) == 1 && failedPlan(ctx, db, group) != nil {
+				return codeGoOn // it waits for a person: what is not of the group does not
 			}
 			return 1
 		}
@@ -385,11 +388,13 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 			return updRolledBack
 		}
 	default:
+		rejectVersion(ctx, runner.DB, p.ID, items, res, time.Now()) // released by a person, it is not tried again by itself either
 		for _, it := range items {
 			record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
 			reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("failed and not undone (plan %s): %v", p.ID, res.Err))
 		}
-		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", labels(items), res.Err, items[0].Service, p.ID)
+		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s), then `hermes update resolve %s`\n",
+			labels(items), res.Err, items[0].Service, p.ID, items[0].Service)
 	}
 	return updFailed
 }
@@ -638,8 +643,8 @@ func homeProblems(ctx context.Context, group, self string, db *state.DB) []strin
 	} else if run != nil {
 		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
 	}
-	if plans, err := db.Plans(ctx, group, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
-		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
+	if f := failedPlan(ctx, db, group); f != nil {
+		p = append(p, needsPerson(f))
 	}
 	return p
 }
@@ -911,7 +916,7 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
 		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"},
-		{update.HomeNoFollow, "held by a backup"}, {update.HomeRejected, "held after a rollback"},
+		{update.HomeNoFollow, "held by a backup"}, {update.HomeRejected, "rejected here"},
 		{update.HomePair, "updated with their pair from another host"}, {update.HomeUnknown, "unknown"}} {
 		if n := p.Count(c.action); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))

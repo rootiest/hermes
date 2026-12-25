@@ -119,7 +119,12 @@ func TestEveryInterruptedUpdateIsCarriedOn(t *testing.T) {
 		return nil
 	}
 	var out, errb bytes.Buffer
-	l.resume(ctx, &out, &errb)
+	if code := l.run(ctx, "joplin", true, false, &out, &errb); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	if plans, _ := l.db.Plans(ctx, "service:joplin", 5); len(plans) != 1 {
+		t.Errorf("a version just rolled back is not tried again at once: %+v", plans)
+	}
 	for id, want := range map[string]string{a.ID: state.PlanUndone, b.ID: state.PlanDone} {
 		if rec, _ := l.db.GetPlan(ctx, id); rec.Status != want {
 			t.Errorf("%s: %+v\n%s", id, rec, errb.String())

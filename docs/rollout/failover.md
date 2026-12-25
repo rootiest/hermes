@@ -371,8 +371,8 @@ home:
   new version, point the tag at the old image again, stop the whole project, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
   is moved aside to `<path>.hermes-undone-<plan>`, kept for a person), start the old version and take the page down. Restoring the data is what makes a rollback possible after a migration (the
   Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run goes
-  on with the services after one that was rolled back and runs as before (its exit code is 1 all the same); it stops at the first that needs a
-  person, and at a standby that did not follow.
+  on with the services after one that was rolled back and runs as before (its exit code is 1 all the same); it stops at a new
+  failure that needs a person, and at a standby that did not follow.
 - *A version that was rolled back is not tried again by itself.* When the new version did not start or did not get healthy, the registry digests
   the update took are kept in `state.db`, and the plan holds the service (`REJECTED`, with the day and the reason) until the registry offers
   another image, whether for the same tag or a newer one. The images of one project count together: one that is new makes it another update.
@@ -390,6 +390,11 @@ home:
 - *Back as it was.* After a rollback the project is judged as the new version was: every health check, then each of its containers running, the
   updated ones on the image from before. Only then does the update say that the old version runs again (`rolled back`). When one of them does not,
   the service is reported as failed, with what is not as it was, and needs a person.
+- *An update that failed and was not undone* holds its service, or its whole group: nothing of it is updated, the rest of the host is, and
+  `/problems` has a line for it. Once a person has put it right, `hermes update resolve <service> | <group>`, on that host, shows the plan (the
+  step, the error, its archive, a maintenance page that is still up) and changes nothing; with `--yes` it records the plan as undone, with an
+  event, and the service is updated again. The version that failed stays held, as above. It also releases the rollback of a live pair's copy that
+  was cut off, which nothing carries on. It refuses a plan that is not an update's, and one that is carried on by itself.
 - *Healthy* is the container's Docker healthcheck (Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist), else the service's `health.http`: a
   public URL, fetched at the home's public address through Caddy (as a failback's verify is), that must answer 200 (Memos `notes.rootiest.com/healthz`,
   Kutt `rootiest.link/api/v2/health`, Portainer the Caddy health route `/.well-known/rootiest-health`). A service with neither is `NOHEALTH` and
@@ -437,8 +442,7 @@ the scheduled run is #278):
   `hermes failover events -g service:<id>` has its events, and `hermes failover status` lists no group for it). The archive is
   `~/.hermes-update/services/<plan>.tgz`; an interrupted update is carried on first, as planned (`~/.local/share/hermes/update-service-<id>.json`
   holds it until its plan ends). The window is sized to each service, as above, without the standby's pull. The run goes
-  on after a rollback, and stops at the first failure or refusal (the kill switch, a plan of the service running, or its last one failed and
-  needs a person).
+  on after a rollback and past a service that is held (its last plan failed and needs a person), and stops at a new failure and at the kill switch.
 - *Runners* (a `gitea/runner` or `gitea/act_runner` image) are updated only when no CI job runs on the host: a running `GITEA-ACTIONS-*`
   container (each job's, as the runner names them) makes the runner `BUSY`, and the plan looks again right before it stops the runner, so a job
   that started since the plan stops the update before anything is stopped (it is undone, the runner untouched). Any job on the host holds every
@@ -540,7 +544,7 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
 **The scheduled update (#278, 2026-11-23).** The host's `update` task (`maintenance.update`, [tasks.md](../tasks.md#update)) runs
 `hermes update --dry-run all` as its plan and `hermes update all` as its apply, on its schedule (a night slot), with `mode: off | dry-run | on` and the kill
 switch. It applies the in-range updates one service at a time, with every rule of the command (runners idle, live pairs together on their
-lead, backups that must follow, the window, the rollback), goes on after a service that was rolled back, and stops at the first that needs a
+lead, backups that must follow, the window, the rollback), goes on after a service that was rolled back, and stops at a new failure that needs a
 person. After each scheduled run it sends **one digest**:
 updated, rolled back, failed, and, said once each until they change, would update (a dry run), held by a check, and newer versions outside the
 range with their release notes. Nothing new, no message. The `update-available` finding comes from the task's last run. The task runs in the
@@ -585,7 +589,7 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   4. **On a copy that does not commit**: when it rolled itself back (or refused before it started), every copy already updated is **taken back**,
      newest first: plan `rollback-<service>-<time>` stops it, restores the archive its update took, puts the compose file back (or the tag on
      the old image), starts the old version and waits until it is healthy. The stop is its point of no return (undoing a rollback would start
-     the new version again), so a rollback that fails after it needs a person, and the service's failed plan holds it there. When the copy's end
+     the new version again), so a rollback that fails after it needs a person, and the service's failed plan holds it there (`hermes update resolve`). When the copy's end
      is **not known** (its host stopped answering, or its own rollback failed), the copies before it are left on the new version: a receiver
      ahead of its source is safe whatever the source ends on, a person must look at that copy first, and the claims, the hold and the windows
      stay until their time is up. They stay too when the copy rolled itself back but is not back as it was: the copies before it are taken back,

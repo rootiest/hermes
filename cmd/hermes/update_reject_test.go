@@ -78,7 +78,7 @@ func TestARolledBackVersionIsHeldAndTheRunGoesOn(t *testing.T) {
 	if ended != "wakapi applied" || code != 0 || strings.Contains(did, "joplin") {
 		t.Errorf("the second night: %d %s\n%s", code, ended, did)
 	}
-	if !strings.Contains(text, "REJECTED") || !strings.Contains(text, "`hermes update joplin` tries it again") || !strings.Contains(text, "1 held after a rollback") {
+	if !strings.Contains(text, "REJECTED") || !strings.Contains(text, "`hermes update joplin` tries it again") || !strings.Contains(text, "1 rejected here") {
 		t.Errorf("the plan says why:\n%s", text)
 	}
 	// named, it is tried again

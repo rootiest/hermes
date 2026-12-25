@@ -365,3 +365,20 @@ func TestMQTTJSONSaysWhetherItIsARequestAnEventOrAnAlert(t *testing.T) {
 		t.Errorf("%q", p)
 	}
 }
+
+// The time a try gets is the context's, so a broker that says nothing must be told from one that closed the connection.
+func TestABrokerThatSaysNothingIsATimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // the system takes the connection, and nobody answers on it
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for range 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		err := (&MQTTAdapter{Topic: "a/b", Self: "h1"}).Send(ctx, "mqtt://"+ln.Addr().String(), "", Message{Severity: "info", Body: "x"})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "i/o timeout") {
+			t.Fatalf("%v", err)
+		}
+	}
+}

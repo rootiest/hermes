@@ -288,3 +288,17 @@ func TestEveryChannelDownOnBothHostsKeepsOneMessageOnOneHost(t *testing.T) {
 		t.Errorf("%d still queued", q)
 	}
 }
+
+// The link and the end of a message reach the host that sends it for another.
+func TestARelayCarriesTheLinkAndTheEnd(t *testing.T) {
+	a, _, sa, sb, _, _, _ := twoHosts(t)
+	sa.Fail("*", errors.New("a is cut off"))
+	until := time.Date(2026, 10, 18, 12, 10, 0, 0, time.UTC)
+	rc, err := a.Send(context.Background(), notify.Message{Body: "x", Link: "https://hermes.example.org/r/1", LinkLabel: "Open it", Until: until, NoQueue: true})
+	if err != nil || rc.Status != state.NotifyDelivered {
+		t.Fatalf("%+v %v", rc, err)
+	}
+	if d := sb.Deliveries(); len(d) != 1 || d[0].Message.Link != "https://hermes.example.org/r/1" || d[0].Message.LinkLabel != "Open it" || !d[0].Message.Until.Equal(until) {
+		t.Fatalf("%+v", d)
+	}
+}

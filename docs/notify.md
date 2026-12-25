@@ -1,8 +1,8 @@
 # Notifications: one notification function (M3.5)
 
-Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of the rollout ([rollout/README.md](rollout/README.md)), between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) M3.5c (outbox, relay, the endpoint) and M3.5d (action tokens, still switched off) are built, and so are the email kind, fallback groups in routes and Mattermost bot posts (2026-12, see "Email" and "Mattermost as a bot"); the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
+Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at the end). Part of the rollout ([rollout/README.md](rollout/README.md)), between M3 and M4. **Built in slices** (see "Slices" at the end): M3.5a (the engine, ntfy, the CLI and the manifest), M3.5b (MQTT and Mattermost) M3.5c (outbox, relay, the endpoint) and M3.5d (action tokens, still switched off) are built, and so are the email kind, fallback groups in routes, Mattermost bot posts and the status app (2026-12, see "Email", "Mattermost as a bot" and "The status app"); the rest of this document is still the plan. The Mattermost button path was tried by hand on 2026-10-16 (see "Mattermost buttons: what was tried"). The name "M3.5" is provisional.
 
-**Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost, email) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
+**Goal:** every alert and every question Hermes raises goes out through **one function in the binary**, with the ways to reach the owner (ntfy, MQTT, Mattermost, email, the status app) declared once in the manifest, each with failover addresses. Any host can fire a notification, and any host can ask another to. Nothing else sends notifications directly, so a change to how alerts work is one code change, rolled out with the binary, and one page of documentation.
 
 **Why before M4:** the controller needs it (witness-silence questions, failover announcements, the approval buttons, "a flip is happening" notices), and the M4 simulator can assert on a fake notifier instead of real ntfy. It is also small and testable on its own, so it can be proven on the existing alerts (the M2 icon digest, the bash scripts) before the controller depends on it.
 
@@ -32,6 +32,8 @@ Status: **plan, direction agreed with the owner on 2026-10-16** (decisions at th
 | `actions` | Optional buttons, each `{label, op, target, args}`: an operation, the host that runs it and its arguments. The send path signs each one into a token and renders it per notifier kind (see "Actions and approvals"); what an operation does when pressed is M4 (design.md section 6) |
 | `tags` | Optional: an icon or emoji hint, mapped by each notifier kind |
 | `event`, `data` | Optional: what the message reports for a machine to act on, a dotted lower-case name (`failover.status`) and up to 16 short string fields. A notifier with a JSON payload carries both (MQTT `type: event`); the others send the title and body. An event carries no actions. A queued event is sent as one (schema 13) |
+| `link`, `link_label` | Optional: a page the message is about, an `https` URL of at most 500 bytes without a user or password, and what to call it (at most 60 characters, "Open the page" when left out). ntfy and the status app open it when the notification is tapped; an email shows it as a button. The other kinds show only the text, so **the body names the link too, on a line of its own**, which email and the app leave out. A message with a link is a question: it is not held by a maintenance window |
+| `until` | Optional: when the message stops being worth anything, at most 90 days off. The status page withdraws it then, and a message still in the outbox is dropped as expired instead of being sent. A message whose `until` has passed is refused |
 
 The **source host is never taken from the message**: for the API it is the caller's node name from the Tailscale identity check, for the CLI and the library it is this host. A caller cannot claim to be another host.
 
@@ -87,7 +89,7 @@ notifications:                   # (not `notify`: a host's own `notify` block sa
 
 - **`deliver: first`** tries the notifiers in order and stops at the first that accepts the message (channel failover). **`deliver: all`** sends to every one and counts a success if at least one accepted (for the messages that must not be missed).
 - **A fallback group** is an entry of `notifiers` that is itself a list: `notifiers: [[mail, mail-resend], mattermost], deliver: all` sends by email through `mail`, or `mail-resend` when `mail` takes nothing, and to Mattermost. A group is one step of the route whatever `deliver` says: its notifiers are always tried in order until one takes the message. It exists for two notifiers that are one channel with different credentials (two mail servers), which endpoint failover cannot express, since a notifier has one secret. (Added 2026-12.)
-- **Endpoint failover** is inside one notifier: its `endpoints` are tried in order, each with a short timeout, and the next is tried when one refuses or times out. This matters because ntfy and MQTT themselves run on hosts Hermes manages: the channel that reports a failure must not be assumed to survive it.
+- **Endpoint failover** is inside one notifier: its `endpoints` are tried in order, each with a short timeout (10 s, and never more than **half of the time the send has left**, so a server that takes the connection and then says nothing leaves a turn for what comes after it), and the next is tried when one refuses or times out. This matters because ntfy and MQTT themselves run on hosts Hermes manages: the channel that reports a failure must not be assumed to survive it.
 - Notifier kinds are adapters behind one small interface (`Send(ctx, endpoint, secret, message) error`). Adding a kind is one adapter plus its tests; nothing else changes.
 
 ### Secrets: a key on every host
@@ -128,6 +130,7 @@ Each action is `{label, op, target, args}`: an operation name, the host that run
 | `mattermost` | An interactive message button (an attachment `action` with an `integration` URL and a secret `context`) | The **Mattermost server**, not the user's browser |
 | `mqtt` | The actionable payload of the existing Home Assistant approval channel | Home Assistant |
 | `email` | A line per action with the link to its confirmation page | The user's own device |
+| `app` | Not at all: the page is read by more people than the owner, and a link there would carry the token | |
 | any kind without buttons | A signed link to a confirmation page | The user's own device, which passes the identity check |
 
 A link never acts on `GET`: chat apps and browsers prefetch links, so it opens a page with a confirm button that does the `POST`.
@@ -238,11 +241,12 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 | follow-up | [Maintenance windows](maintenance.md): a host in a window holds what it would send below `critical`; `critical`, messages with buttons and relayed messages go through | built (2026-10-21), slice Ma |
 | email | The `email` kind (SMTP submission, TLS required) and fallback groups in routes (see "Email") | built (2026-12) |
 | bot | Mattermost notifiers that post as a bot account to a channel (see "Mattermost as a bot") | built (2026-12) |
+| app | A `link` and an `until` with a message, and the `app` kind (see "The status app") | built (2026-12) |
 | after the shadow week | Moving the callers: the bash `curl` alerts become `hermes notify`, then the icon digest; the `ntfy_env` stopgap is dropped | planned |
 
 ### M3.5a: how it behaves
 
-- **A send is bounded.** One send gives up after `--timeout` (30 s) however many notifiers and endpoints it has, and is still written to the log when it runs out of time.
+- **A send is bounded.** One send gives up after `--timeout` (30 s) however many notifiers and endpoints it has, and is still written to the log when it runs out of time. One try at one endpoint gets at most 10 s and at most half of what is left, so the first that hangs does not use it all up.
 - **Exit status** of `hermes notify`: 0 when the message was delivered, suppressed as a duplicate, rate limited or held by a [maintenance window](maintenance.md); 1 when no notifier took it (a script that must never fail adds `|| true`, as `alert.sh` does with its `curl`). The body comes from the arguments or, when none are given, from a pipe.
 - **`check` does not claim what it did not test.** Without `--send` an endpoint is `configured` (the secret is here and the URL looks right), not `ok`; `--send` publishes a quiet `info` message to each endpoint and says `ok` or `fail`. A check is not a notification: it is not logged or deduped.
 - **The log** (`hermes notify log`, `state.db`): every message with its route, status (`delivered`, `failed`, `suppressed`, `rate-limited`, `held` while a [maintenance window](maintenance.md) is open on the host), the error when there was one and each attempt. Messages are kept 14 days.
@@ -260,6 +264,7 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 - **SMTP submission, never in the clear.** `smtps://host:465` speaks TLS from the first byte; `smtp://host:587` must offer STARTTLS, and a server that does not is refused before the login or the message is sent. The certificate is checked against the system's roots for the endpoint's host name. The login is `AUTH PLAIN` as `user` with the notifier's secret.
 - **One message, every recipient.** One SMTP transaction per endpoint with every `to` address; a recipient the server refuses fails the attempt, and the next endpoint (or notifier in the group) is tried.
 - **The message** is text in UTF-8 with the same as HTML beside it (`**heading**` lines become headings, `- ` lines the rows of a table, with `warn`, `critical`, `ROLLED BACK` and `FAILED` in colour; everything from the message is escaped): the title is the subject (`[warn]` or `[CRITICAL]` in front for the messages that need a person; without a title, the first line of the body), the body the text, then a signature line naming the source and the severity. It carries `Auto-Submitted: auto-generated` (so vacation responders stay quiet), `X-Hermes-Severity` and `X-Hermes-Source` (for mail filters), and `Importance: high` when critical. Text from a caller is folded to one line before it goes in a header, so it cannot add one.
+- **A link** (`link`) is a button in the HTML part, called by its `link_label`, and `<label>: <link>` in the text part. A line of the body that is only that link is left out of both, so it is not said twice. The message is a question, so its subject has no `[warn]`; `[CRITICAL]` stays.
 - **Actions** are links to their confirmation pages, as for any kind without buttons.
 - **`hermes notify check --send` sends a real email** to every recipient of every email endpoint.
 - **Shared fate.** The mail server runs on a host Hermes manages, so email is never the only notifier of a route that reports host failures, and its fallback (Resend) is outside the fleet.
@@ -271,11 +276,26 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 - **Buttons are unchanged**: the attachment, its actions and the `/v1/act/mattermost` press are the same as through a webhook, and `server` and `users` still decide who may press.
 - **Setup:** System Console, Integrations, Bot Accounts: create the bot (its name and picture are what the channels show), then an access token per host (each named for its host, so one can be revoked alone), and add the bot to each channel. The webhook path stays for a notifier without `channel`.
 
+### The status app
+
+- **`kind: app`** reaches the phones with the Rootiest Status app, through the status page (rootiest-hub, [status-messages.md](status-messages.md)): the message is posted on the page, the page wakes the app, and the app fetches it and shows a notification.
+- **Where it posts** comes from [`status_page`](manifest.md#status_page): **every page listed there**, all at once, with that section's secret. So the notifier has no `endpoints` and no `secret` of its own, only `to`: groups the page's catalog names, or `public` or `signed-in` alone. Staff see every message.
+- **One page is enough.** Each page keeps its own messages, so each gets the message and one attempt is recorded per page; the message is delivered when at least one took it, and the error then names the pages that did not. `hermes status sync` copies it to them later. A host that sends for another one (relay) gives the pages 2.5 s, half of what that host waits, so a page that is down does not make it look as if none had the message.
+- **What it says**: `title` is the message's title (at most 120 characters), `text` its body on one line without the line that is only the link (at most 500, cut with an ellipsis; the title when there is no body), `link` its link and `by` its source. A page takes only a link to an address of its own domain and refuses the message otherwise. Buttons (`actions`) are not shown.
+- **It does not stay.** The page withdraws it at the message's `until`, or 24 hours after it was sent when it has none, and the phone's notification goes with it. `Engine.Withdraw` takes a message back sooner, by the route and the id it was sent under, on every page.
+- **The id** on the page is the message's own (`deploy-ask-...`), so a relay or a retry that arrives twice is one message there. An id the page would refuse (it takes 8 to 64 letters, digits, `-` and `_`) is replaced by one made from it.
+- **A route takes one app notifier.** A page takes a message once, so a second one with another `to` would never be seen; list every audience in one.
+- **It suits a route of its own**, chosen by name. In a severity's route it would post a second message for every `hermes status post --notify yes`, which is on the page already.
+- **A host without the status page's token** cannot send there, and says so in `hermes notify check`; another host is asked to (relay), as for any kind. `hermes notify check --send` posts a message that leaves the page after 5 minutes.
+- **Delivered means the page has it**, not that the phone showed it: a phone that is off, or signed out of the page, shows nothing. A message that must be heard goes out on another kind as well.
+- **Older versions.** The pages must be a version that takes `title` and `link` first: an older one refuses the message with `unknown field "title"`. A Hermes from before this refuses a manifest with `kind: app`, and a relayed message with `link` or `until`, so deploy Hermes everywhere before the manifest names it.
+
 ### M3.5c: what to know
 
 - **The `relay` flag in the body can only make a receiver do less** (send locally, never queue, never pass on), so a caller gains nothing by setting it; dedupe and rate limits apply to a relayed message like any other. A relay must carry a well-formed `id`; a host's own message is given an id by the host that takes it.
 - **Where the engine runs.** On every host with declared notifiers, and on the witness through its M2 `ntfy_env` (which then also takes relays and drains its outbox). A host with neither has no engine: it answers 403, and a `hermes notify` there still sends and queues in its own `state.db`, but nothing drains the queue until its daemon has notifiers.
 - **Exit status** of `hermes notify` is 0 for a queued message: it was accepted and will be retried.
+- **A queued message keeps its `link`, `link_label` and `until`** in the column that holds its event, not in columns of their own: a newer schema would be refused by an older Hermes, and a host that was rolled back would lose its notifications.
 - **Cost of an outage.** A send that cannot reach any channel spends up to 5 s on each other host before it is queued, within the 30 s send limit (`--timeout`). Switch relay off with `notifications: {relay: false}` where that matters.
 
 ### M3.5d: actions, switched off until M4
@@ -308,5 +328,6 @@ Every host has credentials of its own for every service, so a leaked or retired 
 - **Email**: one app password per host on the sending account (Stalwart: `x:AppPassword/set` on the `noreply` account, described `hermes on <host>` and limited by `allowedIps` to the host's public address), and one sending-only Resend API key per host, scoped to the sending domain. Each is revoked alone.
 - **Mattermost as a bot**: one access token per host on the one bot account (System Console, Bot Accounts, the bot's tokens, each described as its host); revoking one leaves the others.
 - **Mattermost** (when it is set up): one incoming webhook per host (`mmctl --local webhook create-incoming` inside the container; `webhook delete` revokes one).
+- **The status app** uses the status page's one token (`status_page.secret`), the same on every host that has it. It lets a host write on the page for anyone, so only the hosts that need it have it; the others have one of those send for them.
 - **Hermes itself**: each host has an identity key, and a relay to another host is signed with it ([security.md](security.md)).
 

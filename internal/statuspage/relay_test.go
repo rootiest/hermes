@@ -38,6 +38,8 @@ func TestCheckRelayed(t *testing.T) {
 		"no until":     func(m *Message) { m.Until = time.Time{} },
 		"until passed": func(m *Message) { m.Until = t0 },
 		"too far":      func(m *Message) { m.Until = t0.Add(MaxRelayUntil + time.Second) },
+		"a title":      func(m *Message) { m.Title = "Sign in again" },
+		"a link":       func(m *Message) { m.Link = "https://hermes.example.org/r/1" },
 	} {
 		bad := m
 		mod(&bad)
@@ -106,7 +108,7 @@ func newRelayHost(t *testing.T, status int) *fakeRelayHost {
 func TestRelayAsksTheNextHostOnlyWhenOneDidNotTakeIt(t *testing.T) {
 	down, up, after := newRelayHost(t, http.StatusServiceUnavailable), newRelayHost(t, http.StatusOK), newRelayHost(t, http.StatusOK)
 	r := &Relay{
-		Hosts: []Page{{"heracles", down.srv.URL}, {"atlas", up.srv.URL}, {"hestia", after.srv.URL}},
+		Hosts: []Page{{Host: "heracles", URL: down.srv.URL}, {Host: "atlas", URL: up.srv.URL}, {Host: "hestia", URL: after.srv.URL}},
 		Sign: func(req *http.Request, _ []byte, target string) error {
 			req.Header.Set("X-Test-Signed-For", target)
 			return nil

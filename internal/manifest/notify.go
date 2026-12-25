@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -65,6 +66,7 @@ const (
 	NotifierMQTT       = "mqtt"
 	NotifierMattermost = "mattermost"
 	NotifierEmail      = "email"
+	NotifierApp        = "app"
 )
 
 // MQTTUser is the broker user of a notifier on a host: "{host}" in the manifest's user is the host's name.
@@ -86,13 +88,14 @@ const (
 type Notifier struct {
 	Kind      string   `yaml:"kind"`
 	Topic     string   `yaml:"topic,omitempty"`  // ntfy and mqtt
-	Endpoints []string `yaml:"endpoints"`        // tried in order: the first that accepts the message wins (endpoint failover)
+	Endpoints []string `yaml:"endpoints"`        // tried in order: the first that accepts the message wins (endpoint failover); none for an app notifier, which posts to the pages of status_page
 	Secret    string   `yaml:"secret,omitempty"` // the name of the secret in the host's notify secrets file: an ntfy token, an mqtt or SMTP password, a mattermost incoming-webhook id or bot token
 	// User is the login: for mqtt the broker user (the password is the secret), where "{host}" is this host's name, so "hermes-{host}" is a user of its
 	// own on every host; for email the SMTP user name.
 	User    string `yaml:"user,omitempty"`
 	Payload string `yaml:"payload,omitempty"` // mqtt: "text" (default, what the bash alerts publish) or "json"
-	// From and To are an email notifier's sender ("Name <address>", which the SMTP server must let the user send as) and recipients.
+	// From and To are an email notifier's sender ("Name <address>", which the SMTP server must let the user send as) and recipients. For an app notifier To is the
+	// audience on the status page: groups its catalog names, or public or signed-in alone.
 	From string   `yaml:"from,omitempty"`
 	To   []string `yaml:"to,omitempty"`
 	// Server is the host the Mattermost server runs on (mattermost): a button's press is made by that server, so POST /v1/act/mattermost takes presses
@@ -276,13 +279,52 @@ func (n Notifier) rejectMQTTFields(where string, add func(string, string, ...any
 	}
 }
 
-// rejectEmailFields flags the email-only fields on a notifier of another kind.
+// rejectEmailFields flags the fields of an email notifier on one of another kind. An app notifier has a to of its own.
 func (n Notifier) rejectEmailFields(where string, add func(string, string, ...any), kind string) {
 	if n.From != "" {
 		add(where+".from", "belongs on an email notifier, not %s", kind)
 	}
-	if len(n.To) > 0 {
-		add(where+".to", "belongs on an email notifier, not %s", kind)
+	if len(n.To) > 0 && kind != NotifierApp {
+		add(where+".to", "belongs on an email or app notifier, not %s", kind)
+	}
+}
+
+// Audiences of the status page that are not groups. Each stands alone in a list.
+const (
+	AudiencePublic   = "public"
+	AudienceSignedIn = "signed-in"
+)
+
+// validateApp checks an app notifier: everything but the audience comes from status_page, so a field that would say it again is a mistake.
+func (n Notifier) validateApp(m *Manifest, where string, add func(string, string, ...any)) {
+	n.rejectMQTTFields(where, add, "app")
+	if m.StatusPage == nil {
+		add(where, "an app notifier posts to the pages of status_page, and the manifest has none")
+	}
+	if len(n.Endpoints) > 0 {
+		add(where+".endpoints", "an app notifier posts to the pages of status_page, not to endpoints of its own")
+	}
+	if n.Secret != "" {
+		add(where+".secret", "an app notifier uses the secret of status_page, not one of its own")
+	}
+	if n.Topic != "" {
+		add(where+".topic", "an app notifier posts for the to: audience, not to a topic")
+	}
+	if len(n.To) == 0 {
+		add(where+".to", "at least one audience is required: groups, or public or signed-in")
+	}
+	seen := map[string]bool{}
+	for i, to := range n.To {
+		at, name := fmt.Sprintf("%s.to[%d]", where, i), strings.ToLower(to)
+		switch {
+		case strings.TrimSpace(to) != to || to == "" || strings.ContainsFunc(to, func(r rune) bool { return r == ',' || unicode.IsControl(r) }):
+			add(at, "is not the name of a group: %q", to)
+		case seen[name]:
+			add(at, "%q is listed twice", to)
+		case len(n.To) > 1 && (name == AudiencePublic || name == AudienceSignedIn):
+			add(at, "%s stands alone: it cannot be listed with anything else", name)
+		}
+		seen[name] = true
 	}
 }
 
@@ -352,7 +394,7 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		if !nameRE.MatchString(id) {
 			add(where, "the id must match %s: %q", nameRE, id)
 		}
-		if len(n.Endpoints) == 0 {
+		if len(n.Endpoints) == 0 && n.Kind != NotifierApp {
 			add(where+".endpoints", "at least one endpoint is required")
 		}
 		if n.Secret != "" && !nameRE.MatchString(n.Secret) {
@@ -473,8 +515,10 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 					add(fmt.Sprintf("%s.endpoints[%d]", where, i), "email %s, got %q", why, ep)
 				}
 			}
+		case NotifierApp:
+			n.validateApp(m, where, add)
 		default:
-			add(where+".kind", "must be %s, %s, %s or %s, got %q", NotifierNtfy, NotifierMQTT, NotifierMattermost, NotifierEmail, n.Kind)
+			add(where+".kind", "must be %s, %s, %s, %s or %s, got %q", NotifierNtfy, NotifierMQTT, NotifierMattermost, NotifierEmail, NotifierApp, n.Kind)
 		}
 	}
 	np := m.Notifications
@@ -490,14 +534,21 @@ func (m *Manifest) validateNotify(add func(string, string, ...any)) {
 		if len(r.Notifiers) == 0 {
 			add(rw+".notifiers", "at least one notifier is required")
 		}
-		seen := map[string]bool{}
+		seen, app := map[string]bool{}, ""
 		for i, st := range r.Notifiers {
 			if len(st) == 0 {
 				add(fmt.Sprintf("%s.notifiers[%d]", rw, i), "an empty fallback group sends nowhere")
 			}
 			for _, nid := range st {
-				if _, ok := m.Notifiers[nid]; !ok {
+				n, ok := m.Notifiers[nid]
+				if !ok {
 					add(rw+".notifiers", "unknown notifier %q", nid)
+				}
+				// a page takes a message once, by its id: the second app notifier's audience would never see it
+				if n.Kind == NotifierApp && app != "" && app != nid {
+					add(rw+".notifiers", "%s and %s are both app notifiers, and a page takes a message once: list every audience in the to of one", app, nid)
+				} else if n.Kind == NotifierApp {
+					app = nid
 				}
 				if seen[nid] {
 					add(rw+".notifiers", "%q is listed twice", nid)

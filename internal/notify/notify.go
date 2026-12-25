@@ -9,17 +9,21 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/ntfy"
+	"git.rootiest.dev/rootiest/hermes/internal/pageapi"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -28,6 +32,8 @@ const (
 	DefaultDedupeWindow = time.Hour
 	// DefaultTimeout bounds one Send, however many notifiers and endpoints it has to try.
 	DefaultTimeout = 30 * time.Second
+	// DefaultRelayTimeout bounds the ask to one other host.
+	DefaultRelayTimeout = 5 * time.Second
 	// HistoryAge is how long the log keeps a message.
 	HistoryAge = 14 * 24 * time.Hour
 	// DefaultAPIPort is the port of Hermes's API on every host.
@@ -36,8 +42,11 @@ const (
 	DefaultAlertAfter  = time.Hour
 	DefaultExpireAfter = 24 * time.Hour
 
-	maxBody  = 16 << 10
-	maxTitle = 256
+	maxBody      = 16 << 10
+	maxTitle     = 256
+	maxLink      = 500
+	maxLinkLabel = 60
+	maxUntil     = 90 * 24 * time.Hour // what the status page takes too
 )
 
 // defaultRoute is what the route over every notifier is called when the manifest declares no routes.
@@ -65,11 +74,16 @@ type Message struct {
 	// event carries no actions.
 	Event string            `json:"event,omitempty"`
 	Data  map[string]string `json:"data,omitempty"`
-	// Link is a page the message is about, which ntfy opens when the notification is tapped. It is for this host's own notifiers and is not kept or
-	// relayed, so the body must name it too.
-	Link string `json:"-"`
-	// NoQueue lets a message that nothing takes now fail, where it would be kept and retried: for one that is worthless later. Local only, as Link is.
+	// Link is an https page the message is about: ntfy and the app open it when the notification is tapped, and an email shows it as a button with LinkLabel
+	// on it. The other kinds show only the title and body, so the body names it too, on a line of its own. It is kept and relayed with the message.
+	Link      string `json:"link,omitempty"`
+	LinkLabel string `json:"link_label,omitempty"`
+	// Until is when the message stops being worth anything: an app notifier has it withdrawn then, and the outbox drops it. Kept and relayed with the message.
+	Until time.Time `json:"until,omitzero"`
+	// NoQueue lets a message that nothing takes now fail, where it would be kept and retried: for one that is worthless later. Local only.
 	NoQueue bool `json:"-"`
+	// NoHold sends the message during this host's maintenance window too: for the answer to something the owner is waiting for. Local only.
+	NoHold bool `json:"-"`
 	// Rendered is Actions with their signed tokens, made by the engine just before the notifiers get the message: never read from a caller.
 	Rendered []RenderedAction `json:"-"`
 	// ID is what the first host called the message. A relay carries it, so the host that receives it recognises a message it has already taken; a host that
@@ -155,7 +169,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	e := &Engine{Manifest: m, Self: cfg.Self, Secrets: cfg.Secrets, Store: cfg.Store, Client: &http.Client{Timeout: attemptTimeout},
 		Now: func() time.Time { return time.Now().UTC() }, Timeout: DefaultTimeout, Adapters: map[string]Adapter{},
-		APIPort: DefaultAPIPort, RelayTimeout: 5 * time.Second, AlertAfter: DefaultAlertAfter, ExpireAfter: DefaultExpireAfter, Relay: true,
+		APIPort: DefaultAPIPort, RelayTimeout: DefaultRelayTimeout, AlertAfter: DefaultAlertAfter, ExpireAfter: DefaultExpireAfter, Relay: true,
 		notifiers: map[string]manifest.Notifier{}, secrets: map[string]string{}}
 	if cfg.Secrets != nil {
 		for k, v := range cfg.Secrets.Notifiers {
@@ -163,6 +177,12 @@ func New(cfg Config) (*Engine, error) {
 		}
 	}
 	for id, n := range m.Notifiers {
+		if n.Kind == manifest.NotifierApp && m.StatusPage != nil { // where it posts, and the token it posts with, are the status page's
+			n.Endpoints, n.Secret = nil, m.StatusPage.Secret
+			for _, p := range pageapi.PagesOf(m) {
+				n.Endpoints = append(n.Endpoints, p.URL)
+			}
+		}
 		e.notifiers[id] = n
 	}
 	if m.Notifications != nil {
@@ -263,7 +283,59 @@ func (e *Engine) normalize(m Message) (Message, manifest.Severity, error) {
 	if err := checkEvent(m); err != nil {
 		return m, sev, err
 	}
+	if err := checkLink(m, e.now()); err != nil {
+		return m, sev, err
+	}
 	return m, sev, nil
+}
+
+// checkLink bounds the link, its label and the message's end. The link goes into a header (ntfy), a page and a mail, so it is a plain https URL and nothing else,
+// its scheme in lower case, as an email's button and a page want it.
+func checkLink(m Message, now time.Time) error {
+	if m.Link != "" {
+		u, err := url.Parse(m.Link)
+		switch {
+		case len(m.Link) > maxLink:
+			return fmt.Errorf("a link is at most %d bytes", maxLink)
+		case err != nil || !strings.HasPrefix(m.Link, "https://") || u.Hostname() == "" || strings.ContainsFunc(m.Link, func(r rune) bool { return r <= 0x20 || r > 0x7e }):
+			return errors.New("a link is an https URL")
+		case u.User != nil:
+			return errors.New("a link carries no user or password")
+		}
+	}
+	switch {
+	case utf8.RuneCountInString(m.LinkLabel) > maxLinkLabel || strings.ContainsFunc(m.LinkLabel, unicode.IsControl):
+		return fmt.Errorf("a link's label is at most %d characters on one line", maxLinkLabel)
+	case m.Until.IsZero():
+		return nil
+	case !m.Until.After(now):
+		return errors.New("the message's until has passed")
+	case m.Until.Sub(now) > maxUntil:
+		return fmt.Errorf("the message's until is more than %d days away", maxUntil/(24*time.Hour))
+	}
+	return nil
+}
+
+// linkLabel is what a message's link is called where it is shown as a button.
+func linkLabel(m Message) string {
+	if l := oneLine(m.LinkLabel); l != "" {
+		return l
+	}
+	return "Open the page"
+}
+
+// bodyWithoutLink is the body without the lines that are only the message's link, for a kind that shows the link itself.
+func bodyWithoutLink(m Message) string {
+	if m.Link == "" {
+		return m.Body
+	}
+	var keep []string
+	for line := range strings.Lines(m.Body) {
+		if strings.TrimSpace(line) != m.Link {
+			keep = append(keep, line)
+		}
+	}
+	return strings.TrimRight(strings.Join(keep, ""), "\r\n")
 }
 
 var eventRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$`)
@@ -298,10 +370,14 @@ func checkEvent(m Message) error {
 	return nil
 }
 
-// storedEvent is how the outbox keeps an event.
+// storedEvent is how the outbox keeps an event, and a message's link and end. They share its column because a column of their own would be a newer schema, which an older
+// Hermes refuses: a host that was rolled back would lose its notifications, where this way the older one reads what it knows.
 type storedEvent struct {
-	Event string            `json:"event"`
-	Data  map[string]string `json:"data,omitempty"`
+	Event     string            `json:"event"`
+	Data      map[string]string `json:"data,omitempty"`
+	Link      string            `json:"link,omitempty"`
+	LinkLabel string            `json:"link_label,omitempty"`
+	Until     time.Time         `json:"until,omitzero"`
 }
 
 // Send delivers a message by the manifest's routes and logs what happened. An error is returned only when the message is not valid or the log cannot be
@@ -329,8 +405,8 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		b, _ := json.Marshal(m.Actions)
 		rec.ActionsJSON = string(b)
 	}
-	if m.Event != "" {
-		b, _ := json.Marshal(storedEvent{Event: m.Event, Data: m.Data})
+	if m.Event != "" || m.Link != "" || !m.Until.IsZero() {
+		b, _ := json.Marshal(storedEvent{Event: m.Event, Data: m.Data, Link: m.Link, LinkLabel: m.LinkLabel, Until: m.Until})
 		rec.EventJSON = string(b)
 	}
 
@@ -388,6 +464,9 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		// that asked owns it and will ask again, and two owners retrying each other is how a message becomes thousands.
 		rec.Status, rec.LastError = state.NotifyQueued, lastErr
 		rec.NextRetry, rec.Expires = now.Add(backoff(0)), now.Add(e.expireAfter())
+		if !m.Until.IsZero() && m.Until.Before(rec.Expires) { // it is worth nothing after its own end
+			rec.Expires = m.Until
+		}
 	default:
 		rec.Status, rec.LastError = state.NotifyFailed, lastErr
 	}
@@ -409,11 +488,12 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 	return rc, nil
 }
 
-// heldByMaintenance says whether m is held back by this host's maintenance window, and why. Three things go through regardless: a critical message
-// (a failover, a full disk: a planned restart must not hide a real one), a message with actions or a link (a question the owner has to answer), and a relayed
-// message (another host's, which that host chose to send and which reached this one only because its own channels failed).
+// heldByMaintenance says whether m is held back by this host's maintenance window, and why. Four things go through regardless: a critical message
+// (a failover, a full disk: a planned restart must not hide a real one), a message with actions or a link (a question the owner has to answer), one that asks not
+// to be held (NoHold: the end of something the owner is waiting for), and a relayed message (another host's, which that host chose to send and which reached this
+// one only because its own channels failed).
 func (e *Engine) heldByMaintenance(m Message, sev manifest.Severity, now time.Time) (string, bool) {
-	if e.Maintenance == nil || m.Relay || len(m.Actions) > 0 || m.Link != "" || sev.Name == manifest.SeverityCritical {
+	if e.Maintenance == nil || m.Relay || m.NoHold || len(m.Actions) > 0 || m.Link != "" || sev.Name == manifest.SeverityCritical {
 		return "", false
 	}
 	st := e.Maintenance(now)
@@ -495,6 +575,54 @@ func (e *Engine) resolveRoute(requested string, sev manifest.Severity) (string, 
 	return name, r, nil
 }
 
+// Withdrawer is an adapter that can take back a message it sent.
+type Withdrawer interface {
+	Withdraw(ctx context.Context, endpoint, secret, id string) error
+}
+
+// Withdraw takes back the message sent as id through route, on the notifiers of it that can (an app notifier, on every page); the others are left out. A message that
+// was never sent there is no error. The error names each page that did not do it.
+func (e *Engine) Withdraw(ctx context.Context, route, id string) error {
+	r, ok := e.policy.Routes[route]
+	if !ok {
+		return fmt.Errorf("unknown route %q", route)
+	}
+	var failed []string
+	for _, nid := range r.NotifierIDs() {
+		n := e.notifiers[nid]
+		w, ok := e.adapterFor(nid, n).(Withdrawer)
+		if !ok {
+			continue
+		}
+		secret, ok := e.secretFor(n)
+		if !ok {
+			failed = append(failed, fmt.Sprintf("%s: this host has no secret %q", nid, n.Secret))
+			continue
+		}
+		wctx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		for i, err := range onEach(n.Endpoints, func(ep string) error { return w.Withdraw(wctx, ep, secret, id) }) {
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("%s: %s: %s", nid, e.pageHost(n.Endpoints[i]), e.redact(err.Error())))
+			}
+		}
+		cancel()
+	}
+	if len(failed) > 0 {
+		return errors.New(strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// pageHost names the host whose copy of the status page is at endpoint.
+func (e *Engine) pageHost(endpoint string) string {
+	for _, p := range pageapi.PagesOf(e.Manifest) {
+		if p.URL == endpoint {
+			return p.Host
+		}
+	}
+	return endpoint
+}
+
 func severityOf(name string) (manifest.Severity, bool) { return manifest.SeverityByName(name) }
 
 // ladderFrom lists severity names to try for a message: its own, then each higher one, then each lower one, nearest first.
@@ -559,6 +687,8 @@ func (e *Engine) adapterFor(id string, n manifest.Notifier) Adapter {
 		return &MattermostAdapter{Client: e.Client, Buttons: n.MattermostButtons(), Channel: n.Channel}
 	case manifest.NotifierEmail:
 		return &EmailAdapter{User: n.User, From: n.From, To: n.To, Self: e.Self}
+	case manifest.NotifierApp:
+		return &AppAdapter{To: n.To, Client: e.Client, At: e.now()}
 	}
 	return failAdapter{fmt.Errorf("the notifier kind %q is not built", n.Kind)}
 }
@@ -580,24 +710,28 @@ func (e *Engine) secretFor(n manifest.Notifier) (string, bool) {
 
 // deliver tries the route's steps in order. A step is a notifier, or a fallback group of notifiers tried in order until one takes the message; each
 // notifier tries its endpoints in order. With "first" it stops at the first step that takes the message; with "all" it goes on through every step and
-// the message counts as delivered when at least one took it, the error naming those that did not.
+// the message counts as delivered when at least one took it, the error naming those that did not. A notifier that took it on some of its pages only
+// (deliverVia) is named in the error either way.
 func (e *Engine) deliver(ctx context.Context, m Message, r manifest.NotifyRoute) (attempts []state.NotifyAttempt, delivered bool, lastErr string) {
 	var failed []string
 	for _, step := range r.Notifiers {
-		took := false
+		took, missed := false, ""
 		for _, id := range step {
 			at, ok, why := e.deliverVia(ctx, id, m)
 			attempts = append(attempts, at...)
+			if !ok || why != "" {
+				why = id + ": " + why
+				failed = append(failed, why)
+			}
 			if ok {
-				took = true
+				took, missed = true, why
 				break
 			}
-			failed = append(failed, fmt.Sprintf("%s: %s", id, why))
 		}
 		if took {
 			delivered = true
 			if r.Deliver != manifest.DeliverAll {
-				return attempts, true, ""
+				return attempts, true, missed
 			}
 		}
 	}
@@ -610,7 +744,9 @@ func (e *Engine) deliver(ctx context.Context, m Message, r manifest.NotifyRoute)
 	return attempts, false, strings.Join(failed, "; ")
 }
 
-// deliverVia sends m through one notifier, its endpoints in order, and says whether one took it and, if none did, why.
+// deliverVia sends m through one notifier and says whether it was taken and, if it was not, why. A notifier's endpoints are ways to the same place, tried in order until
+// one takes the message, except an app notifier's: those are the copies of the status page, which each keep their own messages, so all are told at once. One that took it
+// is enough, and why names the ones that did not.
 func (e *Engine) deliverVia(ctx context.Context, id string, m Message) (attempts []state.NotifyAttempt, took bool, why string) {
 	n, ok := e.notifiers[id]
 	if !ok {
@@ -621,23 +757,57 @@ func (e *Engine) deliverVia(ctx context.Context, id string, m Message) (attempts
 		return nil, false, fmt.Sprintf("this host has no secret %q", n.Secret)
 	}
 	a := e.adapterFor(id, n)
+	record := func(ep string, err error) string {
+		at := state.NotifyAttempt{At: e.now(), Notifier: id, Endpoint: ep, OK: err == nil}
+		if err != nil {
+			at.Error = e.redact(err.Error())
+		}
+		attempts = append(attempts, at)
+		return at.Error
+	}
+	if n.Kind == manifest.NotifierApp && len(n.Endpoints) > 0 {
+		if m.Relay { // the host that asked waits only so long, and must hear that one page has the message while another says nothing
+			rctx, cancel := context.WithTimeout(ctx, e.relayTimeout())
+			defer cancel()
+			ctx = rctx
+		}
+		actx, cancel := attemptContext(ctx)
+		defer cancel()
+		var missed []string
+		for i, err := range onEach(n.Endpoints, func(ep string) error { return a.Send(actx, ep, secret, m) }) {
+			why := record(n.Endpoints[i], err)
+			if err == nil {
+				took = true
+				continue
+			}
+			missed = append(missed, e.pageHost(n.Endpoints[i])+": "+why)
+		}
+		return attempts, took, strings.Join(missed, "; ")
+	}
 	why = "no endpoints"
 	for _, ep := range n.Endpoints {
 		if ctx.Err() != nil {
 			return attempts, false, ctx.Err().Error()
 		}
-		err := a.Send(ctx, ep, secret, m)
-		at := state.NotifyAttempt{At: e.now(), Notifier: id, Endpoint: ep, OK: err == nil}
-		if err != nil {
-			at.Error = e.redact(err.Error())
-			why = at.Error
-		}
-		attempts = append(attempts, at)
+		actx, cancel := attemptContext(ctx)
+		err := a.Send(actx, ep, secret, m)
+		cancel()
+		why = record(ep, err)
 		if err == nil {
 			return attempts, true, ""
 		}
 	}
 	return attempts, false, why
+}
+
+// attemptContext bounds one try at one endpoint: attemptTimeout, but never more than half of the time that is left. A server that accepts the connection and then says
+// nothing would otherwise use up the whole send, and the next endpoint, the next notifier and the other hosts would never get a turn.
+func attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := attemptTimeout
+	if end, ok := ctx.Deadline(); ok {
+		d = min(d, time.Until(end)/2)
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // CheckEntry is what Check found out about one endpoint.
@@ -666,11 +836,13 @@ func (e *Engine) Check(ctx context.Context, probe bool) []CheckEntry {
 			continue
 		}
 		a := e.adapterFor(id, n)
+		// an app notifier's message ends by itself, so that nothing of the check stays on the page
+		msg := Message{ID: e.newID(), Source: e.Self, Severity: manifest.SeverityInfo, Title: "hermes notify check", Body: "hermes notify check from " + e.Self, Until: e.now().Add(probeFor)}
 		for _, ep := range n.Endpoints {
 			entry := CheckEntry{Notifier: id, Kind: n.Kind, Endpoint: ep, Status: "configured"}
 			if probe {
 				cctx, cancel := context.WithTimeout(ctx, attemptTimeout)
-				err := a.Send(cctx, ep, secret, Message{Source: e.Self, Severity: manifest.SeverityInfo, Title: "hermes notify check", Body: "hermes notify check from " + e.Self})
+				err := a.Send(cctx, ep, secret, msg)
 				cancel()
 				if err != nil {
 					entry.Status, entry.Error = "fail", e.redact(err.Error())

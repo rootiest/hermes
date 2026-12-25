@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // smtpServer is a fake submission server: implicit TLS (smtps) or plain with STARTTLS (smtp), AUTH PLAIN, and one recorded message per session.
@@ -389,5 +390,110 @@ func TestEngineSendsEmail(t *testing.T) {
 	rc := r.send(Message{Body: "again", NoDedupe: true})
 	if rc.Status == "delivered" || strings.Contains(rc.Error, "tk_secret_value") || !strings.Contains(rc.Error, "535") {
 		t.Fatalf("a refused login is reported without the password: %+v", rc)
+	}
+}
+
+// The link of a message is a button, and a line of its own in the text, once: the body names it too, for the kinds that show only a body.
+func TestEmailLink(t *testing.T) {
+	link := "https://hermes.example.org/r/abc?x=1&y=2"
+	send := func(m Message) (subject, plain, html string) {
+		t.Helper()
+		s, tc := startSMTP(t, true, false)
+		if err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "app-password-1", m); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		msg, err := mail.ReadMessage(strings.NewReader(s.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := mailParts(t, msg)
+		return msg.Header.Get("Subject"), parts["text/plain"], parts["text/html"]
+	}
+	m := Message{Source: "h1/release", Severity: manifest.SeverityWarn, Title: "Approve deploy abc1234?", Body: "To atlas, heracles.\n" + link, Link: link, LinkLabel: "Open the approval page"}
+	subject, plain, h := send(m)
+	if subject != "Approve deploy abc1234?" {
+		t.Errorf("a question is not tagged a warning: %q", subject)
+	}
+	if plain != "To atlas, heracles.\n\nOpen the approval page: "+link+"\n\n-- \nh1/release · warn\n" {
+		t.Errorf("text:\n%s", plain)
+	}
+	button := `<a href="https://hermes.example.org/r/abc?x=1&amp;y=2" class="btn"`
+	if !strings.Contains(h, button) || !strings.Contains(h, ">Open the approval page</a>") || strings.Count(h, "/r/abc") != 1 {
+		t.Errorf("html:\n%s", h)
+	}
+	// no label, a line that says more than the link, and buttons after it
+	m.LinkLabel, m.Severity, m.Title = "", manifest.SeverityCritical, ""
+	m.Body = link + "\nor see " + link + " later"
+	m.Rendered = []RenderedAction{{Label: "Allow", Confirm: "https://h2.example/confirm"}}
+	subject, plain, h = send(m)
+	if subject != "[CRITICAL] or see "+link+" later" || !strings.HasPrefix(plain, "or see "+link+" later\n\nOpen the page: "+link+"\nAllow: https://h2.example/confirm\n") {
+		t.Errorf("%q:\n%s", subject, plain)
+	}
+	if strings.Count(h, `class="btn"`) != 2 || !strings.Contains(h, ">Open the page</a>") {
+		t.Errorf("html:\n%s", h)
+	}
+	// nothing in the link or its label can add to the page or to the headers
+	m = Message{Severity: manifest.SeverityWarn, Title: "t\r\nBcc: x@example.org", Body: "b", Link: `https://h.example.org/"><i>`, LinkLabel: `<b>"Open"</b>`}
+	if subject, plain, h = send(m); subject != "t Bcc: x@example.org" || !strings.Contains(plain, `<b>"Open"</b>: https://h.example.org/"><i>`) ||
+		!strings.Contains(h, `<a href="https://h.example.org/&#34;&gt;&lt;i&gt;" class="btn"`) || !strings.Contains(h, `>&lt;b&gt;&#34;Open&#34;&lt;/b&gt;</a>`) {
+		t.Errorf("%q\n%s\n%s", subject, plain, h)
+	}
+	// without a link nothing changes
+	if subject, plain, h = send(Message{Severity: manifest.SeverityWarn, Title: "disk", Body: "full\n" + link}); subject != "[warn] disk" || !strings.HasPrefix(plain, "full\n"+link) || strings.Contains(h, `class="btn"`) {
+		t.Errorf("%q:\n%s", subject, plain)
+	}
+}
+
+// A mail server that takes the connection and then says nothing must not use up the time of what comes after it.
+func TestAMailServerThatHangsLeavesTimeForTheNextNotifier(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var conns []net.Conn
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	silent := "smtps://" + ln.Addr().String()
+	n := manifest.Notifier{Kind: manifest.NotifierEmail, Endpoints: []string{silent, silent}, From: "Hermes <noreply@example.org>", To: []string{"a@example.org"}}
+	r := newRig(t, map[string]manifest.Notifier{"mail": n, "ntfy": ntfyN("")}, &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"info": {Notifiers: manifest.Steps("mail", "ntfy")}}})
+	delete(r.e.Adapters, "mail")
+	r.e.Timeout = time.Second
+	start := time.Now()
+	rc := r.send(Message{Body: "hello"})
+	if rc.Status != state.NotifyDelivered || len(rc.Attempts) != 3 || rc.Attempts[0].OK || rc.Attempts[1].OK || !rc.Attempts[2].OK || len(r.sink.Deliveries()) != 1 {
+		t.Fatalf("%+v", rc)
+	}
+	if took := time.Since(start); took < 700*time.Millisecond {
+		t.Errorf("each try gets half of what is left (500 ms, then 250): %s", took)
+	}
+	// and the other hosts are still asked when it is the only notifier
+	peers, port := newPeers(t, "b")
+	n.Endpoints = []string{silent}
+	r = newRig(t, map[string]manifest.Notifier{"mail": n}, nil)
+	delete(r.e.Adapters, "mail")
+	r.e.Timeout, r.e.APIPort = 2*time.Second, port
+	r.e.Manifest.Hosts["b"] = manifest.Host{Tailnet: peers[0].addr()}
+	if rc := r.send(Message{Body: "hello"}); rc.Status != state.NotifyDelivered || len(peers[0].asks()) != 1 {
+		t.Errorf("%+v", rc)
 	}
 }

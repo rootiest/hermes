@@ -48,7 +48,8 @@ func OwnsNotice(host, id string) bool {
 	return ok && rest != "" && !strings.Contains(rest, "/")
 }
 
-// CheckRelayed checks a notice a host asks to have posted, before any page sees it: its id is the host's, it says when it ends, within MaxRelayUntil of now.
+// CheckRelayed checks a notice a host asks to have posted, before any page sees it: its id is the host's, it says when it ends, within MaxRelayUntil of now, and it is
+// plain text, with no title and no link: a maintenance notice has neither, and a host must not get another's token to put a link in front of everyone.
 func CheckRelayed(host string, m Message, now time.Time) error {
 	switch {
 	case !OwnsNotice(host, m.ID):
@@ -59,6 +60,8 @@ func CheckRelayed(host string, m Message, now time.Time) error {
 		return errors.New("its until has passed")
 	case m.Until.Sub(now) > MaxRelayUntil:
 		return fmt.Errorf("its until is more than %s away", MaxRelayUntil)
+	case m.Title != "" || m.Link != "":
+		return errors.New("a relayed notice has no title and no link")
 	}
 	return nil
 }

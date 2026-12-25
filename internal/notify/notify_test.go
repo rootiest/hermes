@@ -639,3 +639,39 @@ func TestFallbackGroupsInARoute(t *testing.T) {
 		t.Fatalf("first, group falls back: %v %+v", got, rc)
 	}
 }
+
+func TestALinkItsLabelAndTheEndAreChecked(t *testing.T) {
+	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("")}, nil)
+	good := Message{Body: "x", Link: "https://hermes.example.org/r/abc?a=1", LinkLabel: strings.Repeat("é", 60), Until: t0.Add(90 * 24 * time.Hour)}
+	if rc := r.send(good); rc.Status != state.NotifyDelivered {
+		t.Fatalf("%+v", rc)
+	}
+	long := "https://hermes.example.org/"
+	for name, change := range map[string]func(*Message){
+		"http":                 func(m *Message) { m.Link = "http://hermes.example.org/" },
+		"another scheme":       func(m *Message) { m.Link = "javascript:alert(1)" },
+		"a scheme in capitals": func(m *Message) { m.Link = "HTTPS://hermes.example.org/" }, // an email would leave out its button, and a page refuses it
+		"no scheme":            func(m *Message) { m.Link = "hermes.example.org/r/1" },
+		"no host":              func(m *Message) { m.Link = "https:///r/1" },
+		"a password in it":     func(m *Message) { m.Link = "https://a:b@hermes.example.org/" },
+		"a user in it":         func(m *Message) { m.Link = "https://a@hermes.example.org/" },
+		"two lines":            func(m *Message) { m.Link = "https://hermes.example.org/\nX: y" },
+		"a space":              func(m *Message) { m.Link = "https://hermes.example.org/a b" },
+		"not ascii":            func(m *Message) { m.Link = "https://hermes.example.org/é" },
+		"too long":             func(m *Message) { m.Link = long + strings.Repeat("a", 501-len(long)) },
+		"a label too long":     func(m *Message) { m.LinkLabel = strings.Repeat("a", 61) },
+		"a label on two lines": func(m *Message) { m.LinkLabel = "Open\nit" },
+		"an end too far off":   func(m *Message) { m.Until = t0.Add(90*24*time.Hour + time.Second) },
+		"an end in the past":   func(m *Message) { m.Until = t0 },
+	} {
+		m := good
+		change(&m)
+		if _, err := r.e.Send(context.Background(), m); err == nil {
+			t.Errorf("%s must be refused", name)
+		}
+	}
+	good.Link = long + strings.Repeat("a", 500-len(long))
+	if rc := r.send(good); rc.Status != state.NotifyDelivered {
+		t.Errorf("500 bytes: %+v", rc)
+	}
+}

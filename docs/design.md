@@ -102,7 +102,7 @@ are asked whether they still reach a home, a second opinion that keeps a split t
 |---|---|---|
 | Catalog and drift | `catalog`, `composecheck`, `dockeract` | [catalog.md](catalog.md), [compose.md](compose.md) |
 | API and identity | `api`, `hostkey`, `trust` | [api.md](api.md), [security.md](security.md) |
-| Heartbeat and probes | `probe`, `netprobe`, `statuspage` | [heartbeat.md](heartbeat.md), [netprobe.md](netprobe.md), [status-messages.md](status-messages.md) |
+| Heartbeat and probes | `probe`, `netprobe`, `statuspage`, `pageapi` | [heartbeat.md](heartbeat.md), [netprobe.md](netprobe.md), [status-messages.md](status-messages.md) |
 | Replication | `replicate`, `standby` | [rollout/replication.md](rollout/replication.md) |
 | Failover | `placement`, `failover`, `failback`, `executor`, `fence`, `selffence`, `approval`, `state` | [rollout/failover.md](rollout/failover.md), [rollout/second-backup.md](rollout/second-backup.md) |
 | The DNS flip | `edgedns`, `edgelive` | [flip.md](flip.md) |
@@ -308,7 +308,7 @@ group served elsewhere), and serves its reports and the weekly restore check's r
 ## 10. Notifications
 
 Every alert and question goes through one function in the binary ([notify.md](notify.md)). The ways to reach the owner (ntfy, MQTT and Home
-Assistant, Mattermost, email) are declared once in the manifest, each with failover endpoints, and routes send each severity to them. Any host
+Assistant, Mattermost, email, the status app) are declared once in the manifest, each with failover endpoints, and routes send each severity to them. Any host
 can send, and any host can ask another to relay; a message that cannot be sent waits in an outbox. Questions carry signed buttons (section 5.4).
 
 ## 11. Testing

@@ -152,16 +152,18 @@ func (a *EmailAdapter) tlsConfig(host string) *tls.Config {
 	return cfg
 }
 
-// emailSubjectTags marks the subject of the messages that need a person, so an inbox shows them before it is opened.
+// emailSubjectTags marks the subject of the messages that need a person, so an inbox shows them before it is opened. A message with a link is a question, whose title
+// asks it: nothing is wrong, so it is not tagged a warning.
 var emailSubjectTags = map[string]string{manifest.SeverityWarn: "[warn] ", manifest.SeverityCritical: "[CRITICAL] "}
 
-// compose builds the message: the text in UTF-8 and the same as HTML (emailHTML), with the title as the subject and a footer naming the source and the severity. An
-// action is a link to its confirmation page (email has no buttons, and a link never acts on GET).
+// compose builds the message: the text in UTF-8 and the same as HTML (emailHTML), with the title as the subject and a footer naming the source and the severity. The
+// message's link follows the text, and an action is a link to its confirmation page (email has no buttons, and a link never acts on GET).
 func (a *EmailAdapter) compose(m Message, from *mail.Address, to []*mail.Address) ([]byte, error) {
 	now := time.Now
 	if a.Now != nil {
 		now = a.Now
 	}
+	m.Body = bodyWithoutLink(m) // the link is shown below, once
 	title := oneLine(m.Title)
 	if title == "" {
 		title = oneLine(firstLine(m.Body))
@@ -169,7 +171,10 @@ func (a *EmailAdapter) compose(m Message, from *mail.Address, to []*mail.Address
 	if title == "" {
 		title = "Hermes notification"
 	}
-	subject := emailSubjectTags[m.Severity] + title
+	subject := title
+	if m.Link == "" || m.Severity != manifest.SeverityWarn {
+		subject = emailSubjectTags[m.Severity] + title
+	}
 	recipients := make([]string, len(to))
 	for i, r := range to {
 		recipients[i] = r.String()
@@ -205,11 +210,14 @@ func (a *EmailAdapter) compose(m Message, from *mail.Address, to []*mail.Address
 	if text == "" {
 		text = m.Title
 	}
-	if len(m.Rendered) > 0 {
-		var links []string
-		for _, r := range m.Rendered {
-			links = append(links, oneLine(r.Label)+": "+r.Confirm)
-		}
+	var links []string
+	if m.Link != "" {
+		links = append(links, linkLabel(m)+": "+m.Link)
+	}
+	for _, r := range m.Rendered {
+		links = append(links, oneLine(r.Label)+": "+r.Confirm)
+	}
+	if len(links) > 0 {
 		text = strings.TrimRight(text, "\n") + "\n\n" + strings.Join(links, "\n")
 	}
 	text = strings.TrimRight(text, "\n") + "\n\n-- \n" + footer(m) + "\n"

@@ -32,8 +32,7 @@ func (e *Engine) Drain(ctx context.Context) (int, error) {
 	}
 	e.drainMu.Lock()
 	defer e.drainMu.Unlock()
-	now := e.now()
-	due, err := e.Store.DueOutbox(ctx, now, drainBatch)
+	due, err := e.Store.DueOutbox(ctx, e.now(), drainBatch)
 	if err != nil {
 		return 0, err
 	}
@@ -42,7 +41,7 @@ func (e *Engine) Drain(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		if !row.Expires.IsZero() && !now.Before(row.Expires) {
+		if !row.Expires.IsZero() && !e.now().Before(row.Expires) { // the time by now: the rows before this one can have taken minutes
 			if _, err := e.Store.UpdateOutbox(ctx, row.ID, state.NotifyExpired, time.Time{}, row.Retries, row.LastError, nil); err != nil {
 				return delivered, err
 			}
@@ -64,7 +63,7 @@ func (e *Engine) Drain(ctx context.Context) (int, error) {
 			if row.EventJSON != "" {
 				_ = json.Unmarshal([]byte(row.EventJSON), &ev)
 			}
-			m := Message{Actions: actions, Event: ev.Event, Data: ev.Data, ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
+			m := Message{Actions: actions, Event: ev.Event, Data: ev.Data, Link: ev.Link, LinkLabel: ev.LinkLabel, Until: ev.Until, ID: row.OriginID, Source: row.Source, Severity: row.Severity, Route: e.storedRoute(row.Route), Key: row.Key, Title: row.Title, Body: row.Body, Tags: row.Tags, NoDedupe: true}
 			tctx, cancel := context.WithTimeout(ctx, e.sendTimeout())
 			attempts, ok, lastErr = e.attempt(tctx, m, route)
 			cancel()

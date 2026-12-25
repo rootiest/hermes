@@ -114,10 +114,11 @@ The plan was a helper-container action. The facts changed it: ntfy's `user.db` u
 ### M3e: the evidence (S)
 The weekly report, the shadow log lines, drift for a mismatch that lasts, and the docs. Then the week.
 
-*Built (2026-10-17), M3e.* A `replicate.Shadow` runs on every host that compares (the fallbacks), reads `replica_runs` every 10 minutes and does three things.
+*Built (2026-10-17), M3e.* A `replicate.Shadow` runs on every host that compares (the fallbacks), reads `replica_runs` every 10 minutes and does four things.
 
 - **Log lines, once per change and once per clean day** (`journalctl --user -u hermes | grep shadow:`): `shadow: replica gitea (gitea.db) matches the standby (day 3 of 7)`, `... is ready: it has matched the standby for 7 d`, `... does not match the standby (since 14:02 UTC)`, `... could not be compared (since ...)`, `... has not been compared for 2 h`. The same line is not repeated while nothing changes; a restart says each subject's state once.
 - **Drift findings** (warn, in the catalog's drift and so on `GET /v1/drift` and the fleet view; **not** `/problems` lines, since the old pull still serves the fallback and a mismatch is evidence, not an outage): `replica-mismatch` when the latest comparison is a mismatch **and the run of mismatches has lasted** `max(1 h, 2 intervals)`, `replica-gap` for the same with comparisons that could not be made, and `replica-stale` when nothing was compared for `max(30 min, 3 intervals + 10 min)`, whatever the last verdict was. A single odd comparison is never a finding; the message says since when and what the newest comparison said (the differing tables or files).
+- **Old runs go:** once a day it deletes the `replica_runs` older than 14 days, so `hermes replicate report --days` looks back no further.
 - **`hermes replicate report`** with the manifest (`--manifest`, `--host`, found by default as for `sync`) lists exactly what this host compares, including subjects with no comparison yet (`not compared yet`), checks the schedule was kept (`only 1,200 comparisons of the 2,016 the schedule gives`) and says when each waiting subject becomes ready (`clean for 3 d of 7 d, ready Sat 24 Oct 21:40`). Without a manifest it lists whatever is recorded, as before.
 
 The week itself is read from `hermes replicate report` on Heracles and on Atlas (group B). A mismatch resets that subject's clock; the plan for the end of it (which services go `on`, and what M4 needs) is decided from that report, not before.

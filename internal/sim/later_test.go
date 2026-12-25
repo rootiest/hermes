@@ -8,6 +8,7 @@ package sim
 // decides its own failback, straight home.
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -294,6 +295,28 @@ func TestTheFirstBackupReturnsToAPromotionItDidNotFinish(t *testing.T) {
 	}
 }
 
+// The second backup dies in its promotion, the home and the first backup being down, and they are back before or after it. The first, which decides
+// again, knows nothing of what the second's plan left: the second settles it itself.
+func TestTheSecondBackupReturnsToAPromotionItDidNotFinish(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the second backup died in its promotion")
+		home(t, w)
+		traced(t, w, !w.Hosts["heracles"].Copies["gitea"].Running && !w.Hosts["atlas"].Copies["gitea"].Running, "no copy runs on a backup")
+	}
+	for _, back := range []struct{ home, first, second int }{{12, 11, 14}, {16, 12, 14}, {12, 20, 30}} {
+		everyStep(t, fmt.Sprintf("a crash, prometheus back at %d, heracles at %d and atlas at %d,", back.home, back.first, back.second), func(k int) (*World, int) {
+			w := groupC(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+			w.CrashIn = k
+			w.Run(10, at(5, crash("prometheus")), at(5, crash("heracles")))
+			left := w.CrashIn
+			w.CrashIn = 0
+			w.Run(120, at(back.home, restore("prometheus")), at(back.first, restore("heracles")), at(back.second, restore("atlas")))
+			return w, left
+		})
+	}
+}
+
 // The first backup promotes and dies before the second hears of it; the second takes the group and brings it home; then the first is back, its marker the only one. Its copy
 // is the older one: it is never moved home over the newer data, and the owner is told.
 func TestAFirstBackupBackAfterTheGroupWentHomeMovesNothing(t *testing.T) {
@@ -305,4 +328,14 @@ func TestAFirstBackupBackAfterTheGroupWentHomeMovesNothing(t *testing.T) {
 	traced(t, w, w.Promotions == 2 && w.Failbacks == 1, "heracles promoted, then atlas, which failed back")
 	traced(t, w, w.Hosts["prometheus"].Copies["gitea"].Version == w.Latest("gitea") && w.KeptAside["gitea"] == 0, "the newest writes are still at home")
 	traced(t, w, hasNote(w, "Gitea needs a look before it moves home"), "told")
+	// a person reconciles as told: the first backup watches the home again, and promotes in the next outage
+	n := countLines(w, "notify: Gitea needs a look")
+	_ = compose{w, "heracles"}.Stop(context.Background(), "gitea")
+	if err := os.Remove(filepath.Join(w.deciders[0].steps.Home, w.plans.marker)); err != nil {
+		t.Fatal(err)
+	}
+	w.syncMarker()
+	_ = compose{w, "prometheus"}.Up(context.Background(), "gitea")
+	w.Run(300, at(290, crash("prometheus")))
+	traced(t, w, countLines(w, "notify: Gitea needs a look") == n && w.Promotions == 3 && w.Serving("gitea") == "heracles", "and is done with it")
 }

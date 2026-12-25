@@ -156,7 +156,7 @@ var ErrNotUndone = errors.New("what it had stopped here is not all started again
 func (m *machine) settleFailback(o Obs, up bool) bool {
 	switch o.Left {
 	case LeftDone:
-		m.wentHome("The failback was done when Hermes restarted.")
+		m.wentHome("The failback was already done.")
 	case LeftBegun:
 		if !up {
 			m.homeLeftWithData()
@@ -194,8 +194,8 @@ func (m *machine) settleFailback(o Obs, up bool) bool {
 		if m.unclear(o.LeftWhy) {
 			m.logf("no failback is asked for: %s", o.LeftWhy)
 			m.fx.Notify(Note{Title: m.c.What + " needs a look before it moves home", Priority: "high", Tags: []string{"warning"},
-				Body: fmt.Sprintf("%s answers again, but Hermes does not move %s back to it: %s. `hermes failover plans` on %s lists the plans. You are told again in an hour.",
-					m.c.Home, m.c.What, o.LeftWhy, m.c.Backup)})
+				Body: fmt.Sprintf("%s answers again, but Hermes does not move %s back to it: %s. %s may not be reachable. `hermes failover plans` on %s lists the plans. You are told again in an hour.",
+					m.c.Home, m.c.What, o.LeftWhy, m.c.What, m.c.Backup)})
 		}
 	default:
 		m.s.Undo, m.s.Finish = Retry{}, Retry{}

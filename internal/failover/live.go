@@ -161,8 +161,8 @@ type Live struct {
 	// NoPool is a group without a pool: drill mode's made-up checks are then the witnesses' view (DrillObs).
 	NoPool bool
 	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/rollout/second-backup.md): a decider
-	// before it can act, or another backup holds the group. drill is whether drill mode is on. nil: never held.
-	Tier func(ctx context.Context, st State, drill bool) (bool, string)
+	// before it can act (ahead), or another backup holds the group. drill is whether drill mode is on. nil: never held.
+	Tier func(ctx context.Context, st State, drill bool) (held, ahead bool, why string)
 	// AskOnly is Obs.AskOnly for this run (docs/rollout/second-backup.md, D2: why a person must allow a promotion here, "" for none); not read in a drill. nil: none.
 	AskOnly func(ctx context.Context, st State) string
 	Now     func() time.Time
@@ -279,10 +279,11 @@ func (l *Live) RunOnce(ctx context.Context) error {
 		}
 	}
 	fx := &liveEffects{l: l, ctx: ctx, drill: drilling}
-	elsewhere := false // another decider or backup has the group
+	elsewhere := false // another backup has the group, or may have it
 	if l.Tier != nil {
-		held, why := l.Tier(ctx, st, drilling)
-		elsewhere = held
+		held, ahead, why := l.Tier(ctx, st, drilling)
+		elsewhere = held && !ahead
+		o.Behind = ahead && !o.Held
 		switch {
 		case held && why != l.lastTier:
 			l.record(ctx, "tier", "held: "+why)
@@ -312,7 +313,7 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	if l.AskOnly != nil && !drilling && !o.Held {
 		o.AskOnly = l.AskOnly(ctx, st)
 	}
-	if l.Do.Left != nil && !o.Held {
+	if l.Do.Left != nil && (!o.Held || o.Behind) {
 		if o.Left, o.LeftWhy = l.Do.Left(ctx, st.Promoted); o.Left != l.lastLeft {
 			l.lastLeft = o.Left
 			if what := map[Left]string{LeftShort: "stopped short of its end and can be undone", LeftBegun: "is to be finished", LeftDone: "is done",

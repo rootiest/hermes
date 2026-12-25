@@ -570,8 +570,8 @@ func (w *World) decide() {
 		for _, a := range w.deciders[:i] {
 			tf.Ahead = append(tf.Ahead, failover.Ahead{Host: a.host, CanAct: w.reaches(d.host, a.host)})
 		}
-		if held, _ := failover.Tier(tf); held {
-			o.Held = true
+		if held, ahead, _ := failover.Tier(tf); held {
+			o.Held, o.Behind = true, ahead && !o.Held
 			if d.state.Promoted { // as the live runner: a decider held while its state says it holds the group does not hold it
 				d.state = failover.State{}
 			}
@@ -587,7 +587,7 @@ func (w *World) decide() {
 		}
 		// The decider's own saved state says whether it promoted, not the marker: a promotion that died after setting the marker but before
 		// starting the services is then still to be finished (docs/rollout/failover.md, rule 5: every action is a plan first, recorded).
-		if !o.Held {
+		if !o.Held || o.Behind {
 			o.Left, o.LeftWhy = failback.Unsettled(context.Background(), w.runner(d), w.backup(d), d.state.Promoted)
 		}
 		d.finishing = o.Left != failover.LeftNothing

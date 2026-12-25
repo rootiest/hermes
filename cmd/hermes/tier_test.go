@@ -94,13 +94,13 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 		"all three say no":           {held: false},
 	} {
 		f.api, f.ping, f.reachers = c.api, c.ping, c.reachers
-		held, why := atlas(ctx, failover.State{}, false)
+		held, _, why := atlas(ctx, failover.State{}, false)
 		if held != c.held || !strings.Contains(why, c.why) {
 			t.Errorf("%s: held %v (%s)", name, held, why)
 		}
 	}
 	f.api, f.ping, f.reachers, f.internet = false, false, nil, false
-	if held, why := atlas(ctx, failover.State{}, false); !held || !strings.Contains(why, "cut off from the internet") {
+	if held, _, why := atlas(ctx, failover.State{}, false); !held || !strings.Contains(why, "cut off from the internet") {
 		t.Errorf("atlas cut off itself: %v %s", held, why)
 	}
 
@@ -108,27 +108,27 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 	hmarker := filepath.Join(t.TempDir(), "PROMOTED-C")
 	f.asked = nil
 	heracles := tierFor(m, "c", "heracles", hmarker, db, f.probes())
-	if held, _ := heracles(ctx, failover.State{}, false); held || len(f.asked) != 0 {
+	if held, _, _ := heracles(ctx, failover.State{}, false); held || len(f.asked) != 0 {
 		t.Errorf("the first decider: held %v, asked %v", held, f.asked)
 	}
 	db.SetPlacement(ctx, state.Placement{Group: "c", Owner: "atlas", Epoch: 2, Since: time.Now()})
-	if held, why := heracles(ctx, failover.State{}, false); !held || why != "atlas holds the group" {
+	if held, _, why := heracles(ctx, failover.State{}, false); !held || why != "atlas holds the group" {
 		t.Errorf("atlas holds the group: heracles is held: %v %s", held, why)
 	}
 	// atlas holds it: it decides its own failback, and asks nothing about heracles to do so
 	f.api, f.asked = true, nil
-	if held, _ := atlas(ctx, failover.State{Promoted: true}, false); held || len(f.asked) != 0 {
+	if held, _, _ := atlas(ctx, failover.State{Promoted: true}, false); held || len(f.asked) != 0 {
 		t.Errorf("atlas's failback is its own: held %v, asked %v", held, f.asked)
 	}
 	// heracles's own promotion superseded by atlas's (D3): held, even with a state that says it holds the group
 	os.WriteFile(hmarker, []byte("2026-10-26T01:00:00Z\nsuperseded by atlas at 2026-10-26T01:30:00Z\n"), 0o644)
-	if held, why := heracles(ctx, failover.State{Promoted: true}, false); !held || !strings.Contains(why, "superseded by atlas's") {
+	if held, _, why := heracles(ctx, failover.State{Promoted: true}, false); !held || !strings.Contains(why, "superseded by atlas's") {
 		t.Errorf("superseded: %v %s", held, why)
 	}
 	os.Remove(hmarker)
 	// a drill on atlas takes heracles as unable to act
 	db.SetPlacement(ctx, state.Placement{Group: "c", Owner: "prometheus", Epoch: 3, Since: time.Now()})
-	if held, _ := atlas(ctx, failover.State{}, true); held {
+	if held, _, _ := atlas(ctx, failover.State{}, true); held {
 		t.Error("a drill on the second decider is not held by the first")
 	}
 }

@@ -79,6 +79,9 @@ type Obs struct {
 	// AskOnly, when set, says why a promotion must be allowed by a person (docs/rollout/second-backup.md, D2: a later backup's copy older than it may promote on
 	// its own, "its copy is 47 min old"): the request says it, and no answer is never taken as yes.
 	AskOnly string
+	// Behind, with Held, says that it is held only because a decider before this one can act: a promotion of this host's own that stopped short is
+	// still undone once the home is seen, since no other decider knows of it.
+	Behind bool
 	// Left is what a plan this host's state does not know the end of has left, and LeftWhy why that is unclear (LeftUnclear).
 	Left    Left
 	LeftWhy string
@@ -232,6 +235,9 @@ func (m *machine) step(o Obs) {
 			m.clearFailback()
 		} else {
 			m.clearPromote()
+			if o.Behind && o.seen() && (o.Left == LeftNothing || o.Left == LeftShort || o.Left == LeftUnclear) {
+				m.settlePromotion(o)
+			}
 		}
 		return
 	}

@@ -194,7 +194,9 @@ Each small, inert while a group lists one backup, with tests; the simulator ones
 5. **Ordered deciders**, in three:
    - **5a (built): the gate and the simulator.** `failover.Tier`, one pure function for the daemon and the simulator: a decider is held while a
      decider before it can act (D1), while another backup holds the group (so a Heracles that returns while Atlas serves asks nothing), or when
-     a later decider cannot reach the internet; a decider whose policy holds the group decides its own failback. `Obs.AskOnly` (D2): the request
+     a later decider cannot reach the internet; a decider whose policy holds the group decides its own failback, and so does one that is the owner by
+     its marker alone (its promotion was cut short: every other decider leaves the group to it). One held only because a decider before it can act still
+     undoes a promotion of its own that stopped short, once the home is seen (`Obs.Behind`). `Obs.AskOnly` (D2): the request
      says why and silence is never a yes. The simulator runs every decider in order, each with its own policy state, executor and lending
      window, the owner from every backup's marker (the newest). Scenarios 1, 2, 3 (both orders), 4, 5, 7, D2's lagging copy (silent and
      allowed); scenario 8 for the one-backup scenarios that do not change (the two that do, the decider lost first and both down then the

@@ -462,11 +462,11 @@ func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 	r := newLiveRig(t)
 	r.l.Config = Config{Group: "c", Home: "Prometheus", Backup: "Atlas", What: "Gitea"}
 	heraclesActs := true
-	r.l.Tier = func(_ context.Context, _ State, drill bool) (bool, string) {
+	r.l.Tier = func(_ context.Context, _ State, drill bool) (bool, bool, string) {
 		if heraclesActs && !drill {
-			return true, "heracles can act: it decides"
+			return true, true, "heracles can act: it decides"
 		}
-		return false, ""
+		return false, false, ""
 	}
 	why := ""
 	r.l.AskOnly = func(context.Context, State) string { return why }
@@ -513,8 +513,8 @@ func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 func TestAHeldDeciderForgetsAPromotionItNoLongerHolds(t *testing.T) {
 	r := newLiveRig(t)
 	superseded := false
-	r.l.Tier = func(context.Context, State, bool) (bool, string) {
-		return superseded, "this host's promotion was superseded by atlas's"
+	r.l.Tier = func(context.Context, State, bool) (bool, bool, string) {
+		return superseded, false, "this host's promotion was superseded by atlas's"
 	}
 	r.takeover(t)
 	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
@@ -718,6 +718,23 @@ func TestAPromotionThisDeciderDidNotSeeTheEndOf(t *testing.T) {
 	r.minutes(t, 5)
 	if len(r.w.notes) != 2 {
 		t.Errorf("settled: %+v", r.w.notes)
+	}
+	// so does a later decider that is held because the one before it can act: that one does not know of it
+	for _, ahead := range []bool{true, false} {
+		r, _, undone, _ = leftRig(t, LeftShort)
+		started := 0
+		r.l.Do.Unquiesce = func(context.Context, string) error { started++; return nil }
+		r.l.Tier = func(context.Context, State, bool) (bool, bool, string) { return true, ahead, "held" }
+		*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+		r.minutes(t, 5)
+		if len(*undone) != 0 || r.w.promoted != 0 || len(r.w.asks) != 0 {
+			t.Errorf("ahead %v: held while the home is down: %v %d %+v", ahead, *undone, r.w.promoted, r.w.asks)
+		}
+		*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+		r.minutes(t, 5)
+		if want := map[bool]int{true: 1}[ahead]; len(*undone) != want || started != want {
+			t.Errorf("ahead %v: undone %d times and the home started %d times, want %d", ahead, len(*undone), started, want)
+		}
 	}
 	// a group in a person's hands is left alone
 	r, _, undone, _ = leftRig(t, LeftShort)

@@ -95,12 +95,16 @@ func TestUnsettledFailbacks(t *testing.T) {
 		done    int
 		errText string
 		marked  bool
+		runs    string
 		dns     targetAt
 		want    failover.Left
 	}{
 		{name: "none", marked: true, dns: targetAt{addr: here}, want: failover.LeftNothing},
 		{name: "none, and the target cannot be read", marked: true, dns: targetAt{err: errors.New("no answer")}, want: failover.LeftNothing},
 		{name: "none, and the group is elsewhere", marked: true, dns: targetAt{addr: home}, want: failover.LeftUnclear},
+		{name: "moved home by hand, and nothing is left here", dns: targetAt{addr: home}, want: failover.LeftDone},
+		{name: "moved home by hand, and a copy still runs here", runs: "gitea runs here", dns: targetAt{addr: home}, want: failover.LeftUnclear},
+		{name: "another backup has it, and nothing is left here", dns: targetAt{addr: "192.0.2.9"}, want: failover.LeftUnclear},
 		{name: "stopped while the copies stop", status: state.PlanRunning, done: 2, marked: true, want: failover.LeftShort},
 		{name: "stopped before the home was asked", status: state.PlanRunning, done: 4, marked: true, want: failover.LeftShort},
 		{name: "stopped while the home was asked", status: state.PlanRunning, done: 5, marked: true, want: failover.LeftBegun},
@@ -113,7 +117,8 @@ func TestUnsettledFailbacks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		b := Backup{M: m, Group: "a", Self: "heracles", HomeDir: dir, Steps: &executor.Steps{Home: dir, DNS: c.dns}}
+		b := Backup{M: m, Group: "a", Self: "heracles", HomeDir: dir, Steps: &executor.Steps{Home: dir, DNS: c.dns},
+			Ran: func(context.Context, time.Time) (string, error) { return c.runs, nil }}
 		if c.status != "" {
 			p, err := FailbackPlan(b)
 			if err != nil {

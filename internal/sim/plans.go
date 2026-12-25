@@ -268,7 +268,7 @@ func (w *World) abandon(d *decider, kind string) (err error) {
 // startHome is the live decider's reconcileQuiesced: after an undone promotion the home starts its copies, once it can hear that the marker is gone.
 func (w *World) startHome(d *decider, o failover.Obs) {
 	home := w.Hosts[w.c.Home]
-	if !d.startHome || d.state.Promoted || d.state.Promote != nil || o.Held || o.Left != failover.LeftNothing || w.Marker || !home.Up || !w.tailnet(d.host, w.c.Home) {
+	if !d.startHome || d.state.Promoted || d.state.Promote != nil || (o.Held && !o.Behind) || o.Left != failover.LeftNothing || w.Marker || !home.Up || !w.tailnet(d.host, w.c.Home) {
 		return
 	}
 	d.startHome = false

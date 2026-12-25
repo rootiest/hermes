@@ -316,3 +316,19 @@ func TestWithdraw(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// Whatever a page answers, its token is in no error, attempt or log line.
+func TestAppErrorsNeverHoldTheToken(t *testing.T) {
+	r, a, b := appRig(t)
+	for _, f := range []*fakePage{a, b} {
+		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]string{"error": "not my token: " + req.Header.Get("Authorization")})
+		})
+	}
+	rc := r.send(Message{Route: "deploy-app", Body: "x"})
+	said, _ := json.Marshal([]any{rc, r.row(rc.ID), r.e.Check(context.Background(), true), r.e.Withdraw(context.Background(), "deploy-app", askID).Error()})
+	if strings.Contains(string(said), "page-token-1") || strings.Count(string(said), "not my token: Bearer [redacted]") < 6 {
+		t.Errorf("%s", said)
+	}
+}

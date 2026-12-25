@@ -22,7 +22,14 @@ type Release struct {
 	Hosts []string `yaml:"hosts"`          // the hosts that serve the page
 	Port  int      `yaml:"port,omitempty"` // the page's port on each host's tailnet address, default 8422
 	From  []string `yaml:"from"`           // the devices that may send a release: the owner's workstations
+	// Channels are the ways the owner can be asked and told how it ended, by the names a deploy chooses them with (NOTIFY=): each is sent by a route of its own.
+	// Without them both go by the severity's route.
+	Channels map[string]string `yaml:"channels,omitempty"`
+	Notify   []string          `yaml:"notify,omitempty"` // the channels of a deploy that chooses none
 }
+
+// AllChannels is what a deploy says for every channel, so no channel is called that.
+const AllChannels = "all"
 
 // ListenPort is the port of the page.
 func (r Release) ListenPort() int {
@@ -69,6 +76,34 @@ func (m *Manifest) validateRelease(add func(string, string, ...any)) {
 		}
 		if slices.Contains(r.From[:i], d) {
 			add("release.from", "%q is listed twice", d)
+		}
+	}
+	for _, c := range sortedKeys(r.Channels) {
+		where := "release.channels." + c
+		if !nameRE.MatchString(c) || c == AllChannels {
+			add(where, "the name must match %s and not be %q", nameRE, AllChannels)
+		}
+		var routes map[string]NotifyRoute
+		if m.Notifications != nil {
+			routes = m.Notifications.Routes
+		}
+		if _, ok := routes[r.Channels[c]]; !ok {
+			add(where, "%q is not a route of notifications.routes", r.Channels[c])
+		}
+	}
+	switch {
+	case len(r.Channels) > 0 && len(r.Notify) == 0:
+		add("release.notify", "at least one of release.channels is required: the ones a deploy that chooses none uses")
+	case len(r.Channels) == 0 && len(r.Notify) > 0:
+		add("release.notify", "needs release.channels")
+		return
+	}
+	for i, c := range r.Notify {
+		if _, ok := r.Channels[c]; !ok {
+			add("release.notify", "%q is not one of release.channels", c)
+		}
+		if slices.Contains(r.Notify[:i], c) {
+			add("release.notify", "%q is listed twice", c)
 		}
 	}
 }

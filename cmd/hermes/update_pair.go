@@ -63,6 +63,10 @@ type pairApplied struct {
 
 const pairRefused = "refused"
 
+// pairLockWait lets a copy's host finish the update it is in the middle of (its own scheduled run, which may overlap the lead's) before it does
+// its part; the coordinator's request waits an hour.
+const pairLockWait = 10 * time.Minute
+
 // pairClaim is what a copy keeps while a pair update holds its service (~/.local/share/hermes/update-pair-<service>.json): another pair update
 // is refused until it is released or its time is up, so that a coordinator that died leaves nothing held for ever.
 type pairClaim struct {
@@ -89,6 +93,8 @@ type pairAgent struct {
 	snapshot func(ctx context.Context, src, dst string) error
 	inspect  func(ctx context.Context, from string) (id string, digests []string, err error)
 	now      func() time.Time
+	// lockWait is how long a phase that changes the copy waits for an update that runs on this host already.
+	lockWait time.Duration
 }
 
 // realPairAgent is the agent over the real Docker, compose, registry and state database. db, when not nil, is the one to use (the command
@@ -112,8 +118,9 @@ func realPairAgent(m *manifest.Manifest, self, home string, db *state.DB) *pairA
 			_, err := replicate.SnapshotSQLite(ctx, src, dst, time.Minute)
 			return err
 		},
-		inspect: inspectImage,
-		now:     time.Now}
+		inspect:  inspectImage,
+		now:      time.Now,
+		lockWait: pairLockWait}
 }
 
 // pairPlanner is a copy's plan of a paired service: the planner of the services outside the groups without the pair check (the pair's own judge
@@ -168,6 +175,17 @@ func (a *pairAgent) Pair(ctx context.Context, caller string, req api.PairRequest
 	}
 	var out any
 	var err error
+	if req.Phase == api.PairPrepare || req.Phase == api.PairApply || req.Phase == api.PairRollback {
+		held, release, err := holdUpdates(ctx, filepath.Join(a.data, updateLockName), a.lockWait)
+		if err != nil {
+			if req.Phase == api.PairPrepare {
+				return nil, fmt.Errorf("not now: %w", err)
+			}
+			return json.Marshal(pairApplied{Status: pairRefused, Error: "not now: " + err.Error()})
+		}
+		defer release()
+		ctx = held
+	}
 	switch req.Phase {
 	case api.PairPlan:
 		out, err = a.planner(req.Service).Plan(ctx, []string{req.Service})

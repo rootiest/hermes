@@ -104,6 +104,14 @@ type allPlans struct {
 }
 
 func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool, stdout, stderr io.Writer) int {
+	if apply {
+		held, release, ok := holdOrSay(ctx, l.self, stderr)
+		if !ok {
+			return 1
+		}
+		defer release()
+		ctx = held
+	}
 	sc := update.ScopeOf(l.m, l.self)
 	ids := sc.Local
 	var groups []string

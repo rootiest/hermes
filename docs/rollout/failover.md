@@ -396,6 +396,9 @@ home:
   holds it until its plan ends). When another host serves the group by then, the next `hermes update` on the home ends it instead, starting nothing: the compose
   file and tags name the images from before again, the maintenance page is down, the data is left for the failback to replace, and the plan is recorded
   as undone, so that it does not hold up the failback. Every outcome is a failover event (`update`).
+- *One update run at a time on a host.* An applying run (this command, `hermes update`, the scheduled task) holds a lock from its first check to
+  its end (`~/.local/share/hermes/update.lock`); a second one is refused meanwhile ("another update runs on this host"). A dry run takes none. An
+  interrupted update is carried on only under the lock, so a plan that another process is running is never taken for one a crash left behind.
 - *Not needed:* telling the decider. It asks to promote only when all three checks fail, one of them `tailscale ping` to the home, and recreating
   a service never takes the host off the tailnet.
 
@@ -580,7 +583,8 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   (deploy runs it from the workstation, with a key that needs a touch) and no host has a login on another. Each copy also runs its part as
   itself, on its own Docker, with its own state database, kill switch, maintenance window and pending file, so an update of a copy is the
   update any service gets there, events and crash recovery included, and a host that refuses (its kill switch, a plan of the service running or
-  failed there) says so. A host whose Hermes predates it answers 404: "deploy it first". The copy of the host that runs the update is asked in
+  failed there) says so. A copy prepares, updates and rolls back under its host's update lock ("Updating the home"): while an update runs there
+  already it waits, up to 10 minutes, and then refuses. A host whose Hermes predates it answers 404: "deploy it first". The copy of the host that runs the update is asked in
   the same process.
 - *Reported once.* The scheduled run plans and applies a pair only on its lead, as one item per image with its order (`ntfy: v2.37.2 -> v2.38.2
   (pair: atlas, then heracles)`) and one outcome. On the other copies' hosts the copy is `PAIR` ("its copies are updated together from heracles"),

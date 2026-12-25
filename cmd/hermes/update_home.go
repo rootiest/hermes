@@ -87,6 +87,12 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
 	}
 	if apply {
+		held, release, ok := holdOrSay(ctx, "group "+group, stderr)
+		if !ok {
+			return 1
+		}
+		defer release()
+		ctx = held
 		// an update a crash interrupted is carried on first, as it was planned
 		if code := resumeUpdate(ctx, m, group, self, u, runner, record, stdout, stderr); code != 0 {
 			return code

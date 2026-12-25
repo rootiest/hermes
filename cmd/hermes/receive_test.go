@@ -270,3 +270,82 @@ func TestAReceiveRemovesTheArchivesOfEarlierOnes(t *testing.T) {
 		})
 	}
 }
+
+// directAsker is the real step's Asker over the real receiver, without HTTP: what it was asked, and a hook before each status.
+type directAsker struct {
+	r           func() *receiver
+	posts, gets int
+	beforeGet   func(n int)
+}
+
+func (a *directAsker) Receive(_ context.Context, _, group, ref string) (api.ReceiveStatus, error) {
+	a.posts++
+	return a.r().Receive(group, "heracles", ref)
+}
+
+func (a *directAsker) Status(_ context.Context, _, group, ref string) (api.ReceiveStatus, error) {
+	a.gets++
+	if a.beforeGet != nil {
+		a.beforeGet(a.gets)
+	}
+	return a.r().Status(group, "heracles", ref)
+}
+
+// The home's Hermes restarts during its receive: the record still says running and nothing runs it. The backup's next look is told so and asks
+// again, which resumes the plan from the step it was on.
+func TestAReceiveTheHomesRestartInterruptedIsResumed(t *testing.T) {
+	for _, finished := range []bool{false, true} { // the restart in the middle of the step, or just after the plan ended
+		gate := make(chan struct{})
+		first, _ := testReceiver(t, "atlas", gate)
+		stop, stopped := context.WithCancel(context.Background())
+		first.ctx = stop
+		var ran []string
+		first.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+			return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{
+				{Name: "stage", Do: func(context.Context) error { ran = append(ran, "stage"); return nil }},
+				{Name: "install", Do: func(ctx context.Context) error {
+					ran = append(ran, "install")
+					select {
+					case <-gate:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}}}}, nil
+		}
+		cur := first
+		a := &directAsker{r: func() *receiver { return cur }}
+		a.beforeGet = func(n int) {
+			if n != 2 {
+				return
+			}
+			if finished {
+				close(gate)
+			}
+			waitFor(t, func() bool { // the old process: killed in the step, or ended
+				rec, _ := first.db.GetPlan(context.Background(), "a-receive-a-failback-1")
+				return rec != nil && rec.Done == map[bool]int{false: 1, true: 2}[finished]
+			})
+			stopped()
+			waitFor(t, func() bool { first.mu.Lock(); defer first.mu.Unlock(); return len(first.active) == 0 })
+			cur = &receiver{ctx: context.Background(), m: first.m, self: first.self, home: first.home, db: first.db, runner: first.runner, logf: t.Logf, build: first.build}
+			if !finished {
+				close(gate)
+			}
+		}
+		step := failback.AskReceive(a, "atlas", "a", time.Hour, 10*time.Second, func(context.Context, time.Duration) error { time.Sleep(5 * time.Millisecond); return nil })
+		db, err := state.Open(filepath.Join(t.TempDir(), "backup.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		res, err := (&executor.Runner{DB: db}).Run(context.Background(), executor.Plan{ID: "a-failback-1", Named: true, Group: "a", Kind: failback.KindFailback, Steps: []executor.Step{step}})
+		if err != nil || res.Status != state.PlanDone {
+			t.Fatalf("finished %v: %+v %v (%d posts, %d gets)", finished, res, err, a.posts, a.gets)
+		}
+		want := map[bool]string{false: "stage,install,install", true: "stage,install"}[finished]
+		if got := strings.Join(ran, ","); got != want || a.posts != map[bool]int{false: 2, true: 1}[finished] {
+			t.Errorf("finished %v: ran %s with %d posts, want %s", finished, got, a.posts, want)
+		}
+	}
+}

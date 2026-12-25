@@ -700,7 +700,8 @@ read-only, and it is how the `agents` user, which cannot read the owner's home, 
 - *The wait for the home* is where two writers could happen, so it decides carefully: done passes; undone or refused undoes this plan (the copies
   start here again); a receive that failed after the home began to serve ends this plan without undoing it (`executor.NoReturn`); a home that
   stops answering after it has answered once may be serving, so the same; a home that never answered is taken not to have the request, and this
-  plan is undone.
+  plan is undone. A home whose Hermes restarted during its receive says `interrupted` (its record says running and nothing runs it): the backup
+  sends the same request again, and the receive goes on from the step it was on. The stop and start of a drill and a move are carried on the same way.
 - The manifest says what the scripts hard-coded: `failover_groups.<g>.promote: {stop}` and `failback: {readable, verify: [{url, status}]}`.
 
 **The shadow runs on the plans (E4b, built 2026-10-19).** When the shadow decider's policy promotes or fails back it builds the real plan from the

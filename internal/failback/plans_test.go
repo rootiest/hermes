@@ -319,6 +319,11 @@ func TestAskingTheHomeToReceive(t *testing.T) {
 		t.Errorf("a home that lost the request is asked again: %+v %v", res, a.calls)
 	}
 
+	a = &fakeAsker{answers: []api.ReceiveStatus{st("running"), st("interrupted"), st("running"), st("done")}}
+	if res, _, _ := runAsk(t, a, time.Minute); res.Status != state.PlanDone || !strings.HasPrefix(a.calls[2], "post ") || a.calls[3] != "get" {
+		t.Errorf("a home whose Hermes restarted is asked again, once: %+v %v", res, a.calls)
+	}
+
 	a = &fakeAsker{errs: []error{down, down, down, down}, answers: []api.ReceiveStatus{st("done")}}
 	if res, undone, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanUndone || !undone || !strings.Contains(res.Err.Error(), "never answered") {
 		t.Errorf("a home that never answered has not the request: %+v %v", res, undone)
@@ -570,6 +575,47 @@ func TestTheBackupAsksTheHomeToQuiesceAndWaits(t *testing.T) {
 	stub.status = state.PlanRunning
 	if err := QuiesceHome(context.Background(), a, "atlas", "a", "drill-q-3", false, time.Millisecond, 20*time.Millisecond); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Errorf("never done: %v", err)
+	}
+}
+
+// scriptedQuiescer answers the looks in order (an error or a status), the last repeated, and says how it was asked.
+type scriptedQuiescer struct {
+	answers []any
+	calls   []string
+}
+
+func (s *scriptedQuiescer) next(call string) (api.ReceiveStatus, error) {
+	a := s.answers[min(len(s.calls), len(s.answers)-1)]
+	s.calls = append(s.calls, call)
+	if err, ok := a.(error); ok {
+		return api.ReceiveStatus{}, err
+	}
+	return api.ReceiveStatus{Plan: "p", Status: a.(string)}, nil
+}
+
+func (s *scriptedQuiescer) Quiesce(context.Context, string, string, string, bool) (api.ReceiveStatus, error) {
+	return s.next("post")
+}
+
+func (s *scriptedQuiescer) QuiesceStatus(context.Context, string, string, string, bool) (api.ReceiveStatus, error) {
+	return s.next("get")
+}
+
+func TestAQuiesceOutlivesARestartOfTheHomesHermes(t *testing.T) {
+	down := errors.New("connection refused")
+	ask := func(answers ...any) (string, error) {
+		q := &scriptedQuiescer{answers: answers}
+		err := QuiesceHome(context.Background(), q, "atlas", "a", "q-1", false, time.Millisecond, 30*time.Millisecond)
+		return strings.Join(q.calls, ","), err
+	}
+	if calls, err := ask("running", down, down, "interrupted", "running", "done"); err != nil || calls != "post,get,get,get,post,get" {
+		t.Errorf("the same request carries the plan on: %s %v", calls, err)
+	}
+	if calls, err := ask(down); err == nil || calls != "post" {
+		t.Errorf("a home that did not take the request: %s %v", calls, err)
+	}
+	if _, err := ask("running", down); err == nil || !errors.Is(err, down) {
+		t.Errorf("a home that does not come back: %v", err)
 	}
 }
 

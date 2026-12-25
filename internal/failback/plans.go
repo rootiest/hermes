@@ -127,18 +127,24 @@ type Quiescer interface {
 
 // QuiesceHome asks the home to stop (or start) the group's services, named by ref, and waits for it to say done. A request asked again with the
 // same ref is the same plan, so this is safe to repeat. Anything but done within wait is an error (an undone plan started what it had stopped again).
+// A home that took the request and then does not answer, or says its plan was interrupted, has a Hermes that restarts: it is asked again until wait.
 func QuiesceHome(ctx context.Context, q Quiescer, home, group, ref string, start bool, every, wait time.Duration) error {
 	st, err := q.Quiesce(ctx, home, group, ref, start)
+	if err != nil {
+		return fmt.Errorf("asking %s: %w", home, err)
+	}
 	for waited := time.Duration(0); ; waited += every {
 		switch {
 		case err != nil:
-			return fmt.Errorf("asking %s: %w", home, err)
 		case st.Status == state.PlanDone:
 			return nil
 		case st.Status == state.PlanUndone || st.Status == state.PlanFailed || st.Status == "refused":
 			return fmt.Errorf("%s: the plan %s ended %s: %s", home, st.Plan, st.Status, st.Error)
 		}
 		if waited >= wait {
+			if err != nil {
+				return fmt.Errorf("asking %s, %s after it took the request: %w", home, wait, err)
+			}
 			return fmt.Errorf("%s: the plan %s was still %s after %s", home, st.Plan, st.Status, wait)
 		}
 		select {
@@ -146,7 +152,14 @@ func QuiesceHome(ctx context.Context, q Quiescer, home, group, ref string, start
 			return ctx.Err()
 		case <-time.After(every):
 		}
-		st, err = q.QuiesceStatus(ctx, home, group, ref, start)
+		look := q.QuiesceStatus
+		if err == nil && (st.Status == api.ReceiveInterrupted || st.Status == "unknown") {
+			look = q.Quiesce // only the request carries an interrupted plan on
+		}
+		var now api.ReceiveStatus
+		if now, err = look(ctx, home, group, ref, start); err == nil {
+			st = now
+		}
 	}
 }
 
@@ -197,8 +210,8 @@ func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep fu
 					return fmt.Errorf("%s's receive %s: %s", home, st.Status, st.Error)
 				case "failed":
 					return executor.NoReturn(fmt.Errorf("%s's receive failed after it began to serve: %s", home, st.Error))
-				case "unknown":
-					asked = false // it has no record of the request: asking again is the same plan
+				case "unknown", api.ReceiveInterrupted:
+					asked = false // it has no record of the request, or a restart of its Hermes left the plan unfinished: asking again is the same plan
 				default:
 					asked = true
 				}

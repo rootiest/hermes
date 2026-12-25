@@ -4,12 +4,16 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"path"
+	"strconv"
+	"strings"
 
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 )
@@ -96,7 +100,7 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request, src ReplicaS
 	writeJSON(w, http.StatusOK, idx)
 }
 
-// replicaFile streams one snapshot. Range requests are honoured, so a large copy can be resumed.
+// replicaFile streams one snapshot, compressed for a caller that takes gzip. Range requests are honoured, on the plain file, so a large copy can be resumed.
 func (s *Server) replicaFile(from replicaSource) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { s.serveFile(w, r, from(s)) }
 }
@@ -119,8 +123,42 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, src ReplicaSo
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Hermes-SHA256", sn.SHA256)
+	w.Header().Set("X-Hermes-SHA256", sn.SHA256) // of the plain file, compressed or not
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r) {
+		sendGzip(w, f)
+		return
+	}
 	http.ServeContent(w, r, sn.Name, st.ModTime(), f)
+}
+
+// sendGzip streams f compressed, at the fastest level: a database shrinks to about a quarter with it, and the slower ones gain little more. A copy that
+// breaks off is left without gzip's trailer, so the caller's reader refuses it.
+func sendGzip(w http.ResponseWriter, f io.Reader) {
+	w.Header().Set("Content-Encoding", "gzip")
+	z, _ := gzip.NewWriterLevel(w, gzip.BestSpeed) // it fails only for a level that does not exist
+	if _, err := io.Copy(z, f); err != nil {
+		return
+	}
+	z.Close()
+}
+
+// acceptsGzip says whether the caller takes a gzip answer: it names gzip, and not with a weight of zero.
+func acceptsGzip(r *http.Request) bool {
+	for _, v := range r.Header.Values("Accept-Encoding") {
+		for _, e := range strings.Split(v, ",") {
+			name, param, _ := strings.Cut(e, ";")
+			if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+				continue
+			}
+			q, weighted := strings.CutPrefix(strings.ToLower(strings.TrimSpace(param)), "q=")
+			if !weighted {
+				return true
+			}
+			n, err := strconv.ParseFloat(q, 64)
+			return err == nil && n > 0
+		}
+	}
+	return false
 }
 
 // replicaTree describes a service's directory tree as it is now: every file with its size and hash. It can take a moment for a big tree the first time.

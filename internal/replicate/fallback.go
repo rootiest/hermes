@@ -313,7 +313,8 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	f.mu.Unlock()
 }
 
-// fetch downloads one snapshot to a temporary file in dir, checks its size and hash against the index and the header, and returns the file's path.
+// fetch downloads one snapshot to a temporary file in dir, checks its size and hash against the index and the header, and returns the file's path. The owner
+// sends it compressed: Go's transport asks for gzip and unpacks it, so everything here, the limit on what is written included, is about the plain file.
 func (f *Fallback) fetch(ctx context.Context, s FallbackService, gen string, sn Snapshot, dir string) (string, error) {
 	u := fmt.Sprintf("%s/%s/%s/%s", f.base(s), url.PathEscape(s.Name), url.PathEscape(gen), url.PathEscape(sn.Name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)

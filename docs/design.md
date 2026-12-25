@@ -233,7 +233,7 @@ data directory. Copies are standby copies, not backups; restic remains the backu
 
 | Kind | Method |
 |---|---|
-| `sqlite` | A consistent snapshot taken on the home through the API, never a copy of a live file |
+| `sqlite` | A consistent snapshot taken on the home through the API, never a copy of a live file. It travels whole, gzip-compressed, and is checked against the hash of the plain file before it is installed |
 | `files` | An incremental copy: the backup asks for the tree's manifest and fetches what changed, with excludes |
 | `boltdb` | Inside a files tree, with the container paused for the second the copy takes (Portainer) |
 | `none` | Stateless; nothing to copy |

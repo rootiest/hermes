@@ -38,9 +38,9 @@ type world struct {
 	stamp     string
 	installed string
 	killed    bool
-	tamper    bool
-	lieHdr    bool // the owner sends a wrong hash in the header
-	lieIndex  bool // the owner\'s index carries a wrong hash for the file
+	transit   func(h http.Header, body []byte) []byte // what happens to a database on its way: the answer's headers and body, as sent
+	lieHdr    bool                                    // the owner sends a wrong hash in the header
+	lieIndex  bool                                    // the owner\'s index carries a wrong hash for the file
 }
 
 func exec(t *testing.T, path string, stmts ...string) {
@@ -100,17 +100,14 @@ func newWorld(t *testing.T, mode string, volatile ...string) *world {
 			rw.Write([]byte(body))
 			return
 		}
-		if w.tamper && strings.Count(r.URL.Path, "/") == 5 {
+		if w.transit != nil && strings.Count(r.URL.Path, "/") == 5 {
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, r)
-			b := rec.Body.Bytes()
 			for k, v := range rec.Header() {
 				rw.Header()[k] = v
 			}
+			b := w.transit(rw.Header(), rec.Body.Bytes())
 			rw.WriteHeader(rec.Code)
-			if len(b) > 100 {
-				b[100] ^= 0xff // one flipped byte in transit; the size stays the same
-			}
 			rw.Write(b)
 			return
 		}
@@ -268,7 +265,11 @@ func TestADifferenceIsAMismatchUnlessItIsInAVolatileTable(t *testing.T) {
 
 func TestATamperedTransferIsRefusedAndLeavesNothingBehind(t *testing.T) {
 	w := newWorld(t, manifest.ModeOn)
-	w.tamper = true
+	w.fb.Client = plainClient() // a compressed one is refused by its reader already: transfer_e2e_test.go
+	w.transit = func(_ http.Header, b []byte) []byte {
+		b[100] ^= 0xff // one flipped byte in transit; the size stays the same
+		return b
+	}
 	w.owner.Tick(bg)
 	w.install("S1")
 	w.fb.Tick(bg)

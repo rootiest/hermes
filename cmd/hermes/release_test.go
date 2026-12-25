@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/release"
@@ -367,5 +368,46 @@ notifications:
 	}
 	if d := sink.Deliveries(); len(d) != 1 || d[0].Message.Link != link {
 		t.Errorf("%+v", d)
+	}
+}
+
+// The daemon gives the page the manifest's channels, and a way to send and to take back.
+func TestThePageGetsTheManifestsChannels(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(`version: 1
+hosts:
+  h1: {tailnet: 192.0.2.1, role: witness}
+  h2: {tailnet: 192.0.2.2, role: worker}
+devices:
+  desk: {tailnet: 192.0.2.9}
+services: {}
+notifiers:
+  push: {kind: ntfy, topic: t, endpoints: ["http://sink"]}
+notifications:
+  routes: {deploy-email: {notifiers: [push]}, deploy-ntfy: {notifiers: [push]}}
+release: {site: hermes.example.org, hosts: [h1], from: [desk], channels: {email: deploy-email, ntfy: deploy-ntfy}, notify: [email]}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := notify.New(notify.Config{Manifest: m, Self: "h1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // nothing listens
+	var srv api.Server
+	end, err := startRelease(ctx, m, "h1", "", &srv, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	var page *release.Page
+	for _, r := range srv.Release {
+		if p, ok := r.(*release.Page); ok {
+			page = p
+		}
+	}
+	if page == nil || !reflect.DeepEqual(page.Channels, m.Release.Channels) || !reflect.DeepEqual(page.Usual, []string{"email"}) || page.Notify == nil || page.Withdraw == nil {
+		t.Errorf("%+v", page)
 	}
 }

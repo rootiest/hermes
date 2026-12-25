@@ -37,7 +37,7 @@ var completionCommands = []compCmd{
 	{"notify", "send a notification, check the notifiers, read the log", []string{"check", "log"}},
 	{"maintenance", "hold notifications below critical during planned work", []string{"on", "off", "status", "active"}},
 	{"status", "messages on the status page's Recent events list", []string{"post", "list", "delete", "sync"}},
-	{"failover", "the failover groups: status, decisions, drills, holds", []string{"check", "report", "install-root", "plan", "ask", "check-standby", "takeover", "drill", "fence", "self-fence", "move", "hold", "release", "status", "events"}},
+	{"failover", "the failover groups: status, decisions, drills, holds", []string{"check", "report", "install-root", "plan", "ask", "check-standby", "archives", "takeover", "drill", "fence", "self-fence", "move", "hold", "release", "status", "events"}},
 	{"placement", "who serves each failover group", nil},
 	{"backup", "what this host's restic job covers", []string{"job"}},
 	{"keys", "this host's identity key", []string{"init", "show"}},

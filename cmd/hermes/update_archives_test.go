@@ -64,3 +64,33 @@ func TestUpdateArchivesCommand(t *testing.T) {
 		t.Errorf("path as group: %d", code)
 	}
 }
+
+// `hermes failover archives` lists what failbacks left, in their own folder, and names a broken one with --verify.
+func TestFailoverArchivesCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	var out, errb bytes.Buffer
+	if code := runFailover([]string{"archives"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "no failback archives in "+home) {
+		t.Fatalf("empty: %d %q %q", code, out.String(), errb.String())
+	}
+	dir := filepath.Join(home, ".hermes-failback", "c")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "before-c-receive-c-failback-20261026T130456-3b886d.tgz"), []byte("not gzip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := runFailover([]string{"archives", "c"}, &out, &errb); code != 0 {
+		t.Fatalf("list: %d %q", code, errb.String())
+	}
+	for _, want := range []string{"c-receive-c-failback-20261026T130456-3b886d", "2026-10-26 13:04", "1 failback(s), 8 B in "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	errb.Reset()
+	if code := runFailover([]string{"archives", "--verify"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "1 archive(s) failed") {
+		t.Errorf("broken archive: %d %q", code, errb.String())
+	}
+}

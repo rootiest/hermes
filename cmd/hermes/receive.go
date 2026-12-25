@@ -110,11 +110,34 @@ func (r *receiver) Receive(group, caller, ref string) (api.ReceiveStatus, error)
 	if err != nil {
 		return api.ReceiveStatus{}, err
 	}
-	return r.start(id, fmt.Sprintf("%s asks for group %s's data", caller, group), func() (executor.Plan, error) { return r.plan(group, caller, id) })
+	return r.start(id, fmt.Sprintf("%s asks for group %s's data", caller, group), func() (executor.Plan, error) { return r.plan(group, caller, id) },
+		func() { r.pruneArchives(group, id) })
 }
 
-// start runs the plan in the background unless it already runs here, and reports how it stands.
-func (r *receiver) start(id, why string, build func() (executor.Plan, error)) (api.ReceiveStatus, error) {
+// pruneArchives removes the archives earlier receives of the group left on this home (~/.hermes-failback/<group>/before-*.tgz) once the receive id has
+// succeeded, keeping the newest failback.ArchivesKept: each is a whole copy of the group's data. The archive of a receive that failed, still
+// runs, or left a service not started is kept, and so is id's own. Failing to remove one is said and changes nothing else.
+func (r *receiver) pruneArchives(group, id string) {
+	protect := func(plan string) bool {
+		if plan == id {
+			return true
+		}
+		rec, err := r.db.GetPlan(r.ctx, plan)
+		return err != nil || (rec != nil && ((rec.Status != state.PlanDone && rec.Status != state.PlanUndone) || executor.DecodeDegraded(rec.Error) != nil))
+	}
+	removed, err := failback.PruneArchives(r.home, group, failback.ArchivesKept, protect)
+	if len(removed) > 0 {
+		r.logf("hermes: receive %s: removed %d older archive(s) of group %s (the newest %d kept): %s", id, len(removed), group, failback.ArchivesKept,
+			strings.Join(removed, ", "))
+	}
+	if err != nil {
+		r.logf("hermes: receive %s: removing older archives: %v", id, err)
+	}
+}
+
+// start runs the plan in the background unless it already runs here, and reports how it stands. done, when set, runs once the plan has ended with every
+// step done.
+func (r *receiver) start(id, why string, build func() (executor.Plan, error), done func()) (api.ReceiveStatus, error) {
 	r.mu.Lock()
 	if r.active == nil {
 		r.active, r.refused = map[string]bool{}, map[string]string{}
@@ -136,12 +159,6 @@ func (r *receiver) start(id, why string, build func() (executor.Plan, error)) (a
 		r.logf("hermes: receive: %s (%s)", why, id)
 		go func() {
 			res, err := r.runner.Run(r.ctx, p)
-			r.mu.Lock()
-			delete(r.active, id)
-			if err != nil {
-				r.refused[id] = err.Error()
-			}
-			r.mu.Unlock()
 			switch {
 			case err != nil:
 				r.logf("hermes: receive %s did not start: %v", id, err)
@@ -149,7 +166,16 @@ func (r *receiver) start(id, why string, build func() (executor.Plan, error)) (a
 				r.logf("hermes: receive %s: %s: %v", id, res.Status, res.Err)
 			default:
 				r.logf("hermes: receive %s: %s", id, res.Status)
+				if done != nil && res.Status == state.PlanDone && len(res.Degraded) == 0 {
+					done()
+				}
 			}
+			r.mu.Lock()
+			delete(r.active, id)
+			if err != nil {
+				r.refused[id] = err.Error()
+			}
+			r.mu.Unlock()
 		}()
 	}
 	return r.status(id)
@@ -180,7 +206,7 @@ func (r *receiver) Quiesce(group, caller, ref string, start bool) (api.ReceiveSt
 	}
 	return r.start(id, fmt.Sprintf("%s asks this host to %s group %s's services (a drill)", caller, strings.TrimSuffix(what, "s"), group), func() (executor.Plan, error) {
 		return build(failback.Receive{M: r.m, Group: group, HomeDir: r.home, DataDir: r.dataDir, Bin: r.bin, Steps: r.steps}, id)
-	})
+	}, nil)
 }
 
 // QuiesceStatus reports it.

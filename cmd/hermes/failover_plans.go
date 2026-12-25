@@ -130,6 +130,14 @@ func (r resolver) resolve(ctx context.Context, id string, undo bool, stdout, std
 		return refuse("--undo is for a promotion, and %s is a %s", id, p.Kind)
 	}
 	if undo {
+		// what is undone is the group's last promotion
+		plans, err := r.db.Plans(ctx, r.group, 100)
+		if err != nil {
+			return refuse("%v", err)
+		}
+		if i := slices.IndexFunc(plans, func(q state.Plan) bool { return q.Kind == p.Kind }); i >= 0 && plans[i].ID != id {
+			return refuse("%s is not the group's last promotion, %s is: only that one can be undone", id, plans[i].ID)
+		}
 		if err := r.undo(ctx); err != nil {
 			return refuse("%v", err)
 		}

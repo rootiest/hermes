@@ -327,6 +327,12 @@ func TestAskingTheHomeToReceive(t *testing.T) {
 		t.Errorf("a home whose Hermes restarted is asked again, once: %+v %v", res, a.calls)
 	}
 
+	stuck := api.ReceiveStatus{Plan: "p", Status: "interrupted", Error: "the kill switch is on"}
+	a = &fakeAsker{answers: []api.ReceiveStatus{stuck, stuck, stuck, stuck, stuck}}
+	if res, _, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanFailed || !strings.Contains(res.Err.Error(), "the kill switch is on") {
+		t.Errorf("a home that cannot go on says why: %+v", res)
+	}
+
 	a = &fakeAsker{errs: []error{down, down, down, down}, answers: []api.ReceiveStatus{st("done")}}
 	if res, undone, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanUndone || !undone || !strings.Contains(res.Err.Error(), "never answered") {
 		t.Errorf("a home that never answered has not the request: %+v %v", res, undone)

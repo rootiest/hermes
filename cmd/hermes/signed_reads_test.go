@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
@@ -132,8 +133,9 @@ func TestEveryReaderOfAReplicaSignsWithTheHostsKey(t *testing.T) {
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	old := http.DefaultTransport
-	defer func() { http.DefaultTransport = old }()
+	old, docker := http.DefaultTransport, standbyDocker
+	defer func() { http.DefaultTransport, standbyDocker = old, docker }()
+	standbyDocker = func() dockeract.API { return &dockeract.Fake{} } // an install looks for a copy that runs here
 	const read = "GET /v1/replica/svc"
 
 	// the daemon's schedule

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -238,8 +239,9 @@ func (r *receiver) status(id string) (api.ReceiveStatus, error) {
 	case err != nil:
 		return api.ReceiveStatus{}, err
 	case rec != nil && rec.Status == state.PlanRunning && !running:
-		// recorded as running and not run by this process: a restart interrupted it, and only the request again (Receive, Quiesce) carries it on
-		return api.ReceiveStatus{Plan: id, Status: api.ReceiveInterrupted, Done: rec.Done, Steps: len(rec.Steps), Error: rec.Error}, nil
+		// recorded as running and not run by this process: a restart interrupted it, and only the request again (Receive, Quiesce) carries it on.
+		// why says that it did ask and the plan could not go on (the kill switch)
+		return api.ReceiveStatus{Plan: id, Status: api.ReceiveInterrupted, Done: rec.Done, Steps: len(rec.Steps), Error: cmp.Or(why, rec.Error)}, nil
 	case rec != nil:
 		return api.ReceiveStatus{Plan: id, Status: rec.Status, Done: rec.Done, Steps: len(rec.Steps), Error: rec.Error}, nil
 	case refused:

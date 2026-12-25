@@ -101,6 +101,29 @@ func TestResolveRecordsWhatTheHostHolds(t *testing.T) {
 	}
 }
 
+func TestResolveUndoesOnlyTheLastPromotion(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	for i, p := range []string{"old promote", "new promote", "later failback"} {
+		id, kind, _ := strings.Cut(p, " ")
+		db.CreatePlan(ctx, state.Plan{ID: id, Group: "a", Kind: kind, Steps: []string{"x"}, Created: time.Unix(int64(i+1), 0)})
+		db.UpdatePlan(ctx, id, 0, state.PlanFailed, "why", time.Unix(9, 0))
+	}
+	undone := 0
+	r := resolver{db: db, group: "a", undo: func(context.Context) error { undone++; return nil }}
+	var out, errOut bytes.Buffer
+	if code := r.resolve(ctx, "old", true, &out, &errOut); code == 0 || undone != 0 || !strings.Contains(errOut.String(), "new is") {
+		t.Errorf("another promotion than the one named: %d, undone %d, %s", code, undone, errOut.String())
+	}
+	if code := r.resolve(ctx, "new", true, &out, &errOut); code != 0 || undone != 1 {
+		t.Errorf("%d, undone %d, %s", code, undone, errOut.String())
+	}
+}
+
 func TestACopyThatRanSinceThePromotionBeganIsKept(t *testing.T) {
 	home := t.TempDir()
 	m, err := manifest.Parse(strings.NewReader(receiveManifest))

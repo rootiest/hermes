@@ -213,6 +213,9 @@ func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep fu
 					return executor.NoReturn(fmt.Errorf("%s's receive failed after it began to serve: %s", home, st.Error))
 				case "unknown", api.ReceiveInterrupted:
 					asked = false // it has no record of the request, or a restart of its Hermes left the plan unfinished: asking again is the same plan
+					if st.Error != "" {
+						last = fmt.Errorf("%s: %s", st.Status, st.Error)
+					}
 				default:
 					asked = true
 				}

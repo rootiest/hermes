@@ -53,6 +53,22 @@ func TestAFailureAtEveryStepOfThePromotion(t *testing.T) {
 	})
 }
 
+// The undo of a failed promotion fails too (Cloudflare or Docker, for a moment): the next try finishes it, and the group is promoted without anyone.
+func TestAFailedUndoOfThePromotionIsFinished(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
+		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Moved() && w.Marker,
+			"tried again, and promoted")
+	}
+	for _, undos := range []int{1, 2} {
+		everyStep(t, fmt.Sprintf("a failure, with %d of its undo", undos), func(k int) (*World, int) {
+			w := promoted(func(w *World) { w.FailIn, w.FailUndo = k, undos })
+			return w, w.FailIn
+		})
+	}
+}
+
 func TestACrashAtEveryStepOfThePromotion(t *testing.T) {
 	check = func(t *testing.T, w *World) {
 		clean(t, w)
@@ -62,6 +78,31 @@ func TestACrashAtEveryStepOfThePromotion(t *testing.T) {
 	everyStep(t, "a crash", func(k int) (*World, int) {
 		w := promoted(func(w *World) { w.CrashIn = k }, at(20, restore("heracles")))
 		return w, w.CrashIn
+	})
+}
+
+// Hermes stopped by a deploy in the middle of a step, and back at once: the plan goes on where it was, the marker is there whenever a copy runs,
+// and no one is told of a failure.
+func TestAStopAtEveryStepOfAPlan(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "STOP: "), "Hermes was stopped")
+		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Marker && w.Moved() && w.Epoch == 2, "promoted once, with its marker")
+		traced(t, w, !hasNote(w, "Heracles failover blocked"), "a stop is not a failure")
+	}
+	everyStep(t, "a stop in the promotion", func(k int) (*World, int) {
+		w := promoted(func(w *World) { w.StopIn = k })
+		return w, w.StopIn
+	})
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "STOP: "), "Hermes was stopped")
+		atHomeWithEverything(t, w)
+		traced(t, w, !hasNote(w, "Failback to Atlas failed"), "a stop is not a failure")
+	}
+	everyStep(t, "a stop in the failback", func(k int) (*World, int) {
+		w := failedBack(func(w *World) { w.StopIn = k })
+		return w, w.StopIn
 	})
 }
 
@@ -160,4 +201,147 @@ func TestAFailbackFromADegradedPromotionGoesHomeWithEverything(t *testing.T) {
 	n := countLines(w, "repair: ")
 	w.Run(130)
 	traced(t, w, countLines(w, "repair: ") == n, "no repair is attempted once the group is home")
+}
+
+// The home answers again before the crashed decider is back: nothing goes on with the promotion by itself, since the home is not down any more. What
+// it had begun is undone while no copy ran on the backup, and the home starts what its fence stopped meanwhile; from then on it is finished, and
+// a failback is offered. Either way the group is served, by one host, and nothing is lost.
+func TestTheHomeReturnsBeforeTheCrashedDecider(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		if w.c.TailnetClient && w.Promotions == 1 {
+			// both hosts took writes while neither heard the other: the backup's go home, and what the home took meanwhile is kept aside
+			traced(t, w, w.KeptAside["gitea"] > 0, "the home's own writes are kept")
+		} else {
+			clean(t, w)
+		}
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		for _, s := range services {
+			traced(t, w, w.Serving(s) == "atlas", s+" is served from home")
+			traced(t, w, w.Hosts["atlas"].Copies[s].Version == w.Latest(s), s+": the newest write is at home")
+			traced(t, w, !w.Hosts["heracles"].Copies[s].Running, s+": no copy runs on the backup")
+		}
+		traced(t, w, !w.Moved() && !w.Marker, "the target and the marker are the home's")
+		traced(t, w, w.Promotions == w.Failbacks, "a promotion that was finished was failed back")
+	}
+	for _, client := range []bool{false, true} {
+		everyStep(t, fmt.Sprintf("a crash, client %v,", client), func(k int) (*World, int) {
+			w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute); c.TailnetClient = client })
+			w.CrashIn = k
+			w.Run(14, at(5, crash("atlas")))
+			left := w.CrashIn
+			w.CrashIn = 0
+			w.Run(60, at(15, restore("atlas")), at(20, restore("heracles")))
+			return w, left
+		})
+	}
+}
+
+// The same when it is an undo that fails as the home comes back: it is tried again until the group is home.
+func TestTheHomeReturnsWhileAFailedPromotionIsNotUndone(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
+		for _, s := range services {
+			traced(t, w, w.Serving(s) == "atlas" && w.Hosts["atlas"].Copies[s].Version == w.Latest(s) && !w.Hosts["heracles"].Copies[s].Running, s+" is served from home")
+		}
+		traced(t, w, !w.Moved() && !w.Marker, "the target and the marker are the home's")
+	}
+	everyStep(t, "a failure", func(k int) (*World, int) {
+		w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+		w.FailIn, w.FailUndo = k, 3
+		w.Run(10, at(5, crash("atlas")))
+		left := w.FailIn
+		w.FailIn = 0
+		w.Run(90, at(10, restore("atlas")))
+		return w, left
+	})
+}
+
+// silentFailback runs a promotion and a failback of group A with an owner who never answers (promoted at 38, atlas back at 45, asked at 50, moved at
+// 80), with the injection set once promoted. It returns the minutes no host served gitea from 81 on.
+func silentFailback(t *testing.T, minutes int, mod func(*World), events ...Event) (*World, int) {
+	t.Helper()
+	w := groupA(nil)
+	w.Run(44, at(5, crash("atlas")))
+	if w.Promotions != 1 {
+		t.Fatal("not promoted")
+	}
+	mod(w)
+	down := 0
+	events = append(events, at(45, restore("atlas")))
+	for m := 45; m <= minutes; m++ {
+		w.Run(m, events...)
+		if m > 81 && w.Serving("gitea") == "" {
+			down++
+		}
+	}
+	return w, down
+}
+
+// Nobody answers at night: a failback that fails once, wherever it does, still ends with the group served, in minutes and without a new request.
+func TestAFailedFailbackWithASilentOwnerIsServedAgainInMinutes(t *testing.T) {
+	var down int
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "FAIL: "), "the failure happened")
+		traced(t, w, down <= 5, fmt.Sprintf("nobody served it for %d minutes", down))
+		traced(t, w, w.Serving("gitea") != "" && w.Serving("vaultwarden") != "", "served")
+		if hasLine(w, "past the point of no return (1 in a row)") {
+			atHomeWithEverything(t, w)
+			traced(t, w, countLines(w, "ask failback") <= 7 && countLines(w, "notify: Moving Gitea back") == 1, "asked and announced once")
+			traced(t, w, !hasNote(w, "Failback to Atlas failed"), "it is not said to be served from the backup")
+		}
+	}
+	for _, undos := range []int{0, 1} {
+		everyStep(t, fmt.Sprintf("a failure, %d of its undo,", undos), func(k int) (w *World, left int) {
+			w, down = silentFailback(t, 130, func(w *World) { w.FailIn, w.FailUndo = k, undos })
+			return w, w.FailIn
+		})
+	}
+	everyStep(t, "a failure on the home", func(k int) (w *World, left int) {
+		w, down = silentFailback(t, 130, func(w *World) { w.HomeFailIn = k })
+		return w, w.HomeFailIn
+	})
+}
+
+// Cloudflare's DNS stays away while the failback is past the point of no return: it is tried with a growing pause, told once an hour, and done as
+// soon as it can be.
+func TestAFailbackThatCannotBeFinishedIsTriedUntilItCan(t *testing.T) {
+	cut := func(w *World) { w.DNSDown = true }
+	w, _ := silentFailback(t, 200, func(*World) {}, at(80, cut), at(170, func(w *World) { w.DNSDown = false }))
+	clean(t, w)
+	atHomeWithEverything(t, w)
+	n := 0
+	for _, note := range w.Notes {
+		if note == "Failback to Atlas is not finished" {
+			n++
+		}
+	}
+	traced(t, w, n == 2, fmt.Sprintf("told %d times in an hour and a half", n))
+	traced(t, w, countLines(w, "notify: Moving Gitea back") == 1, "announced once")
+}
+
+// The home goes away again after it took the data: nothing is started over it, the owner is told that nothing serves, and the failback is finished
+// when the home answers, with nobody asked again.
+func TestTheHomeGoesAwayWithTheData(t *testing.T) {
+	// step 5 is the check of the home's public address, the one after the receive
+	w, _ := silentFailback(t, 200, func(w *World) { w.FailIn = 5 }, at(81, crash("atlas")), at(150, restore("atlas")))
+	clean(t, w)
+	traced(t, w, hasNote(w, "Gitea is down: Atlas went away with its data"), "told")
+	traced(t, w, hasLine(w, "150 point the target home"), "finished as soon as the home answers")
+	atHomeWithEverything(t, w)
+}
+
+// A failback cut short before the home was asked, and the home gone again: the backup's copies are started, not left stopped.
+func TestTheHomeGoesAwayBeforeItHasTheData(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		traced(t, w, w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Marker, "the backup serves again")
+	}
+	for k := 1; k <= 3; k++ { // both stops and the lending window; from the request on, the home may have the data
+		w, _ := silentFailback(t, 120, func(w *World) { w.CrashIn = k }, at(82, crash("atlas")), at(85, restore("heracles")))
+		t.Run(fmt.Sprintf("before step %d", k), func(t *testing.T) { check(t, w) })
+		w.Close()
+	}
 }

@@ -462,11 +462,11 @@ func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 	r := newLiveRig(t)
 	r.l.Config = Config{Group: "c", Home: "Prometheus", Backup: "Atlas", What: "Gitea"}
 	heraclesActs := true
-	r.l.Tier = func(_ context.Context, _ State, drill bool) (bool, string) {
+	r.l.Tier = func(_ context.Context, _ State, drill bool) (bool, bool, string) {
 		if heraclesActs && !drill {
-			return true, "heracles can act: it decides"
+			return true, true, "heracles can act: it decides"
 		}
-		return false, ""
+		return false, false, ""
 	}
 	why := ""
 	r.l.AskOnly = func(context.Context, State) string { return why }
@@ -513,8 +513,8 @@ func TestALaterDeciderIsHeldAndStandsDownWithANotice(t *testing.T) {
 func TestAHeldDeciderForgetsAPromotionItNoLongerHolds(t *testing.T) {
 	r := newLiveRig(t)
 	superseded := false
-	r.l.Tier = func(context.Context, State, bool) (bool, string) {
-		return superseded, "this host's promotion was superseded by atlas's"
+	r.l.Tier = func(context.Context, State, bool) (bool, bool, string) {
+		return superseded, false, "this host's promotion was superseded by atlas's"
 	}
 	r.takeover(t)
 	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
@@ -534,5 +534,213 @@ func TestAHeldDeciderForgetsAPromotionItNoLongerHolds(t *testing.T) {
 	json.Unmarshal(raw, &st)
 	if r.w.failed != 0 || st.Promoted {
 		t.Errorf("no failback of a copy it no longer holds: %d failbacks, state %+v", r.w.failed, st)
+	}
+}
+
+// liveRun runs the decider's loop with the home down and the request allowed, stops it once its promotion is under way, and waits for the loop to end.
+func liveRun(t *testing.T, grace time.Duration, promote func(ctx context.Context, stop func()) error) (State, *drillWorld) {
+	t.Helper()
+	r := newLiveRig(t)
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.w.notes = nil
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	r.l.Grace = grace
+	r.l.Do.Promote = func(ctx context.Context) error { r.w.promoted++; return promote(ctx, stop) }
+	done := make(chan struct{})
+	go func() { r.l.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the loop did not end")
+	}
+	raw, _, err := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	var st State
+	if err != nil || json.Unmarshal(raw, &st) != nil {
+		t.Fatalf("%s %v", raw, err)
+	}
+	return st, r.w
+}
+
+func TestAStopLetsAPromotionUnderWayFinish(t *testing.T) {
+	st, w := liveRun(t, time.Minute, func(ctx context.Context, stop func()) error {
+		stop()
+		time.Sleep(50 * time.Millisecond)
+		return ctx.Err()
+	})
+	if !st.Promoted || len(w.notes) != 1 || !strings.Contains(w.notes[0].Title, "took over") {
+		t.Errorf("finished, saved and told: %+v %+v", st, w.notes)
+	}
+}
+
+func TestAPromotionThatOutlastsAStopIsNoFailure(t *testing.T) {
+	st, w := liveRun(t, 10*time.Millisecond, func(ctx context.Context, stop func()) error {
+		stop()
+		<-ctx.Done()
+		return errors.Join(ErrStopped, ctx.Err())
+	})
+	if st.Promoted || st.Promote == nil || st.PromoteFails != 0 || !st.PromoteRetry.IsZero() || len(w.notes) != 0 {
+		t.Errorf("the request stands for the next start, and nothing is said: %+v %+v", st, w.notes)
+	}
+}
+
+func TestAStoppingDeciderJudgesAndBeginsNothing(t *testing.T) {
+	r := newLiveRig(t)
+	r.takeover(t)
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	ctx, stop := context.WithCancel(context.Background())
+	r.l.stop = ctx
+	r.minutes(t, 2)
+	before, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	stop()
+	r.minutes(t, 10)
+	after, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+	if string(before) != string(after) || len(r.w.asks) != 0 {
+		t.Errorf("checks cut short by the stop are not an outage: %s, then %s, %+v", before, after, r.w.asks)
+	}
+}
+
+// leftRig is a live decider at home, whose last promotion left what the test says.
+func leftRig(t *testing.T, left Left) (liveRig, *Left, *[]Kind, *error) {
+	t.Helper()
+	r := newLiveRig(t)
+	r.takeover(t)
+	var undone []Kind
+	var fail error
+	r.l.QuiescedFile = QuiescedPath(t.TempDir(), "b")
+	r.l.Do.Left = func(_ context.Context, promoted bool) (Left, string) {
+		if promoted {
+			return LeftNothing, "" // no failback
+		}
+		return left, ""
+	}
+	r.l.Do.Abandon = func(_ context.Context, k Kind) error {
+		undone = append(undone, k)
+		if fail == nil {
+			left = LeftNothing
+		}
+		return fail
+	}
+	return r, &left, &undone, &fail
+}
+
+func TestAPromotionCutShortIsUndoneOnceTheHomeAnswersAndTheHomeStartsAgain(t *testing.T) {
+	r, _, undone, _ := leftRig(t, LeftShort)
+	var started []string
+	bad := 4
+	r.l.Do.Unquiesce = func(_ context.Context, ref string) error {
+		if started = append(started, ref); len(started) <= bad {
+			return errors.New("gitea is not healthy")
+		}
+		return nil
+	}
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	if len(*undone) != 0 || len(r.w.asks) == 0 {
+		t.Fatalf("while the home is down the policy decides, as ever: %v %+v", *undone, r.w.asks)
+	}
+	*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+	r.minutes(t, 1)
+	if len(*undone) != 1 || (*undone)[0] != KindPromote || len(r.w.notes) != 1 || !strings.Contains(r.w.notes[0].Body, "is undone") {
+		t.Fatalf("undone, and said: %v %+v", *undone, r.w.notes)
+	}
+	if !strings.HasSuffix(r.w.statuses[len(r.w.statuses)-1], StatusCancelled) {
+		t.Errorf("the request is cancelled: %v", r.w.statuses)
+	}
+	r.minutes(t, 2)
+	if len(started) != 0 {
+		t.Errorf("the home is not asked before its fence can know: %v", started)
+	}
+	r.minutes(t, 10)
+	if len(started) != bad+1 || started[1] == started[0] || started[2] == started[1] {
+		t.Errorf("asked until it does, each time by a new name: %v", started)
+	}
+	if n := r.w.notes[len(r.w.notes)-1]; len(r.w.notes) != 2 || !strings.Contains(n.Title, "does not start") || n.Priority != "high" {
+		t.Errorf("a home that does not start them is told, once: %+v", r.w.notes)
+	}
+	if _, on, _ := ReadQuiesced(r.l.QuiescedFile); on {
+		t.Error("done: the record is gone")
+	}
+}
+
+func TestAnUndoThatFailsIsTriedAgainAndTold(t *testing.T) {
+	r, _, undone, fail := leftRig(t, LeftShort)
+	*fail = errors.New("Cloudflare unreachable")
+	started := 0
+	r.l.Do.Unquiesce = func(context.Context, string) error { started++; return nil }
+	r.minutes(t, 14) // at 0, 1, 3 and 7
+	if len(*undone) != 4 || len(r.w.notes) != 1 || r.w.notes[0].Priority != "high" || strings.Contains(r.w.notes[0].Body, "nothing was promoted") {
+		t.Errorf("tried after 1, 2, 4 min, told once: %d %+v", len(*undone), r.w.notes)
+	}
+	if started != 0 {
+		t.Error("while the marker may still be there the home is not asked to start")
+	}
+	*fail = nil
+	r.minutes(t, 10)
+	if len(*undone) != 5 || started != 1 {
+		t.Errorf("then undone, and the home started: %d %d", len(*undone), started)
+	}
+}
+
+func TestAPromotionThisDeciderDidNotSeeTheEndOf(t *testing.T) {
+	saved := func(r liveRig) (st State) {
+		raw, _, _ := r.l.DB.LoadShadow(context.Background(), LiveStateKey("b"))
+		_ = json.Unmarshal(raw, &st)
+		return st
+	}
+	r, left, undone, _ := leftRig(t, LeftDone)
+	r.minutes(t, 1)
+	if !saved(r).Promoted || r.w.promoted != 0 || len(r.w.notes) != 1 || !strings.Contains(r.w.notes[0].Title, "took over") {
+		t.Errorf("done: the group is promoted, and nothing is run again: %+v %+v", saved(r), r.w.notes)
+	}
+	r, left, undone, _ = leftRig(t, LeftBegun)
+	r.w.promoteErr = errors.New("docker is starting")
+	r.l.Do.Promote = r.w.actions().Promote
+	r.minutes(t, 1)
+	r.w.promoteErr = nil
+	if saved(r).Promoted || len(*undone) != 0 {
+		t.Errorf("a failure to finish it: %+v", saved(r))
+	}
+	r.minutes(t, 2)
+	if !saved(r).Promoted || r.w.promoted != 2 || len(*undone) != 0 {
+		t.Errorf("finished although the home answers: %+v, %d", saved(r), r.w.promoted)
+	}
+	r, left, undone, _ = leftRig(t, LeftUnclear)
+	r.minutes(t, 70)
+	if len(*undone) != 0 || r.w.promoted != 0 || len(r.w.notes) != 2 || r.w.notes[0].Priority != "high" || saved(r).Promoted {
+		t.Errorf("unclear: nothing is done, and a person is told every hour: %+v", r.w.notes)
+	}
+	*left = LeftNothing
+	r.minutes(t, 5)
+	if len(r.w.notes) != 2 {
+		t.Errorf("settled: %+v", r.w.notes)
+	}
+	// so does a later decider that is held because the one before it can act: that one does not know of it
+	for _, ahead := range []bool{true, false} {
+		r, _, undone, _ = leftRig(t, LeftShort)
+		started := 0
+		r.l.Do.Unquiesce = func(context.Context, string) error { started++; return nil }
+		r.l.Tier = func(context.Context, State, bool) (bool, bool, string) { return true, ahead, "held" }
+		*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+		r.minutes(t, 5)
+		if len(*undone) != 0 || r.w.promoted != 0 || len(r.w.asks) != 0 {
+			t.Errorf("ahead %v: held while the home is down: %v %d %+v", ahead, *undone, r.w.promoted, r.w.asks)
+		}
+		*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+		r.minutes(t, 5)
+		if want := map[bool]int{true: 1}[ahead]; len(*undone) != want || started != want {
+			t.Errorf("ahead %v: undone %d times and the home started %d times, want %d", ahead, len(*undone), started, want)
+		}
+	}
+	// a group in a person's hands is left alone
+	r, _, undone, _ = leftRig(t, LeftShort)
+	r.obs.Held = true
+	r.minutes(t, 5)
+	if len(*undone) != 0 || len(r.w.notes) != 0 {
+		t.Errorf("held: %v %+v", *undone, r.w.notes)
 	}
 }

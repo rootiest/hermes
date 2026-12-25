@@ -12,10 +12,14 @@ import (
 	"net/http"
 )
 
+// ReceiveInterrupted is the status of a plan a restart of the home's Hermes cut short: recorded as running, and run by nothing until the same
+// request is sent again. A home from before it says "running" for such a plan.
+const ReceiveInterrupted = "interrupted"
+
 // ReceiveStatus is how a home's receive of a failback stands.
 type ReceiveStatus struct {
 	Plan   string `json:"plan"`
-	Status string `json:"status"` // starting, running, done, undone, failed, or refused (the plan could not start)
+	Status string `json:"status"` // starting, running, done, undone, failed, refused (the plan could not start) or interrupted
 	Done   int    `json:"done"`
 	Steps  int    `json:"steps"`
 	Error  string `json:"error,omitempty"`

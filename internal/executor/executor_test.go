@@ -6,6 +6,8 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,8 +141,8 @@ func TestAFailedUndoNeedsAPerson(t *testing.T) {
 	if strings.Contains(strings.Join(w.did, ","), "undo pin") {
 		t.Errorf("it stops at the undo that failed: %v", w.did)
 	}
-	if p, _ := db.GetPlan(context.Background(), res.ID); p.Status != state.PlanFailed || p.Done != 4 {
-		t.Errorf("record keeps where it stopped: %+v", p)
+	if p, _ := db.GetPlan(context.Background(), res.ID); p.Status != state.PlanFailed || p.Done != 2 {
+		t.Errorf("the record counts the steps still wholly done: %+v", p)
 	}
 }
 
@@ -399,28 +401,166 @@ func TestContinueOnlyGoesForwardPastThePointOfNoReturn(t *testing.T) {
 	}
 }
 
-func TestContinueWaitsForAPersonAfterAFailedUndo(t *testing.T) {
+func TestContinueFinishesAFailedUndoThenStartsAfresh(t *testing.T) {
 	ctx := context.Background()
-	r, _ := runner(t)
+	r, db := runner(t)
 	w := &world{fail: map[string]error{"start": errors.New("no room"), "undo pin": errors.New("Cloudflare down")}}
 	plan := func() Plan {
-		return Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("pin", true), w.step("start", true)}}
+		return Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("pin", true), w.step("mark", true), w.step("start", true)}}
 	}
-	if res, err := r.Continue(ctx, plan()); err != nil || res.Status != state.PlanFailed {
+	res, err := r.Continue(ctx, plan())
+	if err != nil || res.Status != state.PlanFailed {
 		t.Fatalf("an undo failed: %+v %v", res, err)
 	}
-	if _, err := r.Continue(ctx, plan()); !errors.Is(err, ErrNeedsPerson) {
-		t.Errorf("no new promotion until a person looks: %v", err)
+	if left, rec, err := r.Left(ctx, plan()); err != nil || left != LeftShort || rec.ID != res.ID {
+		t.Errorf("it can be undone: %v %+v %v", left, rec, err)
+	}
+	// still down: the undo is tried again, from the step it stopped at, and no new plan starts
+	w.did = nil
+	if again, err := r.Continue(ctx, plan()); err != nil || again.ID != res.ID || again.Status != state.PlanFailed || len(w.did) != 0 {
+		t.Errorf("the undo fails again: %+v %v %v", again, err, w.did)
 	}
 	// another kind is not held back by it
 	fb := Plan{Group: "a", Kind: "failback", Steps: []Step{w.step("stop", false)}}
 	if res, err := r.Continue(ctx, fb); err != nil || res.Status != state.PlanDone {
 		t.Errorf("a failback: %+v %v", res, err)
 	}
-	// nor a plan with other steps than the failed one
+	// a plan with other steps than the failed one cannot tell what stands
 	other := Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("pin", true)}}
 	if _, err := r.Continue(ctx, other); !errors.Is(err, ErrNeedsPerson) {
 		t.Errorf("other steps: %v", err)
+	}
+	r.KillSwitch = func() bool { return true }
+	if _, err := r.Continue(ctx, plan()); !errors.Is(err, ErrKillSwitch) || len(w.did) != 1 {
+		t.Errorf("the kill switch holds an undo too: %v %v", err, w.did)
+	}
+	r.KillSwitch, w.fail, w.did = nil, nil, nil
+	next, err := r.Continue(ctx, plan())
+	if err != nil || next.ID == res.ID || next.Status != state.PlanDone || strings.Join(w.did, ",") != "undo pin,pin,mark,start" {
+		t.Errorf("undone, then a new plan: %+v %v %v", next, err, w.did)
+	}
+	if rec, _ := db.GetPlan(ctx, res.ID); rec.Status != state.PlanUndone || rec.Done != 0 {
+		t.Errorf("the old record: %+v", rec)
+	}
+}
+
+// What a promotion started may hold writes no other copy has: a later run does not stop it, it carries the plan on.
+func TestAStepToKeepIsNotUndoneLater(t *testing.T) {
+	ctx := context.Background()
+	runs, healthy := true, false
+	began := time.Date(2026, 10, 19, 5, 0, 0, 0, time.UTC)
+	plan := func(w *world) Plan {
+		start := w.step("start", true)
+		start.Keep = func(_ context.Context, since time.Time) (string, error) {
+			if !since.Equal(began) {
+				t.Errorf("since the plan began: %v", since)
+			}
+			if runs {
+				return "gitea runs here", nil
+			}
+			return "", nil
+		}
+		return Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("mark", true), start,
+			{Name: "wait", Commit: true, Do: func(context.Context) error {
+				if !healthy {
+					return errors.New("unhealthy")
+				}
+				return nil
+			}}}}
+	}
+	for _, rec := range []state.Plan{{Done: 1, Status: state.PlanRunning}, {Done: 2, Status: state.PlanRunning}, {Done: 2, Status: state.PlanFailed, Error: "step 3 (wait): unhealthy\nundoing step 2 (start): docker is gone"}} {
+		runs, healthy = true, false
+		r, db := runner(t)
+		w := &world{}
+		db.CreatePlan(ctx, state.Plan{ID: "a-promote-1", Group: "a", Kind: "promote", Steps: plan(w).Names(), Created: began})
+		db.UpdatePlan(ctx, "a-promote-1", rec.Done, rec.Status, rec.Error, began)
+		what := fmt.Sprintf("%s after %d steps", rec.Status, rec.Done)
+		if left, _, err := r.Left(ctx, plan(w)); err != nil || left != LeftBegun {
+			t.Errorf("%s: %v %v", what, left, err)
+		}
+		if _, err := r.Abandon(ctx, plan(w), "the home is back", false); err == nil || !strings.Contains(err.Error(), "gitea runs here") {
+			t.Errorf("%s: abandoned: %v", what, err)
+		}
+		res, err := r.Continue(ctx, plan(w))
+		if err != nil || res.ID != "a-promote-1" || res.Status != state.PlanRunning || strings.Contains(strings.Join(w.did, ","), "undo") {
+			t.Errorf("%s: it fails again, and stays to be carried on: %+v %v %v", what, res, err, w.did)
+		}
+		if again := rec.Status == state.PlanFailed || rec.Done == 1; strings.Contains(strings.Join(w.did, ","), "start") != again {
+			t.Errorf("%s: a copy that is not wholly started, or half stopped, is started: %v", what, w.did)
+		}
+		healthy = true
+		if res, err := r.Continue(ctx, plan(w)); err != nil || res.ID != "a-promote-1" || res.Status != state.PlanDone || strings.Contains(strings.Join(w.did, ","), "undo") {
+			t.Errorf("%s: carried on: %+v %v %v", what, res, err, w.did)
+		}
+		if left, _, err := r.Left(ctx, plan(w)); err != nil || left != LeftNothing {
+			t.Errorf("%s: done: %v %v", what, left, err)
+		}
+	}
+	// a fresh promotion that fails is undone as always, although its copy runs; so is an old one whose copy never ran, or that a person gives up
+	r, db := runner(t)
+	w := &world{}
+	runs, healthy = true, false
+	if res, err := r.Continue(ctx, plan(w)); err != nil || res.Status != state.PlanUndone {
+		t.Errorf("fresh: %+v %v", res, err)
+	}
+	for _, force := range []bool{false, true} {
+		id := fmt.Sprintf("a-promote-%v", force)
+		w.did, runs = nil, force
+		db.CreatePlan(ctx, state.Plan{ID: id, Group: "a", Kind: "promote", Steps: plan(w).Names(), Created: began})
+		db.UpdatePlan(ctx, id, 1, state.PlanRunning, "", began)
+		if res, err := r.Abandon(ctx, plan(w), "why", force); err != nil || res.ID != id || res.Status != state.PlanUndone || strings.Join(w.did, ",") != "undo start,undo mark" {
+			t.Errorf("force %v: with the step it was on: %+v %v %v", force, res, err, w.did)
+		}
+	}
+	// past the point of no return nothing is undone, not even by a person
+	db.CreatePlan(ctx, state.Plan{ID: "p", Group: "a", Kind: "promote", Steps: plan(w).Names(), Created: began})
+	db.UpdatePlan(ctx, "p", 3, state.PlanRunning, "", began)
+	if _, err := r.Abandon(ctx, plan(w), "why", true); err == nil {
+		t.Error("abandoned past its point of no return")
+	}
+}
+
+// A plan that failed is not carried on once a newer plan of the other direction is done: a failback left past its point of no return belongs to a
+// promotion that is over, and going on with it would skip moving the data home.
+func TestANewerPlanOfTheOtherDirectionEndsWhatAnOlderOneLeft(t *testing.T) {
+	ctx := context.Background()
+	r, db := runner(t)
+	w := &world{}
+	p := Plan{Group: "a", Kind: "failback", Over: []string{"promote"}, Steps: []Step{w.step("move the data", true), w.step("point home", true)}}
+	add := func(id, kind, status, errText string, done, at int, steps ...string) {
+		db.CreatePlan(ctx, state.Plan{ID: id, Group: "a", Kind: kind, Steps: steps, Created: time.Unix(int64(at), 0)})
+		db.UpdatePlan(ctx, id, done, status, errText, time.Unix(int64(at), 0))
+	}
+	add("old", "failback", state.PlanFailed, "step 2: Cloudflare down; "+pastNoReturn, 1, 100, p.Names()...)
+	add("undone", "promote", state.PlanUndone, "no room", 0, 200, "start")
+	if left, rec, err := r.Left(ctx, p); err != nil || left != LeftBegun || rec.ID != "old" {
+		t.Errorf("a promotion that was undone changed nothing: %v %+v %v", left, rec, err)
+	}
+	add("new", "promote", state.PlanDone, "", 1, 300, "start")
+	if left, rec, err := r.Left(ctx, p); err != nil || left != LeftNothing || rec != nil {
+		t.Errorf("%v %+v %v", left, rec, err)
+	}
+	if res, err := r.Continue(ctx, p); err != nil || res.ID == "old" || strings.Join(w.did, ",") != "move the data,point home" {
+		t.Errorf("a failback of its own: %+v %v %v", res, err, w.did)
+	}
+}
+
+// A promotion another backup's newer one superseded is a person's: finishing its undo would remove the marker that protects the writes it holds.
+func TestASupersededPlanIsLeftToAPerson(t *testing.T) {
+	ctx := context.Background()
+	r, db := runner(t)
+	w := &world{}
+	p := Plan{Group: "c", Kind: "promote", Steps: []Step{w.step("mark", true), w.step("start", true)}}
+	db.CreatePlan(ctx, state.Plan{ID: "c-promote-1", Group: "c", Kind: "promote", Steps: p.Names(), Created: time.Unix(1, 0)})
+	db.UpdatePlan(ctx, "c-promote-1", 1, state.PlanFailed, "superseded by atlas's promotion: a person reconciles", time.Unix(2, 0))
+	if _, err := r.Continue(ctx, p); !errors.Is(err, ErrNeedsPerson) {
+		t.Errorf("continue: %v", err)
+	}
+	if _, err := r.Abandon(ctx, p, "why", false); !errors.Is(err, ErrNeedsPerson) {
+		t.Errorf("abandon: %v", err)
+	}
+	if len(w.did) != 0 {
+		t.Errorf("nothing is run or undone: %v", w.did)
 	}
 }
 
@@ -705,11 +845,135 @@ func TestAnInterruptedUndoIsFinishedNotTurnedRound(t *testing.T) {
 	w := &world{fail: map[string]error{"undo stop": errors.New("no docker")}}
 	p := Plan{ID: "p1", Named: true, Group: "a", Kind: "update", Steps: []Step{w.step("page up", true), w.step("stop", true), w.step("start", true)}}
 	db.CreatePlan(ctx, state.Plan{ID: "p1", Group: "a", Kind: "update", Steps: p.Names(), Created: time.Now()})
-	db.UpdatePlan(ctx, "p1", 2, state.PlanRunning, encodeUndoing(Failure{Step: "start", Err: "no such image"}), time.Now())
+	db.UpdatePlan(ctx, "p1", 1, state.PlanRunning, encodeUndoing(Failure{Step: "start", Err: "no such image"}), time.Now())
 	if res, err := r.Run(ctx, p); err != nil || res.Status != state.PlanFailed || !strings.Contains(res.Err.Error(), "no such image") || !strings.Contains(res.Err.Error(), "no docker") {
 		t.Errorf("%+v %v", res, err)
 	}
 	if DecodeUndoing("undoing: {") != nil || DecodeUndoing("") != nil {
 		t.Error("nothing to read")
+	}
+}
+
+// Hermes stopping (its context cancelled) leaves the plan as a crash does: nothing is undone, the record stays running where it was, and a resume
+// finishes it with every step in force, the promoted marker too.
+func TestAStoppedPlanIsLeftToBeResumed(t *testing.T) {
+	r, db := runner(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	home := t.TempDir()
+	marker := func() bool { _, err := os.Stat(filepath.Join(home, "PROMOTED")); return err == nil }
+	w := &world{}
+	plan := func(start func(context.Context) error) Plan {
+		return Plan{Group: "a", Kind: "promote", Steps: []Step{w.step("point the target", true), (&Steps{Home: home}).SetMarker("PROMOTED"),
+			{Name: "start gitea", Do: start, UndoFailed: true, Commit: true, Undo: func(context.Context) error { w.did = append(w.did, "undo start"); return nil }}}}
+	}
+	res, err := r.Run(ctx, plan(func(ctx context.Context) error { stop(); return ctx.Err() })) // docker compose is killed by the stop
+	if err != nil || res.Status != state.PlanRunning || !errors.Is(res.Err, ErrStopped) {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if strings.Join(w.did, ",") != "point the target" || !marker() {
+		t.Errorf("nothing is undone: %v, marker %v", w.did, marker())
+	}
+	if rec, _ := db.GetPlan(context.Background(), res.ID); rec.Status != state.PlanRunning || rec.Done != 2 || rec.Error != "" {
+		t.Errorf("the record is as it was: %+v", rec)
+	}
+	if _, err := r.Run(ctx, Plan{Group: "z", Kind: "promote", Steps: []Step{w.step("x", false)}}); err == nil {
+		t.Error("no plan starts while Hermes stops")
+	}
+	// the marker is made sure of before the copies start, whatever happened to it in between
+	os.Remove(filepath.Join(home, "PROMOTED"))
+	saw := false
+	res2, err := r.Continue(context.Background(), plan(func(context.Context) error { saw = marker(); return nil }))
+	if err != nil || res2.ID != res.ID || res2.Status != state.PlanDone || !saw || strings.Join(w.did, ",") != "point the target" {
+		t.Errorf("resumed: %+v %v, marker before the start %v, %v", res2, err, saw, w.did)
+	}
+}
+
+// A stop between two steps records the one that was done and starts no other.
+func TestAStepThatEndsAsHermesStopsIsRecorded(t *testing.T) {
+	r, db := runner(t)
+	ctx, stop := context.WithCancel(context.Background())
+	w := &world{}
+	res, err := r.Run(ctx, Plan{Group: "a", Kind: "promote", Steps: []Step{
+		{Name: "start", Do: func(context.Context) error { stop(); return nil }}, w.step("next", true)}})
+	if err != nil || res.Status != state.PlanRunning || !errors.Is(res.Err, ErrStopped) || len(w.did) != 0 {
+		t.Fatalf("%+v %v %v", res, err, w.did)
+	}
+	if rec, _ := db.GetPlan(context.Background(), res.ID); rec.Status != state.PlanRunning || rec.Done != 1 {
+		t.Errorf("%+v", rec)
+	}
+}
+
+// An undo that has begun is carried to its end although Hermes stops, and its progress is recorded: a crash in it resumes from what still stands.
+func TestAnUndoGoesOnWhileHermesStopsAndIsRecorded(t *testing.T) {
+	r, db := runner(t)
+	ctx, stop := context.WithCancel(context.Background())
+	var id string
+	var seen []int
+	look := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id = PlanID(ctx)
+		rec, _ := db.GetPlan(context.Background(), id)
+		seen = append(seen, rec.Done)
+		return nil
+	}
+	ok := func(context.Context) error { return nil }
+	res, err := r.Run(ctx, Plan{Group: "a", Kind: "promote", Steps: []Step{{Name: "a", Do: ok, Undo: look},
+		{Name: "b", Do: ok, Undo: func(c context.Context) error { stop(); return look(c) }}, {Name: "c", Do: func(context.Context) error { return errors.New("no") }}}})
+	if err != nil || res.Status != state.PlanUndone || len(seen) != 2 || seen[0] != 1 || seen[1] != 0 {
+		t.Errorf("%+v %v, done as each undo began: %v", res, err, seen)
+	}
+	if rec, _ := db.GetPlan(context.Background(), id); rec.Status != state.PlanUndone || rec.Done != 0 {
+		t.Errorf("%+v", rec)
+	}
+}
+
+// A copy whose stop was cut short, by a crash or a failure, may be half stopped: a promotion that goes on starts it again before it waits for it.
+func TestAStepWhoseUndoDidNotEndIsDoneAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, crash := range []bool{false, true} {
+		r, _ := runner(t)
+		running, healthy := false, false
+		var starts int
+		plan := func() Plan {
+			return Plan{Group: "a", Kind: "promote", Steps: []Step{{Name: "start", Do: func(context.Context) error { running = true; starts++; return nil },
+				Undo: func(context.Context) error {
+					running = false
+					if crash {
+						panic("the host dies")
+					}
+					return errors.New("docker is gone")
+				}, Keep: func(context.Context, time.Time) (string, error) { return "it ran here", nil }},
+				{Name: "wait", Commit: true, Do: func(context.Context) error {
+					if !running || !healthy {
+						return errors.New("not healthy")
+					}
+					return nil
+				}}}}
+		}
+		func() {
+			defer func() { _ = recover() }()
+			r.Continue(ctx, plan())
+		}()
+		healthy = true
+		if res, err := r.Continue(ctx, plan()); err != nil || res.Status != state.PlanDone || starts != 2 {
+			t.Errorf("crash %v: %+v %v, started %d times", crash, res, err, starts)
+		}
+	}
+}
+
+func TestAResumedStepKnowsItMayHaveRunBefore(t *testing.T) {
+	r, db := runner(t)
+	var again []bool
+	note := func(ctx context.Context) error { again = append(again, Again(ctx)); return nil }
+	p := Plan{Group: "a", Kind: "failback", Steps: []Step{{Name: "a", Do: note}, {Name: "b", Do: note}, {Name: "c", Do: note}}}
+	db.CreatePlan(context.Background(), state.Plan{ID: "a-failback-1", Group: "a", Kind: "failback", Steps: p.Names(), Created: time.Unix(1, 0)})
+	db.UpdatePlan(context.Background(), "a-failback-1", 1, state.PlanRunning, "", time.Unix(2, 0))
+	r.Continue(context.Background(), p)
+	r.Continue(context.Background(), p)
+	if fmt.Sprint(again) != "[true false false false false]" {
+		t.Errorf("only the step a resume begins with: %v", again)
 	}
 }

@@ -127,18 +127,24 @@ type Quiescer interface {
 
 // QuiesceHome asks the home to stop (or start) the group's services, named by ref, and waits for it to say done. A request asked again with the
 // same ref is the same plan, so this is safe to repeat. Anything but done within wait is an error (an undone plan started what it had stopped again).
+// A home that took the request and then does not answer, or says its plan was interrupted, has a Hermes that restarts: it is asked again until wait.
 func QuiesceHome(ctx context.Context, q Quiescer, home, group, ref string, start bool, every, wait time.Duration) error {
 	st, err := q.Quiesce(ctx, home, group, ref, start)
+	if err != nil {
+		return fmt.Errorf("asking %s: %w", home, err)
+	}
 	for waited := time.Duration(0); ; waited += every {
 		switch {
 		case err != nil:
-			return fmt.Errorf("asking %s: %w", home, err)
 		case st.Status == state.PlanDone:
 			return nil
 		case st.Status == state.PlanUndone || st.Status == state.PlanFailed || st.Status == "refused":
 			return fmt.Errorf("%s: the plan %s ended %s: %s", home, st.Plan, st.Status, st.Error)
 		}
 		if waited >= wait {
+			if err != nil {
+				return fmt.Errorf("asking %s, %s after it took the request: %w", home, wait, err)
+			}
 			return fmt.Errorf("%s: the plan %s was still %s after %s", home, st.Plan, st.Status, wait)
 		}
 		select {
@@ -146,7 +152,14 @@ func QuiesceHome(ctx context.Context, q Quiescer, home, group, ref string, start
 			return ctx.Err()
 		case <-time.After(every):
 		}
-		st, err = q.QuiesceStatus(ctx, home, group, ref, start)
+		look := q.QuiesceStatus
+		if err == nil && (st.Status == api.ReceiveInterrupted || st.Status == "unknown") {
+			look = q.Quiesce // only the request carries an interrupted plan on
+		}
+		var now api.ReceiveStatus
+		if now, err = look(ctx, home, group, ref, start); err == nil {
+			st = now
+		}
 	}
 }
 
@@ -160,8 +173,8 @@ func TailnetURL(m *manifest.Manifest) func(string) string {
 // AskReceive asks the home to receive the group's data, named after this plan, and waits for its receive to end (failback-*.sh's ssh to the
 // forced-command key). Done passes; undone or refused (the home put its data back, or never began) fails, and this plan is undone: the backup's
 // copies start again. A receive that failed after the home began to serve ends this plan without undoing it (two writers otherwise), and so
-// does a home that stops answering after it has answered once, since it may be serving; a home that never answered is taken not to have the
-// request, and this plan is undone.
+// does a home that stops answering after it has answered once, since it may be serving, or one a plan resumed at this step cannot reach; a home that
+// never answered is taken not to have the request, and this plan is undone.
 func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep func(context.Context, time.Duration) error) executor.Step {
 	return executor.Step{Name: fmt.Sprintf("ask %s to receive group %s's data, and wait", home, group), Do: func(ctx context.Context) error {
 		if sleep == nil {
@@ -178,7 +191,8 @@ func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep fu
 		if ref == "" {
 			return errors.New("not in a plan: the request is named after it")
 		}
-		heard, asked := false, false
+		// a plan resumed at this step may have asked before the restart: a home that does not answer now may be serving
+		heard, asked := executor.Again(ctx), false
 		var last error
 		for waited := time.Duration(0); ; waited += every {
 			var st api.ReceiveStatus
@@ -197,8 +211,11 @@ func AskReceive(a Asker, home, group string, wait, every time.Duration, sleep fu
 					return fmt.Errorf("%s's receive %s: %s", home, st.Status, st.Error)
 				case "failed":
 					return executor.NoReturn(fmt.Errorf("%s's receive failed after it began to serve: %s", home, st.Error))
-				case "unknown":
-					asked = false // it has no record of the request: asking again is the same plan
+				case "unknown", api.ReceiveInterrupted:
+					asked = false // it has no record of the request, or a restart of its Hermes left the plan unfinished: asking again is the same plan
+					if st.Error != "" {
+						last = fmt.Errorf("%s: %s", st.Status, st.Error)
+					}
 				default:
 					asked = true
 				}
@@ -250,8 +267,11 @@ type Backup struct {
 	Quiet Quiescer
 	// LastCopy takes the stopped home's last copy of a service's data and installs it here: a move's (docs/rollout/gitea-move.md).
 	LastCopy func(ctx context.Context, service string) error
-	UID      int // Hermes's user, for MakeReadable
-	GID      int
+	// Ran says which copy of the group has run on this host since a time ("" for none): a promotion that has started one is not undone by a later run,
+	// since that copy may hold writes no other has. nil: not looked at.
+	Ran func(ctx context.Context, since time.Time) (string, error)
+	UID int // Hermes's user, for MakeReadable
+	GID int
 	// waits (defaults: 20 tries 3 s apart for a container's health, 12 tries 5 s apart for a URL, 2 h for the lending window, 1 h for the
 	// home's receive, polled every 10 s)
 	HealthTries int
@@ -412,7 +432,18 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 	for _, id := range b.stopHere(g) {
 		steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
 	}
-	steps = append(steps, b.startCopies(g)...)
+	copies := b.startCopies(g)
+	for i := range copies {
+		// a start that fails part way leaves some of its containers running, and the undo clears the marker that keeps the replica off their data
+		copies[i].UndoFailed = copies[i].Undo != nil
+		if copies[i].Undo != nil {
+			copies[i].Keep = b.Ran
+		}
+		if copies[i].Commit {
+			break
+		}
+	}
+	steps = append(steps, copies...)
 	if target != "" && p != "" {
 		// while a load balancer answers for the target, the pin routes and the record only follows (for when the load balancer goes): last, and
 		// a failure is the plan's to report, not to undo the promotion for
@@ -420,7 +451,7 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		st.Optional = true
 		steps = append(steps, st)
 	}
-	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps}, nil
+	return executor.Plan{Group: b.Group, Kind: KindPromote, Steps: steps, Over: []string{KindFailback, KindMove}}, nil
 }
 
 // MovePlan is a planned move of the group to its first backup (docs/rollout/gitea-move.md, P2): the owner's command, not a decision, and a promotion's steps but
@@ -576,6 +607,9 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 	// after it could make two writers. A home that then does not answer at its public address is a person's to look at, not undone.
 	ask := AskReceive(b.Asker, g.Home, b.Group, b.ReceiveWait, b.PollEvery, b.Steps.Sleep)
 	ask.Commit = true
+	ask.Keep = func(context.Context, time.Time) (string, error) {
+		return g.Home + " may have the data, and serve it", nil
+	}
 	steps = append(steps, Lend(b.Lender, b.M, b.Group, g.Home, b.HomeDir, b.LendFor), ask)
 	public := b.M.Hosts[g.Home].Public
 	for _, v := range g.Failback.Verify {
@@ -610,7 +644,7 @@ func FailbackPlan(b Backup) (executor.Plan, error) {
 		st.Undo = nil
 		steps = append(steps, st)
 	}
-	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps}, nil
+	return executor.Plan{Group: b.Group, Kind: KindFailback, Steps: steps, Over: []string{KindPromote}}, nil
 }
 
 // Describe is a plan in one line, for a record: how many steps, each by name, and where the point of no return is.

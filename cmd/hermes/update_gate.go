@@ -4,6 +4,7 @@
 package main
 
 import (
+	"log"
 	"sync"
 	"time"
 )
@@ -69,4 +70,18 @@ func (g *phaseGate) wait(d time.Duration) bool {
 	case <-time.After(d):
 		return false
 	}
+}
+
+// endPlans has a stopping Hermes wait for the plans in progress, which all have their time from the moment it is asked to stop: the updates (the task's,
+// the one carried on after the start, the part of a pair's) until the given time, a promotion or a failback for liveGrace. An undo that has begun is
+// always waited for. A plan that does not end in time is left as a crash leaves it: its record says how far it came, forwards or in its undo, and the
+// next start carries it on.
+func endPlans(until time.Time, gate *phaseGate, tasks func(), resumed func(until time.Time), live func()) {
+	gate.stop()
+	tasks()
+	resumed(until)
+	if !gate.wait(time.Until(until)) {
+		log.Printf("update: the part of a pair's update in progress did not end within %v; the next start carries it on", updateGrace)
+	}
+	live()
 }

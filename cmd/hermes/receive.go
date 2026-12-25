@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
@@ -26,7 +27,7 @@ import (
 )
 
 // receiver runs this host's receive plans (docs/rollout/failover.md, M4d, E3c): a backup of a group this host is the home of asks, with a signed request, and
-// the plan runs in the background; the backup asks again for its status, which also resumes a plan a restart interrupted.
+// the plan runs in the background; the backup looks at its status, and asks again when that says a restart interrupted the plan, which resumes it.
 type receiver struct {
 	ctx     context.Context
 	m       *manifest.Manifest
@@ -237,6 +238,10 @@ func (r *receiver) status(id string) (api.ReceiveStatus, error) {
 	switch {
 	case err != nil:
 		return api.ReceiveStatus{}, err
+	case rec != nil && rec.Status == state.PlanRunning && !running:
+		// recorded as running and not run by this process: a restart interrupted it, and only the request again (Receive, Quiesce) carries it on.
+		// why says that it did ask and the plan could not go on (the kill switch)
+		return api.ReceiveStatus{Plan: id, Status: api.ReceiveInterrupted, Done: rec.Done, Steps: len(rec.Steps), Error: cmp.Or(why, rec.Error)}, nil
 	case rec != nil:
 		return api.ReceiveStatus{Plan: id, Status: rec.Status, Done: rec.Done, Steps: len(rec.Steps), Error: rec.Error}, nil
 	case refused:

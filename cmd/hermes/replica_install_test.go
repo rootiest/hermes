@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
@@ -117,6 +118,35 @@ func TestADrillGroupsMarkerHoldsTheInstallToo(t *testing.T) {
 	in = standbyInstall(m, "drill", m.Services["drill"], "atlas", home, nil)
 	if in.Promoted != nil {
 		t.Error("only the first backup keeps the group's marker")
+	}
+}
+
+// A copy of the group that runs on its backup is in use, marker or not: nothing is installed over it.
+func TestACopyRunningOnTheBackupHoldsTheInstall(t *testing.T) {
+	home := t.TempDir()
+	m := &manifest.Manifest{
+		Hosts: map[string]manifest.Host{"atlas": {}, "heracles": {}},
+		FailoverGroups: map[string]manifest.FailoverGroup{
+			"a": {Home: "atlas", Backups: []string{"heracles"}, Marker: "docker/standby/PROMOTED"},
+		},
+		Services: map[string]manifest.Service{"gitea": {Compose: "docker/gitea", Home: "atlas", Failover: "a"}, "memos": {Compose: "docker/memos", Home: "atlas", Failover: "a"}},
+	}
+	copyOf := func(service, st string) dockeract.Container {
+		return dockeract.Container{ID: service, Name: service, State: st, Labels: map[string]string{
+			"com.docker.compose.project.working_dir": filepath.Join(home, "docker", service), "com.docker.compose.service": service}}
+	}
+	docker := &dockeract.Fake{ContainerList: []dockeract.Container{copyOf("gitea", "running"), copyOf("memos", "exited")}}
+	was := standbyDocker
+	standbyDocker = func() dockeract.API { return docker }
+	defer func() { standbyDocker = was }()
+	for id, want := range map[string]bool{"gitea": true, "memos": false} {
+		in := standbyInstall(m, id, m.Services[id], "heracles", home, nil)
+		if in.InUse == nil {
+			t.Fatalf("%s: whether its copy runs here is not looked at", id)
+		}
+		if used, err := in.InUse(context.Background()); err != nil || used != want {
+			t.Errorf("%s: in use %v (%v), want %v", id, used, err, want)
+		}
 	}
 }
 

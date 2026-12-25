@@ -223,15 +223,15 @@ func (r *updateResumer) heard(ctx context.Context, group string) bool {
 }
 
 // startUpdateResume runs the resumer in the daemon until it has nothing left to wait for. The function it returns stops it, letting the update in
-// progress end first (updateGrace); it is safe to call twice.
-func startUpdateResume(ctx context.Context, m *manifest.Manifest, self, home string) func() {
+// progress end first, until the given time; it is safe to call twice.
+func startUpdateResume(ctx context.Context, m *manifest.Manifest, self, home string) func(until time.Time) {
 	if len(pendingPaths(update.ScopeOf(m, self).GroupNames())) == 0 {
-		return func() {}
+		return func(time.Time) {}
 	}
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		log.Printf("update: %v; an interrupted update waits for the next hermes update", err)
-		return func() {}
+		return func(time.Time) {}
 	}
 	d := dockeract.New(dockeract.DefaultSocket)
 	r := &updateResumer{l: realLocalUpdate(m, self, home, db), started: time.Now(), logf: log.Printf,
@@ -240,12 +240,12 @@ func startUpdateResume(ctx context.Context, m *manifest.Manifest, self, home str
 	done := make(chan struct{})
 	go func() { defer close(done); defer db.Close(); r.run(rctx) }()
 	var once sync.Once
-	return func() {
+	return func(until time.Time) {
 		once.Do(func() {
 			cancel()
 			select {
 			case <-done:
-			case <-time.After(updateGrace):
+			case <-time.After(time.Until(until)):
 				log.Printf("update: the update in progress did not end within %v; the next start carries it on", updateGrace)
 			}
 		})

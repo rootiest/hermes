@@ -152,7 +152,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	tasksStatus, tasksProblems, tasksNotices, closeTasks := startTasks(ctx, m, self, o.docker, w.Latest)
 	defer closeTasks()
 	closeResume := startUpdateResume(ctx, m, self, home) // an update a crash or a reboot cut off is carried on
-	defer closeResume()
+	defer func() { closeResume(time.Now().Add(updateGrace)) }()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
 	if notifier != nil {
@@ -358,14 +358,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	case <-ctx.Done():
 		// the tasks first, while the API, the notifier and the heartbeat pages still serve: an update in progress finishes its service (it may take
 		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366). So does one it carries on after its start,
-		// and the part of a pair's update that another host asked for.
-		grace := time.Now().Add(updateGrace)
-		pairs.gate.stop()
-		closeTasks()
-		closeResume()
-		if !pairs.gate.wait(time.Until(grace)) {
-			log.Printf("update: the part of a pair's update in progress did not end within %v; the next start carries it on", updateGrace)
-		}
+		// the part of a pair's update that another host asked for, and a promotion or a failback: the home of a failback fetches its data from this
+		// API (liveGrace).
+		endPlans(time.Now().Add(updateGrace), &pairs.gate, closeTasks, closeResume, closeLive)
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)

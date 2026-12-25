@@ -173,6 +173,11 @@ A manifest-only deploy **restarts** each daemon; `SIGHUP` (`systemctl --user rel
   it carries on after its start, and for its part of a live pair's update that another host asked for. The unit's `KillMode=mixed` sends the stop
   signal to Hermes alone: the `docker` commands the update waits for run to their end.
 
+- **It waits for a promotion or a failback in progress too**, up to 10 minutes, during which its API still serves (the home of a failback fetches its
+  data from it). A plan that takes longer is left as a crash leaves it: nothing is undone, its record stays `running`, and the next start carries it
+  on from the step it was on. The unit's `KillMode=mixed` sends the stop to Hermes alone, so the `docker compose` command it waits for is not ended
+  with it.
+
 Worth revisiting if a restart ever becomes disruptive in itself (a long start, or state that a restart loses); `/healthz`'s `manifest` field is what a
 reload would report through as well.
 

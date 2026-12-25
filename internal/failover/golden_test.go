@@ -55,6 +55,8 @@ type world struct {
 	failbacks  int
 	promoteErr error
 	fbErr      error
+	abandons   int
+	undoErr    error
 	notes      []string
 	statuses   []string
 	ids        int
@@ -84,6 +86,7 @@ func (w *world) Ask(a Ask) error            { return w.channels().Ask(a) }
 func (w *world) Answers(id string) []Answer { return append(w.channels().Answers(id), w.extra...) }
 func (w *world) Promote() error             { w.promotes++; return w.promoteErr }
 func (w *world) Failback() error            { w.failbacks++; return w.fbErr }
+func (w *world) Abandon(Kind) error         { w.abandons++; return w.undoErr }
 func (w *world) Notify(n Note)              { w.notes = append(w.notes, n.Title) }
 func (w *world) Status(_ string, st string) { w.statuses = append(w.statuses, st) }
 func (w *world) Log(string)                 {}

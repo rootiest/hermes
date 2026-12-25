@@ -231,6 +231,10 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
                                        the pool when fenced, and what it would decide (read-only)
        hermes failover move [--plan] <group>  a planned move of the group to this host, its first backup (docs/rollout/gitea-move.md): the home stops the
                                        group's services, their last copy is installed here, they start here, the group's DNS target is pointed here
+       hermes failover plans [--json] [-n N] [group]   the promotions, failbacks and other plans this host recorded, and how each ended (read-only)
+       hermes failover resolve [--undo] <plan>   ends a promotion, failback or move that Hermes cannot finish itself, on the backup it ran on: it is
+                                       recorded as done or undone by what this host holds (the marker, the copies, the DNS target), and
+                                       refused while those disagree. --undo undoes a promotion, also when its copies here may hold writes
        hermes failover hold <group> <why...>  a person is in charge of the group (on any of its deciders, which tells the others): nothing is
                                        promoted or failed back until hermes failover release <group>; the hold file takes the disabled
                                        pool's place (docs/flip.md, step 4; docs/rollout/second-backup.md, "A hold on every decider")
@@ -277,6 +281,10 @@ func runFailover(args []string, stdout, stderr io.Writer) int {
 		return failoverSelfFence(args, stdout, stderr)
 	case "move":
 		return failoverMove(args, stdout, stderr)
+	case "plans":
+		return failoverPlans(args, stdout, stderr)
+	case "resolve":
+		return failoverResolve(args, stdout, stderr)
 	case "hold":
 		return failoverHold(args, stdout, stderr)
 	case "release":

@@ -168,10 +168,11 @@ func (b *Backup) Check(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("marking %s superseded: %w", b.Marker, err)
 	}
 	// a promotion of this host's that a crash left running would be resumed by the next one: it is a person's now
-	failed := ""
+	failed, resolve := "", ""
 	if pl, err := b.DB.RunningPlan(ctx, b.Group); err == nil && pl != nil && pl.Kind == "promote" {
 		if err := b.DB.UpdatePlan(ctx, pl.ID, pl.Done, state.PlanFailed, "superseded by "+f.Owner+"'s promotion: a person reconciles", f.Now); err == nil {
 			failed = "; its promotion plan " + pl.ID + " that a crash left running is marked failed"
+			resolve = fmt.Sprintf(", and run `hermes failover resolve %s` there (until then it promotes nothing)", pl.ID)
 		}
 	}
 	b.logf("fence: group %s: %s: stopped %s and marked this host's marker superseded%s", b.Group, d.Why, list, failed)
@@ -179,8 +180,8 @@ func (b *Backup) Check(ctx context.Context) (string, error) {
 	if b.Notify != nil {
 		b.Notify(Note{Title: fmt.Sprintf("%s's promotion of group %s was superseded by %s's", b.Self, b.Group, f.Owner),
 			Body: fmt.Sprintf("Both %s and %s promoted group %s (%s could not be heard when %s did). %s's is newer and serves. %s stopped %s and "+
-				"marked its marker superseded%s. Writes made on %s since its promotion are only there: reconcile them, then remove %s on %s.",
-				b.Self, f.Owner, b.Group, b.Self, f.Owner, f.Owner, b.Self, list, failed, b.Self, b.Marker, b.Self)})
+				"marked its marker superseded%s. Writes made on %s since its promotion are only there: reconcile them, then remove %s on %s%s.",
+				b.Self, f.Owner, b.Group, b.Self, f.Owner, f.Owner, b.Self, list, failed, b.Self, b.Marker, b.Self, resolve)})
 	}
 	return "stopped " + list + ", marker superseded", nil
 }

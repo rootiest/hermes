@@ -330,8 +330,8 @@ func TestTheQuiesceAndUnquiescePlans(t *testing.T) {
 		t.Errorf("the services that go first, healthy, then the rest:\n%s", got)
 	}
 	for _, s := range u.Steps {
-		if s.Commit {
-			t.Errorf("%s: starting the home's services again is not a point of no return", s.Name)
+		if s.Commit || s.Undo != nil {
+			t.Errorf("%s: starting the home's services again is not a point of no return, and stops nothing when one does not start", s.Name)
 		}
 	}
 	if _, err := QuiescePlan(Receive{M: load(t, fleet), Group: "a"}, "x"); err == nil {

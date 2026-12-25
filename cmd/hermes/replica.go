@@ -25,6 +25,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/schedule"
@@ -265,6 +266,12 @@ func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, h
 	}
 	if cs := s.StandbyContainers[self]; len(cs) > 0 {
 		in.InUse = func(ctx context.Context) (bool, error) { return anyRunning(ctx, cs) }
+	} else if g := m.Membership(id).Group; slices.Contains(m.FailoverGroups[g].Backups, self) && !slices.Contains(s.Live, self) {
+		// a copy of the group that runs here is in use whatever the marker says: what it wrote is nowhere else
+		in.InUse = func(ctx context.Context) (bool, error) {
+			copies, err := fenceCopies(m, g, self, home, standbyDocker())(ctx)
+			return slices.ContainsFunc(copies, func(c fence.Copy) bool { return c.Service == id }), err
+		}
 	}
 	// A live service is stopped around the replace and started again (ntfy on Atlas, whose container reads the file). Not one with a standby container
 	// here: its compose directory holds that container too (the hub's hub-support on Atlas, which must stay stopped unless Atlas is promoted, and is
@@ -286,6 +293,9 @@ func standbyInstall(m *manifest.Manifest, id string, s manifest.Service, self, h
 	log.Printf("hermes: replica %s: Hermes installs its standby copies here (the old pull is retired)%s", id, map[bool]string{true: ", through the helper container (root-owned)", false: ""}[in.Root])
 	return in
 }
+
+// standbyDocker is the Docker this host looks for a group's copies in (a variable for the tests).
+var standbyDocker = func() dockeract.API { return dockeract.New(dockeract.DefaultSocket) }
 
 // anyRunning says whether one of the containers runs.
 func anyRunning(ctx context.Context, names []string) (bool, error) {

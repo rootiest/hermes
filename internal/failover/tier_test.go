@@ -26,13 +26,17 @@ func TestTier(t *testing.T) {
 		"the second, heracles holds the group":      {TierFacts{Self: "atlas", Home: "prometheus", Owner: "heracles", Ahead: down, Internet: true}, true, "heracles holds the group"},
 		"the second, owner not known":               {TierFacts{Self: "atlas", Home: "prometheus", Ahead: down, Internet: true}, false, ""},
 		"the second holds it: decides its failback": {TierFacts{Self: "atlas", Home: "prometheus", Owner: "atlas", Promoted: true, Ahead: up}, false, ""},
+		"the second, its promotion not ended":       {TierFacts{Self: "atlas", Home: "prometheus", Owner: "atlas", Ahead: up, Internet: true}, false, ""},
 		"a drill on the second":                     {TierFacts{Self: "atlas", Home: "prometheus", Owner: "prometheus", Ahead: up, Drill: true}, false, ""},
 		"a drill, another backup holds":             {TierFacts{Self: "atlas", Home: "prometheus", Owner: "heracles", Drill: true}, true, "heracles holds the group"},
 		"superseded, though promoted":               {TierFacts{Self: "heracles", Home: "prometheus", Owner: "atlas", Promoted: true, Superseded: "atlas"}, true, "superseded by atlas's"},
 	} {
-		held, why := Tier(c.f)
+		held, ahead, why := Tier(c.f)
 		if held != c.held || !strings.Contains(why, c.why) {
 			t.Errorf("%s: held %v (%s), want %v (%s)", name, held, why, c.held, c.why)
+		}
+		if ahead != strings.Contains(why, "can act") {
+			t.Errorf("%s: ahead %v (%s)", name, ahead, why)
 		}
 	}
 }

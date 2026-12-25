@@ -113,6 +113,10 @@ func TestWhatUpdateResolveReleases(t *testing.T) {
 	if p := homeProblems(ctx, "a", "atlas", l.db); len(p) != 1 || !strings.Contains(p[0], "`hermes update resolve a`") {
 		t.Errorf("%q", p)
 	}
+	var out, errb bytes.Buffer
+	if code := updateHomeDB(ctx, l.m, "a", "atlas", l.db, nil, true, false, &out, &errb); code != codeGoOn || !strings.Contains(errb.String(), "needs a person") {
+		t.Errorf("a held group does not end the host's run: %d %s", code, errb.String())
+	}
 	if code, text := resolve("pocket-id"); code != 0 || !strings.Contains(text, "pocket-id is updated with group a") {
 		t.Errorf("a group's service: %d %s", code, text)
 	}

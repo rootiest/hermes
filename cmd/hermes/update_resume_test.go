@@ -132,6 +132,31 @@ func TestEveryInterruptedUpdateIsCarriedOn(t *testing.T) {
 	}
 }
 
+// Nor does one that ends failed and needs a person, although the run then stops before it plans anything new.
+func TestAFailedResumeDoesNotKeepTheNextFromBeingCarriedOn(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	ctx := context.Background()
+	a, b := interrupt(t, l, "joplin", "start "), interrupt(t, l, "wakapi", "start ")
+	ups := 0
+	c.during = func(what string) error {
+		if what == "up" {
+			if ups++; ups <= 2 { // the new version, then the one from before
+				return errors.New("no space left")
+			}
+		}
+		return nil
+	}
+	var out, errb bytes.Buffer
+	if code := l.run(ctx, "all", true, false, &out, &errb); code != 1 {
+		t.Errorf("exit %d", code)
+	}
+	for id, want := range map[string]string{a.ID: state.PlanFailed, b.ID: state.PlanDone} {
+		if rec, _ := l.db.GetPlan(ctx, id); rec.Status != want {
+			t.Errorf("%s: %+v\n%s", id, rec, errb.String())
+		}
+	}
+}
+
 // Hermes carries an interrupted update on after it starts, once it may: not under the kill switch, not before Docker answers, not while an update
 // runs here, and a group's only when each of its backups has said since the start that it does not serve it.
 func TestHermesCarriesOnAnInterruptedUpdateAfterItStarts(t *testing.T) {

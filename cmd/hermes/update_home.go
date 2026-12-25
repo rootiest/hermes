@@ -84,7 +84,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	u := homeUpdater(m, group, self, home)
 	runner := &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
 	record := func(detail string) {
-		_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
+		_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
 	}
 	if apply {
 		// an update a crash interrupted is carried on first, as it was planned
@@ -198,7 +198,9 @@ func follow1(ctx context.Context, m *manifest.Manifest, group, self string, it u
 
 // applyOne runs the update of one service's images as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and
 // says how it ended: true when the new versions are healthy (the commit), false after a rollback, a failure or a refusal, each said on stderr.
+// Once started it runs to its end, whatever ctx says: cut off in the middle, its rollback would be cut off too and leave the service down.
 func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) bool {
+	ctx = context.WithoutCancel(ctx)
 	items := p.all()
 	b, _ := json.Marshal(p)
 	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
@@ -266,7 +268,13 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		pruneArchives(ctx, u, runner, p.ID, items, stdout, stderr)
 		return true
 	case state.PlanUndone:
+		down := u.BackAsBefore(ctx, items) // started again is not yet serving again
 		for _, it := range items {
+			if down != nil {
+				record(fmt.Sprintf("the update of %s to %s was rolled back, but it is not back as it was and needs a person (%v): %v", itemLabel(it), it.From, down, res.Err))
+				reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("rolled back, but it is not back as it was (%v): %v", down, res.Err))
+				continue
+			}
 			record(fmt.Sprintf("the update of %s to %s was rolled back: %v", itemLabel(it), it.From, res.Err))
 			reportOf(ctx).outcome(u.Group, it, updRolledBack, fmt.Sprint(res.Err))
 		}
@@ -274,11 +282,15 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		for _, it := range items {
 			old = append(old, update.Short(it.OldID))
 		}
-		if len(paths) > 0 {
-			fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again on its data from before the update; what the new version wrote is in %s.hermes-undone-*\n",
-				labels(items), res.Err, strings.Join(old, ", "), strings.Join(paths, ", "))
+		data := ""
+		if moved := u.MovedAside(p.ID, items); len(moved) > 0 {
+			data = "; its data is the data from before the update, and what the new version wrote is in " + strings.Join(moved, ", ")
+		}
+		if down != nil {
+			fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v), but it is not back as it was (%v): look at %s (plan %s)%s\n",
+				labels(items), res.Err, down, items[0].Service, p.ID, data)
 		} else {
-			fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again\n", labels(items), res.Err, strings.Join(old, ", "))
+			fmt.Fprintf(stderr, "hermes: the update of %s was rolled back (%v): it runs %s again%s\n", labels(items), res.Err, strings.Join(old, ", "), data)
 		}
 		for _, it := range items {
 			if it.To != "" {
@@ -636,6 +648,9 @@ func homeUpdater(m *manifest.Manifest, group, self, home string) update.Updater 
 		},
 		Tag: func(ctx context.Context, image, ref string) error {
 			return dockerCLI(ctx, 30*time.Second, "tag", image, ref)
+		},
+		Running: func(ctx context.Context, dir, compose string) (update.Running, error) {
+			return runningOf(ctx, dockeract.New(dockeract.DefaultSocket), dir, compose)
 		},
 	}
 	if h.MaintenancePages != "" {

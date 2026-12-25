@@ -278,8 +278,8 @@ func TestAnUpdateThatIsNotHealthyRollsBack(t *testing.T) {
 	if res.Status != state.PlanUndone {
 		t.Fatalf("an unhealthy new version is undone: %+v", res)
 	}
-	// stop the new version, point the tag back, restore the data, start the old version
-	want := "up sha256:new,stop,tag gitea/gitea:28=sha256:old,restore,up sha256:old"
+	// stop the new version, point the tag back, restore the data with everything stopped, start the old version
+	want := "up sha256:new,stop,tag gitea/gitea:28=sha256:old,stop,restore,up sha256:old"
 	if got := strings.Join(f.log, ","); !strings.HasSuffix(got, want) {
 		t.Errorf("the rollback:\n got %s\nwant ...%s", got, want)
 	}

@@ -368,10 +368,18 @@ home:
   and a rollback's restore, every health wait, and 15 for the standby's pull), so a long run never outlives it and a run that dies leaves one that
   ends by itself within a service's budget. A window the owner opened is left as it is; the run's own is closed when the run ends.
 - *The rollback* is the plan's undo, when any step before the commit fails (a pull, or a new version that is not healthy in 5 minutes): stop the
-  new version, point the tag at the old image again, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
+  new version, point the tag at the old image again, stop the whole project, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
   is moved aside to `<path>.hermes-undone-<plan>`, kept for a person), start the old version and take the page down. Restoring the data is what makes a rollback possible after a migration (the
   Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run stops at
   the first rollback or failure, and a standby that did not follow stops it too.
+- *A start or a stop that fails halfway.* A `docker compose up` that fails can leave part of the project running (the database, not the app), and
+  a container that runs keeps its data folder when the restore moves it aside. So the project is stopped right before the restore, whatever
+  failed, and nothing is restored when that stop fails: the update then ends failed and needs a person, the maintenance page still up. A `docker
+  compose stop` that fails can leave part of the project down: the project is started again, the data untouched. Taking back a copy of a live pair
+  does the same when its stop fails. An update that has begun runs to its end, forward or back: nothing cancels it between its steps.
+- *Back as it was.* After a rollback the project is judged as the new version was: every health check, then each of its containers running, the
+  updated ones on the image from before. Only then does the update say that the old version runs again (`rolled back`). When one of them does not,
+  the service is reported as failed, with what is not as it was, and needs a person.
 - *Healthy* is the container's Docker healthcheck (Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist), else the service's `health.http`: a
   public URL, fetched at the home's public address through Caddy (as a failback's verify is), that must answer 200 (Memos `notes.rootiest.com/healthz`,
   Kutt `rootiest.link/api/v2/health`, Portainer the Caddy health route `/.well-known/rootiest-health`). A service with neither is `NOHEALTH` and

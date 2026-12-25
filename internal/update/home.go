@@ -653,6 +653,8 @@ type Updater struct {
 	HealthEvery time.Duration
 	// Jobs are the CI job containers running on this host: a runner's update stops before the runner when one has started since the plan.
 	Jobs func(ctx context.Context) ([]string, error)
+	// Running is the container of a compose service in dir and its image, for BackAsBefore (nil: the health alone is judged).
+	Running func(ctx context.Context, dir, compose string) (Running, error)
 }
 
 // ComposeBackup is where an update that moves a compose file's tag keeps the file from before (beside its data archive).
@@ -727,7 +729,6 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	stamp := strings.TrimPrefix(id, "update-")
 	var steps []executor.Step
 	var project, paths []string
-	var waits []string
 	runner := false
 	for _, it := range items {
 		prev := imageref.Repo(it.Ref) + ":hermes-prev"
@@ -757,10 +758,19 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 			return nil
 		}})
 	}
-	steps = append(steps, s.Stop(first.Dir, project...)) // its undo starts the old version, on the restored data
+	stop := s.Stop(first.Dir, project...) // its undo starts the old version, on the restored data
+	stop.UndoFailed = true                // a stop that failed halfway leaves part of the project down
+	steps = append(steps, stop)
 	if len(paths) > 0 {
-		backup := s.BackupData(paths, archive)
-		backup.Undo = s.RestoreData(paths, archive, stamp).Do
+		backup, restore := s.BackupData(paths, archive), s.RestoreData(paths, archive, stamp)
+		backup.Undo = func(ctx context.Context) error {
+			// a start that failed halfway leaves containers running (the database, not the app), and one that runs keeps its data folder when
+			// the restore moves it aside: nothing is restored until the whole project is stopped
+			if err := stop.Do(ctx); err != nil {
+				return fmt.Errorf("stopping the project before its data is restored: %w", err)
+			}
+			return restore.Do(ctx)
+		}
 		steps = append(steps, backup)
 	}
 	for _, it := range items {
@@ -791,7 +801,16 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 		page := filepath.Join(u.Pages, first.Service)
 		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
+	steps = append(steps, u.healthWaits(items)...)
+	steps[len(steps)-1].Commit = true
+	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
+}
+
+// healthWaits are the waits for the health of every image of one project, and of the containers started with them, each once.
+func (u Updater) healthWaits(items []HomeItem) []executor.Step {
 	tries, every := u.tries()
+	var steps []executor.Step
+	var waits []string
 	for _, it := range items {
 		if it.Health == "docker" {
 			if slices.Contains(waits, it.Container) {
@@ -809,8 +828,53 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 			}
 		}
 	}
-	steps[len(steps)-1].Commit = true
-	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
+	return steps
+}
+
+// BackAsBefore checks what an update that was rolled back left running: every container judged as the update judges the new version, then
+// each compose service of the project running, the updated ones on the image from before. The error says what is not.
+func (u Updater) BackAsBefore(ctx context.Context, items []HomeItem) error {
+	for _, w := range u.healthWaits(items) {
+		if err := w.Do(ctx); err != nil {
+			return err
+		}
+	}
+	if u.Running == nil {
+		return nil
+	}
+	old := map[string]string{} // compose service -> the image it ran before ("" for one the update does not change)
+	var project []string
+	for _, it := range items {
+		project = addAll(project, append([]string{it.Compose}, it.With...))
+		old[it.Compose] = it.OldID
+	}
+	for _, c := range project {
+		r, err := u.Running(ctx, items[0].Dir, c)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%s's container: %w", c, err)
+		case r.State != "running":
+			return fmt.Errorf("%s is %s", c, orNone(r.State))
+		case old[c] != "" && r.ImageID != old[c]:
+			return fmt.Errorf("%s runs %s, not %s", c, Short(r.ImageID), Short(old[c]))
+		}
+	}
+	return nil
+}
+
+// MovedAside are the data folders a rollback of the plan moved aside, to <path>.hermes-undone-<stamp>: none when it restored nothing (the
+// update failed before it had archived anything).
+func (u Updater) MovedAside(planID string, items []HomeItem) []string {
+	var out []string
+	for _, it := range items {
+		for _, p := range it.Paths {
+			d := p + ".hermes-undone-" + strings.TrimPrefix(planID, "update-")
+			if _, err := os.Lstat(filepath.Join(u.HomeDir, d)); err == nil {
+				out = addAll(out, []string{d})
+			}
+		}
+	}
+	return out
 }
 
 // addAll adds each of more to list that is not in it yet, in order.

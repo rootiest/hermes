@@ -236,7 +236,7 @@ func updatesOf(items []update.HomeItem) []update.HomeItem {
 }
 
 func (a *pairAgent) record(ctx context.Context, db *state.DB, service, detail string) {
-	_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: update.LocalGroup(service), At: a.now().UTC(), Kind: "update", Detail: detail})
+	_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: a.now().UTC(), Kind: "update", Detail: detail})
 }
 
 // prepare readies the copy for the pair's update before any copy changes: the service is claimed for the pair, the host's maintenance window
@@ -434,7 +434,8 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 	record := func(detail string) { a.record(ctx, db, req.Service, detail+" (pair update "+req.Pair+")") }
 	var out bytes.Buffer
 	// the coordinator reports the pair as one; this copy's own outcome is not reported again
-	applyOne(withReport(ctx, nil), a.updater, runner, record, filepath.Join(a.data, localPendingPrefix+req.Service+".json"), pendingOf(id, items), &out, &out)
+	rep := &updateReport{}
+	applyOne(withReport(ctx, rep), a.updater, runner, record, filepath.Join(a.data, localPendingPrefix+req.Service+".json"), pendingOf(id, items), &out, &out)
 	ans := pairApplied{Plan: id, Output: out.String()}
 	rec, err := db.GetPlan(ctx, id)
 	switch {
@@ -444,6 +445,9 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 		ans.Status, ans.Error = pairRefused, strings.TrimSpace(out.String())
 	default:
 		ans.Status, ans.Error = rec.Status, rec.Error
+		if n := len(rep.Outcomes); rec.Status == state.PlanUndone && n > 0 && rep.Outcomes[n-1].Result == updFailed {
+			ans.Error = rep.Outcomes[n-1].Detail // rolled back, but not back as it was: the coordinator says so
+		}
 	}
 	return ans, nil
 }
@@ -473,7 +477,8 @@ func (a *pairAgent) rollback(ctx context.Context, req api.PairRequest) (pairAppl
 	} else if rec == nil || rec.Status != state.PlanDone {
 		return pairApplied{}, fmt.Errorf("the update %s did not commit here: there is nothing to take back", upd)
 	}
-	res, err := (&executor.Runner{DB: db, KillSwitch: a.killed}).Run(ctx, a.updater.RollbackPlanFor(id, upd, items))
+	// as applyOne: once started it runs to its end
+	res, err := (&executor.Runner{DB: db, KillSwitch: a.killed}).Run(context.WithoutCancel(ctx), a.updater.RollbackPlanFor(id, upd, items))
 	if err != nil {
 		return pairApplied{Plan: id, Status: pairRefused, Error: err.Error()}, nil
 	}

@@ -345,6 +345,9 @@ func TestAFailedCopyRollsBackEveryCopyAlreadyUpdated(t *testing.T) {
 	if hr < 0 || ar < 0 || ar < hr || w.log[len(w.log)-1] != "atlas: up old" {
 		t.Errorf("the copies are taken back in the reverse order, with their data: %v", w.log)
 	}
+	if strings.Contains(detail, "not back as it was") {
+		t.Errorf("Heracles runs the old version again: %s", detail)
+	}
 	plans, _ := w.copies["atlas"].db.Plans(ctx, "service:ntfy", 5)
 	kinds := map[string]string{}
 	for _, pl := range plans {
@@ -362,6 +365,18 @@ func TestAFailedCopyRollsBackEveryCopyAlreadyUpdated(t *testing.T) {
 
 // A copy that cannot be prepared (its pull fails), or images that do not match after the pull, stop the update before anything is stopped
 // on any host.
+func TestAPairSaysWhenACopyIsNotBackAfterItsRollback(t *testing.T) {
+	w := newPairWorld(t, "heracles")
+	ctx := context.Background()
+	p := w.run.plan(ctx, "ntfy")
+	w.copies["heracles"].healthy, w.copies["heracles"].oldHealthy = false, false
+	var out, errb bytes.Buffer
+	result, detail := w.run.apply(ctx, p, &out, &errb)
+	if result != updRolledBack || !strings.Contains(detail, "not back as it was (ntfy is not healthy") || !strings.Contains(detail, "atlas taken back") {
+		t.Errorf("%s %s\n%s", result, detail, errb.String())
+	}
+}
+
 func TestNothingStopsWhenACopyCannotPullTheSameImage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

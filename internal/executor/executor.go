@@ -32,6 +32,9 @@ type Step struct {
 	Do   func(context.Context) error
 	// Undo puts back what Do did; nil when there is nothing to put back (a check, a wait).
 	Undo func(context.Context) error
+	// UndoFailed has the step's own Undo run when the step itself fails, before the undo of the steps before it: for a step that can fail with
+	// part of its work done (a stop that stopped some of the containers). An Undo that fails ends the plan failed, as any does.
+	UndoFailed bool
 	// Commit marks the point of no return: once it has succeeded, a later failure undoes nothing.
 	Commit bool
 	// Optional marks a step that may fail without ending the plan once the point of no return has passed (docs/rollout/failover.md, "A degraded promotion"): the
@@ -278,7 +281,11 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 				}
 				return r.end(ctx, p, i, state.PlanFailed, err)
 			}
-			if uerr := r.undo(ctx, p, i); uerr != nil {
+			from := i
+			if s.UndoFailed {
+				from++
+			}
+			if uerr := r.undo(ctx, p, from); uerr != nil {
 				return r.end(ctx, p, i, state.PlanFailed, errors.Join(err, uerr))
 			}
 			return r.end(ctx, p, 0, state.PlanUndone, err)
@@ -405,8 +412,9 @@ func stepName(p Plan, i int) string {
 	return "none left"
 }
 
-// undo undoes the steps before failed, newest first. The failed step is not undone: a step that fails must leave nothing half done that its own
-// undo would have to put back (it is the next step's job to be safe to run again, not the failed one's to be undone).
+// undo undoes the steps before failed, newest first. The failed step is not undone unless it says so (Step.UndoFailed): any other step that fails
+// must leave nothing half done that its own undo would have to put back (it is the next step's job to be safe to run again, not the failed one's
+// to be undone).
 func (r *Runner) undo(ctx context.Context, p Plan, failed int) error {
 	for i := failed - 1; i >= 0; i-- {
 		s := p.Steps[i]

@@ -182,7 +182,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	runner := &executor.Runner{DB: l.db, KillSwitch: l.killed}
 	record := func(service string) func(string) {
 		return func(detail string) {
-			_ = l.db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
+			_ = l.db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
 		}
 	}
 	if apply {

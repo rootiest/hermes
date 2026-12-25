@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -36,19 +37,31 @@ services:
   mattermost: {compose: docker/mattermost, home: heracles, failover: none}
 `
 
-// localCompose is the Docker of a local update: compose stop and up, recorded, and the image each service runs.
+// localCompose is the Docker of a local update: compose stop and up, recorded, and whether they run the new version.
 type localCompose struct {
-	log     []string
-	healthy bool
+	log             []string
+	healthy         bool                    // whether the new version becomes healthy
+	oldDown         bool                    // the version from before is not healthy when it is started again
+	tagNew, runsNew bool                    // what the tag names, and what the last up started
+	during          func(what string) error // asked by each up and stop (nil: it succeeds)
 }
 
-func (c *localCompose) Up(_ context.Context, dir string, services ...string) error {
-	c.log = append(c.log, "up "+filepath.Base(dir)+" "+strings.Join(services, ","))
-	return nil
+func (c *localCompose) do(ctx context.Context, what, dir string, services []string) error {
+	c.log = append(c.log, what+" "+filepath.Base(dir)+" "+strings.Join(services, ","))
+	if c.during != nil {
+		if err := c.during(what); err != nil {
+			return err
+		}
+	}
+	return ctx.Err() // as docker, which a canceled context kills
 }
-func (c *localCompose) Stop(_ context.Context, dir string, services ...string) error {
-	c.log = append(c.log, "stop "+filepath.Base(dir)+" "+strings.Join(services, ","))
-	return nil
+
+func (c *localCompose) Up(ctx context.Context, dir string, services ...string) error {
+	c.runsNew = c.tagNew
+	return c.do(ctx, "up", dir, services)
+}
+func (c *localCompose) Stop(ctx context.Context, dir string, services ...string) error {
+	return c.do(ctx, "stop", dir, services)
 }
 
 type updateRoot struct{ log *[]string }
@@ -85,7 +98,7 @@ func newLocalUpdate(t *testing.T) (*localUpdate, *localCompose, *[]string) {
 	c := &localCompose{healthy: true}
 	steps := &executor.Steps{Home: home, Compose: c, Root: updateRoot{&c.log},
 		Health: func(context.Context, string) (string, error) {
-			if c.healthy {
+			if (c.runsNew && c.healthy) || (!c.runsNew && !c.oldDown) {
 				return "healthy", nil
 			}
 			return "unhealthy", nil
@@ -93,7 +106,12 @@ func newLocalUpdate(t *testing.T) (*localUpdate, *localCompose, *[]string) {
 		Sleep: func(context.Context, time.Duration) error { return nil }}
 	u := update.Updater{HomeDir: home, Steps: steps, HealthTries: 2,
 		Pull: func(_ context.Context, from string) error { c.log = append(c.log, "pull "+from); return nil },
-		Tag:  func(_ context.Context, image, ref string) error { return nil }}
+		Tag: func(_ context.Context, image, ref string) error {
+			if !strings.HasSuffix(ref, ":hermes-prev") {
+				c.tagNew = strings.HasSuffix(image, "sha256:new")
+			}
+			return nil
+		}}
 	var homeRuns []string
 	l := &localUpdate{m: m, self: "atlas", home: home, db: db, updater: u, killed: func() bool { return false },
 		maintPath: filepath.Join(home, "maintenance"),
@@ -208,6 +226,114 @@ func TestUpdateOneServiceRollsBackAndAFailedPlanHoldsIt(t *testing.T) {
 	errb.Reset()
 	if code := l.run(ctx, "wakapi", true, false, &out, &errb); code != 1 || !strings.Contains(errb.String(), "failed and needs a person") {
 		t.Errorf("a failed plan holds it: %d %s", code, errb.String())
+	}
+}
+
+// An update that has begun runs to its end when its context is canceled in the middle: to the new version when that works, else back to the old
+// one on its data from before, and its end is recorded.
+func TestAnUpdateCanceledInTheMiddleEnds(t *testing.T) {
+	broken := errors.New("exit status 1")
+	for _, c := range []struct {
+		name, at string // the compose call the cancel falls in
+		fails    bool   // whether that call fails too
+		want     string // the compose and data steps
+		status   string
+	}{
+		{"in the stop", "stop", false, "stop,backup,up", state.PlanDone},
+		{"in a stop that fails", "stop", true, "stop,up", state.PlanUndone},
+		{"in the start", "up", false, "stop,backup,up", state.PlanDone},
+		{"in a start that fails", "up", true, "stop,backup,up,stop,restore,up", state.PlanUndone},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, d, _ := newLocalUpdate(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			d.during = func(what string) error {
+				if what != c.at || ctx.Err() != nil {
+					return nil
+				}
+				cancel()
+				if c.fails {
+					return broken
+				}
+				return nil
+			}
+			var out, errb bytes.Buffer
+			l.run(ctx, "joplin", true, false, &out, &errb)
+			var did []string
+			for _, s := range d.log {
+				if w, _, _ := strings.Cut(s, " "); w != "pull" {
+					did = append(did, w)
+				}
+			}
+			if got := strings.Join(did, ","); got != c.want {
+				t.Errorf("the steps:\n got %s\nwant %s\n%s", got, c.want, errb.String())
+			}
+			plans, err := l.db.Plans(context.Background(), "service:joplin", 1)
+			if err != nil || len(plans) != 1 || plans[0].Status != c.status {
+				t.Fatalf("its end is recorded: %v %+v", err, plans)
+			}
+			if d.runsNew != (c.status == state.PlanDone) {
+				t.Errorf("the new version runs: %v after %s", d.runsNew, plans[0].Status)
+			}
+			if left, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*")); len(left) != 0 {
+				t.Errorf("nothing is left to carry on: %v", left)
+			}
+			if ev, err := l.db.FailoverEvents(context.Background(), "service:joplin", time.Time{}, 5); err != nil || len(ev) != 1 {
+				t.Errorf("its end is an event: %v %+v", err, ev)
+			}
+		})
+	}
+}
+
+// A rollback says the old version runs again only when it does: healthy, its containers running, on the image from before.
+func TestARollbackSaysWhetherTheOldVersionIsBack(t *testing.T) {
+	run := func(t *testing.T, setup func(l *localUpdate, c *localCompose)) (updateOutcome, string) {
+		l, c, _ := newLocalUpdate(t)
+		c.healthy = false
+		setup(l, c)
+		rep := &updateReport{}
+		var out, errb bytes.Buffer
+		if code := l.run(withReport(context.Background(), rep), "joplin", true, false, &out, &errb); code != 1 || len(rep.Outcomes) != 1 {
+			t.Fatalf("exit %d: %+v %s", code, rep.Outcomes, errb.String())
+		}
+		return rep.Outcomes[0], errb.String()
+	}
+	containers := func(app, db update.Running) func(*localUpdate, *localCompose) {
+		return func(l *localUpdate, _ *localCompose) {
+			l.updater.Running = func(_ context.Context, _, compose string) (update.Running, error) {
+				return map[string]update.Running{"joplin-app": app, "joplin-db": db}[compose], nil
+			}
+		}
+	}
+	old, other := update.Running{ImageID: "sha256:old", State: "running"}, update.Running{ImageID: "sha256:new", State: "running"}
+	o, text := run(t, containers(old, old))
+	if o.Result != updRolledBack || !strings.Contains(text, "it runs old again") || strings.Contains(text, "hermes-undone") {
+		t.Errorf("back: %+v\n%s", o, text)
+	}
+	for why, setup := range map[string]func(*localUpdate, *localCompose){
+		"joplin-app is not healthy":    func(_ *localUpdate, c *localCompose) { c.oldDown = true },
+		"joplin-app is exited":         containers(update.Running{ImageID: "sha256:old", State: "exited"}, old),
+		"joplin-db is not created":     containers(old, update.Running{}),
+		"joplin-app runs new, not old": containers(other, old),
+	} {
+		o, text := run(t, setup)
+		if o.Result != updFailed || !strings.Contains(o.Detail, why) || !strings.Contains(text, "is not back as it was ("+why) || strings.Contains(text, "runs old again") {
+			t.Errorf("want %q: %+v\n%s", why, o, text)
+		}
+	}
+	// what the new version wrote is named when the rollback moved it aside
+	_, text = run(t, func(l *localUpdate, c *localCompose) {
+		c.during = func(what string) error {
+			if what == "up" && !c.runsNew {
+				plans, _ := l.db.Plans(context.Background(), "service:joplin", 1)
+				return os.MkdirAll(filepath.Join(l.home, "docker/joplin/data/postgres.hermes-undone-"+strings.TrimPrefix(plans[0].ID, "update-")), 0o755)
+			}
+			return nil
+		}
+	})
+	if !strings.Contains(text, "what the new version wrote is in docker/joplin/data/postgres.hermes-undone-joplin-") {
+		t.Errorf("the data moved aside: %s", text)
 	}
 }
 

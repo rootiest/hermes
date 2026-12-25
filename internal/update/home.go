@@ -653,6 +653,8 @@ type Updater struct {
 	HealthEvery time.Duration
 	// Jobs are the CI job containers running on this host: a runner's update stops before the runner when one has started since the plan.
 	Jobs func(ctx context.Context) ([]string, error)
+	// Running is the container of a compose service in dir and its image, for BackAsBefore (nil: the health alone is judged).
+	Running func(ctx context.Context, dir, compose string) (Running, error)
 }
 
 // ComposeBackup is where an update that moves a compose file's tag keeps the file from before (beside its data archive).
@@ -727,7 +729,6 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	stamp := strings.TrimPrefix(id, "update-")
 	var steps []executor.Step
 	var project, paths []string
-	var waits []string
 	runner := false
 	for _, it := range items {
 		prev := imageref.Repo(it.Ref) + ":hermes-prev"
@@ -757,10 +758,19 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 			return nil
 		}})
 	}
-	steps = append(steps, s.Stop(first.Dir, project...)) // its undo starts the old version, on the restored data
+	stop := s.Stop(first.Dir, project...) // its undo starts the old version, on the restored data
+	stop.UndoFailed = true                // a stop that failed halfway leaves part of the project down
+	steps = append(steps, stop)
 	if len(paths) > 0 {
-		backup := s.BackupData(paths, archive)
-		backup.Undo = s.RestoreData(paths, archive, stamp).Do
+		backup, restore := s.BackupData(paths, archive), s.RestoreData(paths, archive, stamp)
+		backup.Undo = func(ctx context.Context) error {
+			// a start that failed halfway leaves containers running (the database, not the app), and one that runs keeps its data folder when
+			// the restore moves it aside: nothing is restored until the whole project is stopped
+			if err := stop.Do(ctx); err != nil {
+				return fmt.Errorf("stopping the project before its data is restored: %w", err)
+			}
+			return restore.Do(ctx)
+		}
 		steps = append(steps, backup)
 	}
 	for _, it := range items {
@@ -791,7 +801,39 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 		page := filepath.Join(u.Pages, first.Service)
 		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
+	steps = append(steps, u.healthWaits(items)...)
+	steps[len(steps)-1].Commit = true
+	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
+}
+
+// Withdraw takes an interrupted update of a project back without starting, stopping or restoring anything, for a home whose group another host
+// serves meanwhile: the compose files and tags name the images from before again and the maintenance page is down. The data stays as it is: a
+// failback replaces it with the serving host's. Safe to run twice.
+func (u Updater) Withdraw(ctx context.Context, planID string, items []HomeItem) error {
+	for _, it := range items {
+		as := tagAs(it.Ref)
+		switch {
+		case it.To != "":
+			if err := RestoreCompose(it.File, u.ComposeBackup(planID, it.File)); err != nil {
+				return err
+			}
+		case as != "":
+			if err := u.Tag(ctx, it.OldID, as); err != nil {
+				return err
+			}
+		}
+	}
+	if u.Pages == "" {
+		return nil
+	}
+	return removePage(filepath.Join(u.Pages, items[0].Service))
+}
+
+// healthWaits are the waits for the health of every image of one project, and of the containers started with them, each once.
+func (u Updater) healthWaits(items []HomeItem) []executor.Step {
 	tries, every := u.tries()
+	var steps []executor.Step
+	var waits []string
 	for _, it := range items {
 		if it.Health == "docker" {
 			if slices.Contains(waits, it.Container) {
@@ -809,8 +851,53 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 			}
 		}
 	}
-	steps[len(steps)-1].Commit = true
-	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
+	return steps
+}
+
+// BackAsBefore checks what an update that was rolled back left running: every container judged as the update judges the new version, then
+// each compose service of the project running, the updated ones on the image from before. The error says what is not.
+func (u Updater) BackAsBefore(ctx context.Context, items []HomeItem) error {
+	for _, w := range u.healthWaits(items) {
+		if err := w.Do(ctx); err != nil {
+			return err
+		}
+	}
+	if u.Running == nil {
+		return nil
+	}
+	old := map[string]string{} // compose service -> the image it ran before ("" for one the update does not change)
+	var project []string
+	for _, it := range items {
+		project = addAll(project, append([]string{it.Compose}, it.With...))
+		old[it.Compose] = it.OldID
+	}
+	for _, c := range project {
+		r, err := u.Running(ctx, items[0].Dir, c)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%s's container: %w", c, err)
+		case r.State != "running":
+			return fmt.Errorf("%s is %s", c, orNone(r.State))
+		case old[c] != "" && r.ImageID != old[c]:
+			return fmt.Errorf("%s runs %s, not %s", c, Short(r.ImageID), Short(old[c]))
+		}
+	}
+	return nil
+}
+
+// MovedAside are the data folders a rollback of the plan moved aside, to <path>.hermes-undone-<stamp>: none when it restored nothing (the
+// update failed before it had archived anything).
+func (u Updater) MovedAside(planID string, items []HomeItem) []string {
+	var out []string
+	for _, it := range items {
+		for _, p := range it.Paths {
+			d := p + ".hermes-undone-" + strings.TrimPrefix(planID, "update-")
+			if _, err := os.Lstat(filepath.Join(u.HomeDir, d)); err == nil {
+				out = addAll(out, []string{d})
+			}
+		}
+	}
+	return out
 }
 
 // addAll adds each of more to list that is not in it yet, in order.
@@ -843,18 +930,19 @@ func (u Updater) tries() (int, time.Duration) {
 }
 
 // Budget is how long the update of it may take, for the maintenance window that covers it (hermes #276; the window was a fixed 30 minutes for a
-// whole run): the pull (its 15 minute limit), the archive and a rollback's restore, and every health wait. follow adds the standby's pull of the
+// whole run): the pull (its 15 minute limit), the archive and a rollback's restore, and every health wait, asked again after a
+// rollback (BackAsBefore). follow adds the standby's pull of the
 // new image, which the home waits for.
 func (u Updater) Budget(it HomeItem, follow bool) time.Duration {
 	return u.BudgetAll([]HomeItem{it}, follow)
 }
 
-// BudgetAll is Budget for the images of one project updated together (PlanForAll): a pull and a health wait for each, one archive.
+// BudgetAll is Budget for the images of one project updated together (PlanForAll): a pull and the health waits for each, one archive.
 func (u Updater) BudgetAll(items []HomeItem, follow bool) time.Duration {
 	tries, every := u.tries()
 	d := 10 * time.Minute
 	for _, it := range items {
-		d += 15*time.Minute + time.Duration(1+len(it.Wait))*time.Duration(tries)*every
+		d += 15*time.Minute + 2*time.Duration(1+len(it.Wait))*time.Duration(tries)*every
 		if follow {
 			d += 15 * time.Minute
 		}

@@ -345,6 +345,9 @@ func TestAFailedCopyRollsBackEveryCopyAlreadyUpdated(t *testing.T) {
 	if hr < 0 || ar < 0 || ar < hr || w.log[len(w.log)-1] != "atlas: up old" {
 		t.Errorf("the copies are taken back in the reverse order, with their data: %v", w.log)
 	}
+	if strings.Contains(detail, "not back as it was") {
+		t.Errorf("Heracles runs the old version again: %s", detail)
+	}
 	plans, _ := w.copies["atlas"].db.Plans(ctx, "service:ntfy", 5)
 	kinds := map[string]string{}
 	for _, pl := range plans {
@@ -356,6 +359,29 @@ func TestAFailedCopyRollsBackEveryCopyAlreadyUpdated(t *testing.T) {
 	for _, c := range w.copies {
 		if _, held := replicate.Held(filepath.Join(c.data, "replicas"), "ntfy", time.Now()); held {
 			t.Errorf("%s: a clean rollback releases the hold", c.name)
+		}
+	}
+}
+
+// A copy that is not back as it was after its rollback makes the pair's update failed, whether or not a copy before it is taken back, and its
+// claim stays for the person who looks at it.
+func TestAPairSaysWhenACopyIsNotBackAfterItsRollback(t *testing.T) {
+	for host, taken := range map[string]bool{"atlas": false, "heracles": true} {
+		w := newPairWorld(t, "heracles")
+		ctx := context.Background()
+		p := w.run.plan(ctx, "ntfy")
+		w.copies[host].healthy, w.copies[host].oldHealthy = false, false
+		var out, errb bytes.Buffer
+		result, detail := w.run.apply(ctx, p, &out, &errb)
+		if result != updFailed || !strings.Contains(detail, "not back as it was (ntfy is not healthy") || !strings.Contains(detail, "needs a person") ||
+			strings.Contains(detail, "atlas taken back") != taken {
+			t.Errorf("%s: %s %s\n%s", host, result, detail, errb.String())
+		}
+		if w.copies["atlas"].running != "old" || w.copies["heracles"].running != "old" {
+			t.Errorf("%s: every copy runs the version from before: %v", host, w.log)
+		}
+		if _, held := w.copies[host].agent.claim("ntfy"); !held {
+			t.Errorf("%s: its claim stays until its time is up", host)
 		}
 	}
 }

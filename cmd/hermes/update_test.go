@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,110 @@ func TestAnUpdateThatNeverStartedIsNotResumed(t *testing.T) {
 	}
 	if _, err := os.Stat(pendingPath("a")); err == nil || strings.Contains(out.String(), "carrying on") {
 		t.Error("the file is dropped and nothing is carried on")
+	}
+}
+
+// An interrupted update of a group another host serves meanwhile is ended, not carried on: nothing is started here, the version from before is
+// named again, and the group has no plan left that would hold up its failback.
+func TestAnInterruptedUpdateOfAPromotedGroupIsEnded(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*state.DB, update.Updater, *localCompose, map[string]string, pendingUpdate) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		db, err := state.Open(filepath.Join(home, "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		c, tags := &localCompose{healthy: true}, map[string]string{"gitea/gitea:28": "gitea/gitea@sha256:new"}
+		u := update.Updater{Group: "a", HomeDir: home, Pages: filepath.Join(home, "pages"), HealthTries: 1,
+			Steps: &executor.Steps{Home: home, Compose: c, Root: updateRoot{&c.log}, Health: func(context.Context, string) (string, error) { return "healthy", nil }},
+			Pull:  func(context.Context, string) error { return nil },
+			Tag:   func(_ context.Context, image, ref string) error { tags[ref] = image; return nil }}
+		file := filepath.Join(home, "compose.yaml")
+		p := pendingOf("update-a-gitea-20261225T030000", []update.HomeItem{
+			{Service: "gitea", Compose: "gitea", Dir: "docker/gitea", Ref: "gitea/gitea:28", Container: "gitea", OldID: "sha256:old", From: "gitea/gitea@sha256:new", Health: "docker"},
+			{Service: "gitea", Compose: "cache", Dir: "docker/gitea", Ref: "valkey/valkey:9.0", Container: "cache", OldID: "sha256:c", From: "valkey/valkey@sha256:c2", Health: "docker",
+				File: file, Written: "valkey/valkey:9.0", To: "valkey/valkey:9.1"}})
+		names := u.PlanForAll(p.ID, p.all()).Names()
+		at := slices.IndexFunc(names, func(n string) bool { return strings.HasPrefix(n, "start ") })
+		if err := db.CreatePlan(ctx, state.Plan{ID: p.ID, Group: "a", Kind: "update", Steps: names, Created: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdatePlan(ctx, p.ID, at, state.PlanRunning, "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(p)
+		for f, text := range map[string]string{pendingPath("a"): string(b), filepath.Join(home, "pages", "gitea"): "Updating", file: "new", u.ComposeBackup(p.ID, file): "old"} {
+			os.MkdirAll(filepath.Dir(f), 0o700)
+			if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return db, u, c, tags, p
+	}
+	m, _ := loadManifestFromString(updateManifest)
+	resume := func(db *state.DB, u update.Updater) (int, string) {
+		var out, errb bytes.Buffer
+		code := resumeUpdate(ctx, m, "a", "atlas", u, &executor.Runner{DB: db}, func(string) {}, &out, &errb)
+		return code, out.String() + errb.String()
+	}
+
+	db, u, c, tags, p := setup(t)
+	db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "heracles", Epoch: 2, Since: time.Now()})
+	if code, text := resume(db, u); code != 0 || !strings.Contains(text, "heracles serves") {
+		t.Errorf("exit %d: %s", code, text)
+	}
+	if len(c.log) != 0 {
+		t.Errorf("no container and no data is touched: %v", c.log)
+	}
+	if tags["gitea/gitea:28"] != "sha256:old" {
+		t.Errorf("the tag names the image from before: %v", tags)
+	}
+	if b, _ := os.ReadFile(p.Items[1].File); string(b) != "old" {
+		t.Errorf("the compose file from before is back: %s", b)
+	}
+	for _, f := range []string{pendingPath("a"), filepath.Join(u.Pages, "gitea")} {
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("%s is still there", f)
+		}
+	}
+	if rec, _ := db.GetPlan(ctx, p.ID); rec.Status != state.PlanUndone {
+		t.Errorf("the plan has ended: %+v", rec)
+	}
+	if run, _ := db.RunningPlan(ctx, "a"); run != nil {
+		t.Errorf("a failback finds no plan running: %+v", run)
+	}
+
+	// one that cannot be put back stays as it is, to be tried again
+	db, u, c, _, p = setup(t)
+	db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "heracles", Epoch: 2, Since: time.Now()})
+	u.Tag = func(context.Context, string, string) error { return errors.New("no docker") }
+	if code, _ := resume(db, u); code != 1 || len(c.log) != 0 {
+		t.Errorf("exit %d after %v", code, c.log)
+	}
+	if rec, _ := db.GetPlan(ctx, p.ID); rec.Status != state.PlanRunning {
+		t.Errorf("the plan is kept: %+v", rec)
+	}
+	if _, err := os.Stat(pendingPath("a")); err != nil {
+		t.Errorf("the update is kept: %v", err)
+	}
+
+	// under the kill switch nothing changes
+	db, u, _, tags, p = setup(t)
+	db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "heracles", Epoch: 2, Since: time.Now()})
+	var out, errb bytes.Buffer
+	resumeUpdate(ctx, m, "a", "atlas", u, &executor.Runner{DB: db, KillSwitch: func() bool { return true }}, func(string) {}, &out, &errb)
+	if rec, _ := db.GetPlan(ctx, p.ID); rec.Status != state.PlanRunning || tags["gitea/gitea:28"] != "gitea/gitea@sha256:new" {
+		t.Errorf("under the kill switch: %+v %v", rec, tags)
+	}
+
+	// the home serves its group: the update is carried on
+	db, u, c, _, p = setup(t)
+	db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "atlas", Epoch: 3, Since: time.Now()})
+	resume(db, u)
+	if rec, _ := db.GetPlan(ctx, p.ID); rec.Status != state.PlanDone || strings.Join(c.log, ";") != "up gitea gitea,cache" {
+		t.Errorf("carried on from its start: %+v after %v", rec, c.log)
 	}
 }
 

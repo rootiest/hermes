@@ -284,7 +284,8 @@ func (u Updater) BudgetPair(p PairPlan) time.Duration {
 // RollbackPlanFor is the plan that takes one copy of a pair back from an update that committed (updateID's plan, healthy on the new version)
 // because a copy after it failed: stop its project, restore the data archived before the update (what the new version wrote is moved to
 // <path>.hermes-undone-<stamp>), put the compose file back or point the tag at the old image again, start the old version and wait until it is
-// healthy. The stop is its point of no return: undoing a rollback would start the new version again, so a failure after it needs a person.
+// healthy. The stop is its point of no return: undoing a rollback would start the new version again, so a failure after it needs a person. A stop
+// that itself fails starts what it stopped again, on the new version and its data, which nothing has touched.
 func (u Updater) RollbackPlanFor(id, updateID string, items []HomeItem) executor.Plan {
 	s := u.Steps
 	first := items[0]
@@ -303,7 +304,7 @@ func (u Updater) RollbackPlanFor(id, updateID string, items []HomeItem) executor
 			Undo: func(context.Context) error { return removePage(page) }})
 	}
 	stop := s.Stop(first.Dir, project...)
-	stop.Undo, stop.Commit = nil, true
+	stop.UndoFailed, stop.Commit = true, true
 	steps = append(steps, stop)
 	if len(paths) > 0 {
 		steps = append(steps, s.RestoreData(paths, archive, stamp))
@@ -326,24 +327,6 @@ func (u Updater) RollbackPlanFor(id, updateID string, items []HomeItem) executor
 		page := filepath.Join(u.Pages, first.Service)
 		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
-	tries, every := u.tries()
-	var waits []string
-	for _, it := range items {
-		if it.Health == "docker" {
-			if slices.Contains(waits, it.Container) {
-				continue
-			}
-			waits = append(waits, it.Container)
-		}
-		steps = append(steps, u.waitHealthy(it))
-	}
-	for _, it := range items {
-		for _, c := range it.Wait {
-			if !slices.Contains(waits, c) {
-				waits = append(waits, c)
-				steps = append(steps, s.WaitHealthy(c, tries, every))
-			}
-		}
-	}
+	steps = append(steps, u.healthWaits(items)...)
 	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update-rollback", Steps: steps}
 }

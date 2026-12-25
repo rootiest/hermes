@@ -16,7 +16,7 @@ import (
 const (
 	updApplied    = "applied"     // healthy on the new version (the commit), and the backups followed
 	updRolledBack = "rolled-back" // the new version did not get healthy: the old one runs again on its data from before
-	updFailed     = "failed"      // it failed and was not undone, or a backup did not follow: it needs a person
+	updFailed     = "failed"      // it failed and was not undone, or is not back as it was after its rollback, or a backup did not follow: it needs a person
 	updRefused    = "refused"     // not started: the kill switch, a plan running, a group not idle
 )
 

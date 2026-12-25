@@ -278,8 +278,8 @@ func TestAnUpdateThatIsNotHealthyRollsBack(t *testing.T) {
 	if res.Status != state.PlanUndone {
 		t.Fatalf("an unhealthy new version is undone: %+v", res)
 	}
-	// stop the new version, point the tag back, restore the data, start the old version
-	want := "up sha256:new,stop,tag gitea/gitea:28=sha256:old,restore,up sha256:old"
+	// stop the new version, point the tag back, restore the data with everything stopped, start the old version
+	want := "up sha256:new,stop,tag gitea/gitea:28=sha256:old,stop,restore,up sha256:old"
 	if got := strings.Join(f.log, ","); !strings.HasSuffix(got, want) {
 		t.Errorf("the rollback:\n got %s\nwant ...%s", got, want)
 	}
@@ -665,10 +665,10 @@ func TestIsDatabaseAndWhereItKeepsItsData(t *testing.T) {
 
 func TestTheBudgetCoversEveryHealthWait(t *testing.T) {
 	u := Updater{}
-	if got := u.Budget(HomeItem{}, false); got != 30*time.Minute {
-		t.Errorf("one service: pull 15m, archive and restore 10m, health 5m: %s", got)
+	if got := u.Budget(HomeItem{}, false); got != 35*time.Minute {
+		t.Errorf("one service: pull 15m, archive and restore 10m, health 5m, and 5m after a rollback: %s", got)
 	}
-	if got := u.Budget(HomeItem{Wait: []string{"db"}}, true); got != 50*time.Minute {
+	if got := u.Budget(HomeItem{Wait: []string{"db"}}, true); got != 60*time.Minute {
 		t.Errorf("with a sidecar's health wait and the standby's pull: %s", got)
 	}
 }

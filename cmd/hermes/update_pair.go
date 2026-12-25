@@ -57,6 +57,8 @@ type pairApplied struct {
 	Status string `json:"status"`
 	Error  string `json:"error,omitempty"`
 	Output string `json:"output,omitempty"`
+	// NotBack: its update was rolled back (PlanUndone), but the copy is not back as it was (Error says what is not) and needs a person.
+	NotBack bool `json:"not_back,omitempty"`
 }
 
 const pairRefused = "refused"
@@ -236,7 +238,7 @@ func updatesOf(items []update.HomeItem) []update.HomeItem {
 }
 
 func (a *pairAgent) record(ctx context.Context, db *state.DB, service, detail string) {
-	_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: update.LocalGroup(service), At: a.now().UTC(), Kind: "update", Detail: detail})
+	_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: a.now().UTC(), Kind: "update", Detail: detail})
 }
 
 // prepare readies the copy for the pair's update before any copy changes: the service is claimed for the pair, the host's maintenance window
@@ -434,7 +436,8 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 	record := func(detail string) { a.record(ctx, db, req.Service, detail+" (pair update "+req.Pair+")") }
 	var out bytes.Buffer
 	// the coordinator reports the pair as one; this copy's own outcome is not reported again
-	applyOne(withReport(ctx, nil), a.updater, runner, record, filepath.Join(a.data, localPendingPrefix+req.Service+".json"), pendingOf(id, items), &out, &out)
+	rep := &updateReport{}
+	applyOne(withReport(ctx, rep), a.updater, runner, record, filepath.Join(a.data, localPendingPrefix+req.Service+".json"), pendingOf(id, items), &out, &out)
 	ans := pairApplied{Plan: id, Output: out.String()}
 	rec, err := db.GetPlan(ctx, id)
 	switch {
@@ -444,6 +447,9 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 		ans.Status, ans.Error = pairRefused, strings.TrimSpace(out.String())
 	default:
 		ans.Status, ans.Error = rec.Status, rec.Error
+		if n := len(rep.Outcomes); rec.Status == state.PlanUndone && n > 0 && rep.Outcomes[n-1].Result == updFailed {
+			ans.NotBack, ans.Error = true, rep.Outcomes[n-1].Detail
+		}
 	}
 	return ans, nil
 }
@@ -473,7 +479,8 @@ func (a *pairAgent) rollback(ctx context.Context, req api.PairRequest) (pairAppl
 	} else if rec == nil || rec.Status != state.PlanDone {
 		return pairApplied{}, fmt.Errorf("the update %s did not commit here: there is nothing to take back", upd)
 	}
-	res, err := (&executor.Runner{DB: db, KillSwitch: a.killed}).Run(ctx, a.updater.RollbackPlanFor(id, upd, items))
+	// as applyOne: once started it runs to its end
+	res, err := (&executor.Runner{DB: db, KillSwitch: a.killed}).Run(context.WithoutCancel(ctx), a.updater.RollbackPlanFor(id, upd, items))
 	if err != nil {
 		return pairApplied{Plan: id, Status: pairRefused, Error: err.Error()}, nil
 	}
@@ -602,7 +609,7 @@ func (r *pairRun) plan(ctx context.Context, service string) update.PairPlan {
 //  2. compare what was pulled: every copy must hold the image it planned, and the copies that share an image the same registry digest.
 //  3. update each copy that changes, receivers first, the source last, each with its own archive, health check and rollback.
 //  4. on a copy that does not commit: when it rolled itself back (or never started), take back every copy already updated, newest first, with
-//     its data. When its end is not known (the host stopped answering, its rollback failed) the copies before it are left on the new version:
+//     its data; when it is not back as it was after its rollback, the pair's update has failed all the same. When its end is not known (the host stopped answering, its rollback failed) the copies before it are left on the new version:
 //     a receiver that runs a newer version than its source is safe (it migrates what the source feeds it), the reverse is not, and a person
 //     must look at the copy first.
 //  5. release every copy (the claims, holds and windows), except after a failure that needs a person: they then end by themselves at the
@@ -693,7 +700,10 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 			return end(updFailed, why+left+": needs a person")
 		}
 		if len(updated) == 0 {
-			release(false)
+			release(ap.NotBack)
+			if ap.NotBack {
+				return end(updFailed, why+": needs a person")
+			}
 			if ap.Status == pairRefused {
 				return end(updRefused, why)
 			}
@@ -722,7 +732,10 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 			release(true)
 			return end(updFailed, why+"; taking back the copies already updated failed: needs a person")
 		}
-		release(false)
+		release(ap.NotBack)
+		if ap.NotBack {
+			return end(updFailed, why+fmt.Sprintf("; %s taken back; %s needs a person", strings.Join(updated, " and "), c.Host))
+		}
 		return end(updRolledBack, why+fmt.Sprintf("; %s taken back", strings.Join(updated, " and ")))
 	}
 	release(false)

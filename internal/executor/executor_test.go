@@ -92,6 +92,34 @@ func TestAFailedStepUndoesTheOnesBefore(t *testing.T) {
 	}
 }
 
+// A step that can fail with part of its work done has its own undo run too, first; one that fails leaves the rest for a person, and once the
+// point of no return has passed it is not undone either.
+func TestAFailedStepThatSaysSoIsUndoneToo(t *testing.T) {
+	r, _ := runner(t)
+	run := func(w *world, commitBefore bool) Result {
+		first, stop := w.step("page up", true), w.step("stop", true)
+		first.Commit, stop.UndoFailed = commitBefore, true
+		res, err := r.Run(context.Background(), Plan{Group: "a", Kind: "update", Steps: []Step{first, stop, w.step("start", true)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	broken, gone := errors.New("half stopped"), errors.New("cannot start")
+	w := &world{fail: map[string]error{"stop": broken}}
+	if res := run(w, false); res.Status != state.PlanUndone || strings.Join(w.did, ",") != "page up,undo stop,undo page up" {
+		t.Errorf("%+v: %v", res, w.did)
+	}
+	w = &world{fail: map[string]error{"stop": broken, "undo stop": gone}}
+	if res := run(w, false); res.Status != state.PlanFailed || !errors.Is(res.Err, broken) || !errors.Is(res.Err, gone) || strings.Join(w.did, ",") != "page up" {
+		t.Errorf("its undo fails: %+v: %v", res, w.did)
+	}
+	w = &world{fail: map[string]error{"stop": broken}}
+	if res := run(w, true); res.Status != state.PlanFailed || strings.Join(w.did, ",") != "page up" {
+		t.Errorf("past the point of no return: %+v: %v", res, w.did)
+	}
+}
+
 func TestAStepWithoutUndoIsSkippedWhenUndoing(t *testing.T) {
 	r, _ := runner(t)
 	w := &world{fail: map[string]error{"c": errors.New("no")}}

@@ -365,13 +365,21 @@ home:
   `1 failed` or `1 not read` when there are any), so nothing a backup left undone is hidden. An `UNKNOWN` for another image (a service the home
   does not run) is counted but does not fail the run. The host's maintenance window is open meanwhile, so notices below critical are held:
   sized to the job (#276), it is opened, or extended, before each service for that service's budget (the pull's 15 minutes, 10 for the archive
-  and a rollback's restore, every health wait, and 15 for the standby's pull), so a long run never outlives it and a run that dies leaves one that
+  and a rollback's restore, every health wait, once more after a rollback, and 15 for the standby's pull), so a long run never outlives it and a run that dies leaves one that
   ends by itself within a service's budget. A window the owner opened is left as it is; the run's own is closed when the run ends.
 - *The rollback* is the plan's undo, when any step before the commit fails (a pull, or a new version that is not healthy in 5 minutes): stop the
-  new version, point the tag at the old image again, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
+  new version, point the tag at the old image again, stop the whole project, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
   is moved aside to `<path>.hermes-undone-<plan>`, kept for a person), start the old version and take the page down. Restoring the data is what makes a rollback possible after a migration (the
   Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run stops at
   the first rollback or failure, and a standby that did not follow stops it too.
+- *A start or a stop that fails halfway.* A `docker compose up` that fails can leave part of the project running (the database, not the app), and
+  a container that runs keeps its data folder when the restore moves it aside. So the project is stopped right before the restore, whatever
+  failed, and nothing is restored when that stop fails: the update then ends failed and needs a person, the maintenance page still up. A `docker
+  compose stop` that fails can leave part of the project down: the project is started again, the data untouched. Taking back a copy of a live pair
+  does the same when its stop fails. An update that has begun runs to its end, forward or back: nothing cancels it between its steps.
+- *Back as it was.* After a rollback the project is judged as the new version was: every health check, then each of its containers running, the
+  updated ones on the image from before. Only then does the update say that the old version runs again (`rolled back`). When one of them does not,
+  the service is reported as failed, with what is not as it was, and needs a person.
 - *Healthy* is the container's Docker healthcheck (Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist), else the service's `health.http`: a
   public URL, fetched at the home's public address through Caddy (as a failback's verify is), that must answer 200 (Memos `notes.rootiest.com/healthz`,
   Kutt `rootiest.link/api/v2/health`, Portainer the Caddy health route `/.well-known/rootiest-health`). A service with neither is `NOHEALTH` and
@@ -381,7 +389,9 @@ home:
   service that offers nothing better.
 - *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while a plan of the group runs on the home (a
   receive), or after one failed. An update a crash interrupted is carried on first, as it was planned (`~/.local/share/hermes/update-<group>.json`
-  holds it until its plan ends). Every outcome is a failover event (`update`).
+  holds it until its plan ends). When another host serves the group by then, the next `hermes update` on the home ends it instead, starting nothing: the compose
+  file and tags name the images from before again, the maintenance page is down, the data is left for the failback to replace, and the plan is recorded
+  as undone, so that it does not hold up the failback. Every outcome is a failover event (`update`).
 - *Not needed:* telling the decider. It asks to promote only when all three checks fail, one of them `tailscale ping` to the home, and recreating
   a service never takes the host off the tailnet.
 
@@ -556,7 +566,8 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
      the new version again), so a rollback that fails after it needs a person, and the service's failed plan holds it there. When the copy's end
      is **not known** (its host stopped answering, or its own rollback failed), the copies before it are left on the new version: a receiver
      ahead of its source is safe whatever the source ends on, a person must look at that copy first, and the claims, the hold and the windows
-     stay until their time is up.
+     stay until their time is up. They stay too when the copy rolled itself back but is not back as it was: the copies before it are taken back,
+     and the pair's update is reported as failed.
   5. **Release** every copy: the claim, the hold and the window end, and the replica's next install (within its schedule) carries the source's
      data, now of the new version, to the receivers.
 - *The channel* is the signed `POST /v1/update/pair` ([api.md](../api.md)), the request a group's home already makes to have its backups follow an

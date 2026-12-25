@@ -93,7 +93,9 @@ grep -v '^[[:space:]]*\(#\|$\)' "$job/services" | while read -r id spaths; do
     continue
   fi
   rm -rf "$out"
-  if ! timeout -k 30 "$t_restore" restic restore "$snap" --target "$out" --include "$f" --verify > "$stage/restore.out" 2>&1; then
+  # --include takes a pattern: escaped, the path matches only itself
+  only=$(printf '%s\n' "$f" | sed 's/[\\*?[]/\\&/g')
+  if ! timeout -k 30 "$t_restore" restic restore "$snap" --target "$out" --include "$only" --verify > "$stage/restore.out" 2>&1; then
     item "$id" "$kind" "$f" failed "restore: $(tail -n 1 "$stage/restore.out")"
     continue
   fi
@@ -101,16 +103,17 @@ grep -v '^[[:space:]]*\(#\|$\)' "$job/services" | while read -r id spaths; do
   case "$kind:$f" in
     sqlite:*.sql)
       rm -f "$out.db"
+      # -safe: a dump only fills its database (defensive off: that includes virtual tables, which a dump writes into the schema table);
       # -bail: the first error ends the load with a non-zero status (a load cut short by the time limit has one too)
-      if ! timeout -k 30 "$t_restore" sqlite3 -bail "$out.db" < "$r" > "$stage/load.out" 2>&1; then
+      if ! timeout -k 30 "$t_restore" sqlite3 -safe -bail -cmd '.dbconfig defensive off' "$out.db" < "$r" 2> "$stage/load.out" > /dev/null; then
         item "$id" "$kind" "$f" failed "loading the dump: $(head -n 1 "$stage/load.out")"
       else
-        q=$(sqlite3 "$out.db" 'PRAGMA quick_check' 2>&1 | head -n 1)
+        q=$(timeout -k 30 "$t_restore" sqlite3 -safe "$out.db" 'PRAGMA quick_check' 2>&1 | head -n 1)
         if [ "$q" = ok ]; then item "$id" "$kind" "$f" ok; else item "$id" "$kind" "$f" failed "quick_check: $q"; fi
       fi
       rm -f "$out.db" ;;
     sqlite:*)
-      q=$(sqlite3 "$r" 'PRAGMA quick_check' 2>&1 | head -n 1)
+      q=$(timeout -k 30 "$t_restore" sqlite3 -safe "$r" 'PRAGMA quick_check' 2>&1 | head -n 1)
       if [ "$q" = ok ]; then item "$id" "$kind" "$f" ok; else item "$id" "$kind" "$f" failed "quick_check: $q"; fi ;;
     dump:*.sql)
       if tail -n 5 "$r" | grep -q 'PostgreSQL database cluster dump complete'; then item "$id" "$kind" "$f" ok

@@ -6,6 +6,7 @@ package manifest
 import (
 	"crypto/ed25519"
 	"fmt"
+	"slices"
 
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 )
@@ -48,6 +49,34 @@ func (m *Manifest) validateHostKeys(add func(string, string, ...any)) {
 				continue
 			}
 			owner[k] = name
+		}
+	}
+}
+
+// validateSignedReads checks that every host that copies from one that requires signed reads can sign: a host without a key would get no copy, or no failback.
+func (m *Manifest) validateSignedReads(add func(string, string, ...any)) {
+	for _, name := range sortedKeys(m.Hosts) {
+		if !m.Hosts[name].RequireSignedReads {
+			continue
+		}
+		where := "hosts." + name + ".require_signed_reads"
+		for _, id := range sortedKeys(m.Services) {
+			s := m.Services[id]
+			from, to := s.ReplicaHosts()
+			if from != name || s.Replica.Mode == ModeOff {
+				continue
+			}
+			for _, h := range to {
+				if h != name && len(m.Hosts[h].Keys) == 0 {
+					add(where, "%s keeps a copy of %s and has no keys: it could not read it", h, id)
+				}
+			}
+		}
+		for _, id := range sortedKeys(m.FailoverGroups) {
+			g := m.FailoverGroups[id]
+			if g.Receive != nil && slices.Contains(g.Backups, name) && len(m.Hosts[g.Home].Keys) == 0 {
+				add(where, "%s is the home of group %s and has no keys: it could not take its data back from here", g.Home, id)
+			}
 		}
 	}
 }

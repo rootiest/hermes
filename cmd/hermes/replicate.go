@@ -315,6 +315,7 @@ func runReplicateSync(ctx context.Context, manifestPath, host, statePath, owner,
 	}
 	defer db.Close()
 	f.State = db
+	f.Sign = replicaSigner(m, self)
 	f.Logf = func(format string, a ...any) { fmt.Fprintf(stderr, format+"\n", a...) }
 	run, err := f.SyncTree(ctx, service, tree, opt)
 	if err != nil {

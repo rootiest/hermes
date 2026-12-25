@@ -51,7 +51,7 @@ func (s *Server) replicaStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // fallbackOnly identifies the caller and lets it through only when it is a host the manifest names as one of the service's fallbacks. Everyone else, a device
-// included, and every service this host does not snapshot, gets the same refusal, so the answer reveals nothing.
+// included, and every service this host does not snapshot, gets the same refusal, so the answer reveals nothing. A fallback's signature is checked then.
 func (s *Server) fallbackOnly(w http.ResponseWriter, r *http.Request, src ReplicaSource, service string) bool {
 	id, ok := s.caller(w, r)
 	if !ok {
@@ -62,7 +62,7 @@ func (s *Server) fallbackOnly(w http.ResponseWriter, r *http.Request, src Replic
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
 		return false
 	}
-	return true
+	return s.signedRead(w, r, id.Name)
 }
 
 // replicaSource is the source a route serves: this host's replicas, or what it lends during a failback. A nil source refuses everything.

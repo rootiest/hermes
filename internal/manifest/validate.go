@@ -241,6 +241,7 @@ func (m *Manifest) Validate() error {
 	m.validateNetProbe(add)
 	m.validatePlatform(add)
 	m.validateHostKeys(add)
+	m.validateSignedReads(add)
 
 	seenBackup := map[string]string{}
 	for _, name := range sortedKeys(m.Hosts) {

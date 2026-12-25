@@ -135,6 +135,7 @@ func lastCopy(m *manifest.Manifest, group, self, home string, db *state.DB, sign
 			return fmt.Errorf("this host keeps no replica of %s", service)
 		}
 		f.State = db
+		f.Sign = sign
 		f.Logf = log.Printf
 		// a second of slack: the owner's clock and this host's
 		return f.InstallNow(ctx, service, asked.Add(-time.Second), replicate.TreeOptions{Apply: true, Large: true})

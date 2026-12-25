@@ -231,3 +231,30 @@ func TestTheVerifierChecksTheRequestWasSignedForItself(t *testing.T) {
 		t.Errorf("signed for heracles, checked by iolaus: %v", err)
 	}
 }
+
+func TestRememberedNoncesAreNotGoneThroughOnEveryRequest(t *testing.T) {
+	r := newRig(t)
+	verify := func() {
+		t.Helper()
+		if err := r.v.Verify(r.signed(r.a, "atlas", "heracles", "/v1/notify", nil, r.now), nil, "atlas"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verify()
+	r.v.nonces["old"] = t0.Add(-time.Second)
+	r.now = t0.Add(pruneEvery - time.Second)
+	if verify(); len(r.v.nonces) != 3 {
+		t.Errorf("within %s nothing is gone through: %d remembered", pruneEvery, len(r.v.nonces))
+	}
+	r.now = t0.Add(pruneEvery)
+	if verify(); len(r.v.nonces) != 3 {
+		t.Errorf("after it the old one is dropped: %d remembered", len(r.v.nonces))
+	}
+	// a clock set back does not stop it until the clock is where it was
+	r.v.nonces["old"] = t0.Add(-3 * time.Hour)
+	r.now = t0.Add(-2 * time.Hour)
+	verify()
+	if _, ok := r.v.nonces["old"]; ok {
+		t.Error("after the clock was set back the old ones are kept")
+	}
+}

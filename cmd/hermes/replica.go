@@ -168,7 +168,7 @@ func replicaFallbackFor(m *manifest.Manifest, self, home string) *replicate.Fall
 		if !mine {
 			continue
 		}
-		svc := replicate.FallbackService{Name: id, Mode: s.Replica.Mode, Every: defaultReplicaEvery,
+		svc := replicate.FallbackService{Name: id, Mode: s.Replica.Mode, Every: defaultReplicaEvery, Owner: from,
 			OwnerURL: "http://" + net.JoinHostPort(m.Hosts[from].Tailnet, strconv.Itoa(api.DefaultPort))}
 		if svc.Mode == "" {
 			svc.Mode = manifest.ModeDryRun
@@ -372,6 +372,7 @@ func startReplicaFallback(ctx context.Context, m *manifest.Manifest, self, home 
 		return nil, nil, func() {}
 	}
 	f.State = db
+	f.Sign = replicaSigner(m, self)
 	sctx, cancel := context.WithCancel(ctx)
 	sh := &replicate.Shadow{State: db, Subjects: shadowSubjects(f, nicknameOf(m, self)), Started: time.Now(), Logf: log.Printf}
 	var wg sync.WaitGroup

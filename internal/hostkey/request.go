@@ -119,7 +119,12 @@ type Verifier struct {
 
 	mu     sync.Mutex
 	nonces map[string]time.Time // seen nonce -> when it can be forgotten
+	pruned time.Time            // when nonces was last gone through for those
 }
+
+// pruneEvery is how often the remembered nonces are gone through for those that can be forgotten. Not on every request: a tree's copy is a signed request per
+// file, and going through all of them each time would make every file cost more than the one before.
+const pruneEvery = 30 * time.Second
 
 func (v *Verifier) now() time.Time {
 	if v.Now != nil {
@@ -162,9 +167,12 @@ func (v *Verifier) Verify(req *http.Request, body []byte, caller string) error {
 	if v.nonces == nil {
 		v.nonces = map[string]time.Time{}
 	}
-	for n, until := range v.nonces {
-		if now.After(until) {
-			delete(v.nonces, n)
+	if d := now.Sub(v.pruned); d >= pruneEvery || d < 0 { // before it: the clock was set back
+		v.pruned = now
+		for n, until := range v.nonces {
+			if now.After(until) {
+				delete(v.nonces, n)
+			}
 		}
 	}
 	key := caller + "/" + h.nonce

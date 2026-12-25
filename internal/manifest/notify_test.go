@@ -295,6 +295,49 @@ func TestHostKeys(t *testing.T) {
 	}
 }
 
+func TestSignedReadsNeedAKeyOnEveryHostThatCopies(t *testing.T) {
+	const ka = `"ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="`
+	const kb = `"ed25519:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="`
+	y := func(aHost, bHost, mode, receive string) string {
+		return `version: 1
+hosts:
+  a: {tailnet: 100.64.0.1, role: worker, edge: true` + aHost + `}
+  b: {tailnet: 100.64.0.2, role: witness, edge: true, promoted_marker: docker/standby/PROMOTED` + bHost + `}
+failover_groups:
+  g: {home: a, backups: [b]` + receive + `}
+services:
+  s:
+    compose: docker/s
+    home: a
+    fallbacks: [b]
+    failover: g
+    data: [{path: docker/s/s.db, kind: sqlite}]
+    replica: {mode: ` + mode + `, schedule: "every 5m"}
+`
+	}
+	const req, recv = ", require_signed_reads: true", ", receive: {}"
+	keys := func(k string) string { return ", keys: [" + k + "]" }
+	for name, c := range map[string]struct{ y, want string }{
+		"off, no keys":                        {y("", "", "on", recv), ""},
+		"the owner requires, the copy signs":  {y(req, keys(kb), "on", recv), ""},
+		"the owner requires, no key":          {y(req, "", "on", recv), "hosts.a.require_signed_reads: b keeps a copy of s and has no keys"},
+		"a replica that is off":               {y(req, "", `"off"`, recv), ""},
+		"the backup requires, the home signs": {y(keys(ka), req, "on", recv), ""},
+		"the backup requires, no key":         {y("", req, "on", recv), "hosts.b.require_signed_reads: a is the home of group g and has no keys"},
+		"a group that is never received":      {y("", req, "on", ""), ""},
+		"both":                                {y(req+keys(ka), req+keys(kb), "on", recv), ""},
+	} {
+		m := parse(t, c.y)
+		err := m.Validate()
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+	if m := parse(t, y(req, keys(kb), "on", recv)); !m.Hosts["a"].RequireSignedReads || m.Hosts["b"].RequireSignedReads {
+		t.Error("the switch is a host's own, and off unless it is set")
+	}
+}
+
 func TestMattermostButtonsNeedTheirServerAndWhoMayPress(t *testing.T) {
 	const uid, uid2 = "abcdefghijklmnopqrstuvwxyz", "0123456789abcdefghijklmnop"
 	mm := func(extra string) string {

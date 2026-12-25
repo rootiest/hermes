@@ -176,7 +176,7 @@ func TestReplicaFallbackForBuildsWhatThisHostComparesWithTheOldPull(t *testing.T
 		by[s.Name] = i
 	}
 	ti, k := f.Services[by["tinyauth"]], f.Services[by["kutt"]]
-	if ti.Mode != manifest.ModeDryRun || ti.Every != 7*time.Minute || ti.OwnerURL != "http://100.64.0.1:8421" {
+	if ti.Mode != manifest.ModeDryRun || ti.Every != 7*time.Minute || ti.OwnerURL != "http://100.64.0.1:8421" || ti.Owner != "atlas" {
 		t.Errorf("defaults: %+v", ti)
 	}
 	if ti.InstalledStamp != filepath.Join(home, "docker/standby/LAST_SNAPSHOT") {

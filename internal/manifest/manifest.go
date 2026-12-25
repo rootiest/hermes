@@ -133,6 +133,9 @@ type Host struct {
 	SecretReaders []string `yaml:"secret_readers,omitempty"`
 	// ComposeExceptions excuse this host from host-wide rules of the compose standard (H1), or every project on it from one, each with a reason.
 	ComposeExceptions []ComposeException `yaml:"compose_exceptions,omitempty"`
+	// RequireSignedReads makes this host's Hermes refuse a read of a replica or of a lent copy that the asking host did not sign (docs/security.md). Off, it
+	// serves them and logs the ones that are not signed.
+	RequireSignedReads bool `yaml:"require_signed_reads,omitempty"`
 }
 
 // BackupJob is the restic job's own part: the directories it backs up (each also mounted into its container at its own path) and the restic

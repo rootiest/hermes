@@ -56,11 +56,31 @@ func TestAPromotionStopsADatabaseInstallUnderWay(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		return nil
 	}
-	in.Start = func(ctx context.Context) error { calls += "start"; return ctx.Err() }
+	in.Start = func(ctx context.Context) error {
+		if ctx.Err() == nil {
+			calls += "start"
+		}
+		return ctx.Err()
+	}
 	w.newGeneration("S3", `INSERT INTO users VALUES (4,'d')`)
 	w.fb.Tick(bg)
 	if n := users(t, w.standby); n != 3 || calls != "stop start" {
 		t.Errorf("not replaced, and started again: %d users, %s", n, calls)
+	}
+}
+
+// A move sets the marker itself before it installs the home's last copy: that install is not stopped by it, however long it takes.
+func TestAMovesOwnMarkerDoesNotStopItsLastCopy(t *testing.T) {
+	w, in := installWorld(t)
+	w.fb.PromotedGrace = 20 * time.Millisecond
+	in.Promoted = func() bool { return true }
+	w.newGeneration("S2", `INSERT INTO users VALUES (3,'c')`)
+	w.transit = func(_ http.Header, b []byte) []byte {
+		time.Sleep(200 * time.Millisecond)
+		return b
+	}
+	if err := w.fb.InstallNow(bg, "svc", time.Time{}, replicate.TreeOptions{}); err != nil || users(t, w.standby) != 3 {
+		t.Errorf("installed whole: %v", err)
 	}
 }
 

@@ -525,8 +525,6 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 	if why, held := Held(f.Dir, s.Name, f.now()); held {
 		return errors.New("not installing: " + why)
 	}
-	in := *s.Install
-	in.Promoted, s.Install = nil, &in // the marker is the move's own
 	started := f.now()
 	var idx Index
 	if _, err := f.getJSON(ctx, s, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {

@@ -274,3 +274,35 @@ func TestAnUpdateCarriedOnAfterARebootStopsTheProjectFirst(t *testing.T) {
 		}
 	}
 }
+
+// An update cut off between two health waits judges every container again: the one found healthy before was started again since.
+func TestAnUpdateCarriedOnJudgesEveryContainerAgain(t *testing.T) {
+	ctx := context.Background()
+	p, u, r, _ := newProject(t)
+	it := appItem
+	it.Wait = []string{"db"}
+	health := u.Steps.Health
+	u.Steps.Health = func(ctx context.Context, c string) (string, error) {
+		if c == "db" {
+			return "healthy", nil
+		}
+		return health(ctx, c)
+	}
+	plan := u.PlanFor("update-notes-1", it)
+	last := len(plan.Steps) - 1
+	for _, s := range plan.Steps[:last] {
+		if err := s.Do(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.DB.CreatePlan(ctx, state.Plan{ID: plan.ID, Group: plan.Group, Kind: plan.Kind, Steps: plan.Names(), Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DB.UpdatePlan(ctx, plan.ID, last, state.PlanRunning, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.healthy = false // the new version does not get healthy a second time
+	if res, err := r.Run(ctx, plan); err != nil || res.Status != state.PlanUndone || p.runs() != oldRuns || !NewVersionFailed(res.Step) {
+		t.Errorf("%v %+v: %s after %v", err, res, p.runs(), p.log)
+	}
+}

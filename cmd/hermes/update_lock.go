@@ -22,7 +22,7 @@ const updateLockName = "update.lock"
 
 func updateLockPath() string { return filepath.Join(dataDir(), updateLockName) }
 
-// updateLockWait bridges another process that only looks whether the lock is free (updateInProgress).
+// updateLockWait bridges another process that only looks whether the lock is free (interruptedUpdates).
 const updateLockWait = time.Second
 
 var errUpdateBusy = errors.New("another update runs on this host")

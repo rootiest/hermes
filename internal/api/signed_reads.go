@@ -86,6 +86,6 @@ func (l *readSignatures) note(host, path string, err error, refuse bool, now tim
 	if refuse {
 		done = "refused"
 	}
-	log.Printf("api: %s %d replica read(s) from %s without a good signature, the last %s: %v", done, c.n, host, path, err)
+	log.Printf("api: %s %d replica read(s) from %s without a good signature, the last %q: %v", done, c.n, host, path, err)
 	c.logged, c.n = now, 0
 }

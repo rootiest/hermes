@@ -111,7 +111,7 @@ func TestWithoutTheSwitchEveryReadIsServedAndWhatIsNotSignedIsLogged(t *testing.
 			}
 		}
 	}
-	if got := logged.String(); strings.Count(got, "\n") != 2 || !strings.Contains(got, "served 1 replica read(s) from heracles without a good signature, the last /v1/replica/svc: the request is not signed") {
+	if got := logged.String(); strings.Count(got, "\n") != 2 || !strings.Contains(got, "served 1 replica read(s) from heracles without a good signature, the last \"/v1/replica/svc\": the request is not signed") {
 		t.Errorf("one line for the unsigned and one for the refusable signatures: %q", got)
 	}
 }

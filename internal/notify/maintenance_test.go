@@ -104,3 +104,12 @@ func TestHeldMessageIsNotQueuedForRetry(t *testing.T) {
 		t.Fatalf("a held message is gone for good, not retried: %v, %v", due, err)
 	}
 }
+
+// How a deploy ended is what the owner is waiting for, during a window too.
+func TestMaintenanceLetsNoHoldThrough(t *testing.T) {
+	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("")}, nil)
+	inWindow(r, "x")
+	if rc := r.send(Message{Body: "the deploy is done", Severity: "notice", NoHold: true}); rc.Status != state.NotifyDelivered || len(r.sink.Deliveries()) != 1 {
+		t.Fatalf("%+v", rc)
+	}
+}

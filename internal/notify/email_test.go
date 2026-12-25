@@ -393,6 +393,53 @@ func TestEngineSendsEmail(t *testing.T) {
 	}
 }
 
+// The link of a message is a button, and a line of its own in the text, once: the body names it too, for the kinds that show only a body.
+func TestEmailLink(t *testing.T) {
+	link := "https://hermes.example.org/r/abc?x=1&y=2"
+	send := func(m Message) (subject, plain, html string) {
+		t.Helper()
+		s, tc := startSMTP(t, true, false)
+		if err := emailAdapter(tc).Send(context.Background(), s.endpoint(), "app-password-1", m); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		msg, err := mail.ReadMessage(strings.NewReader(s.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := mailParts(t, msg)
+		return msg.Header.Get("Subject"), parts["text/plain"], parts["text/html"]
+	}
+	m := Message{Source: "h1/release", Severity: manifest.SeverityWarn, Title: "Approve deploy abc1234?", Body: "To atlas, heracles.\n" + link, Link: link, LinkLabel: "Open the approval page"}
+	subject, plain, h := send(m)
+	if subject != "Approve deploy abc1234?" {
+		t.Errorf("a question is not tagged a warning: %q", subject)
+	}
+	if plain != "To atlas, heracles.\n\nOpen the approval page: "+link+"\n\n-- \nh1/release · warn\n" {
+		t.Errorf("text:\n%s", plain)
+	}
+	button := `<a href="https://hermes.example.org/r/abc?x=1&amp;y=2" class="btn"`
+	if !strings.Contains(h, button) || !strings.Contains(h, ">Open the approval page</a>") || strings.Count(h, "/r/abc") != 1 {
+		t.Errorf("html:\n%s", h)
+	}
+	// no label, a line that says more than the link, and buttons after it
+	m.LinkLabel, m.Severity, m.Title = "", manifest.SeverityCritical, ""
+	m.Body = link + "\nor see " + link + " later"
+	m.Rendered = []RenderedAction{{Label: "Allow", Confirm: "https://h2.example/confirm"}}
+	subject, plain, h = send(m)
+	if subject != "[CRITICAL] or see "+link+" later" || !strings.HasPrefix(plain, "or see "+link+" later\n\nOpen the page: "+link+"\nAllow: https://h2.example/confirm\n") {
+		t.Errorf("%q:\n%s", subject, plain)
+	}
+	if strings.Count(h, `class="btn"`) != 2 || !strings.Contains(h, ">Open the page</a>") {
+		t.Errorf("html:\n%s", h)
+	}
+	// without a link nothing changes
+	if subject, plain, h = send(Message{Severity: manifest.SeverityWarn, Title: "disk", Body: "full\n" + link}); subject != "[warn] disk" || !strings.HasPrefix(plain, "full\n"+link) || strings.Contains(h, `class="btn"`) {
+		t.Errorf("%q:\n%s", subject, plain)
+	}
+}
+
 // A mail server that takes the connection and then says nothing must not use up the time of what comes after it.
 func TestAMailServerThatHangsLeavesTimeForTheNextNotifier(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

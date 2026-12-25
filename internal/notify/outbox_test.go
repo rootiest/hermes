@@ -245,3 +245,46 @@ func TestMessagesGetAnIdAndARepeatIsRecognised(t *testing.T) {
 		t.Errorf("%+v %+v", failed, retry)
 	}
 }
+
+// A queued message keeps its link and its end, in the row the schema already has, and is dropped when it ends.
+func TestAQueuedMessageKeepsItsLinkAndEndsAtItsUntil(t *testing.T) {
+	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, nil)
+	r.e.Relay = false
+	r.sink.Fail("*", errors.New("down"))
+	until := t0.Add(10 * time.Minute)
+	m := Message{Title: "t", Body: "b", Link: "https://h.example.org/r/1", LinkLabel: "Open it", Until: until}
+	first, second := r.send(m), r.send(Message{Body: "only an end", Until: until})
+	plain, event := r.send(Message{Body: "neither"}), r.send(Message{Body: "x", Event: "failover.status", Data: map[string]string{"state": "ok"}, Until: until})
+	if got := r.row(first.ID); got.Status != state.NotifyQueued || !got.Expires.Equal(until) {
+		t.Errorf("it expires at its end: %+v", got)
+	}
+	if got := r.row(plain.ID); !got.Expires.Equal(t0.Add(24*time.Hour)) || r.queued()[2].EventJSON != "" {
+		t.Errorf("one without either is kept as before: %+v", got)
+	}
+	r.sink.Fail("*", nil)
+	r.now = t0.Add(time.Minute)
+	if n := r.drain(); n != 4 {
+		t.Fatalf("delivered %d", n)
+	}
+	d := r.sink.Deliveries()
+	if got := d[0].Message; got.Link != m.Link || got.LinkLabel != m.LinkLabel || !got.Until.Equal(until) || got.Event != "" {
+		t.Errorf("%+v", got)
+	}
+	if got := d[1].Message; got.Link != "" || !got.Until.Equal(until) {
+		t.Errorf("%+v", got)
+	}
+	if got := d[3].Message; got.Event != "failover.status" || got.Data["state"] != "ok" || !got.Until.Equal(until) || r.row(event.ID).Status != state.NotifyDelivered || r.row(second.ID).Status != state.NotifyDelivered {
+		t.Errorf("%+v", got)
+	}
+
+	r.sink.Fail("*", errors.New("down"))
+	late := r.send(m)
+	r.sink.Fail("*", nil)
+	r.now = until
+	if n := r.drain(); n != 0 || len(r.sink.Deliveries()) != 4 {
+		t.Error("a message past its end is not sent")
+	}
+	if got := r.row(late.ID); got.Status != state.NotifyExpired {
+		t.Errorf("%+v", got)
+	}
+}

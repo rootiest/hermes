@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
@@ -36,8 +39,11 @@ const (
 	DefaultAlertAfter  = time.Hour
 	DefaultExpireAfter = 24 * time.Hour
 
-	maxBody  = 16 << 10
-	maxTitle = 256
+	maxBody      = 16 << 10
+	maxTitle     = 256
+	maxLink      = 500
+	maxLinkLabel = 60
+	maxUntil     = 90 * 24 * time.Hour // what the status page takes too
 )
 
 // defaultRoute is what the route over every notifier is called when the manifest declares no routes.
@@ -268,7 +274,58 @@ func (e *Engine) normalize(m Message) (Message, manifest.Severity, error) {
 	if err := checkEvent(m); err != nil {
 		return m, sev, err
 	}
+	if err := checkLink(m, e.now()); err != nil {
+		return m, sev, err
+	}
 	return m, sev, nil
+}
+
+// checkLink bounds the link, its label and the message's end. The link goes into a header (ntfy), a page and a mail, so it is a plain https URL and nothing else.
+func checkLink(m Message, now time.Time) error {
+	if m.Link != "" {
+		u, err := url.Parse(m.Link)
+		switch {
+		case len(m.Link) > maxLink:
+			return fmt.Errorf("a link is at most %d bytes", maxLink)
+		case err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.ContainsFunc(m.Link, func(r rune) bool { return r <= 0x20 || r > 0x7e }):
+			return errors.New("a link is an https URL")
+		case u.User != nil:
+			return errors.New("a link carries no user or password")
+		}
+	}
+	switch {
+	case utf8.RuneCountInString(m.LinkLabel) > maxLinkLabel || strings.ContainsFunc(m.LinkLabel, unicode.IsControl):
+		return fmt.Errorf("a link's label is at most %d characters on one line", maxLinkLabel)
+	case m.Until.IsZero():
+		return nil
+	case !m.Until.After(now):
+		return errors.New("the message's until has passed")
+	case m.Until.Sub(now) > maxUntil:
+		return fmt.Errorf("the message's until is more than %d days away", maxUntil/(24*time.Hour))
+	}
+	return nil
+}
+
+// linkLabel is what a message's link is called where it is shown as a button.
+func linkLabel(m Message) string {
+	if l := oneLine(m.LinkLabel); l != "" {
+		return l
+	}
+	return "Open the page"
+}
+
+// bodyWithoutLink is the body without the lines that are only the message's link, for a kind that shows the link itself.
+func bodyWithoutLink(m Message) string {
+	if m.Link == "" {
+		return m.Body
+	}
+	var keep []string
+	for line := range strings.Lines(m.Body) {
+		if strings.TrimSpace(line) != m.Link {
+			keep = append(keep, line)
+		}
+	}
+	return strings.TrimRight(strings.Join(keep, ""), "\r\n")
 }
 
 var eventRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$`)
@@ -303,10 +360,14 @@ func checkEvent(m Message) error {
 	return nil
 }
 
-// storedEvent is how the outbox keeps an event.
+// storedEvent is how the outbox keeps an event, and a message's link and end. They share its column because a column of their own would be a newer schema, which an older
+// Hermes refuses: a host that was rolled back would lose its notifications, where this way the older one reads what it knows.
 type storedEvent struct {
-	Event string            `json:"event"`
-	Data  map[string]string `json:"data,omitempty"`
+	Event     string            `json:"event"`
+	Data      map[string]string `json:"data,omitempty"`
+	Link      string            `json:"link,omitempty"`
+	LinkLabel string            `json:"link_label,omitempty"`
+	Until     time.Time         `json:"until,omitzero"`
 }
 
 // Send delivers a message by the manifest's routes and logs what happened. An error is returned only when the message is not valid or the log cannot be
@@ -334,8 +395,8 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		b, _ := json.Marshal(m.Actions)
 		rec.ActionsJSON = string(b)
 	}
-	if m.Event != "" {
-		b, _ := json.Marshal(storedEvent{Event: m.Event, Data: m.Data})
+	if m.Event != "" || m.Link != "" || !m.Until.IsZero() {
+		b, _ := json.Marshal(storedEvent{Event: m.Event, Data: m.Data, Link: m.Link, LinkLabel: m.LinkLabel, Until: m.Until})
 		rec.EventJSON = string(b)
 	}
 
@@ -393,6 +454,9 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 		// that asked owns it and will ask again, and two owners retrying each other is how a message becomes thousands.
 		rec.Status, rec.LastError = state.NotifyQueued, lastErr
 		rec.NextRetry, rec.Expires = now.Add(backoff(0)), now.Add(e.expireAfter())
+		if !m.Until.IsZero() && m.Until.Before(rec.Expires) { // it is worth nothing after its own end
+			rec.Expires = m.Until
+		}
 	default:
 		rec.Status, rec.LastError = state.NotifyFailed, lastErr
 	}
@@ -414,11 +478,12 @@ func (e *Engine) Send(ctx context.Context, m Message) (Receipt, error) {
 	return rc, nil
 }
 
-// heldByMaintenance says whether m is held back by this host's maintenance window, and why. Three things go through regardless: a critical message
-// (a failover, a full disk: a planned restart must not hide a real one), a message with actions or a link (a question the owner has to answer), and a relayed
-// message (another host's, which that host chose to send and which reached this one only because its own channels failed).
+// heldByMaintenance says whether m is held back by this host's maintenance window, and why. Four things go through regardless: a critical message
+// (a failover, a full disk: a planned restart must not hide a real one), a message with actions or a link (a question the owner has to answer), one that asks not
+// to be held (NoHold: the end of something the owner is waiting for), and a relayed message (another host's, which that host chose to send and which reached this
+// one only because its own channels failed).
 func (e *Engine) heldByMaintenance(m Message, sev manifest.Severity, now time.Time) (string, bool) {
-	if e.Maintenance == nil || m.Relay || len(m.Actions) > 0 || m.Link != "" || sev.Name == manifest.SeverityCritical {
+	if e.Maintenance == nil || m.Relay || m.NoHold || len(m.Actions) > 0 || m.Link != "" || sev.Name == manifest.SeverityCritical {
 		return "", false
 	}
 	st := e.Maintenance(now)

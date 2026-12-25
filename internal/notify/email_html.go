@@ -69,7 +69,7 @@ func emailHTML(m Message, title string) string {
 			inTable, last = false, ""
 		}
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(m.Body, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(bodyWithoutLink(m), "\r\n", "\n"), "\n") {
 		t := strings.TrimSpace(line)
 		switch {
 		case t == "":
@@ -100,10 +100,14 @@ func emailHTML(m Message, title string) string {
 		}
 	}
 	end()
-	for _, r := range m.Rendered {
-		if strings.HasPrefix(r.Confirm, "https://") || strings.HasPrefix(r.Confirm, "http://") {
-			b.WriteString(strings.Replace(tag("a", "btn", ""), "<a", `<a href="`+html.EscapeString(r.Confirm)+`"`, 1) + html.EscapeString(oneLine(r.Label)) + "</a>\n")
+	button := func(link, label string) {
+		if strings.HasPrefix(link, "https://") || strings.HasPrefix(link, "http://") {
+			b.WriteString(strings.Replace(tag("a", "btn", ""), "<a", `<a href="`+html.EscapeString(link)+`"`, 1) + html.EscapeString(label) + "</a>\n")
 		}
+	}
+	button(m.Link, linkLabel(m))
+	for _, r := range m.Rendered {
+		button(r.Confirm, oneLine(r.Label))
 	}
 	b.WriteString(tag("p", "foot", "") + html.EscapeString(footer(m)) + "</p>\n</div></body></html>\n")
 	return b.String()

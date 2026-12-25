@@ -197,6 +197,12 @@ func JudgePair(p *PairPlan) {
 	p.items("", "")
 }
 
+// Hold holds the pair's update, every line of it, with why.
+func (p *PairPlan) Hold(action, detail string) {
+	p.Action, p.Detail, p.Items = action, detail, nil
+	p.items(action, detail)
+}
+
 func (p PairPlan) orderText() string { return strings.Join(p.Order, ", then ") }
 
 // items makes the pair's lines: one per image (compose service) across the copies, the first copy's that updates it, else the first's. A pair

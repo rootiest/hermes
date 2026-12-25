@@ -36,6 +36,7 @@ const (
 	HomeOutside  = "outside"  // its moving tag points at a version outside the range now (a major, a pre-release): reported, not applied
 	HomeManual   = "manual"   // update: none: it is updated by hand, so an update it could take is reported, not applied
 	HomeNoFollow = "nofollow" // a backup's compose file could not follow the move of its tag: the home does not move alone
+	HomeRejected = "rejected" // the update to this image was rolled back: held until the registry has another one, or the service is named
 	HomePair     = "pair"     // a copy of a live pair that another host updates with every copy together (hermes #310): reported there, not here
 )
 
@@ -812,6 +813,12 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	}
 	steps[len(steps)-1].Commit = true
 	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
+}
+
+// NewVersionFailed says whether an update that was rolled back at step (its plan's step that failed) was the new version's fault: it did not start,
+// or did not get healthy. A pull, a stop or an archive that failed says nothing about the version.
+func NewVersionFailed(step string) bool {
+	return strings.HasPrefix(step, "start ") || strings.HasPrefix(step, "wait for ")
 }
 
 // Withdraw takes an interrupted update of a project back without starting, stopping or restoring anything, for a home whose group another host

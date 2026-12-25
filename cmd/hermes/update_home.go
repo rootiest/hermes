@@ -65,11 +65,11 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		return 1
 	}
 	defer db.Close()
-	return updateHomeDB(context.Background(), m, group, self, db, only, apply, asJSON, stdout, stderr)
+	return exitOf(updateHomeDB(context.Background(), m, group, self, db, only, apply, asJSON, stdout, stderr))
 }
 
 // updateHomeDB is the home's update on an open state database (`hermes update all`'s, and the update task's in the daemon: no second handle on
-// the file). ctx may carry the report the run fills (withReport).
+// the file). ctx may carry the report the run fills (withReport). Its code is codeGoOn when a run of every service may go on with the others.
 func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string, db *state.DB, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
 	g := m.FailoverGroups[group]
 	switch {
@@ -83,6 +83,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	home, _ := os.UserHomeDir()
 	h := newHomeRun(ctx, m, group, self, db)
 	u, runner, record := h.updater, h.runner, h.record
+	code := 0
 	if apply {
 		held, release, ok := holdOrSay(ctx, "group "+group, stderr)
 		if !ok {
@@ -91,7 +92,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		defer release()
 		ctx = held
 		// an update a crash interrupted is carried on first, as it was planned
-		if code := h.resume(ctx, stdout, stderr); code != 0 {
+		if code = h.resume(ctx, stdout, stderr); code == 1 {
 			return code
 		}
 		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
@@ -106,6 +107,9 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
+	}
+	if len(only) == 0 {
+		holdRejected(ctx, db, &plan)
 	}
 	reportOf(ctx).plan(plan)
 	if asJSON && !apply {
@@ -133,7 +137,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	}
 	if plan.Count(update.HomeUpdate) == 0 {
 		fmt.Fprintln(stdout, "Nothing to update.")
-		return 0
+		return code
 	}
 	win := &updateWindow{path: defaultMaintenancePath(), reason: "updating group " + group + "'s services"}
 	defer win.close()
@@ -143,9 +147,16 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		}
 		win.cover(u.BudgetAll(items, len(g.Backups) > 0))
 		id := "update-" + group + "-" + items[0].Service + "-" + time.Now().UTC().Format("20060102T150405")
-		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); code != 0 {
-			return code
+		switch c := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); c {
+		case 0:
+		case codeGoOn:
+			code = c
+		default:
+			return c
 		}
+	}
+	if code != 0 {
+		return code
 	}
 	fmt.Fprintf(stdout, "group %s: every update is done and %s follow.\n", group, strings.Join(g.Backups, " and "))
 	return 0
@@ -232,9 +243,14 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 	return runUpdate1(ctx, m, group, self, u, runner, record, p, stdout, stderr)
 }
 
-// runUpdate1 updates the images of one service's project and, when they are healthy, has the standby follow each. A non-zero code stops the run.
+// runUpdate1 updates the images of one service's project and, when they are healthy, has the standby follow each. A non-zero code stops the run,
+// but for codeGoOn: it was rolled back, and runs as before.
 func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), p pendingUpdate, stdout, stderr io.Writer) int {
-	if !applyOne(ctx, u, runner, record, pendingPath(group), p, stdout, stderr) {
+	switch applyOne(ctx, u, runner, record, pendingPath(group), p, stdout, stderr) {
+	case updApplied:
+	case updRolledBack:
+		return codeGoOn
+	default:
 		return 1
 	}
 	code := 0
@@ -264,19 +280,19 @@ func follow1(ctx context.Context, m *manifest.Manifest, group, self string, it u
 }
 
 // applyOne runs the update of one service's images as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and
-// says how it ended: true when the new versions are healthy (the commit), false after a rollback, a failure or a refusal, each said on stderr.
+// says how it ended: updApplied when the new versions are healthy (the commit), else, each said on stderr, updRolledBack, updFailed or updRefused.
 // Once started it runs to its end, whatever ctx says: cut off in the middle, its rollback would be cut off too and leave the service down.
-func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) bool {
+func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) string {
 	ctx = context.WithoutCancel(ctx)
 	items := p.all()
 	b, _ := json.Marshal(p)
 	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return false
+		return updRefused
 	}
 	if err := os.WriteFile(pending, b, 0o600); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return false
+		return updRefused
 	}
 	var paths []string
 	for _, it := range items {
@@ -304,20 +320,16 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	}
 	res, err := runner.Run(ctx, u.PlanForAll(p.ID, items))
 	if err != nil {
-		refused := false
+		end := updFailed
 		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
 			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
-			refused = true
+			end = updRefused
 		}
 		for _, it := range items {
-			if refused {
-				reportOf(ctx).outcome(u.Group, it, updRefused, err.Error())
-			} else {
-				reportOf(ctx).outcome(u.Group, it, updFailed, err.Error())
-			}
+			reportOf(ctx).outcome(u.Group, it, end, err.Error())
 		}
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", labels(items), err)
-		return false
+		return end
 	}
 	var down error
 	if res.Status == state.PlanUndone {
@@ -338,8 +350,9 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 			reportOf(ctx).outcome(u.Group, it, updApplied, "")
 		}
 		pruneArchives(ctx, u, runner, p.ID, items, stdout, stderr)
-		return true
+		return updApplied
 	case state.PlanUndone:
+		rejectVersion(ctx, runner.DB, p.ID, items, res, time.Now())
 		for _, it := range items {
 			if down != nil {
 				record(fmt.Sprintf("the update of %s to %s was rolled back, but it is not back as it was and needs a person (%v): %v", itemLabel(it), it.From, down, res.Err))
@@ -368,6 +381,9 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 				fmt.Fprintf(stderr, "hermes: %s names %s again\n", it.File, it.Written)
 			}
 		}
+		if down == nil {
+			return updRolledBack
+		}
 	default:
 		for _, it := range items {
 			record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
@@ -375,7 +391,7 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		}
 		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", labels(items), res.Err, items[0].Service, p.ID)
 	}
-	return false
+	return updFailed
 }
 
 // pruneArchives removes the files from before of the service's older updates once this one committed, keeping the newest update.ArchivesKept: a
@@ -895,7 +911,8 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
 		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"},
-		{update.HomeNoFollow, "held by a backup"}, {update.HomePair, "updated with their pair from another host"}, {update.HomeUnknown, "unknown"}} {
+		{update.HomeNoFollow, "held by a backup"}, {update.HomeRejected, "held after a rollback"},
+		{update.HomePair, "updated with their pair from another host"}, {update.HomeUnknown, "unknown"}} {
 		if n := p.Count(c.action); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}

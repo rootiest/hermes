@@ -59,6 +59,8 @@ type pairApplied struct {
 	Output string `json:"output,omitempty"`
 	// NotBack: its update was rolled back (PlanUndone), but the copy is not back as it was (Error says what is not) and needs a person.
 	NotBack bool `json:"not_back,omitempty"`
+	// Rejected: it was rolled back because the new version did not start or did not get healthy, not because of the host.
+	Rejected bool `json:"rejected,omitempty"`
 }
 
 const pairRefused = "refused"
@@ -491,6 +493,9 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 		ans.Status, ans.Error = pairRefused, strings.TrimSpace(out.String())
 	default:
 		ans.Status, ans.Error = rec.Status, rec.Error
+		if rej := rejectionOf(ctx, db, req.Service); rec.Status == state.PlanUndone && rej != nil && rej.Plan == id {
+			ans.Rejected = true
+		}
 		if n := len(rep.Outcomes); rec.Status == state.PlanUndone && n > 0 && rep.Outcomes[n-1].Result == updFailed {
 			ans.NotBack, ans.Error = true, rep.Outcomes[n-1].Detail
 		}
@@ -563,6 +568,8 @@ type pairRun struct {
 	budget func(update.PairPlan) time.Duration
 	record func(service, detail string)
 	now    func() time.Time
+	// reject remembers the images of a pair's update that a copy's new version failed (rejection).
+	reject func(service string, r rejection)
 }
 
 // realPairRun is the coordinator over the real hosts: this host's copy through agent, the others through the signed POST /v1/update/pair.
@@ -576,7 +583,8 @@ func realPairRun(m *manifest.Manifest, self string, agent *pairAgent, db *state.
 		},
 		record: func(service, detail string) {
 			_ = db.RecordFailoverEvent(context.Background(), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
-		}}
+		},
+		reject: func(service string, r rejection) { saveRejection(context.Background(), db, service, r) }}
 }
 
 // askPair is the signed POST /v1/update/pair to another copy's host; it answers when the phase is done.
@@ -716,6 +724,9 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 			updated = append(updated, c.Host)
 			fmt.Fprintf(stdout, "%s (%s): updated and healthy (plan %s)\n", c.Host, c.Role, ap.Plan)
 			continue
+		}
+		if err == nil && ap.Rejected && r.reject != nil {
+			r.reject(p.Service, rejection{From: digestsOf(pairUpdates(p)), Plan: id, Why: "on " + c.Host + ": " + ap.Error, At: r.now().UTC()})
 		}
 		known := err == nil && (ap.Status == state.PlanUndone || ap.Status == pairRefused)
 		why := ""
@@ -909,6 +920,11 @@ func (l *localUpdate) withPairs(ctx context.Context, plan update.HomePlan, named
 			continue
 		}
 		pp := l.pairs.plan(ctx, svc)
+		if pp.Action == update.HomeUpdate && !named {
+			if why, held := rejectionOf(ctx, l.db, svc).holds(pairUpdates(pp)); held {
+				pp.Hold(update.HomeRejected, why)
+			}
+		}
 		if len(pp.Items) == 0 {
 			// refused without asking the copies: the lines are this copy's, with the pair's reason
 			for _, it := range plan.Items {

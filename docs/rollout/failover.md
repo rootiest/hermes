@@ -370,8 +370,14 @@ home:
 - *The rollback* is the plan's undo, when any step before the commit fails (a pull, or a new version that is not healthy in 5 minutes): stop the
   new version, point the tag at the old image again, stop the whole project, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
   is moved aside to `<path>.hermes-undone-<plan>`, kept for a person), start the old version and take the page down. Restoring the data is what makes a rollback possible after a migration (the
-  Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run stops at
-  the first rollback or failure, and a standby that did not follow stops it too.
+  Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run goes
+  on with the services after one that was rolled back and runs as before (its exit code is 1 all the same); it stops at the first that needs a
+  person, and at a standby that did not follow.
+- *A version that was rolled back is not tried again by itself.* When the new version did not start or did not get healthy, the registry digests
+  the update took are kept in `state.db`, and the plan holds the service (`REJECTED`, with the day and the reason) until the registry offers
+  another image, whether for the same tag or a newer one. The images of one project count together: one that is new makes it another update.
+  Naming the service (`hermes update <service>`, `--service`) tries it again. An update that failed for another reason (a pull, a stop, the
+  archive) is tried again by the next run.
 - *A start or a stop that fails halfway.* A `docker compose up` that fails can leave part of the project running (the database, not the app), and
   a container that runs keeps its data folder when the restore moves it aside. So the project is stopped right before the restore, whatever
   failed, and nothing is restored when that stop fails: the update then ends failed and needs a person, the maintenance page still up. A `docker
@@ -430,8 +436,9 @@ the scheduled run is #278):
   `update-<service>-<time>` keyed `service:<id>` (one update of a service at a time;
   `hermes failover events -g service:<id>` has its events, and `hermes failover status` lists no group for it). The archive is
   `~/.hermes-update/services/<plan>.tgz`; an interrupted update is carried on first, as planned (`~/.local/share/hermes/update-service-<id>.json`
-  holds it until its plan ends). The window is sized to each service, as above, without the standby's pull. The run stops at the first rollback,
-  failure or refusal (the kill switch, a plan of the service running, or its last one failed and needs a person).
+  holds it until its plan ends). The window is sized to each service, as above, without the standby's pull. The run goes
+  on after a rollback, and stops at the first failure or refusal (the kill switch, a plan of the service running, or its last one failed and
+  needs a person).
 - *Runners* (a `gitea/runner` or `gitea/act_runner` image) are updated only when no CI job runs on the host: a running `GITEA-ACTIONS-*`
   container (each job's, as the runner names them) makes the runner `BUSY`, and the plan looks again right before it stops the runner, so a job
   that started since the plan stops the update before anything is stopped (it is undone, the runner untouched). Any job on the host holds every
@@ -533,7 +540,8 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
 **The scheduled update (#278, 2026-11-23).** The host's `update` task (`maintenance.update`, [tasks.md](../tasks.md#update)) runs
 `hermes update --dry-run all` as its plan and `hermes update all` as its apply, on its schedule (a night slot), with `mode: off | dry-run | on` and the kill
 switch. It applies the in-range updates one service at a time, with every rule of the command (runners idle, live pairs together on their
-lead, backups that must follow, the window, the rollback), and stops at the first service that does not end well. After each scheduled run it sends **one digest**:
+lead, backups that must follow, the window, the rollback), goes on after a service that was rolled back, and stops at the first that needs a
+person. After each scheduled run it sends **one digest**:
 updated, rolled back, failed, and, said once each until they change, would update (a dry run), held by a check, and newer versions outside the
 range with their release notes. Nothing new, no message. The `update-available` finding comes from the task's last run. The task runs in the
 daemon, one at a time with the host's other tasks, and shares its state database.
@@ -597,7 +605,8 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
 - *Reported once.* The scheduled run plans and applies a pair only on its lead, as one item per image with its order (`ntfy: v2.37.2 -> v2.38.2
   (pair: atlas, then heracles)`) and one outcome. On the other copies' hosts the copy is `PAIR` ("its copies are updated together from heracles"),
   which the digest does not count as held: ntfy is no longer `PAIRED` every night. `hermes update <service>` named on any host of the pair runs
-  it from there. Each step is a failover event of `service:<id>` on the host it happened on, and the pair's end one on the host that ran it.
+  it from there. A pair whose new version a copy could not run is `REJECTED` on the host that ran the update, as any service is. Each step is a
+  failover event of `service:<id>` on the host it happened on, and the pair's end one on the host that ran it.
 - *A run that dies* leaves each copy as any interrupted update does: its own plan is carried on by that host, as planned.
   The claims and the hold end by themselves at the budget's end, and the next plan of the pair sees where each copy is (a copy behind the others
   catches up, copies on two images are `PAIRED`). To end a claim and a hold early, once every copy runs one version, remove

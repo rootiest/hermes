@@ -134,6 +134,7 @@ type Result struct {
 	ID     string
 	Status string // state.PlanDone, PlanUndone or PlanFailed
 	Err    error  // the step's error (and an undo's, if one failed)
+	Step   string // the step that failed, of a plan that was undone or whose undo failed in this run
 	// Degraded are the optional steps that failed in a plan that is otherwise done: the plan ended, and Repair runs these again.
 	Degraded []Failure
 	// Repaired are the steps a Repair ran again that succeeded.
@@ -445,6 +446,11 @@ func (r *Runner) takeBack(ctx context.Context, p Plan, done, n int, step string,
 			r.logf("plan %s: recording its undo: %v", p.ID, uerr)
 		}
 	}
+	ended := func(status string, done int, err error) (Result, error) {
+		res, rerr := r.end(ctx, p, done, status, err)
+		res.Step = step
+		return res, rerr
+	}
 	record(n)
 	for i := n - 1; i >= 0; i-- {
 		s := p.Steps[i]
@@ -454,12 +460,12 @@ func (r *Runner) takeBack(ctx context.Context, p Plan, done, n int, step string,
 		if uerr := s.Undo(ctx); uerr != nil {
 			uerr = fmt.Errorf("undoing step %d (%s): %w", i+1, s.Name, uerr)
 			r.logf("plan %s: %v", p.ID, uerr)
-			return r.end(ctx, p, done, state.PlanFailed, errors.Join(err, uerr))
+			return ended(state.PlanFailed, done, errors.Join(err, uerr))
 		}
 		record(i)
 		r.logf("plan %s: undid step %d: %s", p.ID, i+1, s.Name)
 	}
-	return r.end(ctx, p, 0, state.PlanUndone, err)
+	return ended(state.PlanUndone, 0, err)
 }
 
 func (r *Runner) end(ctx context.Context, p Plan, done int, status string, err error) (Result, error) {

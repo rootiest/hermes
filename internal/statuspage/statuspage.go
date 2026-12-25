@@ -8,7 +8,6 @@
 package statuspage
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -18,7 +17,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -29,43 +27,20 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/pageapi"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 const requestTimeout = 10 * time.Second
 
-// Message is one message, as the page's /messages takes and lists it.
-type Message struct {
-	ID       string    `json:"id"`
-	At       time.Time `json:"at"`
-	To       []string  `json:"to"`
-	Severity string    `json:"severity"`
-	Text     string    `json:"text"`
-	By       string    `json:"by,omitempty"`
-	Deleted  bool      `json:"deleted,omitempty"`
-	// Wake asks a page to wake the Android apps when it first takes the message. A page never lists it, so a copy made by Sync wakes no one.
-	Wake bool `json:"wake,omitempty"`
-	// Until, when set, is when the pages withdraw the message by themselves, each on its own, so it goes on time even if no Hermes host is up then.
-	Until time.Time `json:"until,omitzero"`
-}
+// Message is one message, as the page's /messages takes and lists it, and Page one running copy of the page.
+type (
+	Message = pageapi.Message
+	Page    = pageapi.Page
+)
 
-// Page is one running copy of the status page.
-type Page struct {
-	Host string
-	URL  string
-}
-
-// PagesOf lists the manifest's status pages, by each host's tailnet address (the page's /messages is on its tailnet listener alone).
-func PagesOf(m *manifest.Manifest) []Page {
-	if m.StatusPage == nil {
-		return nil
-	}
-	var out []Page
-	for _, h := range m.StatusPage.Hosts {
-		out = append(out, Page{Host: h, URL: fmt.Sprintf("http://%s:%d", m.Hosts[h].Tailnet, m.StatusPage.ListenPort())})
-	}
-	return out
-}
+// PagesOf lists the manifest's status pages.
+func PagesOf(m *manifest.Manifest) []Page { return pageapi.PagesOf(m) }
 
 // HostsOf lists the Hermes APIs of the hosts running the page, which is who a device asks to send a notification.
 func HostsOf(m *manifest.Manifest) []Page {
@@ -113,45 +88,6 @@ type Result struct {
 	Err      error
 }
 
-// request makes one call and returns the status and body. A status of 400 or more that is not allowed by ok is an error carrying the page's own words.
-func (c *Client) request(ctx context.Context, p Page, method, path string, body any, ok ...int) (int, []byte, error) {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return 0, nil, err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, p.URL+path, rd)
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return resp.StatusCode, nil, err
-	}
-	if resp.StatusCode >= 400 && !slices.Contains(ok, resp.StatusCode) {
-		var e struct {
-			Error string `json:"error"`
-		}
-		if json.Unmarshal(out, &e) == nil && e.Error != "" {
-			return resp.StatusCode, out, errors.New(e.Error)
-		}
-		return resp.StatusCode, out, fmt.Errorf("answered %d", resp.StatusCode)
-	}
-	return resp.StatusCode, out, nil
-}
-
 // each runs f on every page at once and returns the results in the pages' order.
 func (c *Client) each(f func(Page) Result) []Result {
 	out := make([]Result, len(c.Pages))
@@ -167,13 +103,12 @@ func (c *Client) each(f func(Page) Result) []Result {
 }
 
 func (c *Client) postTo(ctx context.Context, p Page, m Message) Result {
-	_, _, err := c.request(ctx, p, http.MethodPost, "/messages", m)
-	return Result{Err: err}
+	return Result{Err: pageapi.Post(ctx, c.httpClient(), p.URL, c.Token, m)}
 }
 
 func (c *Client) deleteOn(ctx context.Context, p Page, id string) Result {
-	code, _, err := c.request(ctx, p, http.MethodDelete, "/messages/"+url.PathEscape(id), nil, http.StatusNotFound)
-	return Result{Err: err, NotFound: code == http.StatusNotFound}
+	found, err := pageapi.Delete(ctx, c.httpClient(), p.URL, c.Token, id)
+	return Result{Err: err, NotFound: err == nil && !found}
 }
 
 // Post sends a message to every page.
@@ -247,7 +182,7 @@ func (c *Client) AskHosts(hosts []Page) Sender {
 	return func(ctx context.Context, n notify.Message) (notify.Receipt, error) {
 		last := errors.New("the manifest names no host to ask")
 		for _, h := range hosts {
-			_, body, err := c.request(ctx, h, http.MethodPost, notifyPath, n)
+			_, body, err := pageapi.Request(ctx, c.httpClient(), h.URL, c.Token, http.MethodPost, notifyPath, n)
 			if err != nil {
 				last = fmt.Errorf("%s: %w", h.Host, err)
 				continue
@@ -282,7 +217,7 @@ type Entry struct {
 func (c *Client) List(ctx context.Context) ([]Entry, []Result) {
 	lists := make([][]Message, len(c.Pages))
 	results := c.each(func(p Page) Result {
-		_, body, err := c.request(ctx, p, http.MethodGet, "/messages", nil)
+		_, body, err := pageapi.Request(ctx, c.httpClient(), p.URL, c.Token, http.MethodGet, "/messages", nil)
 		if err != nil {
 			return Result{Err: err}
 		}

@@ -102,7 +102,7 @@ are asked whether they still reach a home, a second opinion that keeps a split t
 |---|---|---|
 | Catalog and drift | `catalog`, `composecheck`, `dockeract` | [catalog.md](catalog.md), [compose.md](compose.md) |
 | API and identity | `api`, `hostkey`, `trust` | [api.md](api.md), [security.md](security.md) |
-| Heartbeat and probes | `probe`, `netprobe`, `statuspage` | [heartbeat.md](heartbeat.md), [netprobe.md](netprobe.md), [status-messages.md](status-messages.md) |
+| Heartbeat and probes | `probe`, `netprobe`, `statuspage`, `pageapi` | [heartbeat.md](heartbeat.md), [netprobe.md](netprobe.md), [status-messages.md](status-messages.md) |
 | Replication | `replicate`, `standby` | [rollout/replication.md](rollout/replication.md) |
 | Failover | `placement`, `failover`, `failback`, `executor`, `fence`, `selffence`, `approval`, `state` | [rollout/failover.md](rollout/failover.md), [rollout/second-backup.md](rollout/second-backup.md) |
 | The DNS flip | `edgedns`, `edgelive` | [flip.md](flip.md) |

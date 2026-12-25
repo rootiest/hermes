@@ -85,7 +85,7 @@ func (f *fakePage) serve(w http.ResponseWriter, r *http.Request) {
 
 func rig(t *testing.T) (*Client, *fakePage, *fakePage) {
 	a, b := newFake(t), newFake(t)
-	return &Client{Pages: []Page{{"heracles", a.srv.URL}, {"atlas", b.srv.URL}}, Token: "tok", Now: func() time.Time { return t0 }}, a, b
+	return &Client{Pages: []Page{{Host: "heracles", URL: a.srv.URL}, {Host: "atlas", URL: b.srv.URL}}, Token: "tok", Now: func() time.Time { return t0 }}, a, b
 }
 
 func message(id string) Message {
@@ -570,5 +570,37 @@ func TestUntilReachesThePagesAndIsShown(t *testing.T) {
 	out := c.Command(ctx, "post --to public --until 2h Back soon", "rootiest")
 	if !strings.Contains(out, "until 2026-11-09 14:00 UTC") {
 		t.Errorf("the command: %q", out)
+	}
+}
+
+// Sync copies the title and the link of a message, and sends neither for one that has none: a page from before them refuses the field.
+func TestSyncCopiesTitleAndLink(t *testing.T) {
+	c, a, b := rig(t)
+	m := message("m1")
+	m.Title, m.Link = "Approve deploy abc1234?", "https://hermes.example.org/r/1"
+	a.msgs["m1"], a.msgs["m2"] = m, message("m2")
+	var bodies []string
+	pass := b.srv.Config.Handler
+	b.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			raw, _ := io.ReadAll(r.Body)
+			bodies = append(bodies, string(raw))
+			r.Body = io.NopCloser(strings.NewReader(string(raw)))
+		}
+		pass.ServeHTTP(w, r)
+	})
+	if r, err := c.Sync(context.Background()); err != nil || r.Copied != 2 || len(r.Failed) != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if got := b.msgs["m1"]; got.Title != m.Title || got.Link != m.Link {
+		t.Errorf("%+v", got)
+	}
+	for _, raw := range bodies {
+		if strings.Contains(raw, `"id":"m2"`) && (strings.Contains(raw, `"title"`) || strings.Contains(raw, `"link"`)) {
+			t.Errorf("a message without them says so: %s", raw)
+		}
+	}
+	if len(bodies) != 2 {
+		t.Errorf("%d posts", len(bodies))
 	}
 }

@@ -57,8 +57,8 @@ func (a *MQTTAdapter) Send(ctx context.Context, endpoint, secret string, m Messa
 		deadline = d
 	}
 	_ = conn.SetDeadline(deadline)
-	// a cancelled context closes the connection, which unblocks the reads below
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	// a context that ends unblocks the reads below with a timeout. Closing the connection would do it too, but read as if the broker had hung up
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
 	clientID := "hermes-" + a.Self

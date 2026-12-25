@@ -434,6 +434,12 @@ func TestEmailLink(t *testing.T) {
 	if strings.Count(h, `class="btn"`) != 2 || !strings.Contains(h, ">Open the page</a>") {
 		t.Errorf("html:\n%s", h)
 	}
+	// nothing in the link or its label can add to the page or to the headers
+	m = Message{Severity: manifest.SeverityWarn, Title: "t\r\nBcc: x@example.org", Body: "b", Link: `https://h.example.org/"><i>`, LinkLabel: `<b>"Open"</b>`}
+	if subject, plain, h = send(m); subject != "t Bcc: x@example.org" || !strings.Contains(plain, `<b>"Open"</b>: https://h.example.org/"><i>`) ||
+		!strings.Contains(h, `<a href="https://h.example.org/&#34;&gt;&lt;i&gt;" class="btn"`) || !strings.Contains(h, `>&lt;b&gt;&#34;Open&#34;&lt;/b&gt;</a>`) {
+		t.Errorf("%q\n%s\n%s", subject, plain, h)
+	}
 	// without a link nothing changes
 	if subject, plain, h = send(Message{Severity: manifest.SeverityWarn, Title: "disk", Body: "full\n" + link}); subject != "[warn] disk" || !strings.HasPrefix(plain, "full\n"+link) || strings.Contains(h, `class="btn"`) {
 		t.Errorf("%q:\n%s", subject, plain)

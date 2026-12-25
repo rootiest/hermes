@@ -69,7 +69,7 @@ func emailHTML(m Message, title string) string {
 			inTable, last = false, ""
 		}
 	}
-	for _, line := range strings.Split(strings.ReplaceAll(bodyWithoutLink(m), "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(strings.ReplaceAll(m.Body, "\r\n", "\n"), "\n") {
 		t := strings.TrimSpace(line)
 		switch {
 		case t == "":

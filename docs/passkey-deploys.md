@@ -1,6 +1,6 @@
 # Approving a deploy with a passkey
 
-`make deploy APPROVE=1` runs on the workstation with nobody there. It sends the release to the hosts, asks the owner (by email and in the status app, or
+`make deploy APPROVE=1` runs on the workstation with nobody there. It sends the release to the hosts, asks the owner (on the manifest's usual channels, or
 [wherever the deploy says](#where-the-owner-is-asked-and-told)), and the hosts install it once a passkey has approved exactly that release (hermes #369).
 It uses no SSH and no hardware token at the workstation. The deploy signed with the hardware token ([deploy.md](deploy.md)) stays as it is and needs none
 of this: not the page, the notification or RootiestID.
@@ -80,7 +80,7 @@ The manifest names the channels a deploy can use (`release.channels`, [manifest.
 and the ones it uses when it is told nothing (`release.notify`). `NOTIFY=` picks others for one deploy:
 
 ```sh
-make deploy APPROVE=1                        # release.notify, such as email and the status app
+make deploy APPROVE=1                        # release.notify, such as the status app
 make deploy APPROVE=1 NOTIFY=ntfy            # this one only
 make deploy APPROVE=1 NOTIFY="email app"     # these (commas work too)
 make deploy APPROVE=1 NOTIFY=all             # every channel of the manifest

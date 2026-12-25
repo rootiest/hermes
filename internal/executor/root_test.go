@@ -141,9 +141,9 @@ func TestRestoreDataPutsTheArchiveBack(t *testing.T) {
 			t.Errorf("%s is from the new version: it is not left in the restored data", f)
 		}
 	}
-	// the second run moved the first restore aside, so the aside copy is the restored data; a person still has the archive
-	if read("docker/pocket-id/data.hermes-undone-20261023T0500/pocket-id.db") != "schema 1" {
-		t.Error("the data in the way is kept aside, not deleted")
+	// the second run replaces what the first restored; what the new version wrote is still aside
+	if read("docker/pocket-id/data.hermes-undone-20261023T0500/pocket-id.db") != "schema 2" || read("docker/pocket-id/data.hermes-undone-20261023T0500/new.txt") != "new" {
+		t.Error("the new version's data is kept aside, not deleted")
 	}
 	if m := lr.mounts[len(lr.mounts)-1]; m[0].ReadOnly || !m[1].ReadOnly {
 		t.Errorf("the home is written, the archive only read: %+v", m)

@@ -641,3 +641,68 @@ func TestAFailureIsStillRecordedAfterLaterStepsSucceedAndThePlanCrashes(t *testi
 		t.Fatalf("%+v %v", res, err)
 	}
 }
+
+// A crash in the middle of an undo leaves a plan that is undone further, never carried forward: the undo that ran then runs again, and the end
+// says what failed.
+func TestAnInterruptedUndoIsFinishedNotTurnedRound(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, crash string // the undo the crash falls in
+		undoFailed  bool   // whether the failed step is undone too
+		want        string
+	}{
+		{"in the first undo", "undo stop", false, "undo stop,undo page up"},
+		{"in a later undo", "undo page up", false, "undo page up"},
+		{"in the failed step's own", "undo start", true, "undo start,undo stop,undo page up"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, db := runner(t)
+			w := &world{fail: map[string]error{"start": errors.New("no such image")}}
+			var steps []Step
+			for _, n := range []string{"page up", "stop", "start"} {
+				s := w.step(n, true)
+				undo := s.Undo
+				s.Undo = func(ctx context.Context) error {
+					if c.crash == "undo "+n {
+						panic("crash")
+					}
+					return undo(ctx)
+				}
+				s.UndoFailed = n == "start" && c.undoFailed
+				steps = append(steps, s)
+			}
+			p := Plan{ID: "p1", Named: true, Group: "a", Kind: "update", Steps: steps}
+			func() {
+				defer func() { _ = recover() }()
+				_, _ = r.Run(ctx, p)
+			}()
+			rec, _ := db.GetPlan(ctx, "p1")
+			if rec.Status != state.PlanRunning || DecodeUndoing(rec.Error) == nil {
+				t.Fatalf("the record says the undo has begun: %+v", rec)
+			}
+			c.crash, w.did, w.fail = "", nil, nil
+			res, err := r.Run(ctx, p)
+			if err != nil || res.Status != state.PlanUndone || res.Err == nil || !strings.Contains(res.Err.Error(), "step 3 (start): no such image") {
+				t.Errorf("%+v %v", res, err)
+			}
+			if got := strings.Join(w.did, ","); got != c.want {
+				t.Errorf("got %s, want %s", got, c.want)
+			}
+			if rec, _ := db.GetPlan(ctx, "p1"); rec.Status != state.PlanUndone || rec.Done != 0 || strings.HasPrefix(rec.Error, undoingPrefix) {
+				t.Errorf("record: %+v", rec)
+			}
+		})
+	}
+	// an undo that fails when it is carried on ends the plan failed, with both reasons
+	r, db := runner(t)
+	w := &world{fail: map[string]error{"undo stop": errors.New("no docker")}}
+	p := Plan{ID: "p1", Named: true, Group: "a", Kind: "update", Steps: []Step{w.step("page up", true), w.step("stop", true), w.step("start", true)}}
+	db.CreatePlan(ctx, state.Plan{ID: "p1", Group: "a", Kind: "update", Steps: p.Names(), Created: time.Now()})
+	db.UpdatePlan(ctx, "p1", 2, state.PlanRunning, encodeUndoing(Failure{Step: "start", Err: "no such image"}), time.Now())
+	if res, err := r.Run(ctx, p); err != nil || res.Status != state.PlanFailed || !strings.Contains(res.Err.Error(), "no such image") || !strings.Contains(res.Err.Error(), "no docker") {
+		t.Errorf("%+v %v", res, err)
+	}
+	if DecodeUndoing("undoing: {") != nil || DecodeUndoing("") != nil {
+		t.Error("nothing to read")
+	}
+}

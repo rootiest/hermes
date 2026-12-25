@@ -5,7 +5,8 @@
 // in state.db when it completes, so that a plan a crash interrupted is finished from the record and never guessed from the markers.
 //
 // A step that fails undoes the steps before it, newest first, the way the bash scripts start the services again where they were serving, so the
-// data is never left without a running owner (invariant 3). Once a step marked Commit has succeeded there is no going back: a later failure is
+// data is never left without a running owner (invariant 3). The record says when an undo has begun, so that one a crash interrupted is finished,
+// never turned round into going forward again. Once a step marked Commit has succeeded there is no going back: a later failure is
 // recorded and reported, and the plan stays where it is for a person (the scripts' "unpin the pool by hand").
 //
 // Steps are code, not data: to resume, the caller builds the plan again for the same group and kind and runs it with the recorded id; the runner
@@ -170,6 +171,28 @@ func DecodeDegraded(errText string) []Failure {
 	return f
 }
 
+// undoingPrefix starts the error text of a running plan whose undo has begun, kept in the plan's own record as degradedPrefix is. The record's Done
+// is then how many steps are still to be undone.
+const undoingPrefix = "undoing: "
+
+func encodeUndoing(f Failure) string {
+	b, _ := json.Marshal(f)
+	return undoingPrefix + string(b)
+}
+
+// DecodeUndoing is the failure a running plan is being undone for, from its record's error text (nil while it goes forward).
+func DecodeUndoing(errText string) *Failure {
+	rest, ok := strings.CutPrefix(errText, undoingPrefix)
+	if !ok {
+		return nil
+	}
+	var f Failure
+	if json.Unmarshal([]byte(rest), &f) != nil {
+		return nil
+	}
+	return &f
+}
+
 // Run runs a new plan (ID "") or resumes a running one (its recorded ID) to the end. It returns an error without running anything when the
 // kill switch is on, when another plan of the group is running, or when the plan to resume does not match its record; otherwise the Result says
 // how it ended.
@@ -232,6 +255,11 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 		return Result{}, fmt.Errorf("%w: recorded %s %v, given %s %v", ErrChanged, running.Kind, running.Steps, p.Kind, p.Names())
 	default:
 		start = running.Done
+		if f := DecodeUndoing(running.Error); f != nil {
+			start = min(start, len(p.Steps))
+			r.logf("plan %s: carrying on its undo, %d steps left", p.ID, start)
+			return r.takeBack(context.WithValue(ctx, planKey{}, p.ID), p, start, start, f.Step, errors.New(f.Err))
+		}
 		r.logf("plan %s: resuming at step %d of %d (%s)", p.ID, start+1, len(p.Steps), stepName(p, start))
 	}
 	committed := false
@@ -253,10 +281,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			if committed {
 				return r.end(ctx, p, start, state.PlanFailed, fmt.Errorf("%w; "+pastNoReturn, err))
 			}
-			if uerr := r.undo(ctx, p, start); uerr != nil {
-				return r.end(ctx, p, start, state.PlanFailed, errors.Join(err, uerr))
-			}
-			return r.end(ctx, p, 0, state.PlanUndone, err)
+			return r.takeBack(ctx, p, start, start, s.Name, err)
 		}
 		r.logf("plan %s: redid step %d: %s", p.ID, i+1, s.Name)
 	}
@@ -285,10 +310,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			if s.UndoFailed {
 				from++
 			}
-			if uerr := r.undo(ctx, p, from); uerr != nil {
-				return r.end(ctx, p, i, state.PlanFailed, errors.Join(err, uerr))
-			}
-			return r.end(ctx, p, 0, state.PlanUndone, err)
+			return r.takeBack(ctx, p, i, from, s.Name, err)
 		}
 		committed = committed || s.Commit
 		if err := r.DB.UpdatePlan(ctx, p.ID, i+1, state.PlanRunning, encodeDegraded(failures), r.now()); err != nil {
@@ -412,23 +434,32 @@ func stepName(p Plan, i int) string {
 	return "none left"
 }
 
-// undo undoes the steps before failed, newest first. The failed step is not undone unless it says so (Step.UndoFailed): any other step that fails
-// must leave nothing half done that its own undo would have to put back (it is the next step's job to be safe to run again, not the failed one's
-// to be undone).
-func (r *Runner) undo(ctx context.Context, p Plan, failed int) error {
-	for i := failed - 1; i >= 0; i-- {
+// takeBack undoes the first n steps, newest first, because step failed with err, and ends the plan: undone, or failed (with done steps, as its
+// record says) when an undo fails. The failed step is not among them unless it says so (Step.UndoFailed): any other step that fails must leave
+// nothing half done that its own undo would have to put back (it is the next step's job to be safe to run again, not the failed one's to be
+// undone). The record says that the undo has begun and what is left of it, so that a crash leaves it to be finished; an undo that was running then
+// runs again. A record that cannot be written does not stop the undo: what is served matters more.
+func (r *Runner) takeBack(ctx context.Context, p Plan, done, n int, step string, err error) (Result, error) {
+	record := func(left int) {
+		if uerr := r.DB.UpdatePlan(ctx, p.ID, left, state.PlanRunning, encodeUndoing(Failure{Step: step, Err: err.Error()}), r.now()); uerr != nil {
+			r.logf("plan %s: recording its undo: %v", p.ID, uerr)
+		}
+	}
+	record(n)
+	for i := n - 1; i >= 0; i-- {
 		s := p.Steps[i]
 		if s.Undo == nil {
 			continue
 		}
-		if err := s.Undo(ctx); err != nil {
-			err = fmt.Errorf("undoing step %d (%s): %w", i+1, s.Name, err)
-			r.logf("plan %s: %v", p.ID, err)
-			return err
+		if uerr := s.Undo(ctx); uerr != nil {
+			uerr = fmt.Errorf("undoing step %d (%s): %w", i+1, s.Name, uerr)
+			r.logf("plan %s: %v", p.ID, uerr)
+			return r.end(ctx, p, done, state.PlanFailed, errors.Join(err, uerr))
 		}
+		record(i)
 		r.logf("plan %s: undid step %d: %s", p.ID, i+1, s.Name)
 	}
-	return nil
+	return r.end(ctx, p, 0, state.PlanUndone, err)
 }
 
 func (r *Runner) end(ctx context.Context, p Plan, done int, status string, err error) (Result, error) {

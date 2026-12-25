@@ -377,6 +377,10 @@ home:
   failed, and nothing is restored when that stop fails: the update then ends failed and needs a person, the maintenance page still up. A `docker
   compose stop` that fails can leave part of the project down: the project is started again, the data untouched. Taking back a copy of a live pair
   does the same when its stop fails. An update that has begun runs to its end, forward or back: nothing cancels it between its steps.
+- *An undo is recorded as it begins*, in the plan's own record (`undoing: {"step": ..., "err": ...}` as the running plan's error, and how many steps
+  are still to be undone), for every plan the engine runs. A crash in the middle of a rollback therefore finishes the rollback when the plan is
+  carried on, and never starts the rejected version again. The restore it may have interrupted runs again: what the new version wrote stays in
+  `<path>.hermes-undone-<plan>`, and only the copy the first restore made is replaced.
 - *Back as it was.* After a rollback the project is judged as the new version was: every health check, then each of its containers running, the
   updated ones on the image from before. Only then does the update say that the old version runs again (`rolled back`). When one of them does not,
   the service is reported as failed, with what is not as it was, and needs a person.

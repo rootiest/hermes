@@ -399,6 +399,13 @@ home:
 - *One update run at a time on a host.* An applying run (this command, `hermes update`, the scheduled task) holds a lock from its first check to
   its end (`~/.local/share/hermes/update.lock`); a second one is refused meanwhile ("another update runs on this host"). A dry run takes none. An
   interrupted update is carried on only under the lock, so a plan that another process is running is never taken for one a crash left behind.
+- *An interrupted update* (a crash, a reboot, a session that dropped) is carried on by the next run that applies, before it plans anything: every one
+  on the host, also when one of them does not end well. The scheduled run counts it as an item of its plan, so it is carried on when nothing else
+  has an update. Hermes also looks a minute after it starts, and every minute until nothing is left to wait for: Docker must answer, no update may
+  run here, the kill switch must be off, and for a group each backup must have said since the start that it does not serve it. Until then
+  `/problems` has a line for it, and a dry run names it (`interrupted: ...`). The project may run again by then (Docker starts its containers with
+  the host), maybe on data that is about to be archived: so a plan carried on stops it again first, and when it had been started, starts it and
+  waits for every health check again before the commit.
 - *Not needed:* telling the decider. It asks to promote only when all three checks fail, one of them `tailscale ping` to the home, and recreating
   a service never takes the host off the tailnet.
 
@@ -590,7 +597,7 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   (pair: atlas, then heracles)`) and one outcome. On the other copies' hosts the copy is `PAIR` ("its copies are updated together from heracles"),
   which the digest does not count as held: ntfy is no longer `PAIRED` every night. `hermes update <service>` named on any host of the pair runs
   it from there. Each step is a failover event of `service:<id>` on the host it happened on, and the pair's end one on the host that ran it.
-- *A run that dies* leaves each copy as any interrupted update does: its own plan is carried on by that host's next `hermes update`, as planned.
+- *A run that dies* leaves each copy as any interrupted update does: its own plan is carried on by that host, as planned.
   The claims and the hold end by themselves at the budget's end, and the next plan of the pair sees where each copy is (a copy behind the others
   catches up, copies on two images are `PAIRED`). To end a claim and a hold early, once every copy runs one version, remove
   `~/.local/share/hermes/update-pair-<service>.json` and `~/.local/share/hermes/replicas/<service>/.update-hold` on each host, and the window

@@ -343,6 +343,13 @@ func TestAResumedPlanRedoesWhatARestartLost(t *testing.T) {
 	if res, err := r.Run(context.Background(), p); err != nil || res.Status != state.PlanDone || strings.Join(w.did, ",") != "open the window,ask the home" {
 		t.Errorf("the window is opened again, the stop is not: %+v %v %v", res, err, w.did)
 	}
+	// nothing left to do: nothing is lost that a step still needs
+	db.CreatePlan(context.Background(), state.Plan{ID: "p0", Group: "a", Kind: "failback", Steps: p.Names(), Created: time.Now()})
+	db.UpdatePlan(context.Background(), "p0", 3, state.PlanRunning, "", time.Now())
+	w.did, p.ID = nil, "p0"
+	if res, err := r.Run(context.Background(), p); err != nil || res.Status != state.PlanDone || len(w.did) != 0 {
+		t.Errorf("a plan past its last step only ends: %+v %v %v", res, err, w.did)
+	}
 	// a redo that fails is a failure where the plan resumed: what was done is undone
 	db.CreatePlan(context.Background(), state.Plan{ID: "p2", Group: "a", Kind: "failback", Steps: p.Names(), Created: time.Now()})
 	db.UpdatePlan(context.Background(), "p2", 2, state.PlanRunning, "", time.Now())

@@ -760,6 +760,9 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	}
 	stop := s.Stop(first.Dir, project...) // its undo starts the old version, on the restored data
 	stop.UndoFailed = true                // a stop that failed halfway leaves part of the project down
+	// a plan carried on after a reboot finds what it stopped running again, maybe on data it is about to archive or move: it is stopped again, and
+	// with it the start and the health waits already passed are made again, so that the commit judges what runs then
+	stop.Redo = true
 	steps = append(steps, stop)
 	if len(paths) > 0 {
 		backup, restore := s.BackupData(paths, archive), s.RestoreData(paths, archive, stamp)
@@ -795,13 +798,18 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 				Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, as) }})
 		}
 	}
-	steps = append(steps, s.Start(first.Dir, project...))
+	start := s.Start(first.Dir, project...)
+	start.Redo = true
+	steps = append(steps, start)
 	if u.Pages != "" {
 		// down before the health wait: a health.http goes through Caddy, which would answer with the page
 		page := filepath.Join(u.Pages, first.Service)
 		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
-	steps = append(steps, u.healthWaits(items)...)
+	for _, w := range u.healthWaits(items) {
+		w.Redo = true
+		steps = append(steps, w)
+	}
 	steps[len(steps)-1].Commit = true
 	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
 }

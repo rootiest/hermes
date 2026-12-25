@@ -45,6 +45,8 @@ type localUpdate struct {
 	maintPath string
 	// home runs the update of a failover group's services this host is the home of (updateHome): their standby follows them.
 	homeRun func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int
+	// homeResume carries on such a group's interrupted update and does nothing else.
+	homeResume func(ctx context.Context, group string, stdout, stderr io.Writer) int
 	// pairs coordinates the update of a live pair's copies (hermes #310); nil: a pair stays PAIRED, as before.
 	pairs *pairRun
 }
@@ -92,6 +94,9 @@ func realLocalUpdate(m *manifest.Manifest, self, home string, db *state.DB) *loc
 		},
 		homeRun: func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int {
 			return updateHomeDB(ctx, m, group, self, db, only, apply, false, stdout, stderr)
+		},
+		homeResume: func(ctx context.Context, group string, stdout, stderr io.Writer) int {
+			return newHomeRun(ctx, m, group, self, db).resume(ctx, stdout, stderr)
 		}}
 }
 
@@ -187,12 +192,6 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 // local plans the services outside the groups and, with apply, updates each UPDATE item in turn. named means the service was named: a service
 // version_lock holds is then updated within its tag, as `--service` does for a group's.
 func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool, stdout, stderr io.Writer) int {
-	runner := &executor.Runner{DB: l.db, KillSwitch: l.killed}
-	record := func(service string) func(string) {
-		return func(detail string) {
-			_ = l.db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
-		}
-	}
 	if apply {
 		if l.killed() {
 			fmt.Fprintln(stderr, "hermes: not now: the kill switch is set")
@@ -200,9 +199,12 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			return 1
 		}
 		// an update a crash interrupted is carried on first, as it was planned
-		if code := l.resume(ctx, runner, record, stdout, stderr); code != 0 {
+		if code := l.resume(ctx, stdout, stderr); code != 0 {
 			return code
 		}
+	} else {
+		found, _ := interruptedUpdates(ctx, l.db, nil)
+		sayInterrupted(ctx, found, stdout)
 	}
 	var only []string
 	if named {
@@ -262,7 +264,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 		win.cover(l.updater.BudgetAll(items, false))
 		// one plan per project, named after the service (as a group's are) so that its archives are pruned together however many images move
 		id := "update-" + svc + "-" + time.Now().UTC().Format("20060102T150405")
-		if !applyOne(ctx, l.updater, runner, record(svc), localPendingPath(svc), pendingOf(id, items), stdout, stderr) {
+		if !applyOne(ctx, l.updater, l.runner(), l.record(ctx, svc), localPendingPath(svc), pendingOf(id, items), stdout, stderr) {
 			return 1
 		}
 	}
@@ -315,7 +317,8 @@ func localProblems(ctx context.Context, db *state.DB, service string) []string {
 
 // resume carries on every update of a service outside the groups that a crash interrupted (its record says running), and forgets the ones that
 // never started.
-func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, record func(string) func(string), stdout, stderr io.Writer) int {
+func (l *localUpdate) resume(ctx context.Context, stdout, stderr io.Writer) int {
+	runner, code := l.runner(), 0
 	files, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*.json"))
 	sort.Strings(files)
 	for _, f := range files {
@@ -326,7 +329,8 @@ func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, recor
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: %s cannot be read (%v): look at it, and remove it once nothing is half-updated\n", f, err)
-			return 1
+			code = 1
+			continue
 		}
 		rec, err := runner.DB.GetPlan(ctx, p.ID)
 		switch {
@@ -337,12 +341,26 @@ func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, recor
 			_ = os.Remove(f) // its plan never started: it is planned afresh
 			continue
 		}
-		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
-		if !applyOne(ctx, l.updater, runner, record(p.Item.Service), f, p, stdout, stderr) {
+		if stopBefore(ctx, "the interrupted update of "+labels(p.all()), stderr) {
 			return 1
 		}
+		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
+		if !applyOne(ctx, l.updater, runner, l.record(ctx, p.Item.Service), f, p, stdout, stderr) {
+			code = 1 // the others are still carried on: a service one of them stopped is down until then
+		}
 	}
-	return 0
+	return code
+}
+
+func (l *localUpdate) runner() *executor.Runner {
+	return &executor.Runner{DB: l.db, KillSwitch: l.killed}
+}
+
+// record writes what happened to a service outside the groups as its event.
+func (l *localUpdate) record(ctx context.Context, service string) func(string) {
+	return func(detail string) {
+		_ = l.db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
+	}
 }
 
 // localPlanner is the plan of the services outside the groups over the real compose, Docker and registry: the home's planner without a group,

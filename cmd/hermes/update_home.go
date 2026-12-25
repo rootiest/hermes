@@ -81,11 +81,8 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		return 1
 	}
 	home, _ := os.UserHomeDir()
-	u := homeUpdater(m, group, self, home)
-	runner := &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
-	record := func(detail string) {
-		_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
-	}
+	h := newHomeRun(ctx, m, group, self, db)
+	u, runner, record := h.updater, h.runner, h.record
 	if apply {
 		held, release, ok := holdOrSay(ctx, "group "+group, stderr)
 		if !ok {
@@ -94,7 +91,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		defer release()
 		ctx = held
 		// an update a crash interrupted is carried on first, as it was planned
-		if code := resumeUpdate(ctx, m, group, self, u, runner, record, stdout, stderr); code != 0 {
+		if code := h.resume(ctx, stdout, stderr); code != 0 {
 			return code
 		}
 		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
@@ -119,6 +116,14 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	}
 	printHomePlan(stdout, plan)
 	if !apply {
+		var ours []interruptedUpdate
+		found, _ := interruptedUpdates(ctx, db, []string{group})
+		for _, u := range found {
+			if u.Group == group {
+				ours = append(ours, u)
+			}
+		}
+		sayInterrupted(ctx, ours, stdout)
 		if n := plan.Count(update.HomeUpdate); n > 0 {
 			fmt.Fprintf(stdout, "Nothing was changed: `hermes update services --home --apply %s` updates %d, one at a time.\n", group, n)
 		} else {
@@ -144,6 +149,28 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	}
 	fmt.Fprintf(stdout, "group %s: every update is done and %s follow.\n", group, strings.Join(g.Backups, " and "))
 	return 0
+}
+
+// homeRun is what the updates of a group on its home are made with.
+type homeRun struct {
+	m           *manifest.Manifest
+	group, self string
+	updater     update.Updater
+	runner      *executor.Runner
+	record      func(string)
+}
+
+func newHomeRun(ctx context.Context, m *manifest.Manifest, group, self string, db *state.DB) homeRun {
+	home, _ := os.UserHomeDir()
+	return homeRun{m: m, group: group, self: self, updater: homeUpdater(m, group, self, home),
+		runner: &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }},
+		record: func(detail string) {
+			_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
+		}}
+}
+
+func (h homeRun) resume(ctx context.Context, stdout, stderr io.Writer) int {
+	return resumeUpdate(ctx, h.m, h.group, h.self, h.updater, h.runner, h.record, stdout, stderr)
 }
 
 // resumeUpdate carries on an update that was interrupted (its record says running), or forgets one that ended. While another host serves the
@@ -191,9 +218,15 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 		_ = os.Remove(pendingPath(group))
 		record(fmt.Sprintf("the update of %s was ended without starting anything here: %s", labels(p.all()), why))
 		fmt.Fprintf(stdout, "ended the update of %s without starting anything here: %s (plan %s)\n", labels(p.all()), why, p.ID)
+		for _, it := range p.all() {
+			reportOf(ctx).outcome(group, it, updRefused, "ended without starting anything here: "+why)
+		}
 		return 0
 	case owner != "":
 		return 0 // it ended; what is left of it waits until the group is home again
+	}
+	if stopBefore(ctx, "the interrupted update of "+labels(p.all())+" (group "+group+")", stderr) {
+		return 1
 	}
 	fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
 	return runUpdate1(ctx, m, group, self, u, runner, record, p, stdout, stderr)

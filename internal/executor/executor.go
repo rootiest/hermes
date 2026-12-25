@@ -43,8 +43,8 @@ type Step struct {
 	// start must not keep the services behind it down (found 2026-10-22: kutt failed and vaultwarden stayed down 14 minutes). Before the point of
 	// no return it changes nothing: a failure undoes the plan as for any step. A NoReturn error is never optional.
 	Optional bool
-	// Redo marks a step whose effect does not survive a restart of the host that runs the plan (the lending window lives in memory): a resumed
-	// plan runs it again before it goes on. It must be safe to run twice, as every step is.
+	// Redo marks a step whose effect may not survive what interrupted the plan (the lending window lives in memory, a stopped container starts
+	// again with the host): a resumed plan that has steps left runs it again before it goes on. It must be safe to run twice, as every step is.
 	Redo bool
 }
 
@@ -272,7 +272,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 	}
 	ctx = context.WithValue(ctx, planKey{}, p.ID)
 	for i, s := range p.Steps[:start] {
-		if !s.Redo {
+		if !s.Redo || start == len(p.Steps) {
 			continue
 		}
 		if err := s.Do(ctx); err != nil {

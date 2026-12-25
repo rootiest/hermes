@@ -591,7 +591,8 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   itself, on its own Docker, with its own state database, kill switch, maintenance window and pending file, so an update of a copy is the
   update any service gets there, events and crash recovery included, and a host that refuses (its kill switch, a plan of the service running or
   failed there) says so. A copy prepares, updates and rolls back under its host's update lock ("Updating the home"): while an update runs there
-  already it waits, up to 10 minutes, and then refuses. A host whose Hermes predates it answers 404: "deploy it first". The copy of the host that runs the update is asked in
+  already it waits, up to 10 minutes, and then refuses. A Hermes that is stopping ends the part it is doing first (up to 15 minutes) and begins no
+  other, except to take a copy back. A host whose Hermes predates it answers 404: "deploy it first". The copy of the host that runs the update is asked in
   the same process.
 - *Reported once.* The scheduled run plans and applies a pair only on its lead, as one item per image with its order (`ntfy: v2.37.2 -> v2.38.2
   (pair: atlas, then heracles)`) and one outcome. On the other copies' hosts the copy is `PAIR` ("its copies are updated together from heracles"),

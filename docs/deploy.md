@@ -169,7 +169,9 @@ A manifest-only deploy **restarts** each daemon; `SIGHUP` (`systemctl --user rel
   restart on a host that already runs the manifest.
 - **A restart waits for a scheduled update in progress.** A daemon stopped while its update task is applying finishes the service it is on before it
   exits (up to 15 minutes; the unit's `TimeoutStopSec` is 20 minutes), so `systemctl --user restart hermes`, and the deploy with it, can take that long
-  on that host. The services after it are taken by the next run (hermes #366; [tasks.md](tasks.md), "Stopping").
+  on that host. The services after it are taken by the next run (hermes #366; [tasks.md](tasks.md), "Stopping"). It waits the same way for an update
+  it carries on after its start, and for its part of a live pair's update that another host asked for. The unit's `KillMode=mixed` sends the stop
+  signal to Hermes alone: the `docker` commands the update waits for run to their end.
 
 Worth revisiting if a restart ever becomes disruptive in itself (a long start, or state that a restart loses); `/healthz`'s `manifest` field is what a
 reload would report through as well.

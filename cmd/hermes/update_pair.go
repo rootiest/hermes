@@ -95,6 +95,8 @@ type pairAgent struct {
 	now      func() time.Time
 	// lockWait is how long a phase that changes the copy waits for an update that runs on this host already.
 	lockWait time.Duration
+	// gate has a stopping Hermes wait for the phase in progress.
+	gate phaseGate
 }
 
 // realPairAgent is the agent over the real Docker, compose, registry and state database. db, when not nil, is the one to use (the command
@@ -176,7 +178,7 @@ func (a *pairAgent) Pair(ctx context.Context, caller string, req api.PairRequest
 	var out any
 	var err error
 	if req.Phase == api.PairPrepare || req.Phase == api.PairApply || req.Phase == api.PairRollback {
-		held, release, err := holdUpdates(ctx, filepath.Join(a.data, updateLockName), a.lockWait)
+		held, release, err := a.begin(ctx, req.Phase == api.PairRollback)
 		if err != nil {
 			if req.Phase == api.PairPrepare {
 				return nil, fmt.Errorf("not now: %w", err)
@@ -204,6 +206,30 @@ func (a *pairAgent) Pair(ctx context.Context, caller string, req api.PairRequest
 		return nil, err
 	}
 	return json.Marshal(out)
+}
+
+var errStopping = errors.New("hermes is stopping here")
+
+// begin readies a phase that changes the copy: it takes this host's update lock, waiting for an update that runs here already, and has a stopping
+// Hermes wait for the phase. While Hermes stops none begins but a rollback (back), without which a copy would stay on a version the pair gave up.
+func (a *pairAgent) begin(ctx context.Context, back bool) (context.Context, func(), error) {
+	if !a.gate.enter(back) {
+		return ctx, nil, errStopping
+	}
+	deadline := time.Now().Add(a.lockWait)
+	for {
+		held, release, err := holdUpdates(ctx, filepath.Join(a.data, updateLockName), min(a.lockWait, time.Second))
+		if err == nil {
+			return held, func() { release(); a.gate.leave() }, nil
+		}
+		if !back && a.gate.isStopping() {
+			err = errStopping
+		}
+		if !errors.Is(err, errUpdateBusy) || !time.Now().Before(deadline) {
+			a.gate.leave()
+			return ctx, nil, err
+		}
+	}
 }
 
 func (a *pairAgent) claimPath(service string) string {

@@ -107,3 +107,54 @@ func TestAPairsCopyWaitsForTheUpdateThatRunsOnItsHost(t *testing.T) {
 		t.Errorf("%+v", plans)
 	}
 }
+
+// A stopping Hermes waits for the part of a pair's update it is doing and begins no other, except to take a copy back while it still runs.
+func TestAStoppingHermesFinishesItsPartOfAPairsUpdate(t *testing.T) {
+	w := newPairWorld(t, "heracles")
+	ctx := context.Background()
+	p := w.run.plan(ctx, "ntfy")
+	atlas := w.copies["atlas"].agent
+	started, goOn := make(chan struct{}), make(chan struct{})
+	health := atlas.updater.Steps.Health
+	atlas.updater.Steps.Health = func(ctx context.Context, c string) (string, error) {
+		if started != nil {
+			close(started)
+			started = nil
+			<-goOn
+		}
+		return health(ctx, c)
+	}
+	begun := started
+	var out, errb bytes.Buffer
+	ended := make(chan string)
+	go func() { result, detail := w.run.apply(ctx, p, &out, &errb); ended <- result + " " + detail }()
+	<-begun // Atlas waits for its new version to be healthy
+	atlas.gate.stop()
+	if atlas.gate.wait(50 * time.Millisecond) {
+		t.Error("the phase in progress is waited for")
+	}
+	req := api.PairRequest{Service: "ntfy", Phase: api.PairApply, Pair: "pair-ntfy-20261127T030000", Items: itemsJSON([]update.HomeItem{})}
+	if b, err := atlas.Pair(ctx, "heracles", req); err != nil || !strings.Contains(string(b), "hermes is stopping here") {
+		t.Errorf("no other begins: %s %v", b, err)
+	}
+	waited := make(chan bool)
+	go func() { waited <- atlas.gate.wait(time.Minute) }()
+	close(goOn)
+	if !<-waited {
+		t.Error("it ended")
+	}
+	if got := <-ended; !strings.HasPrefix(got, updApplied) {
+		t.Errorf("%s\n%s", got, errb.String())
+	}
+	if atlas.gate.enter(true) {
+		t.Error("nothing begins once Hermes goes on to end")
+	}
+	var g phaseGate
+	g.stop()
+	if g.enter(false) || !g.enter(true) {
+		t.Error("a rollback still begins while Hermes stops")
+	}
+	if g.leave(); !g.wait(0) {
+		t.Error("nothing runs")
+	}
+}

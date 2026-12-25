@@ -264,8 +264,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}
+	pairs := realPairAgent(m, self, home, nil)
 	if pairHost(m, self) {
-		srv.Pair = realPairAgent(m, self, home, nil) // the other copies of a live pair ask for their part of its update (hermes #310)
+		srv.Pair = pairs // the other copies of a live pair ask for their part of its update (hermes #310)
 	}
 	if act != nil { // nor a nil *actor
 		srv.Act = act
@@ -356,9 +357,15 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		return err
 	case <-ctx.Done():
 		// the tasks first, while the API, the notifier and the heartbeat pages still serve: an update in progress finishes its service (it may take
-		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366)
+		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366). So does one it carries on after its start,
+		// and the part of a pair's update that another host asked for.
+		grace := time.Now().Add(updateGrace)
+		pairs.gate.stop()
 		closeTasks()
-		closeResume() // and so does one it carries on
+		closeResume()
+		if !pairs.gate.wait(time.Until(grace)) {
+			log.Printf("update: the part of a pair's update in progress did not end within %v; the next start carries it on", updateGrace)
+		}
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)

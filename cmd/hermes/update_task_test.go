@@ -373,6 +373,9 @@ func TestTheUpdateTaskIsAFinisherInsideTheUnitsStopTimeout(t *testing.T) {
 			}
 		}
 	}
+	if !strings.Contains(string(b), "\nKillMode=mixed\n") {
+		t.Error("KillMode=mixed: systemd's stop signal must not reach the docker command the update in progress waits for")
+	}
 	if stop < f.Grace()+time.Minute {
 		t.Errorf("TimeoutStopSec (%v) must leave the update's grace (%v) a margin, or systemd kills Hermes mid-update", stop, f.Grace())
 	}

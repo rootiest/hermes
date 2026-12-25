@@ -7,9 +7,12 @@ import (
 	"context"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"html/template"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,9 +33,30 @@ const (
 	keepRequest = time.Hour
 	// deliveryMargin is how long before a release expires the page stops taking an approval: it still has to reach every host.
 	deliveryMargin = 20 * time.Second
-	// notifyTimeout bounds a notification, well under the time the workstation waits for an answer.
+	// notifyTimeout bounds a notification on all its channels, well under the time the workstation waits for an answer.
 	notifyTimeout = 15 * time.Second
+	// withdrawTimeout bounds taking a request back from one channel.
+	withdrawTimeout = 10 * time.Second
 )
+
+// Note is one notification about a release, on its way to one route.
+type Note struct {
+	ID    string // the message's own name, one for each release, kind and channel, so that a host asked twice sends it once; "" without channels
+	Route string // the route of its channel; "" for the severity's
+	Title string
+	Body  string
+	Link  string    // the page to open: a request has one, a result does not
+	Until time.Time // when a request is worth nothing any more; zero for a result
+}
+
+// The kinds of notification, in a message's ID.
+const (
+	noteAsk = "deploy-ask"
+	noteEnd = "deploy-end"
+)
+
+// noteID names the message about a release on a channel. It has the release's id, never the page's name, which is the secret part of the link.
+func noteID(kind, release, channel string) string { return kind + "-" + release + "-" + channel }
 
 // Page is the page a release is approved on. It is a courier: the owner reads the release there and a passkey signs it, and each host checks that
 // signature itself. It keeps its requests in memory: they live for minutes.
@@ -40,8 +64,14 @@ type Page struct {
 	Site     string // its host name
 	KeysPath string // this host's pinned keys: they say which passkeys to ask for, and let a bad approval be refused while the owner still looks
 	Now      func() time.Time
-	// Notify tells the owner. link is empty when there is nothing to open.
-	Notify func(ctx context.Context, title, body, link string) error
+	// Notify sends the owner one notification; no error means it was taken.
+	Notify func(ctx context.Context, n Note) error
+	// Withdraw takes back what was sent as id by a route, where that can be done.
+	Withdraw func(ctx context.Context, route, id string) error
+	// Channels are the ways to tell the owner, by name, each with its route, and Usual the ones used when a deploy names none. Without them everything goes by
+	// the severity's route, as one message.
+	Channels map[string]string
+	Usual    []string
 
 	mu   sync.Mutex
 	reqs map[string]*request
@@ -69,9 +99,7 @@ func (p *Page) Routes(mux *http.ServeMux, allow func(http.HandlerFunc) http.Hand
 		answer(w, st, err)
 	}))
 	mux.HandleFunc("DELETE /v1/release/request/{page}", allow(func(w http.ResponseWriter, r *http.Request) {
-		p.mu.Lock()
-		delete(p.reqs, r.PathValue("page"))
-		p.mu.Unlock()
+		p.remove(r.PathValue("page"))
 		answer(w, map[string]bool{"ok": true}, nil)
 	}))
 	mux.HandleFunc("POST /v1/release/result", allow(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +108,8 @@ func (p *Page) Routes(mux *http.ServeMux, allow func(http.HandlerFunc) http.Hand
 			answer(w, nil, err)
 			return
 		}
-		answer(w, map[string]bool{"ok": true}, p.tell(r.Context(), res))
+		rep, err := p.tell(r.Context(), res)
+		answer(w, rep, err)
 	}))
 }
 
@@ -105,6 +134,14 @@ func (p *Page) Ask(ctx context.Context, req Request) (RequestStatus, error) {
 	if err != nil {
 		return RequestStatus{}, err
 	}
+	channels, unknown := p.pick(req.Via)
+	if len(unknown) > 0 {
+		has := "its manifest names no channels"
+		if len(p.Channels) > 0 {
+			has = "it has: " + strings.Join(slices.Sorted(maps.Keys(p.Channels)), ", ")
+		}
+		return RequestStatus{}, refuse(unknownChannel, "no channel %s there; %s", strings.Join(unknown, ", "), has)
+	}
 	p.mu.Lock()
 	for id, o := range p.reqs {
 		if now.After(o.rel.Expires.Add(keepRequest)) {
@@ -125,42 +162,144 @@ func (p *Page) Ask(ctx context.Context, req Request) (RequestStatus, error) {
 	p.mu.Unlock()
 	link := "https://" + p.Site + "/r/" + req.Page
 	st.Link = link
-	if req.Notify && p.Notify != nil {
-		ctx, cancel := context.WithTimeout(ctx, notifyTimeout)
-		defer cancel()
-		body := "To " + strings.Join(rel.Hosts, ", ") + ". Digest " + trust.ShortDigest(req.Statement) + ". Expires " + rel.Expires.Format("15:04 UTC") + ".\n" + link
-		if err := p.Notify(ctx, "Approve deploy "+rel.Version+"?", body, link); err != nil {
+	if !req.Notify {
+		return st, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, notifyTimeout)
+	defer cancel()
+	n := Note{Title: "Approve deploy " + rel.Version + "?", Link: link, Until: rel.Expires,
+		Body: "To " + strings.Join(rel.Hosts, ", ") + ". Digest " + trust.ShortDigest(req.Statement) + ". Expires " + rel.Expires.Format("15:04 UTC") + ".\n" + link}
+	if len(channels) == 0 {
+		if err := p.notify(ctx, n); err != nil {
 			log.Printf("release: the approval request was not sent: %v", err)
 		} else {
 			st.Notified = true
 		}
+		return st, nil
+	}
+	st.Via, st.Missed = p.send(ctx, noteAsk, rel.ID, channels, n)
+	st.Notified = len(st.Via) > 0
+	p.mu.Lock()
+	r, ok := p.reqs[req.Page]
+	over := !ok || r.status.State != RequestWaiting
+	p.mu.Unlock()
+	if over { // answered, or taken back, while it was still being sent: what was sent since then is taken back too
+		p.withdraw(rel.ID)
 	}
 	return st, nil
 }
 
+// pick reads the channels a message names, each once, and which of them the page does not have. A message that names none gets the usual ones.
+func (p *Page) pick(via []string) (channels, unknown []string) {
+	if len(via) == 0 {
+		return p.Usual, nil
+	}
+	for _, c := range via {
+		if _, ok := p.Channels[c]; !ok {
+			unknown = append(unknown, printable(c))
+		} else if !slices.Contains(channels, c) {
+			channels = append(channels, c)
+		}
+	}
+	return channels, unknown
+}
+
+func (p *Page) notify(ctx context.Context, n Note) error {
+	if p.Notify == nil {
+		return errors.New("this host sends no notifications")
+	}
+	return p.Notify(ctx, n)
+}
+
+// send tells the owner on every channel at once, so that one that hangs takes no time from the others, and says which took it and why the rest did not.
+func (p *Page) send(ctx context.Context, kind, release string, channels []string, n Note) (via []string, missed map[string]string) {
+	errs := make([]error, len(channels))
+	var wg sync.WaitGroup
+	for i, c := range channels {
+		wg.Go(func() {
+			n := n
+			n.ID, n.Route = noteID(kind, release, c), p.Channels[c]
+			errs[i] = p.notify(ctx, n)
+		})
+	}
+	wg.Wait()
+	missed = map[string]string{}
+	for i, c := range channels {
+		if errs[i] != nil {
+			log.Printf("release: %s was not sent: %v", noteID(kind, release, c), errs[i])
+			missed[c] = errs[i].Error()
+			continue
+		}
+		via = append(via, c)
+	}
+	return via, missed
+}
+
+// withdraw takes a request back wherever it may have been sent, by this host or the other page host, because it waits for nobody any more. It is done in the
+// background, so that no answer waits for it, and what cannot be taken back ends by itself when the request expires.
+func (p *Page) withdraw(release string) {
+	if p.Withdraw == nil {
+		return
+	}
+	for c, route := range p.Channels {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), withdrawTimeout)
+			defer cancel()
+			if err := p.Withdraw(ctx, route, noteID(noteAsk, release, c)); err != nil {
+				log.Printf("release: %s was not taken back: %v", noteID(noteAsk, release, c), err)
+			}
+		}()
+	}
+}
+
+// remove takes a request off the page.
+func (p *Page) remove(page string) {
+	p.mu.Lock()
+	r, ok := p.reqs[page]
+	delete(p.reqs, page)
+	p.mu.Unlock()
+	if ok {
+		p.withdraw(r.rel.ID)
+	}
+}
+
 // tell sends the owner how a deploy ended.
-func (p *Page) tell(ctx context.Context, res Result) error {
+func (p *Page) tell(ctx context.Context, res Result) (ResultReply, error) {
 	keys, err := trust.LoadOwnerKeys(p.KeysPath)
 	if err != nil {
-		return err
+		return ResultReply{}, err
 	}
 	rel, err := trust.ParseRelease(res.Statement)
 	if err != nil {
-		return refuse(http.StatusBadRequest, "%v", err)
+		return ResultReply{}, refuse(http.StatusBadRequest, "%v", err)
 	}
 	if err := trust.VerifyReleaseSig(res.Statement, res.ReleaseSig, keys); err != nil {
-		return refuse(http.StatusForbidden, "%v", err)
+		return ResultReply{}, refuse(http.StatusForbidden, "%v", err)
 	}
 	if p.Notify == nil {
-		return refuse(http.StatusServiceUnavailable, "this host sends no notifications")
+		return ResultReply{}, refuse(http.StatusServiceUnavailable, "this host sends no notifications")
 	}
-	title := "Deploy " + rel.Version + " is done"
+	n := Note{Title: "Deploy " + rel.Version + " is done", Body: printable(res.Text)}
 	if !res.OK {
-		title = "Deploy " + rel.Version + " did not finish"
+		n.Title = "Deploy " + rel.Version + " did not finish"
 	}
 	ctx, cancel := context.WithTimeout(ctx, notifyTimeout)
 	defer cancel()
-	return p.Notify(ctx, title, printable(res.Text), "")
+	channels, _ := p.pick(res.Via)
+	if len(channels) == 0 { // none of the names is known here
+		channels = p.Usual
+	}
+	if len(channels) == 0 {
+		if err := p.notify(ctx, n); err != nil {
+			return ResultReply{}, err
+		}
+		return ResultReply{OK: true}, nil
+	}
+	via, missed := p.send(ctx, noteEnd, rel.ID, channels, n)
+	if len(via) == 0 {
+		return ResultReply{}, &refusal{code: http.StatusBadGateway, msg: "no channel took it", missed: missed}
+	}
+	return ResultReply{OK: true, Via: via, Missed: missed}, nil
 }
 
 // Status is where a request is, with the approval once there is one.
@@ -190,6 +329,7 @@ func (p *Page) decide(page string, a *trust.Approval) error {
 	}
 	if a == nil {
 		r.status = RequestStatus{State: RequestRejected}
+		p.withdraw(r.rel.ID)
 		return nil
 	}
 	if !p.now().Before(r.rel.Expires.Add(-deliveryMargin)) {
@@ -203,6 +343,7 @@ func (p *Page) decide(page string, a *trust.Approval) error {
 		return refuse(http.StatusForbidden, "%v", err)
 	}
 	r.status = RequestStatus{State: RequestApproved, Approval: a}
+	p.withdraw(r.rel.ID)
 	return nil
 }
 

@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +41,7 @@ type Deploy struct {
 	Pages    []Target // the hosts that serve the approval page
 	Skipped  []string // hosts it does not go to, and why, for the page
 	Source   []string
+	Notify   []string // the channels the owner is asked on, by name (NOTIFY=); none for the page's usual ones
 	// Commits and Changes describe the release against what the hosts run, for the page.
 	Commits func(running []string) []string
 	Changes func(inUse map[string][]byte) string // host: its manifest
@@ -59,6 +62,7 @@ type Deploy struct {
 	deliveries    map[string]chan error
 	withdrawLater map[string]Target
 	tidying       sync.WaitGroup // requests being taken off the pages
+	asked         []string       // the channels the request went out on, which the result follows; none when the pages did not say
 }
 
 const (
@@ -129,7 +133,8 @@ func (d *Deploy) call(ctx context.Context, timeout time.Duration, method, url st
 	}
 	if resp.StatusCode != http.StatusOK {
 		var e struct {
-			Error string `json:"error"`
+			Error  string            `json:"error"`
+			Missed map[string]string `json:"missed"`
 		}
 		_ = json.Unmarshal(b, &e)
 		switch {
@@ -139,7 +144,7 @@ func (d *Deploy) call(ctx context.Context, timeout time.Duration, method, url st
 		default:
 			e.Error = resp.Status
 		}
-		return &refusal{code: resp.StatusCode, msg: e.Error}
+		return &refusal{code: resp.StatusCode, msg: e.Error, missed: e.Missed}
 	}
 	if out == nil {
 		return nil
@@ -301,6 +306,105 @@ func (d *Deploy) sort(in []staged) (ok []Target, replies map[string]StageReply, 
 	return ok, replies, left, nil
 }
 
+// sent is what became of one message to the owner across the pages.
+type sent struct {
+	via     []string          // the channels that took it
+	missed  map[string]string // the ones that did not, and why, on each page that tried
+	own     bool              // a page sent it by ways of its own: by severity, or an older Hermes that knows no channels
+	unknown bool              // a page has no channel of a name it was given
+}
+
+func (s *sent) any() bool { return s.own || len(s.via) > 0 }
+
+// next says whether the next page is asked to send it, and on which channels: as chosen while nobody has it, then only on the ones that did not take it, so
+// that the owner is not told twice.
+func (s *sent) next(chosen []string) (via []string, ask bool) {
+	switch {
+	case !s.any():
+		return chosen, true
+	case s.own || len(s.missed) == 0:
+		return nil, false
+	}
+	return slices.Sorted(maps.Keys(s.missed)), true
+}
+
+// add notes what a page answered.
+func (s *sent) add(page string, via []string, missed map[string]string) {
+	if s.missed == nil {
+		s.missed = map[string]string{}
+	}
+	for c, why := range missed {
+		c, why = oneLine(c), page+": "+oneLine(why)
+		if had := s.missed[c]; had != "" {
+			why = had + "; " + why
+		}
+		s.missed[c] = why
+	}
+	for _, c := range via {
+		if c = oneLine(c); !slices.Contains(s.via, c) {
+			s.via = append(s.via, c)
+		}
+	}
+	for _, c := range s.via {
+		delete(s.missed, c)
+	}
+}
+
+// oneLine is a page host's text for the deploy's output, where it must not pass for a line of the deploy's own, such as the digest.
+func oneLine(s string) string { return strings.Join(strings.Fields(printable(s)), " ") }
+
+// report says which channels have a message and why the others do not. A page that names no channels says neither.
+func (d *Deploy) report(what string, s sent) {
+	if len(s.via) > 0 {
+		d.say("%s by: %s", what, strings.Join(s.via, ", "))
+	}
+	for _, c := range slices.Sorted(maps.Keys(s.missed)) {
+		d.say("not by %s: %s", c, s.missed[c])
+	}
+}
+
+// refusesVia says whether a page host refused a message because its Hermes is older than channels.
+func refusesVia(err error) bool {
+	var no *refusal
+	return errors.As(err, &no) && no.code == http.StatusBadRequest && strings.Contains(no.msg, `unknown field "via"`)
+}
+
+// request puts the request on one page, and has it send what the pages before it did not. Whatever a page makes of the channels, the request itself goes on
+// it: the link may lead the owner to any of them.
+func (d *Deploy) request(ctx context.Context, p Target, req Request, got *sent) (RequestStatus, error) {
+	var st RequestStatus
+	post := func() error {
+		st = RequestStatus{}
+		return d.callJSONIn(ctx, orDefault(d.tellFor, tellTimeout), http.MethodPost, p.URL+"/v1/release/request", req, &st)
+	}
+	req.Via, req.Notify = got.next(d.Notify)
+	err := post()
+	var no *refusal
+	switch {
+	case refusesVia(err):
+		req.Via, req.Notify = nil, !got.any()
+		if req.Notify {
+			d.older(p)
+		}
+		err = post()
+	case errors.As(err, &no) && no.code == unknownChannel:
+		d.say("the approval page on %s: %v", p.Name, err)
+		got.unknown = true
+		req.Via, req.Notify = nil, false
+		err = post()
+	}
+	if err != nil {
+		return st, err
+	}
+	got.add(p.Name, st.Via, st.Missed)
+	got.own = got.own || (st.Notified && len(st.Via) == 0)
+	return st, nil
+}
+
+func (d *Deploy) older(p Target) {
+	d.say("%s runs an older Hermes that cannot choose channels: it uses its own", p.Name)
+}
+
 // ask puts the release on the approval page and waits for the owner.
 func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]StageReply, left []string) (*trust.Approval, error) {
 	raw := make([]byte, 16)
@@ -334,23 +438,23 @@ func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]S
 		}
 	}()
 	var on []Target // the pages to look at: one that did not answer may have the request all the same
-	notified, link := false, ""
+	var got sent
+	link := ""
 	for _, p := range d.Pages {
-		req.Notify = !notified
-		var st RequestStatus
-		if err := d.callJSONIn(ctx, orDefault(d.tellFor, tellTimeout), http.MethodPost, p.URL+"/v1/release/request", req, &st); err != nil {
+		st, err := d.request(ctx, p, req, &got)
+		if err != nil {
 			d.say("the approval page on %s: %v", p.Name, err)
 			if errors.Is(err, errUnreachable) {
 				on = append(on, p)
 			}
 			continue
 		}
-		notified = notified || st.Notified
 		if link == "" {
 			link = st.Link
 		}
 		on = append(on, p)
 	}
+	d.asked = got.via
 	if ctx.Err() != nil {
 		return nil, ErrNothingChanged
 	}
@@ -358,9 +462,14 @@ func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]S
 		d.say("no host serves the approval page; deploy with the hardware token instead (make deploy)")
 		return nil, ErrNothingChanged
 	}
+	if got.unknown && !got.any() && len(got.missed) == 0 {
+		d.say("nobody was asked: name channels the page has (NOTIFY=), or none for its usual ones")
+		return nil, ErrNothingChanged
+	}
+	d.report("asked", got)
 	d.say("waiting for approval until %s: %s", d.rel.Expires.Add(-deliveryMargin).Local().Format("15:04:05"), link)
 	d.say("the page must show this digest: %s", trust.ShortDigest(d.stmt))
-	if !notified {
+	if !got.any() {
 		d.say("the notification could not be sent: open the link yourself")
 	}
 	type look struct {
@@ -575,29 +684,70 @@ func (d *Deploy) startedAnyway(t Target) bool {
 	return err != nil || (st.State != StateApproved && st.State != StateStaged)
 }
 
-// tell has a page host send the owner how it ended. The page hosts were restarted by the deploy, so it tries one that does not answer for a little while; one
-// that answered it cannot is not asked again. They are asked one after another, so that the owner is told once, and each has its own time.
+// tell has a page host send the owner how it ended, on the channels the request went out on. The page hosts were restarted by the deploy, so it tries one
+// that does not answer for a little while; one that answered it cannot is not asked again. They are asked one after another, each only for the channels that
+// do not have it yet, so that the owner is told once, and each has its own time.
 func (d *Deploy) tell(ok bool, text string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second+time.Duration(len(d.Pages))*orDefault(d.tellFor, tellTimeout))
 	defer cancel()
+	var got sent
 	pages := d.Pages
 	for ctx.Err() == nil && len(pages) > 0 {
 		var again []Target
 		for _, p := range pages {
-			err := d.callJSONIn(ctx, orDefault(d.tellFor, tellTimeout), http.MethodPost, p.URL+"/v1/release/result", Result{Statement: d.stmt, ReleaseSig: d.sig, OK: ok, Text: text}, nil)
-			if err == nil {
-				return
+			via, ask := got.next(d.asked)
+			if !ask {
+				break
 			}
-			if errors.Is(err, errUnreachable) {
+			if err := d.result(ctx, p, Result{Statement: d.stmt, ReleaseSig: d.sig, OK: ok, Text: text, Via: via}, &got); errors.Is(err, errUnreachable) {
 				again = append(again, p)
 			}
+		}
+		if _, ask := got.next(d.asked); !ask {
+			break
 		}
 		if pages = again; len(pages) == 0 {
 			break
 		}
 		_ = sleep(ctx, orDefault(d.Poll, 2*time.Second))
 	}
-	d.say("the result could not be sent as a notification")
+	d.report("told", got)
+	if !got.any() {
+		d.say("the result could not be sent as a notification")
+	}
+}
+
+// result has one page send a result.
+func (d *Deploy) result(ctx context.Context, p Target, res Result, got *sent) error {
+	var rep ResultReply
+	post := func() error {
+		rep = ResultReply{}
+		return d.callJSONIn(ctx, orDefault(d.tellFor, tellTimeout), http.MethodPost, p.URL+"/v1/release/result", res, &rep)
+	}
+	err := post()
+	if refusesVia(err) {
+		if got.any() {
+			return err
+		}
+		d.older(p)
+		res.Via = nil
+		err = post()
+	}
+	var no *refusal
+	if errors.As(err, &no) {
+		got.add(p.Name, nil, no.missed)
+	}
+	if err != nil {
+		return err
+	}
+	got.add(p.Name, rep.Via, rep.Missed)
+	got.own = got.own || len(rep.Via) == 0
+	for _, c := range res.Via {
+		if _, tried := rep.Missed[c]; !tried && !got.own && !slices.Contains(rep.Via, c) {
+			d.say("not by %s: %s has no such channel (any more)", c, p.Name)
+		}
+	}
+	return nil
 }
 
 func hostNames(ts []Target) []string {

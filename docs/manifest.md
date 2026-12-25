@@ -228,7 +228,15 @@ release:
   hosts: [atlas, heracles]   # the hosts that serve the page
   port: 8422                 # the page's port on each host's tailnet address (default 8422)
   from: [workstation]        # the devices that may send a release, by their tailnet address
+  channels: {email: deploy-email, app: deploy-app, ntfy: deploy-ntfy, mattermost: deploy-mattermost}   # a channel's name: its route
+  notify: [email, app]       # the channels of a deploy that names none (NOTIFY=)
 ```
+
+`channels` are the ways the owner is asked to approve a deploy and told how it ended
+([passkey-deploys.md](passkey-deploys.md#where-the-owner-is-asked-and-told)). Each has a route of [`notifications.routes`](#notifiers-and-notifications) of
+its own, which may be one that no severity uses. A name is lower-case letters, digits and dashes, and not `all`, which `NOTIFY=` takes for every channel.
+`notify` is required with `channels`: at least one of them, each once. Leave out both and the request goes by the route of severity `warn` and the result
+by that of `notice`.
 
 ### `netprobe`
 

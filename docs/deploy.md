@@ -28,6 +28,7 @@ make deploy LOCAL=1               # build Hermes from this working tree instead 
 make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
 make deploy MANIFEST_ONLY=1       # only the manifest, to the Hermes each host already runs: no build, no new release (below)
 make deploy APPROVE=1             # nobody at the workstation: the owner approves it from a phone with a passkey (passkey-deploys.md)
+make deploy APPROVE=1 NOTIFY="email app"   # ask, and say how it ended, on these channels of the manifest instead of its usual ones (all: every one)
 ```
 
 **Order.** A full deploy takes the hosts in the manifest's `deploy_order`, and the first one is the canary. Hosts the list leaves out come after the

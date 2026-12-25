@@ -780,6 +780,34 @@ check "approve: and reaches no host over SSH" test ! -e "$D/hosts" -a ! -e "$D/s
 out=$(deploy -a -n -m "$D/fleet-a.yaml") && r=0 || r=$?
 check "approve: without a release key it stops and says how to make one" test "$r $(grep -c 'hermes release keygen' <<<"$out")" = "1 1"
 
+# -N names the channels the owner is asked on. It reaches `hermes release deploy` only when given: one from before channels does not know the flag.
+{ sed '/^release: /d' "$D/fleet-a.yaml"
+  printf 'notifiers:\n  push: {kind: ntfy, topic: t, endpoints: ["https://ntfy.example.org"], secret: ntfy-token}\n'
+  printf 'notifications:\n  routes: {deploy-email: {notifiers: [push]}, deploy-ntfy: {notifiers: [push]}}\n'
+  printf 'release: {site: hermes.example.org, hosts: [h1], from: [desk], channels: {email: deploy-email, ntfy: deploy-ntfy}, notify: [email]}\n'
+} > "$D/fleet-n.yaml"
+asks_by() { sed -n 's/^deploy: would ask by: //p' <<<"$out"; }
+out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -n -m "$D/fleet-n.yaml") && r=0 || r=$?
+check "approve: a dry run says which channels it would ask on" test "$r $(asks_by)" = "0 email"
+out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -N "ntfy email" -n -m "$D/fleet-n.yaml") && r=0 || r=$?
+check "approve: -N takes others for this deploy" test "$r $(asks_by)" = "0 ntfy, email"
+out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -N pigeon -n -m "$D/fleet-n.yaml") && r=0 || r=$?
+check "approve: one the manifest does not have is refused, with the ones it has" test "$r $(grep -c 'channels are: email, ntfy (or all)' <<<"$out")" = "1 1"
+out=$(deploy -N email -n) && r=0 || r=$?
+check "approve: -N without -a is a usage error" test "$r $(grep -c 'needs APPROVE=1' <<<"$out")" = "2 1"
+cat > "$D/hermes-args" <<EOF
+#!/bin/sh
+[ "\$1 \$2" != "release deploy" ] || { for a in "\$@"; do printf '[%s]' "\$a"; done > "$D/args.log"; exit 0; }
+exec "$REPO/bin/hermes" "\$@"
+EOF
+chmod +x "$D/hermes-args"
+HERMES_BIN=$D/hermes-args deploy -a -M -n -m "$D/fleet-n.yaml" >/dev/null || true
+check "approve: without -N nothing is passed on about channels" test "$(grep -c '\[release\]\[deploy\]' "$D/args.log") $(grep -c 'notify' "$D/args.log")" = "1 0"
+HERMES_BIN=$D/hermes-args deploy -a -M -n -N "email app" -m "$D/fleet-n.yaml" >/dev/null || true
+check "approve: and with it the names go on as given" grep -qF '[--notify][email app]' "$D/args.log"
+check "approve: make deploy passes NOTIFY= on, and only when it is given" \
+  test "$(make -n deploy APPROVE=1 NOTIFY="email app" | grep -c -- '-a -N "email app"') $(make -n deploy APPROVE=1 NOTIFY= | grep -c -- '-N')" = "1 0"
+
 # Stopped, it takes the release back from the hosts: a signal to deploy.sh alone reaches `hermes release deploy`, and a closed terminal ends that as Ctrl-C does.
 mkdir -p "$D/hang"
 cat > "$D/hang/main.go" <<'EOF'

@@ -1,8 +1,9 @@
 # Approving a deploy with a passkey
 
-`make deploy APPROVE=1` runs on the workstation with nobody there. It sends the release to the hosts, asks the owner on their phone, and the hosts
-install it once a passkey has approved exactly that release (hermes #369). It uses no SSH and no hardware token at the workstation. The deploy signed
-with the hardware token ([deploy.md](deploy.md)) stays as it is and needs none of this: not the page, the notification or RootiestID.
+`make deploy APPROVE=1` runs on the workstation with nobody there. It sends the release to the hosts, asks the owner (by email and in the status app, or
+[wherever the deploy says](#where-the-owner-is-asked-and-told)), and the hosts install it once a passkey has approved exactly that release (hermes #369).
+It uses no SSH and no hardware token at the workstation. The deploy signed with the hardware token ([deploy.md](deploy.md)) stays as it is and needs none
+of this: not the page, the notification or RootiestID.
 
 ## Two signatures
 
@@ -56,14 +57,15 @@ The installed manifest's `.sig` is the statement with both signatures, and the d
 1. `make deploy APPROVE=1` builds and checks as usual, then sends the release to every host at once. A host that refuses it (nothing pinned, an older
    Hermes, a manifest it cannot read) ends the deploy before anybody is asked. So does a canary that does not answer. Another host that does not answer is
    left out, and the page says so.
-2. The owner gets a notification with a link. The page shows where the release comes from, the hosts, the commits they do not run yet, the changes to the
-   manifest, the time left and a digest.
-3. **Compare the digest** with the one the deploy printed when you can see its output, and read the page. Then approve with the key, or reject.
+2. The owner gets a notification with a link, on each of the deploy's [channels](#where-the-owner-is-asked-and-told). The page shows where the release
+   comes from, the hosts, the commits they do not run yet, the changes to the manifest, the time left and a digest.
+3. **Compare the digest** with the one the deploy printed when you can see its output, and read the page. Then approve with the key, or reject. Approving
+   works in Chrome and in Firefox; only [making a passkey](#setting-it-up) needs Chrome.
 4. The hosts install it one after another, the canary first and alone. If the canary fails, no other host is touched. Another host that fails does not
    stop the rest. One whose install was started but not seen to end is reported as still installing.
-5. A second notification says how it ended, also when a host refuses the approval. If the notifiers are down, or the page's host is in a maintenance
-   window, it is kept and handled like any other message ([notify.md](notify.md)); the request itself is sent at once or not at all, and the deploy prints
-   the link too.
+5. A second notification says how it ended, on the channels the request went out on, also when a host refuses the approval. If a notifier is down it is
+   kept and sent later, like any other message ([notify.md](notify.md)). The request itself is sent at once or not at all, and the deploy prints the link
+   too.
 
 A deploy that is rejected, expires or is interrupted (Ctrl-C, a closed terminal, a signal to `make`) before the canary starts leaves every host as it was. An approval is tried once: a host that was
 left out or failed needs a new deploy. `DRY=1`, `HOSTS=`, `CANARY=`, `MANIFEST_ONLY=1`, `MANIFEST=` and `LOCAL=1` work as they do without `APPROVE=1`, and
@@ -71,6 +73,44 @@ the page says so when what ships is not `origin/main`.
 
 A Home Assistant OS host (Talos) is skipped, with a note: its add-on serves no API and cannot replace itself. Deploy it from the workstation
 ([haos.md](haos.md)).
+
+## Where the owner is asked, and told
+
+The manifest names the channels a deploy can use (`release.channels`, [manifest.md](manifest.md#release)), each with the notification route it is sent by,
+and the ones it uses when it is told nothing (`release.notify`). `NOTIFY=` picks others for one deploy:
+
+```sh
+make deploy APPROVE=1                        # release.notify, such as email and the status app
+make deploy APPROVE=1 NOTIFY=ntfy            # this one only
+make deploy APPROVE=1 NOTIFY="email app"     # these (commas work too)
+make deploy APPROVE=1 NOTIFY=all             # every channel of the manifest
+```
+
+A name the manifest does not have is refused before anything is sent, and `NOTIFY=` without `APPROVE=1` is a mistake the deploy stops at. `DRY=1` prints
+the channels it would use.
+
+- The page's host sends on every channel at once, each by its own route. One that takes it is enough. The other page host is asked only for the channels
+  that did not take it, so nobody is told twice, and the request is on every page host in any case.
+- The deploy says what became of it: `deploy: asked by: email, app`, and `deploy: not by app: <page host>: <why>` for one that did not. When none took it,
+  open the link the deploy prints. For the app this means that the status page has the message, not that the phone has shown it.
+- **How it ended goes to the channels the request went out on** (`deploy: told by: email, app`), also in a maintenance window. One that the new manifest no
+  longer has is left out. When none is left, or no channel took the request, it goes to `release.notify`. A result that waits to be sent again counts as
+  taken.
+- Once the request is approved, rejected or withdrawn, the message is taken back from the status page, and with it the app's notification. When nobody
+  answers it goes by itself when the request expires. An email or a push message stays: its link then leads to a page that says how it ended, or that there
+  is no such request.
+
+Without `release.channels` both messages go by severity, the request at `warn` and the result at `notice`, as one message each, and a maintenance window
+holds the result.
+
+**What a notification gives away.** The request names the version, the hosts, the digest and the time it expires, and carries the link. The result names
+the hosts and what failed on them. Neither carries anything that approves a release, so an unencrypted email is good enough. The link has the page's random
+name in it: whoever reads the message and gets past the login in front of the page can see the commits and the manifest's changes there, and can reject the
+deploy. Approving it takes the passkey.
+
+A workstation and page hosts of different versions work together. A page host from before channels sends by severity whatever it is asked, and the deploy
+says so: a deploy that brings the first channels to the hosts still asks the old way. A channel that the shipped manifest adds can be named (`NOTIFY=`)
+from the next deploy on: the page hosts know the channels of the manifest they run, and refuse another one before anything is sent.
 
 ## What it protects against, and what it does not
 
@@ -97,10 +137,11 @@ Every host must run a Hermes that knows these keys **before** they are pinned: a
 
 1. Make the workstation's release key: `hermes release keygen`. It prints the fingerprint, and writes `~/.config/hermes/release.key.pub`.
 2. Add the `release` section to the manifest ([manifest.md](manifest.md#release)), and give the page its name: a DNS record and a reverse proxy route to
-   port 8422 of the hosts in `release.hosts`, over HTTPS, behind a login. The proxy must pass the `Host` header on unchanged.
+   port 8422 of the hosts in `release.hosts`, over HTTPS, behind a login. The proxy must pass the `Host` header on unchanged. Name the channels there too
+   (`release.channels` and `release.notify`), or leave them out to be told by severity.
 3. Deploy once with the hardware token. From then on that deploy signs the whole release with both the token and the release key, with the same touches.
-4. Open `https://<release.site>/passkey` in Chrome (Firefox cannot make an ML-DSA-87 passkey yet), make the passkey, and save the line it shows as
-   `~/.config/hermes/passkey-phone.pub` on the workstation.
+4. Open `https://<release.site>/passkey` in Chrome (Firefox cannot make an ML-DSA-87 passkey yet, though it approves with one), make the passkey, and save
+   the line it shows as `~/.config/hermes/passkey-phone.pub` on the workstation.
 5. Pin all of them. The list is the whole set:
 
    ```sh

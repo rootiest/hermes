@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # deploy.sh: build Hermes, check the manifest, and install both on hosts, one at a time, canary first.
 #
-#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-a] [-k KEY] [-c HOST] [-o] [-n] [host ...]
+#   deploy/deploy.sh [-M] [-m MANIFEST] [-w] [-a] [-N LIST] [-k KEY] [-c HOST] [-o] [-n] [host ...]
 #
 #   -M            manifest only: ship the manifest (signed, checked and rolled back as always) to the Hermes each host already runs; nothing is built
 #                 or installed but the manifest, and each daemon restarts to take it up (one that already runs it does not). Before it signs,
@@ -13,6 +13,8 @@
 #   -a            ask for approval with a passkey, from a phone (make deploy APPROVE=1, docs/passkey-deploys.md): no hardware token here and no SSH.
 #                 The release goes to the hosts over Hermes's API, signed with this workstation's release key, and they install it once the owner
 #                 has approved it on the page. It is tried once: a host that does not answer needs another deploy.
+#   -N LIST       with -a: ask, and say how it ended, on these channels of the manifest's release.channels (make deploy APPROVE=1 NOTIFY="email app"),
+#                 instead of its release.notify. Commas or spaces separate the names; all is every channel.
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
 #   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy CANARY=...)
@@ -74,21 +76,27 @@ MANIFEST_ONLY=0
 CANARY=""
 AS_OWNER=0
 APPROVE=0
-while getopts "Mm:wak:c:onh" opt; do
+notify=() # -N, passed on only when given: a hermes from before it does not know the flag
+while getopts "Mm:waN:k:c:onh" opt; do
   case $opt in
     M) MANIFEST_ONLY=1 ;;
     m) MANIFEST=$OPTARG ;;
     w) LOCAL=1 ;;
     a) APPROVE=1 ;;
+    N) notify=(--notify "$OPTARG") ;;
     k) SIGN_KEY=$OPTARG ;;
     c) CANARY=$OPTARG ;;
     o) AS_OWNER=1 ;;
     n) DRY=1 ;;
     h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
+if [ ${#notify[@]} -gt 0 ] && [ "$APPROVE" != 1 ]; then
+  echo "deploy: NOTIFY= (-N) names where the owner is asked to approve, so it needs APPROVE=1 (-a)" >&2
+  exit 2
+fi
 
 REPO=$PWD
 tmp=$(mktemp -d)
@@ -233,6 +241,7 @@ if [ "$APPROVE" = 1 ]; then
   args=(--manifest "$MANIFEST" --source "$from_manifest")
   if [ "$MANIFEST_ONLY" != 1 ]; then args+=(--version "$VERSION" --binary "$PLATFORM=$BIN" --repo "$PWD" --source "$from_hermes"); fi
   if [ "$DRY" = 1 ]; then args+=(--dry-run); fi
+  args+=("${notify[@]+"${notify[@]}"}")
   # In the background, so that a signal to this script reaches it: it then takes the release back from the hosts and the page before it ends.
   "$BIN" release deploy "${args[@]}" "${want[@]}" &
   pid=$!

@@ -806,6 +806,29 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
 }
 
+// Withdraw takes an interrupted update of a project back without starting, stopping or restoring anything, for a home whose group another host
+// serves meanwhile: the compose files and tags name the images from before again and the maintenance page is down. The data stays as it is: a
+// failback replaces it with the serving host's. Safe to run twice.
+func (u Updater) Withdraw(ctx context.Context, planID string, items []HomeItem) error {
+	for _, it := range items {
+		as := tagAs(it.Ref)
+		switch {
+		case it.To != "":
+			if err := RestoreCompose(it.File, u.ComposeBackup(planID, it.File)); err != nil {
+				return err
+			}
+		case as != "":
+			if err := u.Tag(ctx, it.OldID, as); err != nil {
+				return err
+			}
+		}
+	}
+	if u.Pages == "" {
+		return nil
+	}
+	return removePage(filepath.Join(u.Pages, items[0].Service))
+}
+
 // healthWaits are the waits for the health of every image of one project, and of the containers started with them, each once.
 func (u Updater) healthWaits(items []HomeItem) []executor.Step {
 	tries, every := u.tries()

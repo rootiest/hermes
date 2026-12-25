@@ -140,7 +140,9 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	return 0
 }
 
-// resumeUpdate carries on an update that was interrupted (its record says running), or forgets one that ended.
+// resumeUpdate carries on an update that was interrupted (its record says running), or forgets one that ended. While another host serves the
+// group it ends the update instead (update.Updater.Withdraw): carried on, it would start the home's copies beside the ones that serve, and left
+// running, its plan would hold up the failback.
 func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), stdout, stderr io.Writer) int {
 	b, err := os.ReadFile(pendingPath(group))
 	if errors.Is(err, os.ErrNotExist) {
@@ -154,12 +156,38 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 		fmt.Fprintf(stderr, "hermes: %s cannot be read (%v): look at it, and remove it once nothing is half-updated\n", pendingPath(group), err)
 		return 1
 	}
-	if rec, err := runner.DB.GetPlan(ctx, p.ID); err != nil {
+	rec, err := runner.DB.GetPlan(ctx, p.ID)
+	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	} else if rec == nil {
 		_ = os.Remove(pendingPath(group)) // its plan never started: it is planned afresh, after the checks
 		return 0
+	}
+	owner, err := servedElsewhere(ctx, group, self, runner.DB)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "hermes: who serves group %s: %v\n", group, err)
+		return 1
+	case owner != "" && rec.Status == state.PlanRunning:
+		if runner.KillSwitch != nil && runner.KillSwitch() {
+			return 0 // nothing changes under it: the checks after this say so
+		}
+		why := fmt.Sprintf("it was interrupted, and %s serves group %s now", owner, group)
+		err := u.Withdraw(ctx, p.ID, p.all())
+		if err == nil {
+			err = runner.DB.UpdatePlan(ctx, p.ID, 0, state.PlanUndone, why, time.Now().UTC())
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "hermes: ending the update of %s (%s): %v\n", labels(p.all()), why, err)
+			return 1
+		}
+		_ = os.Remove(pendingPath(group))
+		record(fmt.Sprintf("the update of %s was ended without starting anything here: %s", labels(p.all()), why))
+		fmt.Fprintf(stdout, "ended the update of %s without starting anything here: %s (plan %s)\n", labels(p.all()), why, p.ID)
+		return 0
+	case owner != "":
+		return 0 // it ended; what is left of it waits until the group is home again
 	}
 	fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
 	return runUpdate1(ctx, m, group, self, u, runner, record, p, stdout, stderr)
@@ -522,6 +550,18 @@ func postSync(ctx context.Context, url, backup string, sign func(*http.Request, 
 	return sp, resp.StatusCode, json.Unmarshal(b, &sp)
 }
 
+// servedElsewhere is the host that serves the group while it is promoted ("" when it is self, or none is recorded).
+func servedElsewhere(ctx context.Context, group, self string, db *state.DB) (string, error) {
+	places, err := db.Placements(ctx)
+	if err != nil {
+		return "", err
+	}
+	if owner := places[group].Owner; owner != self {
+		return owner, nil
+	}
+	return "", nil
+}
+
 // homeProblems are the reasons the home must not update now: the kill switch, a group that is promoted (the backup serves: the home's copies are
 // stopped), a plan of the group running here (a receive), or one that failed and needs a person.
 func homeProblems(ctx context.Context, group, self string, db *state.DB) []string {
@@ -529,10 +569,10 @@ func homeProblems(ctx context.Context, group, self string, db *state.DB) []strin
 	if _, err := os.Stat(defaultKillSwitch()); err == nil {
 		p = append(p, "the kill switch is set")
 	}
-	if places, err := db.Placements(ctx); err != nil {
+	if owner, err := servedElsewhere(ctx, group, self, db); err != nil {
 		p = append(p, err.Error())
-	} else if pl, ok := places[group]; ok && pl.Owner != "" && pl.Owner != self {
-		p = append(p, "the group is promoted ("+pl.Owner+" serves it): fail it back first")
+	} else if owner != "" {
+		p = append(p, "the group is promoted ("+owner+" serves it): fail it back first")
 	}
 	if run, err := db.RunningPlan(ctx, group); err != nil {
 		p = append(p, err.Error())

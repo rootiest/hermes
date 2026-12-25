@@ -389,7 +389,9 @@ home:
   service that offers nothing better.
 - *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while a plan of the group runs on the home (a
   receive), or after one failed. An update a crash interrupted is carried on first, as it was planned (`~/.local/share/hermes/update-<group>.json`
-  holds it until its plan ends). Every outcome is a failover event (`update`).
+  holds it until its plan ends). When another host serves the group by then, the next `hermes update` on the home ends it instead, starting nothing: the compose
+  file and tags name the images from before again, the maintenance page is down, the data is left for the failback to replace, and the plan is recorded
+  as undone, so that it does not hold up the failback. Every outcome is a failover event (`update`).
 - *Not needed:* telling the decider. It asks to promote only when all three checks fail, one of them `tailscale ping` to the home, and recreating
   a service never takes the host off the tailnet.
 

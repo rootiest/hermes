@@ -12,10 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/release"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/trust/trusttest"
 )
 
@@ -110,6 +115,105 @@ release: {site: hermes.example.org, hosts: [h1], from: [desk]}
 	}
 	if code, _, errb := deploy("zz"); code != 1 || !strings.Contains(errb, "not a host") {
 		t.Errorf("%d %q", code, errb)
+	}
+	if code, out, errb := deploy("h1"); code != 0 || strings.Contains(out, "would ask by") {
+		t.Errorf("%d %q %q", code, out, errb)
+	}
+	if code, _, errb := deploy("--notify", "email", "h1"); code != 1 || !strings.Contains(errb, "names no channels to choose from") {
+		t.Errorf("%d %q", code, errb)
+	}
+}
+
+func TestTheChannelsOfADeploy(t *testing.T) {
+	r := newSignRig(t)
+	t.Setenv("HERMES_RELEASE_KEY", filepath.Join(r.home, "release.key"))
+	r.run("release", "keygen")
+	os.WriteFile(r.manifest, []byte(`version: 1
+hosts:
+  h1: {tailnet: 100.64.0.1, role: witness}
+devices:
+  desk: {tailnet: 100.64.0.9}
+services: {}
+notifiers:
+  push: {kind: ntfy, topic: t, endpoints: ["https://ntfy.example.org"], secret: ntfy-token}
+notifications:
+  routes: {deploy-email: {notifiers: [push]}, deploy-app: {notifiers: [push]}, deploy-ntfy: {notifiers: [push]}}
+release:
+  site: hermes.example.org
+  hosts: [h1]
+  from: [desk]
+  channels: {email: deploy-email, app: deploy-app, ntfy: deploy-ntfy}
+  notify: [email, app]
+`), 0o600)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "email, app"},
+		{[]string{"--notify", "ntfy"}, "ntfy"},
+		{[]string{"--notify", "ntfy,email,ntfy"}, "ntfy, email"},
+		{[]string{"--notify", " ntfy  email "}, "ntfy, email"},
+		{[]string{"--notify", "all"}, "app, email, ntfy"},
+	} {
+		code, out, errb := r.run(append(append([]string{"release", "deploy", "--dry-run", "--manifest", r.manifest}, c.args...), "h1")...)
+		if code != 0 || !strings.Contains(out, "deploy: would ask by: "+c.want+"\n") {
+			t.Errorf("%q: %d %q %q", c.args, code, out, errb)
+		}
+	}
+	// refused before anything is sent, with or without --dry-run
+	for list, want := range map[string]string{
+		"pigeon":       `names "pigeon", which is not a channel`,
+		"email,pigeon": `names "pigeon", which is not a channel`,
+		"all,email":    "all goes with no other name",
+		"":             "names no channel",
+		" , ":          "names no channel",
+	} {
+		code, out, errb := r.run("release", "deploy", "--manifest", r.manifest, "--notify", list, "h1")
+		if code != 1 || out != "" || !strings.Contains(errb, want) || !strings.Contains(errb, "the manifest's channels are: app, email, ntfy (or all)") {
+			t.Errorf("%q: %d %q %q", list, code, out, errb)
+		}
+	}
+}
+
+// What the approval page tells the owner, as a message of the notification function.
+func TestWhatThePageSends(t *testing.T) {
+	var got notify.Message
+	status := state.NotifyDelivered
+	send := releaseNote(func(_ context.Context, m notify.Message) (notify.Receipt, error) {
+		got = m
+		return notify.Receipt{Status: status, Error: "why"}, nil
+	}, "h1/release")
+	until := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	link := "https://hermes.example.org/r/x"
+	ask := release.Note{ID: "deploy-ask-1-email", Route: "deploy-email", Title: "Approve?", Body: "b\n" + link, Link: link, Until: until}
+	end := release.Note{ID: "deploy-end-1-email", Route: "deploy-email", Title: "Done", Body: "b"}
+	for name, c := range map[string]struct {
+		note release.Note
+		want notify.Message
+	}{
+		"a request": {ask, notify.Message{Source: "h1/release", Severity: "warn", Route: "deploy-email", ID: ask.ID, Title: "Approve?", Body: ask.Body,
+			Link: link, LinkLabel: "Open the approval page", Until: until, NoDedupe: true, NoQueue: true}},
+		"a result":             {end, notify.Message{Source: "h1/release", Severity: "notice", Route: "deploy-email", ID: end.ID, Title: "Done", Body: "b", NoDedupe: true, NoHold: true}},
+		"a result by severity": {release.Note{Title: "Done", Body: "b"}, notify.Message{Source: "h1/release", Severity: "notice", Title: "Done", Body: "b", NoDedupe: true}},
+	} {
+		if err := send(t.Context(), c.note); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v\n%+v\nwant\n%+v", name, err, got, c.want)
+		}
+	}
+	bySeverity := release.Note{Title: "Done", Body: "b"}
+	for _, c := range []struct {
+		status string
+		note   release.Note
+		taken  bool
+	}{
+		{state.NotifyFailed, ask, false}, {state.NotifyFailed, end, false}, {state.NotifyRateLimited, end, false},
+		{state.NotifyQueued, end, true}, {state.NotifyQueued, ask, false}, // a result that waits is still worth reading later
+		{state.NotifyHeld, bySeverity, true}, {state.NotifyHeld, end, false},
+	} {
+		status = c.status
+		if err := send(t.Context(), c.note); (err == nil) != c.taken || (err != nil && err.Error() != c.status+": why") {
+			t.Errorf("%s of %q: %v", c.status, c.note.Title, err)
+		}
 	}
 }
 
@@ -214,5 +318,42 @@ func TestAPlatformIsNamedOnce(t *testing.T) {
 	}
 	if _, err := binaries([]string{"linux/amd64=a", "linux/amd64=b"}); err == nil {
 		t.Error("the second binary would replace the first")
+	}
+}
+
+// The page may be asked for the same message twice, when its answer was lost: the function sends it once, and says it has it.
+func TestARequestAskedForTwiceIsSentOnce(t *testing.T) {
+	m, err := manifest.Parse(strings.NewReader(`version: 1
+hosts:
+  h1: {tailnet: 100.64.0.1, role: witness}
+services: {}
+notifiers:
+  push: {kind: ntfy, topic: t, endpoints: ["http://sink"]}
+notifications:
+  routes: {deploy-ntfy: {notifiers: [push]}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	e, err := notify.New(notify.Config{Manifest: m, Self: "h1", Store: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := notify.NewSink()
+	e.Adapters["push"] = sink.Adapter("push")
+	send := releaseNote(e.Send, "h1/release")
+	link := "https://hermes.example.org/r/x"
+	for range 2 {
+		if err := send(t.Context(), release.Note{ID: "deploy-ask-1-ntfy", Route: "deploy-ntfy", Title: "Approve?", Body: link, Link: link, Until: time.Now().Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := sink.Deliveries(); len(d) != 1 || d[0].Message.Link != link {
+		t.Errorf("%+v", d)
 	}
 }

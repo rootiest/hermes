@@ -59,6 +59,9 @@ type Request struct {
 	Commits    []string `json:"commits,omitempty"`
 	Changes    string   `json:"changes,omitempty"` // the manifest's diff
 	Notify     bool     `json:"notify,omitempty"`  // send the owner the link
+	// Via are the channels to send it on, by name; none for the page's usual ones. A page host older than this refuses the field, so it is sent only when
+	// it says something.
+	Via []string `json:"via,omitempty"`
 }
 
 // The states of a request.
@@ -74,6 +77,9 @@ type RequestStatus struct {
 	Approval *trust.Approval `json:"approval,omitempty"`
 	Notified bool            `json:"notified,omitempty"`
 	Link     string          `json:"link,omitempty"` // where the owner opens it
+	// Via are the channels that took the request just put up, and Missed why the others did not. A page that sends by severity has neither.
+	Via    []string          `json:"via,omitempty"`
+	Missed map[string]string `json:"missed,omitempty"`
 }
 
 // Result is how a deploy ended, for the owner, who may be nowhere near the workstation.
@@ -82,7 +88,20 @@ type Result struct {
 	ReleaseSig []byte `json:"release_sig"`
 	OK         bool   `json:"ok"`
 	Text       string `json:"text"`
+	// Via are the channels the request went out on, for the result to follow. One the page does not know is left out, not refused: the owner must hear
+	// how it ended.
+	Via []string `json:"via,omitempty"`
 }
+
+// ResultReply is what the page answers to a result that at least one channel took.
+type ResultReply struct {
+	OK     bool              `json:"ok"`
+	Via    []string          `json:"via,omitempty"`
+	Missed map[string]string `json:"missed,omitempty"`
+}
+
+// unknownChannel is the status of a request that names a channel the page does not have.
+const unknownChannel = http.StatusUnprocessableEntity
 
 const (
 	maxJSON   = 4 << 20   // a request's body: the manifest and a statement, or an approval page's texts
@@ -93,8 +112,9 @@ var idRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // refusal is an answer of "no", and the HTTP status that says so.
 type refusal struct {
-	code int
-	msg  string
+	code   int
+	msg    string
+	missed map[string]string // a result nothing took: each channel's reason
 }
 
 func (r *refusal) Error() string { return r.msg }
@@ -107,11 +127,15 @@ func answer(w http.ResponseWriter, v any, err error) {
 	code := http.StatusOK
 	if err != nil {
 		code = http.StatusInternalServerError
+		no := map[string]any{"error": err.Error()}
 		var r *refusal
 		if errors.As(err, &r) {
 			code = r.code
+			if len(r.missed) > 0 {
+				no["missed"] = r.missed
+			}
 		}
-		v = map[string]string{"error": err.Error()}
+		v = no
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

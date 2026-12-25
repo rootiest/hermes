@@ -159,17 +159,17 @@ printf '{"ok": true, "version": "%s", "manifest": "%s"}\n' "$v" "$(sha256sum "$H
 			KeysPath: filepath.Join(cfg, "owner.keys"), Now: f.clock.now, Start: s.start}
 		f.hosts = append(f.hosts, s)
 	}
-	f.page = &Page{Site: site, KeysPath: f.hosts[0].host.KeysPath, Now: f.clock.now, Notify: func(_ context.Context, title, body, link string) error {
+	f.page = &Page{Site: site, KeysPath: f.hosts[0].host.KeysPath, Now: f.clock.now, Notify: func(_ context.Context, n Note) error {
 		if f.notify != nil {
-			if err := f.notify(title, link); err != nil {
+			if err := f.notify(n.Title, n.Link); err != nil {
 				return err
 			}
 		}
 		f.mu.Lock()
-		f.told = append(f.told, title+": "+body)
+		f.told = append(f.told, n.Title+": "+n.Body)
 		f.mu.Unlock()
-		if link != "" {
-			f.link <- link
+		if n.Link != "" {
+			f.link <- n.Link
 		}
 		return nil
 	}}

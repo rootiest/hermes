@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -38,8 +40,9 @@ const releaseUsage = `usage:
         the keys pinned in FILE (default ~/.config/hermes/owner.keys): their kind and fingerprint; exit 1 if a host would refuse the file
   hermes release sign --key SSHKEY [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--out FILE] MANIFEST
         sign a release at the workstation, with the owner's SSH key (a hardware token asks for a touch) and the release key; no --binary: the manifest only
-  hermes release deploy --manifest FILE [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--repo DIR] [--source TEXT ...] HOST ...
-        send a release to the hosts, ask the owner to approve it with a passkey, and install it, the first host alone first (make deploy APPROVE=1)
+  hermes release deploy --manifest FILE [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--repo DIR] [--source TEXT ...] [--notify LIST] HOST ...
+        send a release to the hosts, ask the owner to approve it with a passkey, and install it, the first host alone first (make deploy APPROVE=1).
+        --notify asks on these channels of the manifest (release.channels) instead of its usual ones, and says there how it ended: email,app or all
   hermes release unpack --host NAME STAGE
         write the installer inside this binary into a stage (a host runs this on a release that was approved)
 docs/passkey-deploys.md describes all of it.
@@ -174,6 +177,11 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 		var bins, source listFlag
 		fs.Var(&bins, "binary", "a Hermes binary, as OS/ARCH=FILE; may be repeated; none: the manifest only")
 		fs.Var(&source, "source", "where the release comes from, for the page; may be repeated")
+		var via *string // nil: not given, so the manifest's usual channels
+		fs.Func("notify", "the channels to ask the owner on, with commas between them, or all; none: the manifest's release.notify", func(s string) error {
+			via = &s
+			return nil
+		})
 		if !parse(1, -1) {
 			return 2
 		}
@@ -181,9 +189,16 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 			fs.Usage()
 			return 2
 		}
-		d, err := newDeploy(*man, *relKey, *ver, bins, fs.Args(), stdout)
+		d, m, err := newDeploy(*man, *relKey, *ver, bins, fs.Args(), stdout)
 		if err != nil {
 			return fail(err)
+		}
+		channels := m.Release.Notify
+		if via != nil {
+			if d.Notify, err = chosenChannels(*via, m.Release.Channels); err != nil {
+				return fail(err)
+			}
+			channels = d.Notify
 		}
 		d.Source = source
 		d.Changes = manifestChanges(d.Manifest)
@@ -191,6 +206,9 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 			d.Commits = func(running []string) []string { return commitsSince(*repo, running) }
 		}
 		if *dry {
+			if len(channels) > 0 {
+				fmt.Fprintf(stdout, "deploy: would ask by: %s\n", strings.Join(channels, ", "))
+			}
 			fmt.Fprintf(stdout, "deploy: would send %s to %s host(s) and ask for approval on https://%s; dry run, nothing changed\n", d.Version, strconv.Itoa(len(d.Targets)), d.Site)
 			return 0
 		}
@@ -316,28 +334,57 @@ func signRelease(key, relKey, ver string, binList []string, manifestPath, out st
 	return nil
 }
 
+// chosenChannels reads the channels a deploy names (--notify), of the ones its manifest has.
+func chosenChannels(list string, has map[string]string) ([]string, error) {
+	if len(has) == 0 {
+		return nil, errors.New("--notify: the manifest names no channels to choose from (release.channels, docs/passkey-deploys.md)")
+	}
+	all := slices.Sorted(maps.Keys(has))
+	no := func(why string) error {
+		return fmt.Errorf("--notify %s; the manifest's channels are: %s (or %s)", why, strings.Join(all, ", "), manifest.AllChannels)
+	}
+	var out []string
+	for _, c := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if _, ok := has[c]; !ok && c != manifest.AllChannels {
+			return nil, no(fmt.Sprintf("names %q, which is not a channel", c))
+		}
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	switch {
+	case len(out) == 0:
+		return nil, no("names no channel")
+	case len(out) == 1 && out[0] == manifest.AllChannels:
+		return all, nil
+	case slices.Contains(out, manifest.AllChannels):
+		return nil, no(manifest.AllChannels + " goes with no other name")
+	}
+	return out, nil
+}
+
 // newDeploy checks what can be checked here and works out who is asked. A Home Assistant OS host is left out: its add-on serves no API.
-func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout io.Writer) (*release.Deploy, error) {
+func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout io.Writer) (*release.Deploy, *manifest.Manifest, error) {
 	raw, m, err := readManifest(manifestPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if m.Release == nil {
-		return nil, errors.New("the manifest has no release section, so no host takes a release this way (docs/passkey-deploys.md)")
+		return nil, nil, errors.New("the manifest has no release section, so no host takes a release this way (docs/passkey-deploys.md)")
 	}
 	bins, err := binaries(binList)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ver, err = releaseVersion(ver, bins, manifestPath); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	signer, err := trust.LoadReleaseKey(relKey, "")
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("no release key at %s (hermes release keygen makes one; docs/passkey-deploys.md)", relKey)
+		return nil, nil, fmt.Errorf("no release key at %s (hermes release keygen makes one; docs/passkey-deploys.md)", relKey)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	d := &release.Deploy{Version: ver, Manifest: raw, Binaries: bins, Signer: signer, Site: m.Release.Site, Out: stdout, Client: &http.Client{}}
 	target := func(name string) release.Target {
@@ -347,7 +394,7 @@ func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout
 		host, ok := m.Hosts[h]
 		switch {
 		case !ok:
-			return nil, fmt.Errorf("%s is not a host in the manifest", h)
+			return nil, nil, fmt.Errorf("%s is not a host in the manifest", h)
 		case !host.ServesAPI():
 			d.Skipped = append(d.Skipped, h+": a Home Assistant OS host needs a deploy from the workstation (docs/haos.md)")
 			fmt.Fprintf(stdout, "deploy: %s\n", d.Skipped[len(d.Skipped)-1])
@@ -356,12 +403,12 @@ func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout
 		}
 	}
 	if len(d.Targets) == 0 {
-		return nil, errors.New("no host is left to deploy to")
+		return nil, nil, errors.New("no host is left to deploy to")
 	}
 	for _, h := range m.Release.Hosts {
 		d.Pages = append(d.Pages, target(h))
 	}
-	return d, nil
+	return d, m, nil
 }
 
 // maxCommits and maxChanges are how much the approval page shows.
@@ -447,6 +494,29 @@ func textDiff(a, b []byte) string {
 	return string(out)
 }
 
+// releaseNote sends what the approval page tells the owner: a request at warn, which waits for minutes and is worth nothing later, and how a deploy ended at
+// notice. A result that waits to be sent counts as taken: it is still worth reading later.
+func releaseNote(send func(context.Context, notify.Message) (notify.Receipt, error), source string) func(context.Context, release.Note) error {
+	return func(ctx context.Context, n release.Note) error {
+		msg := notify.Message{Source: source, Severity: manifest.SeverityNotice, Route: n.Route, ID: n.ID, Title: n.Title, Body: n.Body, NoDedupe: true}
+		request := n.Link != ""
+		if request {
+			msg.Severity, msg.NoQueue = manifest.SeverityWarn, true
+			msg.Link, msg.LinkLabel, msg.Until = n.Link, "Open the approval page", n.Until
+		} else {
+			msg.NoHold = n.Route != "" // by severity it is a notice like any other, which a maintenance window holds
+		}
+		rc, err := send(ctx, msg)
+		switch {
+		case err != nil || rc.Status == state.NotifyDelivered:
+			return err
+		case !request && (rc.Status == state.NotifyQueued || (rc.Status == state.NotifyHeld && !msg.NoHold)):
+			return nil
+		}
+		return fmt.Errorf("%s: %s", rc.Status, rc.Error)
+	}
+}
+
 // startRelease gives the API what a deploy approved with a passkey needs on this host, and serves the approval page where the manifest says so.
 func startRelease(ctx context.Context, m *manifest.Manifest, self, manifestPath string, srv *api.Server, notifier *notify.Engine) (func(), error) {
 	if m.Release == nil {
@@ -459,22 +529,9 @@ func startRelease(ctx context.Context, m *manifest.Manifest, self, manifestPath 
 	if !slices.Contains(m.Release.Hosts, self) {
 		return func() {}, nil
 	}
-	page := &release.Page{Site: m.Release.Site, KeysPath: defaultOwnerKeys()}
+	page := &release.Page{Site: m.Release.Site, KeysPath: defaultOwnerKeys(), Channels: m.Release.Channels, Usual: m.Release.Notify}
 	if notifier != nil {
-		page.Notify = func(ctx context.Context, title, body, link string) error {
-			sev := manifest.SeverityNotice
-			if link != "" { // it waits for the owner, for minutes
-				sev = manifest.SeverityWarn
-			}
-			rc, err := notifier.Send(ctx, notify.Message{Source: self + "/release", Severity: sev, Title: title, Body: body, Link: link, NoDedupe: true, NoQueue: link != ""})
-			if err != nil || rc.Status == state.NotifyDelivered {
-				return err
-			}
-			if link == "" && (rc.Status == state.NotifyQueued || rc.Status == state.NotifyHeld) { // how a deploy ended is still worth reading later
-				return nil
-			}
-			return fmt.Errorf("%s: %s", rc.Status, rc.Error)
-		}
+		page.Notify, page.Withdraw = releaseNote(notifier.Send, self+"/release"), notifier.Withdraw
 	}
 	srv.Release = append(srv.Release, page)
 	hs := &http.Server{Handler: page.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}

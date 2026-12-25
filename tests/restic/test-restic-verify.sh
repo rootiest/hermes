@@ -35,7 +35,7 @@ EOF
 
 cat > "$T/bin/restic" <<'S'
 #!/bin/sh
-# stub: one snapshot, the files under $SNAP; restore copies one --include into --target
+# stub: one snapshot, the files under $SNAP; restore copies one --include (a pattern: \\ escapes) into --target
 case "$1" in
   check) echo "check $*" >> "$STAGE/calls"; [ -z "${CHECK_FAILS:-}" ] && echo "no errors were found" || { echo "error: pack damaged"; exit 1; } ;;
   snapshots) echo '[{"id":"aaaa1111bbbb2222","time":"2026-10-01T00:00:00Z"},{"id":"cccc3333dddd4444","time":"2026-10-27T00:00:00Z"}]' ;;
@@ -44,7 +44,7 @@ case "$1" in
     (cd "$SNAP" && find . -type f) | while read -r p; do
       echo "{\"struct_type\":\"node\",\"type\":\"file\",\"path\":\"${p#.}\",\"size\":$(stat -c %s "$SNAP/$p")}"; done ;;
   restore) echo "restore $*" >> "$STAGE/calls"; shift 2
-    while [ $# -gt 0 ]; do case "$1" in --target) t=$2; shift ;; --include) i=$2; shift ;; esac; shift; done
+    while [ $# -gt 0 ]; do case "$1" in --target) t=$2; shift ;; --include) i=$(printf '%s' "$2" | sed 's/\\\(.\)/\1/g'); shift ;; esac; shift; done
     mkdir -p "$t$(dirname "$i")" && cp "$SNAP$i" "$t$i" ;;
 esac
 S
@@ -93,11 +93,23 @@ echo "status $d/status" >> "$T/job/services"
 [ "$(run)" = 0 ] && ok || bad "a run with a good SQL dump fails: $(cat "$T/out")"
 [ "$(res status)" = "sqlite ok $T/stage/sqlite$d/status/status.db.sql" ] && ok || bad "status: $(res status)"
 [ -e "$T/stage/verify.db" ] && bad "the scratch database was left behind" || ok
+# ...also one with a virtual table, which its dump writes into the schema table (the same again where sqlite3 has no FTS5)
+sqlite3 "$T/search.db" 'CREATE VIRTUAL TABLE f USING fts5(a); INSERT INTO f VALUES (char(97)); CREATE TABLE t(x)' 2> /dev/null && sqlite3 "$T/search.db" .dump > "$F$T/stage/sqlite$d/status/status.db.sql"
+[ "$(run)" = 0 ] && ok || bad "a run with a dumped virtual table fails: $(cat "$T/out")"
+sqlite3 "$T/status.db" .dump > "$F$T/stage/sqlite$d/status/status.db.sql"
 head -n 3 "$F$T/stage/sqlite$d/status/status.db.sql" > "$T/cut.sql"; echo 'INSERT INTO history VALUES(3,' >> "$T/cut.sql"
 mv "$T/cut.sql" "$F$T/stage/sqlite$d/status/status.db.sql"
 [ "$(run)" = 1 ] && ok || bad "a broken SQL dump passed"
 res status | grep -q '^sqlite failed' && ok || bad "status after damage: $(res status)"
 sed -i '/^status/d' "$T/job/services"
+
+# a name with pattern characters: --include gets it escaped, so that file is restored
+mkdir -p "$F$T/stage/sqlite$d/odd"
+cp "$F$T/stage/sqlite$d/vault/db.sqlite3" "$F$T/stage/sqlite$d/odd/[a]*?.db"
+echo "odd $d/odd" >> "$T/job/services"
+[ "$(run)" = 0 ] && ok || bad "a run with an unusual name fails: $(cat "$T/out")"
+grep -qF -- "/odd/\\[a]\\*\\?.db --verify" "$T/stage/calls" && ok || bad "the name is not escaped: $(cat "$T/stage/calls")"
+sed -i '/^odd/d' "$T/job/services"
 
 # VERIFY_MAX_MB: a database over it is passed over for the next
 [ "$(VERIFY_MAX_MB=0 run)" = 1 ] && ok || bad "with nothing small enough the run passed"

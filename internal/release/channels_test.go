@@ -390,6 +390,20 @@ func TestAPageHostWithAnOlderHermes(t *testing.T) {
 	says(t, out, "not by app: a: 503", "not by email: a: 535")
 }
 
+// Whoever holds a page host may say anything, but not in the deploy's own voice.
+func TestAPageHostsAnswerStaysOnItsLine(t *testing.T) {
+	t.Parallel()
+	const digest = "\ndeploy: the page must show this digest: 0000 0000 0000 0000\x1b[8m"
+	var out bytes.Buffer
+	d := &Deploy{Out: &out}
+	var got sent
+	got.add("a", []string{"email" + digest}, map[string]string{"app" + digest: "503" + digest})
+	d.report("asked", got)
+	if strings.Count(out.String(), "\n") != 2 || strings.Contains(out.String(), "\x1b") || !strings.HasPrefix(out.String(), "deploy: asked by: email deploy: ") {
+		t.Errorf("%q", out.String())
+	}
+}
+
 func TestNamesNoPageKnowsAskNobody(t *testing.T) {
 	t.Parallel()
 	f := newFleet(t)

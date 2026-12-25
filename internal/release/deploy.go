@@ -334,14 +334,14 @@ func (s *sent) add(page string, via []string, missed map[string]string) {
 		s.missed = map[string]string{}
 	}
 	for c, why := range missed {
-		why = page + ": " + strings.Join(strings.Fields(printable(why)), " ")
+		c, why = oneLine(c), page+": "+oneLine(why)
 		if had := s.missed[c]; had != "" {
 			why = had + "; " + why
 		}
 		s.missed[c] = why
 	}
 	for _, c := range via {
-		if !slices.Contains(s.via, c) {
+		if c = oneLine(c); !slices.Contains(s.via, c) {
 			s.via = append(s.via, c)
 		}
 	}
@@ -349,6 +349,9 @@ func (s *sent) add(page string, via []string, missed map[string]string) {
 		delete(s.missed, c)
 	}
 }
+
+// oneLine is a page host's text for the deploy's output, where it must not pass for a line of the deploy's own, such as the digest.
+func oneLine(s string) string { return strings.Join(strings.Fields(printable(s)), " ") }
 
 // report says which channels have a message and why the others do not. A page that names no channels says neither.
 func (d *Deploy) report(what string, s sent) {

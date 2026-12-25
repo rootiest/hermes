@@ -690,7 +690,7 @@ read-only, and it is how the `agents` user, which cannot read the owner's home, 
 <group> promote|failback|receive [--host H]` prints any of them as the host would run it, the point of no return marked, and runs nothing.
 
 - *Promote* (promote.sh, promote-rev.sh): pin the home's pool (first: a recovering home cannot take traffic back before its data is brought up to
-  date), set the promoted marker, stop what `promote.stop` names (Heracles's CI runner), start the copies (`receive.start_first` first, each
+  date), set the promoted marker and let an install into the copies end (60 s at most), stop what `promote.stop` names (Heracles's CI runner), start the copies (`receive.start_first` first, each
   waited for until healthy; a live service's standby containers only). The first healthy copy is the point of no return; before it, a failure
   undoes everything, the pin last.
 - *Failback* (failback-fwd.sh, failback-rev.sh): stop the copies (undone by starting them: they are the ones serving until the home is), hand

@@ -39,6 +39,51 @@ type StandbyInstall struct {
 // that two copiers never write the same standby copy.
 const OldPullWindow = 15 * time.Minute
 
+// PromotedGrace is how long an install that is under way when this host is promoted may go on, so that the copy about to serve is whole; then it stops
+// where it is. PromotedWait is how long a promotion waits for the installs to end before it starts the copies: the grace, and time for the last file.
+const (
+	PromotedGrace = 45 * time.Second
+	PromotedWait  = 60 * time.Second
+)
+
+// errPromoted stops an install the promotion did not wait for any longer.
+var errPromoted = errors.New("stopped: this host was promoted while the install ran, and its standby copies serve")
+
+// untilPromoted is ctx for an install that has found this host not promoted: it ends PromotedGrace after the promoted marker appears, with errPromoted
+// as its cause. The returned func ends it when the install is over.
+func (f *Fallback) untilPromoted(ctx context.Context, in *StandbyInstall) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	if in.Promoted == nil {
+		return ctx, func() { cancel(nil) }
+	}
+	grace := f.PromotedGrace
+	if grace <= 0 {
+		grace = PromotedGrace
+	}
+	go func() {
+		t := time.NewTicker(min(time.Second, grace/4+1))
+		defer t.Stop()
+		var end <-chan time.Time
+		for {
+			switch promoted := in.Promoted(); {
+			case !promoted:
+				end = nil // none, or undone
+			case end == nil:
+				end = time.After(grace)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-end:
+				cancel(errPromoted)
+				return
+			case <-t.C:
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil) }
+}
+
 // installService is a fallback's run for a service whose standby copies Hermes installs: each database of the generation fetched and checked as for a
 // comparison, then installed into its standby path unless it is already there. Nothing is installed while this host is promoted, while the standby
 // container runs, or while the old pull is still at work.
@@ -88,6 +133,8 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 		return // the generation is tried again once the hold ends
 	}
 	f.removeShadowCopies(s) // under the lock, so a sync by hand is not copying meanwhile
+	ctx, over := f.untilPromoted(ctx, in)
+	defer over()
 
 	byName := map[string]Snapshot{}
 	for _, sn := range idx.Snapshots {
@@ -107,6 +154,10 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 	}
 	for _, t := range s.Trees {
 		f.installTree(ctx, s, t, TreeOptions{})
+	}
+	if errors.Is(context.Cause(ctx), errPromoted) { // the generation is not handled: it is tried again if the promotion is undone
+		f.setWaiting(s.Name, "promoted", "not installing: this host is promoted, its standby copies serve")
+		return
 	}
 	f.setWaiting(s.Name, "", "")
 	f.markDone(s, idx, started)
@@ -142,16 +193,24 @@ func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index,
 		f.record(s, run)
 		return nil
 	}
+	if err := context.Cause(ctx); err != nil {
+		f.fetchError(s, sub.Name, started, err)
+		return err
+	}
+	// what follows is not cut short: a stopped service is started again, and the helper container is not left at work on its own
+	whole := context.WithoutCancel(ctx)
 	if in.Stop != nil {
-		if err := in.Stop(ctx); err != nil {
+		if err := in.Stop(whole); err != nil {
 			err := fmt.Errorf("stopping %s to install: %w", s.Name, err)
 			f.fetchError(s, sub.Name, started, err)
 			return err
 		}
 	}
-	err = f.replace(ctx, tmp, sub.Standby, in.Root)
+	if err = context.Cause(ctx); err == nil {
+		err = f.replace(whole, tmp, sub.Standby, in.Root)
+	}
 	if in.Start != nil {
-		if serr := in.Start(ctx); serr != nil {
+		if serr := in.Start(whole); serr != nil {
 			err = errors.Join(err, fmt.Errorf("starting %s again: %w", s.Name, serr))
 		}
 	}
@@ -288,6 +347,9 @@ func (f *Fallback) installTree(ctx context.Context, s FallbackService, t Fallbac
 	subject := t.Name + "/"
 	run := state.ReplicaRun{Service: s.Name, Subject: subject, Kind: manifest.KindFiles, Started: started}
 	fail := func(err error) (state.ReplicaRun, error) {
+		if why := context.Cause(ctx); errors.Is(why, errPromoted) && !errors.Is(err, why) {
+			err = fmt.Errorf("%w (%v)", why, err)
+		}
 		run.Finished, run.Verdict, run.Summary = f.now(), state.VerdictError, err.Error()
 		f.record(s, run)
 		f.logf("hermes: replica %s: %s: %v", s.Name, subject, err)
@@ -306,7 +368,10 @@ func (f *Fallback) installTree(ctx context.Context, s FallbackService, t Fallbac
 		if f.RootChown == nil {
 			return fail(fmt.Errorf("the standby %s holds files that are not Hermes's user's and no helper container is configured", t.Standby))
 		}
-		if err := f.RootChown(ctx, t.Standby); err != nil {
+		if err := context.Cause(ctx); err != nil {
+			return fail(err)
+		}
+		if err := f.RootChown(context.WithoutCancel(ctx), t.Standby); err != nil {
 			return fail(fmt.Errorf("handing %s back to Hermes's user: %w", t.Standby, err))
 		}
 		f.logf("hermes: replica %s: re-owned %s", s.Name, t.Standby)
@@ -327,6 +392,9 @@ func (f *Fallback) installTree(ctx context.Context, s FallbackService, t Fallbac
 	var applied treeApplied
 	if !plan.Empty() {
 		applied = f.treeApply(ctx, s, t.Name, t.Standby, plan)
+	}
+	if err := context.Cause(ctx); err != nil {
+		return fail(fmt.Errorf("%w; %d of %d file(s) were installed", err, applied.Fetched, len(plan.Fetch)))
 	}
 	after, err := Walk(ctx, t.Standby, t.Excludes, true, cc.old)
 	if err != nil {
@@ -421,6 +489,8 @@ func (f *Fallback) InstallNow(ctx context.Context, service string, after time.Ti
 	if why, held := Held(f.Dir, s.Name, f.now()); held {
 		return errors.New("not installing: " + why)
 	}
+	in := *s.Install
+	in.Promoted, s.Install = nil, &in // the marker is the move's own
 	started := f.now()
 	var idx Index
 	if _, err := f.getJSON(ctx, s, f.base(s)+"/"+url.PathEscape(s.Name), &idx, maxIndexBytes); err != nil {

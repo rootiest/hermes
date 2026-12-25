@@ -135,7 +135,10 @@ into the standby path unless it is already there (`installed`, "unchanged"): wri
 mode, and its `-wal` and `-shm` removed, as the old pulls did. Nothing is installed while the host is promoted (its `promoted_marker`, and on the first backup of a drill group that group's own `marker`: a drill promotion serves the copy all the same), while
 the standby container runs (the hub's `hub-support` on Atlas: the generation is tried again once it stops), while the kill switch is set, or
 while a live pair's update holds the service here (`replicas/<service>/.update-hold`, checked under the install lock and ended by itself at its
-time: [failover.md](failover.md), "Updating a live pair"; a move's install is refused then too). A
+time: [failover.md](failover.md), "Updating a live pair"; a move's install is refused then too). An install
+that is under way when the host is promoted has 45 seconds to end, so that the copy about to serve is whole; then it stops where it is and changes
+nothing more (an `error` run saying so). The promotion waits for it after it has set the marker and before it starts a copy: up to 60 seconds for all
+the group's services together, and then it goes on. A
 service that runs on the host live (ntfy on Atlas) is stopped around the replace and always started again, and only when its copy changed. What an
 application writes on mere use (a token's last use, message counters) does not count as a change for such a service when the manifest names it in
 `install_ignore`, as tables or `table.column`; a new or revoked token still does. The next real change brings those values along. A
@@ -147,7 +150,7 @@ standby file that is not Hermes's user's (ntfy's `user.db`, root's) is read and 
 helper container first (`chown -R`, as the old pull re-owned what a standby container had chowned), the plan is applied file by file (each
 fetched beside its place, checked against the owner's hash and renamed in), and the standby is walked again and checked against the owner's
 manifest. A file that cannot be written makes the run an `error`; a file that changed or went on the owner during the copy leaves the standby
-differing for now (an `error` saying so) and the next generation takes it. Over the byte bound (2 GiB unless `max_gb`) nothing is installed:
+differing for now (an `error` saying so) and the next generation takes it. After three files in a row that the owner gave no answer for, the rest is left. Over the byte bound (2 GiB unless `max_gb`) nothing is installed:
 the first big copy is made by hand with `hermes replicate sync --apply --large`.
 
 **The shadow copies go.** A service that installs keeps nothing in `~/.local/share/hermes/replicas/<service>/` but its install lock and the

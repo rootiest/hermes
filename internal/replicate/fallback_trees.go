@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -98,7 +99,7 @@ func (f *Fallback) fetchTreeFile(ctx context.Context, s FallbackService, tree st
 	u := fmt.Sprintf("%s/%s/tree/%s/file?path=%s", f.base(s), url.PathEscape(s.Name), url.PathEscape(tree), url.QueryEscape(e.Path))
 	resp, err := f.get(ctx, s, u)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", errNoAnswer, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
@@ -128,8 +129,15 @@ func (f *Fallback) fetchTreeFile(ctx context.Context, s FallbackService, tree st
 	return false, nil
 }
 
+// errNoAnswer is a file the owner gave no answer for: the connection failed.
+var errNoAnswer = errors.New("the owner does not answer")
+
+// maxNoAnswer is how many files in a row may get no answer before the rest of a plan is left: each can take half a minute to fail.
+const maxNoAnswer = 3
+
 // treeApply carries out a plan in dir, the replica. Every path is validated and checked not to lead through a symlink; a failure on one file does not stop the
-// others. Directories get their final permissions last, so that they are writable while they are filled.
+// others, but an owner that stops answering does, and so does the end of ctx. Directories get their final permissions last, so that they are writable while they
+// are filled.
 type treeApplied struct {
 	Fetched, Changed, Failed int
 	Bytes                    int64
@@ -145,6 +153,10 @@ func (f *Fallback) treeApply(ctx context.Context, s FallbackService, tree, dir s
 		}
 	}
 	for _, rel := range plan.Delete {
+		if ctx.Err() != nil {
+			fail(context.Cause(ctx))
+			return r
+		}
 		p, err := safeJoin(dir, rel)
 		if err != nil {
 			fail(err)
@@ -174,9 +186,14 @@ func (f *Fallback) treeApply(ctx context.Context, s FallbackService, tree, dir s
 		}
 		dirs = append(dirs, dmode{p, e.Mode})
 	}
+	noAnswer := 0
 	for _, e := range plan.Fetch {
 		if ctx.Err() != nil {
-			fail(ctx.Err())
+			fail(context.Cause(ctx))
+			break
+		}
+		if noAnswer >= maxNoAnswer {
+			fail(fmt.Errorf("the rest was left: %w", errNoAnswer))
 			break
 		}
 		p, err := safeJoin(dir, e.Path)
@@ -203,6 +220,15 @@ func (f *Fallback) treeApply(ctx context.Context, s FallbackService, tree, dir s
 		}
 		tmp := filepath.Join(filepath.Dir(p), fmt.Sprintf(".fetch-%d-%s", time.Now().UnixNano(), path.Base(e.Path)))
 		changed, err := f.fetchTreeFile(ctx, s, tree, e, tmp)
+		if errors.Is(err, errNoAnswer) {
+			noAnswer++
+		} else {
+			noAnswer = 0
+		}
+		if err == nil && !changed && ctx.Err() != nil {
+			os.Remove(tmp)
+			err = context.Cause(ctx)
+		}
 		switch {
 		case err != nil:
 			fail(fmt.Errorf("fetching %s: %w", e.Path, err))
@@ -371,6 +397,11 @@ func (f *Fallback) SyncTree(ctx context.Context, service, tree string, opt TreeO
 						return state.ReplicaRun{}, err
 					}
 					defer unlock()
+					if err := f.canInstallByHand(ctx, s); err != nil { // again: the wait for the lock can be long
+						return state.ReplicaRun{}, err
+					}
+					ctx, over := f.untilPromoted(ctx, s.Install)
+					defer over()
 					return f.installTree(ctx, s, t, opt)
 				}
 				return f.compareTree(ctx, s, t, stampAt, opt)

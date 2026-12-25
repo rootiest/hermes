@@ -246,6 +246,9 @@ type Backup struct {
 	// StandbyReport makes the standby readiness check and records and tells what it found (docs/rollout/failover.md). It is the promotion's first step and it never
 	// stops the promotion: a promotion with a known gap (a service that cannot start) beats none. nil: no such step.
 	StandbyReport func(ctx context.Context)
+	// WaitInstalls waits for the installs into these services' standby copies that run on this host to end. A promotion calls it once its marker is set
+	// (which starts no more of them) and before it starts the copies, and goes on whatever it finds. nil: not waited for.
+	WaitInstalls func(ctx context.Context, services []string)
 	// Quiet asks the home to stop (and, undone, start) the group's services: a move's first change (docs/rollout/gitea-move.md). HTTPAsker.
 	Quiet Quiescer
 	// LastCopy takes the stopped home's last copy of a service's data and installs it here: a move's (docs/rollout/gitea-move.md).
@@ -380,8 +383,31 @@ func (b Backup) startCopies(g manifest.FailoverGroup) []executor.Step {
 	return steps
 }
 
+// markPromoted is the step that sets the promotion's marker, which no install begins after, and lets those that run end (WaitInstalls).
+func (b Backup) markPromoted() executor.Step {
+	st := b.Steps.SetMarker(b.M.GroupMarker(b.Group))
+	if b.WaitInstalls == nil {
+		return st
+	}
+	var replicated []string
+	for _, id := range b.M.GroupServices(b.Group) {
+		if b.M.Services[id].Replica != nil {
+			replicated = append(replicated, id)
+		}
+	}
+	set := st.Do
+	st.Do = func(ctx context.Context) error {
+		if err := set(ctx); err != nil {
+			return err
+		}
+		b.WaitInstalls(ctx, replicated)
+		return nil
+	}
+	return st
+}
+
 // PromotePlan is the first backup's promotion (promote.sh, promote-rev.sh): pin the home's pool first (a recovering home cannot take traffic back
-// before its data is brought up to date; with no pool, point the group's DNS target here instead), set the promoted marker (the pulls stop overwriting the copies), stop what must not run while it
+// before its data is brought up to date; with no pool, point the group's DNS target here instead), set the promoted marker (the pulls stop overwriting the copies) and let an install that runs end, stop what must not run while it
 // serves (the CI runner), start the copies. Once the first copy is healthy it serves: the point of no return.
 func PromotePlan(b Backup) (executor.Plan, error) {
 	b = b.defaults()
@@ -408,7 +434,7 @@ func PromotePlan(b Backup) (executor.Plan, error) {
 		// with no pool, the group's target is what routes (docs/flip.md, step 4): pointed first, as the pin was, and undone by pointing it home
 		steps = append(steps, b.Steps.PointTarget(target, here, b.Self, home))
 	}
-	steps = append(steps, b.Steps.SetMarker(b.M.GroupMarker(b.Group)))
+	steps = append(steps, b.markPromoted())
 	for _, id := range b.stopHere(g) {
 		steps = append(steps, b.Steps.Stop(b.M.Services[id].ComposeDir(b.Self)))
 	}

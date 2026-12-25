@@ -87,7 +87,7 @@ notifications:                   # (not `notify`: a host's own `notify` block sa
 
 - **`deliver: first`** tries the notifiers in order and stops at the first that accepts the message (channel failover). **`deliver: all`** sends to every one and counts a success if at least one accepted (for the messages that must not be missed).
 - **A fallback group** is an entry of `notifiers` that is itself a list: `notifiers: [[mail, mail-resend], mattermost], deliver: all` sends by email through `mail`, or `mail-resend` when `mail` takes nothing, and to Mattermost. A group is one step of the route whatever `deliver` says: its notifiers are always tried in order until one takes the message. It exists for two notifiers that are one channel with different credentials (two mail servers), which endpoint failover cannot express, since a notifier has one secret. (Added 2026-12.)
-- **Endpoint failover** is inside one notifier: its `endpoints` are tried in order, each with a short timeout, and the next is tried when one refuses or times out. This matters because ntfy and MQTT themselves run on hosts Hermes manages: the channel that reports a failure must not be assumed to survive it.
+- **Endpoint failover** is inside one notifier: its `endpoints` are tried in order, each with a short timeout (10 s, and never more than **half of the time the send has left**, so a server that takes the connection and then says nothing leaves a turn for what comes after it), and the next is tried when one refuses or times out. This matters because ntfy and MQTT themselves run on hosts Hermes manages: the channel that reports a failure must not be assumed to survive it.
 - Notifier kinds are adapters behind one small interface (`Send(ctx, endpoint, secret, message) error`). Adding a kind is one adapter plus its tests; nothing else changes.
 
 ### Secrets: a key on every host
@@ -242,7 +242,7 @@ Built one pull request at a time, each useful alone; the old bash alert paths ar
 
 ### M3.5a: how it behaves
 
-- **A send is bounded.** One send gives up after `--timeout` (30 s) however many notifiers and endpoints it has, and is still written to the log when it runs out of time.
+- **A send is bounded.** One send gives up after `--timeout` (30 s) however many notifiers and endpoints it has, and is still written to the log when it runs out of time. One try at one endpoint gets at most 10 s and at most half of what is left, so the first that hangs does not use it all up.
 - **Exit status** of `hermes notify`: 0 when the message was delivered, suppressed as a duplicate, rate limited or held by a [maintenance window](maintenance.md); 1 when no notifier took it (a script that must never fail adds `|| true`, as `alert.sh` does with its `curl`). The body comes from the arguments or, when none are given, from a pipe.
 - **`check` does not claim what it did not test.** Without `--send` an endpoint is `configured` (the secret is here and the URL looks right), not `ok`; `--send` publishes a quiet `info` message to each endpoint and says `ok` or `fail`. A check is not a notification: it is not logged or deduped.
 - **The log** (`hermes notify log`, `state.db`): every message with its route, status (`delivered`, `failed`, `suppressed`, `rate-limited`, `held` while a [maintenance window](maintenance.md) is open on the host), the error when there was one and each attempt. Messages are kept 14 days.

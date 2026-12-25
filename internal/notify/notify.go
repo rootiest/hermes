@@ -642,7 +642,9 @@ func (e *Engine) deliverVia(ctx context.Context, id string, m Message) (attempts
 		if ctx.Err() != nil {
 			return attempts, false, ctx.Err().Error()
 		}
-		err := a.Send(ctx, ep, secret, m)
+		actx, cancel := attemptContext(ctx)
+		err := a.Send(actx, ep, secret, m)
+		cancel()
 		at := state.NotifyAttempt{At: e.now(), Notifier: id, Endpoint: ep, OK: err == nil}
 		if err != nil {
 			at.Error = e.redact(err.Error())
@@ -654,6 +656,16 @@ func (e *Engine) deliverVia(ctx context.Context, id string, m Message) (attempts
 		}
 	}
 	return attempts, false, why
+}
+
+// attemptContext bounds one try at one endpoint: attemptTimeout, but never more than half of the time that is left. A server that accepts the connection and then says
+// nothing would otherwise use up the whole send, and the next endpoint, the next notifier and the other hosts would never get a turn.
+func attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := attemptTimeout
+	if end, ok := ctx.Deadline(); ok {
+		d = min(d, time.Until(end)/2)
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // CheckEntry is what Check found out about one endpoint.

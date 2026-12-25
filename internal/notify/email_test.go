@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // smtpServer is a fake submission server: implicit TLS (smtps) or plain with STARTTLS (smtp), AUTH PLAIN, and one recorded message per session.
@@ -389,5 +390,57 @@ func TestEngineSendsEmail(t *testing.T) {
 	rc := r.send(Message{Body: "again", NoDedupe: true})
 	if rc.Status == "delivered" || strings.Contains(rc.Error, "tk_secret_value") || !strings.Contains(rc.Error, "535") {
 		t.Fatalf("a refused login is reported without the password: %+v", rc)
+	}
+}
+
+// A mail server that takes the connection and then says nothing must not use up the time of what comes after it.
+func TestAMailServerThatHangsLeavesTimeForTheNextNotifier(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var conns []net.Conn
+	var mu sync.Mutex
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			c.Close()
+		}
+	}()
+	silent := "smtps://" + ln.Addr().String()
+	n := manifest.Notifier{Kind: manifest.NotifierEmail, Endpoints: []string{silent, silent}, From: "Hermes <noreply@example.org>", To: []string{"a@example.org"}}
+	r := newRig(t, map[string]manifest.Notifier{"mail": n, "ntfy": ntfyN("")}, &manifest.Notifications{Routes: map[string]manifest.NotifyRoute{"info": {Notifiers: manifest.Steps("mail", "ntfy")}}})
+	delete(r.e.Adapters, "mail")
+	r.e.Timeout = time.Second
+	start := time.Now()
+	rc := r.send(Message{Body: "hello"})
+	if rc.Status != state.NotifyDelivered || len(rc.Attempts) != 3 || rc.Attempts[0].OK || rc.Attempts[1].OK || !rc.Attempts[2].OK || len(r.sink.Deliveries()) != 1 {
+		t.Fatalf("%+v", rc)
+	}
+	if took := time.Since(start); took < 700*time.Millisecond {
+		t.Errorf("each try gets half of what is left (500 ms, then 250): %s", took)
+	}
+	// and the other hosts are still asked when it is the only notifier
+	peers, port := newPeers(t, "b")
+	n.Endpoints = []string{silent}
+	r = newRig(t, map[string]manifest.Notifier{"mail": n}, nil)
+	delete(r.e.Adapters, "mail")
+	r.e.Timeout, r.e.APIPort = 2*time.Second, port
+	r.e.Manifest.Hosts["b"] = manifest.Host{Tailnet: peers[0].addr()}
+	if rc := r.send(Message{Body: "hello"}); rc.Status != state.NotifyDelivered || len(peers[0].asks()) != 1 {
+		t.Errorf("%+v", rc)
 	}
 }

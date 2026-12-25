@@ -65,6 +65,12 @@ func TestARolledBackVersionIsHeldAndTheRunGoesOn(t *testing.T) {
 		return health(ctx, name)
 	}
 	l.updater.Tag = func(_ context.Context, image, _ string) error { c.tagNew = strings.Contains(image, "@"); return nil }
+	l.updater.Running = func(ctx context.Context, _, compose string) (update.Running, error) {
+		if rejectionOf(ctx, l.db, "joplin") == nil {
+			t.Error("the version is held before the old one is judged: that may take minutes, and be cut off")
+		}
+		return update.Running{Container: compose, ImageID: "sha256:old", State: "running"}, nil
+	}
 	did, ended, text, code := night(t, l, c, "all")
 	if ended != "joplin rolled-back,wakapi applied" || code != 1 {
 		t.Fatalf("the first night: %d %s\n%s", code, ended, text)

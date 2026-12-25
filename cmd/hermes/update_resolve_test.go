@@ -146,3 +146,29 @@ func TestWhatUpdateResolveReleases(t *testing.T) {
 		t.Errorf("while one runs: %d %s", code, text)
 	}
 }
+
+// An interrupted update whose steps this Hermes plans otherwise (its manifest or itself changed since) cannot be carried on. It ends failed: its
+// service waits for a person, who can release it, and the other services do not wait.
+func TestAnInterruptedUpdateThatCannotBeCarriedOnWaitsForAPerson(t *testing.T) {
+	l, c, _ := newLocalUpdate(t)
+	ctx := context.Background()
+	p := interrupt(t, l, "joplin", "start ")
+	l.updater.Pages = filepath.Join(l.home, "pages") // two steps more than the plan that was cut off
+	c.log = nil
+	if _, ended, text, code := night(t, l, c, "all"); code != 1 || !strings.Contains(ended, "joplin failed") || !strings.Contains(text, "cannot be carried on from step 6 of 8") {
+		t.Errorf("%d %s\n%s", code, ended, text)
+	}
+	if rec, _ := l.db.GetPlan(ctx, p.ID); rec.Status != state.PlanFailed || rec.Done != 5 {
+		t.Errorf("%+v", rec)
+	}
+	if did, ended, text, code := night(t, l, c, "all"); ended != "joplin refused,wakapi applied" || code != 1 || strings.Contains(did, "joplin joplin") {
+		t.Errorf("the next run goes on without it: %d %s after %s\n%s", code, ended, did, text)
+	}
+	if got := updateProblems(l.m, "atlas", l.db)(ctx); len(got) != 1 || !strings.Contains(got[0], "`hermes update resolve joplin`") {
+		t.Errorf("problems: %q", got)
+	}
+	var out, errb bytes.Buffer
+	if code := resolveUpdate(ctx, l.m, "atlas", l.db, "joplin", true, &out, &errb); code != 0 {
+		t.Errorf("%d %s", code, errb.String())
+	}
+}

@@ -324,9 +324,19 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	res, err := runner.Run(ctx, u.PlanForAll(p.ID, items))
 	if err != nil {
 		end := updFailed
-		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
+		rec, _ := runner.DB.GetPlan(ctx, p.ID)
+		switch {
+		case rec == nil:
 			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
 			end = updRefused
+		case errors.Is(err, executor.ErrChanged):
+			// this Hermes, or its manifest, plans other steps than the one that was cut off: no run can carry it on, so it ends here and holds its
+			// service until a person releases it (hermes update resolve)
+			err = fmt.Errorf("it cannot be carried on from step %d of %d and needs a person: %w", rec.Done+1, len(rec.Steps), err)
+			if uerr := runner.DB.UpdatePlan(ctx, p.ID, rec.Done, state.PlanFailed, err.Error(), time.Now().UTC()); uerr == nil {
+				_ = os.Remove(pending)
+			}
+			record(fmt.Sprintf("the update of %s failed: %v", labels(items), err))
 		}
 		for _, it := range items {
 			reportOf(ctx).outcome(u.Group, it, end, err.Error())
@@ -336,6 +346,7 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	}
 	var down error
 	if res.Status == state.PlanUndone {
+		rejectVersion(ctx, runner.DB, p.ID, items, res, time.Now()) // before the check, which may take minutes: a crash in it must not lose it
 		// started again is not yet serving again; the update stays pending meanwhile, so that a crash during the check leaves it to be told
 		down = u.BackAsBefore(ctx, items)
 	}
@@ -355,7 +366,6 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		pruneArchives(ctx, u, runner, p.ID, items, stdout, stderr)
 		return updApplied
 	case state.PlanUndone:
-		rejectVersion(ctx, runner.DB, p.ID, items, res, time.Now())
 		for _, it := range items {
 			if down != nil {
 				record(fmt.Sprintf("the update of %s to %s was rolled back, but it is not back as it was and needs a person (%v): %v", itemLabel(it), it.From, down, res.Err))

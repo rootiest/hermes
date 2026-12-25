@@ -38,7 +38,7 @@ func (u interruptedUpdate) at() string {
 	p := u.Plan
 	switch {
 	case p.Status != state.PlanRunning:
-		return "it ended (" + p.Status + "), but not what came after it"
+		return "after its plan ended (" + p.Status + ")"
 	case executor.DecodeUndoing(p.Error) != nil:
 		return "while it was rolled back"
 	case p.Done < len(p.Steps):

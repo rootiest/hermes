@@ -395,6 +395,8 @@ home:
   step, the error, its archive, a maintenance page that is still up) and changes nothing; with `--yes` it records the plan as undone, with an
   event, and the service is updated again. The version that failed stays held, as above. It also releases the rollback of a live pair's copy that
   was cut off, which nothing carries on. It refuses a plan that is not an update's, and one that is carried on by itself.
+  An interrupted update whose steps are planned otherwise by then (another Hermes, another manifest) cannot be carried on: it ends as failed, and
+  waits for a person in the same way.
 - *Healthy* is the container's Docker healthcheck (Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist), else the service's `health.http`: a
   public URL, fetched at the home's public address through Caddy (as a failback's verify is), that must answer 200 (Memos `notes.rootiest.com/healthz`,
   Kutt `rootiest.link/api/v2/health`, Portainer the Caddy health route `/.well-known/rootiest-health`). A service with neither is `NOHEALTH` and

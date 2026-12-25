@@ -665,10 +665,10 @@ func TestIsDatabaseAndWhereItKeepsItsData(t *testing.T) {
 
 func TestTheBudgetCoversEveryHealthWait(t *testing.T) {
 	u := Updater{}
-	if got := u.Budget(HomeItem{}, false); got != 30*time.Minute {
-		t.Errorf("one service: pull 15m, archive and restore 10m, health 5m: %s", got)
+	if got := u.Budget(HomeItem{}, false); got != 35*time.Minute {
+		t.Errorf("one service: pull 15m, archive and restore 10m, health 5m, and 5m after a rollback: %s", got)
 	}
-	if got := u.Budget(HomeItem{Wait: []string{"db"}}, true); got != 50*time.Minute {
+	if got := u.Budget(HomeItem{Wait: []string{"db"}}, true); got != 60*time.Minute {
 		t.Errorf("with a sidecar's health wait and the standby's pull: %s", got)
 	}
 }

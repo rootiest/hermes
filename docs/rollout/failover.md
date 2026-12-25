@@ -365,7 +365,7 @@ home:
   `1 failed` or `1 not read` when there are any), so nothing a backup left undone is hidden. An `UNKNOWN` for another image (a service the home
   does not run) is counted but does not fail the run. The host's maintenance window is open meanwhile, so notices below critical are held:
   sized to the job (#276), it is opened, or extended, before each service for that service's budget (the pull's 15 minutes, 10 for the archive
-  and a rollback's restore, every health wait, and 15 for the standby's pull), so a long run never outlives it and a run that dies leaves one that
+  and a rollback's restore, every health wait, once more after a rollback, and 15 for the standby's pull), so a long run never outlives it and a run that dies leaves one that
   ends by itself within a service's budget. A window the owner opened is left as it is; the run's own is closed when the run ends.
 - *The rollback* is the plan's undo, when any step before the commit fails (a pull, or a new version that is not healthy in 5 minutes): stop the
   new version, point the tag at the old image again, stop the whole project, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
@@ -566,7 +566,8 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
      the new version again), so a rollback that fails after it needs a person, and the service's failed plan holds it there. When the copy's end
      is **not known** (its host stopped answering, or its own rollback failed), the copies before it are left on the new version: a receiver
      ahead of its source is safe whatever the source ends on, a person must look at that copy first, and the claims, the hold and the windows
-     stay until their time is up.
+     stay until their time is up. They stay too when the copy rolled itself back but is not back as it was: the copies before it are taken back,
+     and the pair's update is reported as failed.
   5. **Release** every copy: the claim, the hold and the window end, and the replica's next install (within its schedule) carries the source's
      data, now of the new version, to the receivers.
 - *The channel* is the signed `POST /v1/update/pair` ([api.md](../api.md)), the request a group's home already makes to have its backups follow an

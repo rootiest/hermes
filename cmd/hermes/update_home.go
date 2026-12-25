@@ -280,6 +280,11 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", labels(items), err)
 		return false
 	}
+	var down error
+	if res.Status == state.PlanUndone {
+		// started again is not yet serving again; the update stays pending meanwhile, so that a crash during the check leaves it to be told
+		down = u.BackAsBefore(ctx, items)
+	}
 	_ = os.Remove(pending)
 	switch res.Status {
 	case state.PlanDone:
@@ -296,7 +301,6 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 		pruneArchives(ctx, u, runner, p.ID, items, stdout, stderr)
 		return true
 	case state.PlanUndone:
-		down := u.BackAsBefore(ctx, items) // started again is not yet serving again
 		for _, it := range items {
 			if down != nil {
 				record(fmt.Sprintf("the update of %s to %s was rolled back, but it is not back as it was and needs a person (%v): %v", itemLabel(it), it.From, down, res.Err))

@@ -930,18 +930,19 @@ func (u Updater) tries() (int, time.Duration) {
 }
 
 // Budget is how long the update of it may take, for the maintenance window that covers it (hermes #276; the window was a fixed 30 minutes for a
-// whole run): the pull (its 15 minute limit), the archive and a rollback's restore, and every health wait. follow adds the standby's pull of the
+// whole run): the pull (its 15 minute limit), the archive and a rollback's restore, and every health wait, asked again after a
+// rollback (BackAsBefore). follow adds the standby's pull of the
 // new image, which the home waits for.
 func (u Updater) Budget(it HomeItem, follow bool) time.Duration {
 	return u.BudgetAll([]HomeItem{it}, follow)
 }
 
-// BudgetAll is Budget for the images of one project updated together (PlanForAll): a pull and a health wait for each, one archive.
+// BudgetAll is Budget for the images of one project updated together (PlanForAll): a pull and the health waits for each, one archive.
 func (u Updater) BudgetAll(items []HomeItem, follow bool) time.Duration {
 	tries, every := u.tries()
 	d := 10 * time.Minute
 	for _, it := range items {
-		d += 15*time.Minute + time.Duration(1+len(it.Wait))*time.Duration(tries)*every
+		d += 15*time.Minute + 2*time.Duration(1+len(it.Wait))*time.Duration(tries)*every
 		if follow {
 			d += 15 * time.Minute
 		}

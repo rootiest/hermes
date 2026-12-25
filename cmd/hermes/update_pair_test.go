@@ -363,20 +363,31 @@ func TestAFailedCopyRollsBackEveryCopyAlreadyUpdated(t *testing.T) {
 	}
 }
 
-// A copy that cannot be prepared (its pull fails), or images that do not match after the pull, stop the update before anything is stopped
-// on any host.
+// A copy that is not back as it was after its rollback makes the pair's update failed, whether or not a copy before it is taken back, and its
+// claim stays for the person who looks at it.
 func TestAPairSaysWhenACopyIsNotBackAfterItsRollback(t *testing.T) {
-	w := newPairWorld(t, "heracles")
-	ctx := context.Background()
-	p := w.run.plan(ctx, "ntfy")
-	w.copies["heracles"].healthy, w.copies["heracles"].oldHealthy = false, false
-	var out, errb bytes.Buffer
-	result, detail := w.run.apply(ctx, p, &out, &errb)
-	if result != updRolledBack || !strings.Contains(detail, "not back as it was (ntfy is not healthy") || !strings.Contains(detail, "atlas taken back") {
-		t.Errorf("%s %s\n%s", result, detail, errb.String())
+	for host, taken := range map[string]bool{"atlas": false, "heracles": true} {
+		w := newPairWorld(t, "heracles")
+		ctx := context.Background()
+		p := w.run.plan(ctx, "ntfy")
+		w.copies[host].healthy, w.copies[host].oldHealthy = false, false
+		var out, errb bytes.Buffer
+		result, detail := w.run.apply(ctx, p, &out, &errb)
+		if result != updFailed || !strings.Contains(detail, "not back as it was (ntfy is not healthy") || !strings.Contains(detail, "needs a person") ||
+			strings.Contains(detail, "atlas taken back") != taken {
+			t.Errorf("%s: %s %s\n%s", host, result, detail, errb.String())
+		}
+		if w.copies["atlas"].running != "old" || w.copies["heracles"].running != "old" {
+			t.Errorf("%s: every copy runs the version from before: %v", host, w.log)
+		}
+		if _, held := w.copies[host].agent.claim("ntfy"); !held {
+			t.Errorf("%s: its claim stays until its time is up", host)
+		}
 	}
 }
 
+// A copy that cannot be prepared (its pull fails), or images that do not match after the pull, stop the update before anything is stopped
+// on any host.
 func TestNothingStopsWhenACopyCannotPullTheSameImage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

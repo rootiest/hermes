@@ -302,6 +302,9 @@ func TestARollbackSaysWhetherTheOldVersionIsBack(t *testing.T) {
 	containers := func(app, db update.Running) func(*localUpdate, *localCompose) {
 		return func(l *localUpdate, _ *localCompose) {
 			l.updater.Running = func(_ context.Context, _, compose string) (update.Running, error) {
+				if left, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*")); len(left) != 1 {
+					t.Errorf("the update is kept until its end is told: %v", left)
+				}
 				return map[string]update.Running{"joplin-app": app, "joplin-db": db}[compose], nil
 			}
 		}

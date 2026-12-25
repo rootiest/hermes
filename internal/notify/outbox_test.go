@@ -288,3 +288,34 @@ func TestAQueuedMessageKeepsItsLinkAndEndsAtItsUntil(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// One drain can take minutes, a slow try after another, so a message is looked at with the time it is by then.
+func TestAMessageThatEndsWhileOthersAreTriedIsNotSent(t *testing.T) {
+	r := newRig(t, map[string]manifest.Notifier{"n": ntfyN("", "http://x")}, nil)
+	r.e.Relay = false
+	r.sink.Fail("*", errors.New("down"))
+	until := t0.Add(time.Minute)
+	first, second := r.send(Message{Body: "first"}), r.send(Message{Body: "second", Until: until})
+	slow := &slowNotifier{r: r, takes: 30 * time.Second}
+	r.e.Adapters["n"] = slow
+	r.now = until.Add(-10 * time.Second)
+	if n := r.drain(); n != 1 || len(slow.took) != 1 || slow.took[0] != "first" {
+		t.Errorf("delivered %d: %v", n, slow.took)
+	}
+	if a, b := r.row(first.ID), r.row(second.ID); a.Status != state.NotifyDelivered || b.Status != state.NotifyExpired {
+		t.Errorf("%s, %s", a.Status, b.Status)
+	}
+}
+
+// slowNotifier takes every message, and moves the rig's clock on by what that took.
+type slowNotifier struct {
+	r     *rig
+	takes time.Duration
+	took  []string
+}
+
+func (s *slowNotifier) Send(_ context.Context, _, _ string, m Message) error {
+	s.r.now = s.r.now.Add(s.takes)
+	s.took = append(s.took, m.Body)
+	return nil
+}

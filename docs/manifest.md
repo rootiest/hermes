@@ -274,7 +274,7 @@ notifications:
 
 ### `replica`
 
-Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([rollout/replication.md](rollout/replication.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`, which is also the most a run of a tree copy transfers, default 2; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull) and:
+Hermes keeps its own copy of a service's `data` on each fallback, beside the bash pull, and compares the two ([rollout/replication.md](rollout/replication.md)). It takes the settings every task takes (`mode`, `schedule`, `timeout`, `max_gb`, which is also the most a run of a tree copy transfers, default 2; here `schedule: every 30m` is the **least time between comparisons**, so a big database is not fetched every cycle of the old pull; it is counted from the last run or, if that is sooner, from one generation to the next, so that one late run does not make the following ones late) and:
 
 | Field | |
 |---|---|

@@ -72,6 +72,7 @@ type Fallback struct {
 	errAt      map[string]time.Time // when an error was last recorded, per service
 	waiting    map[string]waitState // what a service is waiting for, since when, and whether that was logged
 	compared   map[string]time.Time // when a service was last compared
+	takenAt    map[string]time.Time // when the owner took the generation that was compared then
 	treeCaches map[string]*treeCaches
 
 	api string // the owner's API path, "/v1/replica" unless set (a failback stages from "/v1/lend")
@@ -133,7 +134,8 @@ func (f *Fallback) Run(ctx context.Context) {
 func (f *Fallback) initMaps() {
 	f.mu.Lock()
 	if f.done == nil {
-		f.done, f.errAt, f.waiting, f.compared = map[string]string{}, map[string]time.Time{}, map[string]waitState{}, map[string]time.Time{}
+		f.done, f.errAt, f.waiting = map[string]string{}, map[string]time.Time{}, map[string]waitState{}
+		f.compared, f.takenAt = map[string]time.Time{}, map[string]time.Time{}
 	}
 	f.mu.Unlock()
 }
@@ -240,15 +242,13 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 		return
 	}
 	f.mu.Lock()
-	done, last := f.done[s.Name], f.compared[s.Name]
+	done := f.done[s.Name]
 	f.mu.Unlock()
 	if idx.Gen == done {
 		f.setWaiting(s.Name, "", "")
 		return
 	}
-	// The schedule is the least time between comparisons: a big database is fetched every half hour, not every cycle of the old pull. A tenth of slack, so
-	// that the jitter of the old pull's own schedule does not make every other generation skipped.
-	if !last.IsZero() && f.now().Sub(last) < s.Every-s.Every/10 {
+	if !f.due(s, idx) {
 		return
 	}
 	if s.Install != nil {
@@ -308,8 +308,25 @@ func (f *Fallback) service(ctx context.Context, s FallbackService) {
 	for _, t := range s.Trees {
 		f.compareTree(ctx, s, t, stampAt, TreeOptions{})
 	}
+	f.markDone(s, idx, started)
+}
+
+// due says whether the schedule lets a new generation be fetched now. The schedule is the least time between comparisons: a big database is fetched every
+// half hour, not every cycle of the old pull. A tenth of slack, so that the jitter of the old pull's own schedule does not make every other generation
+// skipped. The time is counted from the last run, or from generation to generation if that is sooner: a run that came late (the owner or this host
+// restarted, and the schedule held the new generation back) would otherwise make the next ones late too, for hours.
+func (f *Fallback) due(s FallbackService, idx Index) bool {
 	f.mu.Lock()
-	f.done[s.Name], f.compared[s.Name] = idx.Gen, started
+	last, taken := f.compared[s.Name], f.takenAt[s.Name]
+	f.mu.Unlock()
+	spacing := s.Every - s.Every/10
+	return last.IsZero() || f.now().Sub(last) >= spacing || idx.TakenAt.Sub(taken) >= spacing
+}
+
+// markDone remembers the generation a run handled, whatever came of it, and when.
+func (f *Fallback) markDone(s FallbackService, idx Index, started time.Time) {
+	f.mu.Lock()
+	f.done[s.Name], f.compared[s.Name], f.takenAt[s.Name] = idx.Gen, started, idx.TakenAt
 	f.mu.Unlock()
 }
 

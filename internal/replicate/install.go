@@ -112,12 +112,6 @@ func (f *Fallback) installService(ctx context.Context, s FallbackService, idx In
 	f.markDone(s, idx, started)
 }
 
-func (f *Fallback) markDone(s FallbackService, idx Index, started time.Time) {
-	f.mu.Lock()
-	f.done[s.Name], f.compared[s.Name] = idx.Gen, started
-	f.mu.Unlock()
-}
-
 // installOne installs one database (the error is also recorded and logged, as the daemon has it). Unless always is set (a planned move's last copy), a
 // service that runs here live is not stopped for a copy that differs only in what the subject's InstallIgnore names.
 func (f *Fallback) installOne(ctx context.Context, s FallbackService, idx Index, sub FallbackSubject, sn Snapshot, always bool) error {

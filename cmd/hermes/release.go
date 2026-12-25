@@ -508,7 +508,9 @@ func releaseNote(send func(context.Context, notify.Message) (notify.Receipt, err
 		}
 		rc, err := send(ctx, msg)
 		switch {
-		case err != nil || rc.Status == state.NotifyDelivered:
+		case rc.Status == state.NotifyDelivered: // even when the log could not be written: a page host that said no would have the other one send it again
+			return nil
+		case err != nil:
 			return err
 		case !request && (rc.Status == state.NotifyQueued || (rc.Status == state.NotifyHeld && !msg.NoHold)):
 			return nil

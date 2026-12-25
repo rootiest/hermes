@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -213,6 +214,17 @@ func TestWhatThePageSends(t *testing.T) {
 		status = c.status
 		if err := send(t.Context(), c.note); (err == nil) != c.taken || (err != nil && err.Error() != c.status+": why") {
 			t.Errorf("%s of %q: %v", c.status, c.note.Title, err)
+		}
+	}
+	// what became of it could not be written down: one that went out was taken all the same, or the other page host would send it a second time, and one that
+	// was to wait is not kept
+	noLog := errors.New("the database is locked")
+	for status, taken := range map[string]bool{state.NotifyDelivered: true, state.NotifyQueued: false} {
+		send := releaseNote(func(context.Context, notify.Message) (notify.Receipt, error) {
+			return notify.Receipt{Status: status}, noLog
+		}, "h1/release")
+		if err := send(t.Context(), end); (err == nil) != taken {
+			t.Errorf("%s, without a log: %v", status, err)
 		}
 	}
 }

@@ -32,6 +32,8 @@ const (
 	DefaultDedupeWindow = time.Hour
 	// DefaultTimeout bounds one Send, however many notifiers and endpoints it has to try.
 	DefaultTimeout = 30 * time.Second
+	// DefaultRelayTimeout bounds the ask to one other host.
+	DefaultRelayTimeout = 5 * time.Second
 	// HistoryAge is how long the log keeps a message.
 	HistoryAge = 14 * 24 * time.Hour
 	// DefaultAPIPort is the port of Hermes's API on every host.
@@ -167,7 +169,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	e := &Engine{Manifest: m, Self: cfg.Self, Secrets: cfg.Secrets, Store: cfg.Store, Client: &http.Client{Timeout: attemptTimeout},
 		Now: func() time.Time { return time.Now().UTC() }, Timeout: DefaultTimeout, Adapters: map[string]Adapter{},
-		APIPort: DefaultAPIPort, RelayTimeout: 5 * time.Second, AlertAfter: DefaultAlertAfter, ExpireAfter: DefaultExpireAfter, Relay: true,
+		APIPort: DefaultAPIPort, RelayTimeout: DefaultRelayTimeout, AlertAfter: DefaultAlertAfter, ExpireAfter: DefaultExpireAfter, Relay: true,
 		notifiers: map[string]manifest.Notifier{}, secrets: map[string]string{}}
 	if cfg.Secrets != nil {
 		for k, v := range cfg.Secrets.Notifiers {
@@ -764,6 +766,11 @@ func (e *Engine) deliverVia(ctx context.Context, id string, m Message) (attempts
 		return at.Error
 	}
 	if n.Kind == manifest.NotifierApp && len(n.Endpoints) > 0 {
+		if m.Relay { // the host that asked waits only so long, and must hear that one page has the message while another says nothing
+			rctx, cancel := context.WithTimeout(ctx, e.relayTimeout())
+			defer cancel()
+			ctx = rctx
+		}
 		actx, cancel := attemptContext(ctx)
 		defer cancel()
 		var missed []string

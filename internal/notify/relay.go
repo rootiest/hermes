@@ -39,6 +39,14 @@ func (e *Engine) expireAfter() time.Duration {
 	return DefaultExpireAfter
 }
 
+// relayTimeout is how long a host waits for the answer of one it asks to send a message.
+func (e *Engine) relayTimeout() time.Duration {
+	if e.RelayTimeout > 0 {
+		return e.RelayTimeout
+	}
+	return DefaultRelayTimeout
+}
+
 // peers lists the other hosts that have an address, in name order.
 func (e *Engine) peers() []string {
 	var out []string
@@ -89,11 +97,7 @@ func (e *Engine) relay(ctx context.Context, m Message) (attempts []state.NotifyA
 }
 
 func (e *Engine) askPeer(ctx context.Context, hc *http.Client, peer, endpoint string, body []byte) error {
-	timeout := e.RelayTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, e.relayTimeout())
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {

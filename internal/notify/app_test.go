@@ -332,3 +332,19 @@ func TestAppErrorsNeverHoldTheToken(t *testing.T) {
 		t.Errorf("%s", said)
 	}
 }
+
+// A host that sends for another one answers while that host still waits, also when one page says nothing: the other page has the message.
+func TestAppRelayAnswersInTimeWithAPageThatHangs(t *testing.T) {
+	r, a, b := appRig(t)
+	a.set(func(f *fakePage) { f.hang = true })
+	r.e.RelayTimeout = time.Second
+	start := time.Now()
+	rc := r.send(Message{ID: "peer-0123456789", Relay: true, Route: "deploy-app", Body: "x"})
+	if took := time.Since(start); took >= r.e.RelayTimeout {
+		t.Errorf("the host that asked has given up: %s", took)
+	}
+	if rc.Status != state.NotifyDelivered || !strings.HasPrefix(rc.Error, "status-app: heracles: ") {
+		t.Errorf("%+v", rc)
+	}
+	b.only(t)
+}

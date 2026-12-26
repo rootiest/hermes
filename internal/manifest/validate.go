@@ -25,7 +25,19 @@ var (
 	tagRE      = regexp.MustCompile(`^tag:[a-z][a-z0-9-]*$`)
 	iconRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	hostnameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
+	tailnetV4  = netip.MustParsePrefix("100.64.0.0/10")
+	tailnetV6  = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 )
+
+func isTailnetAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return tailnetV4.Contains(ip) || tailnetV6.Contains(ip)
+}
+
+func isPublicIPv4(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !tailnetV4.Contains(ip)
+}
 
 // Problems is the list of things wrong with a manifest. Each reads "where: what".
 type Problems []string
@@ -44,20 +56,6 @@ func (m *Manifest) Validate() error {
 	}
 	if len(m.Hosts) == 0 {
 		add("hosts", "at least one host is required")
-	}
-
-	for _, name := range sortedKeys(m.Devices) {
-		d := m.Devices[name]
-		where := "devices." + name
-		if !nameRE.MatchString(name) {
-			add(where, "name must match %s", nameRE)
-		}
-		if _, clash := m.Hosts[name]; clash {
-			add(where, "a device cannot share a name with a host")
-		}
-		if _, err := netip.ParseAddr(d.Tailnet); err != nil {
-			add(where+".tailnet", "not an IP address: %q", d.Tailnet)
-		}
 	}
 
 	if a := m.Access; a != nil {
@@ -98,6 +96,9 @@ func (m *Manifest) Validate() error {
 		seenOrder[n] = true
 	}
 
+	seenTailnet := map[netip.Addr]string{}
+	seenPublic := map[netip.Addr]string{}
+
 	witnesses := 0
 	for _, name := range sortedKeys(m.Hosts) {
 		h := m.Hosts[name]
@@ -108,12 +109,29 @@ func (m *Manifest) Validate() error {
 		validateComposeExceptions(where, h.ComposeExceptions, add)
 		validateSupportDirs(where, h.SupportDirs, add)
 		validateSecretReaders(where, h.SecretReaders, add)
-		if _, err := netip.ParseAddr(h.Tailnet); err != nil {
+		if ip, err := netip.ParseAddr(h.Tailnet); err != nil {
 			add(where+".tailnet", "not an IP address: %q", h.Tailnet)
+		} else {
+			ip = ip.Unmap()
+			if !isTailnetAddr(ip) {
+				add(where+".tailnet", "must be a tailnet address (100.64.0.0/10 or fd7a:115c:a1e0::/48), got %q", h.Tailnet)
+			}
+			if other, dup := seenTailnet[ip]; dup {
+				add(where+".tailnet", "%s is already %s's tailnet address", h.Tailnet, other)
+			} else {
+				seenTailnet[ip] = name
+			}
 		}
 		if h.Public != "" {
-			if _, err := netip.ParseAddr(h.Public); err != nil {
+			if ip, err := netip.ParseAddr(h.Public); err != nil {
 				add(where+".public", "not an IP address: %q", h.Public)
+			} else {
+				ip = ip.Unmap()
+				if other, dup := seenPublic[ip]; dup {
+					add(where+".public", "%s is already %s's public address", h.Public, other)
+				} else {
+					seenPublic[ip] = name
+				}
 			}
 		}
 		switch h.Role {
@@ -234,6 +252,29 @@ func (m *Manifest) Validate() error {
 	}
 	if len(m.Hosts) > 0 && witnesses != 1 {
 		add("hosts", "exactly one host must have role %s, found %d", RoleWitness, witnesses)
+	}
+	for _, name := range sortedKeys(m.Devices) {
+		d := m.Devices[name]
+		where := "devices." + name
+		if !nameRE.MatchString(name) {
+			add(where, "name must match %s", nameRE)
+		}
+		if _, clash := m.Hosts[name]; clash {
+			add(where, "a device cannot share a name with a host")
+		}
+		if ip, err := netip.ParseAddr(d.Tailnet); err != nil {
+			add(where+".tailnet", "not an IP address: %q", d.Tailnet)
+		} else {
+			ip = ip.Unmap()
+			if !isTailnetAddr(ip) {
+				add(where+".tailnet", "must be a tailnet address (100.64.0.0/10 or fd7a:115c:a1e0::/48), got %q", d.Tailnet)
+			}
+			if other, dup := seenTailnet[ip]; dup {
+				add(where+".tailnet", "%s is already %s's tailnet address", d.Tailnet, other)
+			} else {
+				seenTailnet[ip] = name
+			}
+		}
 	}
 	m.validateNotify(add)
 	m.validateStatusPage(add)
@@ -1123,7 +1164,7 @@ func checkRelPath(p string) error {
 		return fmt.Errorf("must not be empty")
 	case path.IsAbs(p):
 		return fmt.Errorf("must be relative to the host's home, got %q", p)
-	case path.Clean(p) != p || p == "." || strings.HasPrefix(p, "../"):
+	case path.Clean(p) != p || p == "." || p == ".." || strings.HasPrefix(p, "../"):
 		return fmt.Errorf("must be a clean path inside the home directory, got %q", p)
 	}
 	return nil

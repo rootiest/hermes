@@ -5,6 +5,7 @@ package manifest
 
 import (
 	"fmt"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -196,8 +197,11 @@ func (m *Manifest) validateDNS(add func(string, string, ...any)) {
 				add(where+".group", "group %s is a drill group: it has no public name", t.Group)
 			default:
 				for _, h := range append([]string{g.Home}, g.Backups...) {
-					if m.Hosts[h].Public == "" {
+					pub := m.Hosts[h].Public
+					if pub == "" {
 						add(where+".group", "%s (of group %s) has no public address to point at", h, t.Group)
+					} else if ip, err := netip.ParseAddr(pub); err == nil && !isPublicIPv4(ip) {
+						add(where+".group", "%s (of group %s) needs a public IPv4 address to point at, got %q", h, t.Group, pub)
 					}
 				}
 			}
@@ -210,6 +214,8 @@ func (m *Manifest) validateDNS(add func(string, string, ...any)) {
 					add(where+".hosts", "unknown host %q", h)
 				} else if !hh.Edge || hh.Public == "" {
 					add(where+".hosts", "%s is not an edge host with a public address", h)
+				} else if ip, err := netip.ParseAddr(hh.Public); err == nil && !isPublicIPv4(ip) {
+					add(where+".hosts", "%s needs a public IPv4 address, got %q", h, hh.Public)
 				}
 			}
 			if _, ok := m.Hosts[t.Decider]; !ok {

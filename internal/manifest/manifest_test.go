@@ -212,6 +212,43 @@ func TestParseRejectsUnknownFieldsAndEmpty(t *testing.T) {
 	if _, err := Parse(strings.NewReader("")); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Errorf("an empty manifest must be rejected, got %v", err)
 	}
+	for name, y := range map[string]string{
+		"second YAML document":       base + "---\nextra: 1\n",
+		"trailing document marker":   base + "---\n",
+		"broken YAML after document": base + "---\n:\n",
+	} {
+		if _, err := Parse(strings.NewReader(y)); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+	if _, err := Parse(strings.NewReader("---\n" + base)); err != nil {
+		t.Errorf("a single document with a leading --- must be accepted: %v", err)
+	}
+}
+
+func TestHostAddressesAndRelPathDotDot(t *testing.T) {
+	for name, y := range map[string]string{
+		"duplicate host tailnet":      strings.Replace(base, "100.64.0.2", "100.64.0.1", 1),
+		"duplicate host public":       strings.Replace(strings.Replace(base, "role: worker", "role: worker, public: 192.0.2.1", 1), "role: witness", "role: witness, public: 192.0.2.1", 1),
+		"device shares host tailnet":  base + "devices:\n  laptop: {tailnet: 100.64.0.1}\n",
+		"duplicate device tailnet":    base + "devices:\n  one: {tailnet: 100.64.0.50}\n  two: {tailnet: 100.64.0.50}\n",
+		"private IPv4 as tailnet":     strings.Replace(base, "100.64.0.1", "192.168.1.1", 1),
+		"public IPv4 as tailnet":      strings.Replace(base, "100.64.0.1", "203.0.113.1", 1),
+		"loopback as tailnet":         strings.Replace(base, "100.64.0.1", "127.0.0.1", 1),
+		"non-tailnet IPv6 as tailnet": strings.Replace(base, "100.64.0.1", "2001:db8::1", 1),
+		"device outside tailnet":      base + "devices:\n  laptop: {tailnet: 192.168.1.50}\n",
+		"compose is dot-dot":          strings.Replace(base, "docker/svc", "..", 1),
+		"data path is dot-dot":        base + "    data: [{path: .., kind: files}]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := parse(t, y).Validate(); err == nil {
+				t.Errorf("%s must be rejected", name)
+			}
+		})
+	}
+	if err := parse(t, strings.Replace(base, "100.64.0.1", "fd7a:115c:a1e0::1", 1)).Validate(); err != nil {
+		t.Errorf("Tailscale IPv6 range is valid for tailnet: %v", err)
+	}
 }
 
 func TestComposeDir(t *testing.T) {
@@ -426,6 +463,19 @@ services:
 	// a host without backup_job keeps the old rules: paths optional
 	if err := parse(t, strings.Replace(bj, "    backup_job:\n      paths: [docker, {path: /var/lib/docker/volumes/caddy_data/_data, ro: true}, /var/lib/homeassistant]\n      excludes: [docker/restic, \"/home/x/docker/obsidian/.config/**/Code Cache\", \"*.log\"]\n", "", 1)).Validate(); err != nil {
 		t.Errorf("without backup_job the backups are as before: %v", err)
+	}
+	for name, badPath := range map[string]string{
+		"unknown key in backup_job.paths":   "{path: /var/lib/docker/volumes/caddy_data/_data, r0: true}",
+		"duplicate key in backup_job.paths": "{path: docker, ro: true, ro: false}",
+		"non-mapping in backup_job.paths":   "[docker]",
+	} {
+		y := strings.Replace(bj, "{path: /var/lib/docker/volumes/caddy_data/_data, ro: true}", badPath, 1)
+		if _, err := Parse(strings.NewReader(y)); err == nil {
+			t.Errorf("%s must be rejected", name)
+		}
+	}
+	if err := parse(t, strings.Replace(bj, "paths: [docker,", "paths: [..,", 1)).Validate(); err == nil {
+		t.Error("backup_job.paths containing '..' must be rejected")
 	}
 }
 

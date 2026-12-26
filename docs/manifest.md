@@ -10,7 +10,7 @@ hermes manifest check manifest.yaml     # prints "ok: N hosts, M services" (and 
 hermes icons check manifest.yaml ~/projects/rootiest-icons   # every declared icon exists in icons/color/ (see below)
 ```
 
-Unknown fields are rejected, so a typo cannot silently do nothing.
+Unknown fields and multiple YAML documents are rejected, so a typo or stray `---` cannot silently do nothing.
 
 ## Top level
 
@@ -18,7 +18,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 |---|---|
 | `version` | Schema version. Must be `1` |
 | `hosts` | Map of host name to host (below). Names are lowercase letters, digits and `-`, starting with a letter |
-| `devices` | Optional map of the owner's own machines (`nickname`, `tailnet`) that may read the Hermes API. Not hosts: they run no services |
+| `devices` | Optional map of the owner's own machines (`nickname`, `tailnet` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unique across hosts and devices) that may read the Hermes API. Not hosts: they run no services |
 | `access` | Optional. `tag` (the ACL tag every host carries), `owner` (the login whose devices may read the API) and `device_tags` (optional: ACL tags whose nodes may read it as devices too): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
 | `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
@@ -32,8 +32,8 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | Field | Meaning |
 |---|---|
 | `nickname` | Display name |
-| `tailnet` | Tailnet IP address. Hermes and its API bind here |
-| `public` | Public IP address, if any |
+| `tailnet` | Tailnet IP address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), unique across hosts and devices. Hermes and its API bind here |
+| `public` | Public IP address, if any (unique across hosts; hosts of a `dns` target require a public IPv4 address) |
 | `ssh` | SSH config aliases |
 | `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
 | `platform` | Where Hermes runs on the host. Unset means a systemd user service beside Docker. `haos` means a Home Assistant OS add-on: a `standalone` host that serves the heartbeat pages, sends notifications and runs the netprobe, with no API and nothing that needs Docker ([haos.md](haos.md)) |

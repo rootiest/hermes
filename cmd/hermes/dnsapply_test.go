@@ -82,7 +82,7 @@ func TestApplyRepointsCreatesRefusesMovesAndRestores(t *testing.T) {
 	y := strings.Replace(liveManifest, "names: [example.dev]", "names: [example.dev, new.example.dev, far.example.dev]", 1)
 	os.WriteFile(mp, []byte(y), 0o644)
 	cf := &statefulCloudflare{recs: map[string]edgedns.Record{
-		"r1": {ID: "r1", Type: "A", Name: "old.example.dev", Content: "127.0.0.1", TTL: 300},
+		"r1": {ID: "r1", Type: "A", Name: "old.example.dev", Content: "192.0.2.1", TTL: 300},
 		"r2": {ID: "r2", Type: "CNAME", Name: "example.dev", Content: "old.example.dev", TTL: 1},
 		"r3": {ID: "r3", Type: "CNAME", Name: "far.example.dev", Content: "other.example.dev", TTL: 1},
 		"r4": {ID: "r4", Type: "A", Name: "other.example.dev", Content: "192.0.2.2", TTL: 1},
@@ -100,9 +100,9 @@ func TestApplyRepointsCreatesRefusesMovesAndRestores(t *testing.T) {
 		return code, out.String() + errb.String()
 	}
 
-	// far.example.dev is answered from 192.0.2.2 now; live is made at atlas (127.0.0.1): that moves it
+	// far.example.dev is answered from 192.0.2.2 now; live is made at atlas (192.0.2.1): that moves it
 	code, out := apply()
-	if code != 0 || !strings.Contains(out, "192.0.2.2 -> 127.0.0.1  MOVES") || !strings.Contains(out, "Dry run") || cf.dump() != before {
+	if code != 0 || !strings.Contains(out, "192.0.2.2 -> 192.0.2.1  MOVES") || !strings.Contains(out, "Dry run") || cf.dump() != before {
 		t.Fatalf("dry run: %d\n%s", code, out)
 	}
 	if code, out = apply("--yes"); code != 1 || cf.dump() != before {
@@ -116,9 +116,9 @@ func TestApplyRepointsCreatesRefusesMovesAndRestores(t *testing.T) {
 	want := strings.Join([]string{
 		"example.dev CNAME live.example.dev ttl 1",
 		"far.example.dev CNAME other.example.dev ttl 1",
-		"live.example.dev A 127.0.0.1 ttl 60",
+		"live.example.dev A 192.0.2.1 ttl 60",
 		"new.example.dev CNAME live.example.dev ttl 1",
-		"old.example.dev A 127.0.0.1 ttl 300",
+		"old.example.dev A 192.0.2.1 ttl 300",
 		"other.example.dev A 192.0.2.2 ttl 1",
 	}, "\n")
 	if cf.dump() != want {

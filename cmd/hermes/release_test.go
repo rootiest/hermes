@@ -276,16 +276,21 @@ func TestTheDaemonServesTheApprovalPage(t *testing.T) {
 	mf := filepath.Join(t.TempDir(), "m.yaml")
 	os.WriteFile(mf, fmt.Appendf(nil, `version: 1
 hosts:
-  alpha: {tailnet: 127.0.0.1, role: witness}
+  alpha: {tailnet: 100.64.0.1, role: witness}
+access: {tag: tag:hermes, owner: me@example.com}
 devices:
   desk: {tailnet: 100.64.0.9}
 services: {}
 release: {site: hermes.example.org, hosts: [alpha], port: %d, from: [desk]}
 `, port), 0o600)
+	tsSock := fakeTailscaleSocket(t, `{"Node":{"Name":"alpha.tailnet.ts.net.","ComputedName":"alpha","Tags":["tag:hermes"],"Addresses":["100.64.0.1/32"]},"UserProfile":{"LoginName":"tagged-devices"}}`)
+	oldPageHost := releaseListenHost
+	releaseListenHost = "127.0.0.1"
+	defer func() { releaseListenHost = oldPageHost }()
 	ctx, cancel := context.WithCancel(t.Context())
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() {
-		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(t.TempDir(), "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(t.TempDir(), "none.sock"), listen: "127.0.0.1:0", tsSocket: tsSock, interval: time.Hour}, ready)
 	}()
 	defer func() { cancel(); <-done }()
 	var addr string
@@ -375,10 +380,10 @@ notifications:
 func TestThePageGetsTheManifestsChannels(t *testing.T) {
 	m, err := manifest.Parse(strings.NewReader(`version: 1
 hosts:
-  h1: {tailnet: 192.0.2.1, role: witness}
-  h2: {tailnet: 192.0.2.2, role: worker}
+  h1: {tailnet: 100.64.0.1, role: witness}
+  h2: {tailnet: 100.64.0.2, role: worker}
 devices:
-  desk: {tailnet: 192.0.2.9}
+  desk: {tailnet: 100.64.0.9}
 services: {}
 notifiers:
   push: {kind: ntfy, topic: t, endpoints: ["http://sink"]}

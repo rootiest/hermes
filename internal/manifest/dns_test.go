@@ -75,6 +75,10 @@ func TestTheDNSSectionIsChecked(t *testing.T) {
 		"a check on a group's target": {"{name: edge1.example.dev, group: a}", "{name: edge1.example.dev, group: a, check: \"https://x.example.dev/\"}", "takes no decider, check or mode"},
 		"an unknown mode":             {`check: "https://pages.example.dev/"}`, `check: "https://pages.example.dev/", mode: maybe}`, "dns.targets[2].mode"},
 		"a target as a name":          {"names: [example.dev,", "names: [live.example.dev, example.dev,", "a target is not also a name"},
+		"private IP on group target":  {"atlas: {tailnet: 100.64.0.1, public: 192.0.2.1,", "atlas: {tailnet: 100.64.0.1, public: 10.0.0.1,", "public IPv4"},
+		"IPv6 on group target":        {"atlas: {tailnet: 100.64.0.1, public: 192.0.2.1,", "atlas: {tailnet: 100.64.0.1, public: 2001:db8::1,", "public IPv4"},
+		"loopback on live target":     {"heracles: {tailnet: 100.64.0.2, public: 192.0.2.2,", "heracles: {tailnet: 100.64.0.2, public: 127.0.0.1,", "public IPv4"},
+		"tailnet IP on live target":   {"heracles: {tailnet: 100.64.0.2, public: 192.0.2.2,", "heracles: {tailnet: 100.64.0.2, public: 100.64.0.99,", "public IPv4"},
 	} {
 		y := strings.Replace(dnsFleet, c.from, c.to, 1)
 		if y == dnsFleet {

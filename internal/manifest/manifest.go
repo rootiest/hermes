@@ -158,8 +158,34 @@ func (p *JobPath) UnmarshalYAML(n *yaml.Node) error {
 		*p = JobPath{}
 		return n.Decode(&p.Path)
 	}
-	type plain JobPath
-	return n.Decode((*plain)(p))
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("backup_job.paths entry must be a path or {path, ro}")
+	}
+	*p = JobPath{}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		var key string
+		if err := n.Content[i].Decode(&key); err != nil {
+			return err
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate key %q in backup_job.paths", key)
+		}
+		seen[key] = true
+		switch key {
+		case "path":
+			if err := n.Content[i+1].Decode(&p.Path); err != nil {
+				return err
+			}
+		case "ro":
+			if err := n.Content[i+1].Decode(&p.RO); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("field %s not found in type manifest.JobPath", key)
+		}
+	}
+	return nil
 }
 
 // UpdateRange is a service's update range: one for all its compose services (`update: patch`), or one per compose service with a default for
@@ -581,6 +607,13 @@ func Parse(r io.Reader) (*Manifest, error) {
 			return nil, errors.New("manifest is empty")
 		}
 		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return nil, fmt.Errorf("manifest: %w", err)
+		}
+		return nil, errors.New("manifest: multiple YAML documents are not allowed")
 	}
 	return &m, nil
 }

@@ -146,7 +146,8 @@ func takeoverBy(self string) string {
 }
 
 // failoverTakeover is `hermes failover takeover <group>`: Hermes decides the group from now on (docs/rollout/failover.md, M4e). With --check it only says whether
-// that can happen now. There is no handback: the bash watchers it took over from are retired (docs/rollout/bash-failover-retirement.md).
+// that can happen now. With --undo Hermes stops deciding it on this host. That hands the group to nobody, so it is not the `handback` of old, which put
+// the group's bash watcher back and went with the watchers (docs/rollout/bash-failover-retirement.md).
 func failoverTakeover(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("failover takeover", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -154,14 +155,16 @@ func failoverTakeover(args []string, stdout, stderr io.Writer) int {
 	host := fs.String("host", "", "this host's name in the manifest (default: found by its tailnet address)")
 	statePath := fs.String("state", defaultStatePath(), "state database")
 	check := fs.Bool("check", false, "only say whether it can be done now (read-only)")
-	if err := fs.Parse(args); err != nil {
+	undo := fs.Bool("undo", false, "stop deciding the group on this host")
+	rest, err := parseInterspersed(fs, args)
+	if err != nil {
 		return 2
 	}
-	if fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: hermes failover takeover [--check] <group>")
+	if len(rest) != 1 {
+		fmt.Fprintln(stderr, "usage: hermes failover takeover [--check] [--undo] <group>")
 		return 2
 	}
-	group := fs.Arg(0)
+	group := rest[0]
 	m, self, code := loadManifestAndSelf(*mp, *host, stderr)
 	if code != 0 {
 		return code
@@ -173,6 +176,9 @@ func failoverTakeover(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer db.Close()
+	if *undo {
+		return undoTakeover(m, group, self, home, db, *check, stdout, stderr)
+	}
 	h, err := handoverFor(m, group, self, home, db)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -195,5 +201,47 @@ func failoverTakeover(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "group %s: Hermes decides it (events: hermes failover events -g %s)\n", group, group)
+	return 0
+}
+
+// undoWait is how long the undo waits for a run of the live decider to end: its checks take some seconds, a plan minutes (a variable for the tests).
+var undoWait = 30 * time.Second
+
+// undoTakeover is `hermes failover takeover --undo <group>`. It also removes the file on a host that no longer decides the group by the manifest, where
+// it would take effect the day the host becomes one of its backups again.
+func undoTakeover(m *manifest.Manifest, group, self, home string, db *state.DB, check bool, stdout, stderr io.Writer) int {
+	if _, ok := m.FailoverGroups[group]; !ok {
+		fmt.Fprintf(stderr, "hermes: no failover group %q\n", group)
+		return 1
+	}
+	h := &failover.Handover{Group: group, Marker: absUnder(home, m.GroupMarker(group)), File: failover.TakeoverPath(dataDir(), group), By: takeoverBy(self), DB: db,
+		Killed:    func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
+		DrillFile: failover.DrillPath(dataDir(), group), QuiescedFile: failover.QuiescedPath(dataDir(), group),
+		Lock:     func() (func(), error) { return lockFile(liveRunLock(group), undoWait) },
+		Leftover: !slices.Contains(liveGroups(m, self), group)}
+	ctx := context.Background()
+	if check {
+		problems := h.UndoProblems(ctx)
+		if len(problems) == 0 {
+			fmt.Fprintf(stdout, "group %s: the takeover can be undone now\n", group)
+			return 0
+		}
+		for _, p := range problems {
+			fmt.Fprintf(stdout, "group %s: not now: %s\n", group, p)
+		}
+		return 1
+	}
+	if err := h.Undo(ctx); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "group %s: Hermes no longer decides it on %s\n", group, self)
+	if others := otherDeciders(m, group, self); h.Leftover {
+		return 0
+	} else if len(others) > 0 {
+		fmt.Fprintf(stdout, "  %s may still promote it, where it is taken over there: `hermes failover hold %s <why>` keeps every decider from acting\n", strings.Join(others, " or "), group)
+	} else {
+		fmt.Fprintf(stdout, "  nobody fails it over until `hermes failover takeover %s`\n", group)
+	}
 	return 0
 }

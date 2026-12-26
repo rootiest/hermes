@@ -586,8 +586,8 @@ func (e *liveEffects) Status(id, st string) {
 
 func (e *liveEffects) Log(msg string) { e.l.record(e.ctx, "log", msg) }
 
-// RemoveTakeover removes a group's takeover file (by hand: Hermes then decides nothing for it); a group that is not taken over is already as it
-// should be.
+// RemoveTakeover removes a group's takeover file (Handover.Undo: Hermes then decides nothing for it here); a group that is not taken over is already
+// as it should be.
 func RemoveTakeover(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

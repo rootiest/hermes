@@ -37,6 +37,12 @@ type Handover struct {
 	Standby func(context.Context) ([]string, error)
 	DB      *state.DB
 	Now     func() time.Time
+
+	// For Undo: the group's drill mode and quiesced files (DrillPath, QuiescedPath), and the live decider's run lock.
+	DrillFile, QuiescedFile string
+	Lock                    func() (release func(), err error)
+	// Leftover says that the manifest no longer has this host decide the group: no decider here reads the takeover file, or acts on the group.
+	Leftover bool
 }
 
 func (h *Handover) now() time.Time {
@@ -46,7 +52,7 @@ func (h *Handover) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Refusal is why a takeover did not happen: nothing was changed.
+// Refusal is why a takeover, or its undo, did not happen: nothing was changed.
 type Refusal struct{ Reasons []string }
 
 func (r *Refusal) Error() string { return "refused: " + strings.Join(r.Reasons, "; ") }
@@ -110,8 +116,65 @@ func (h *Handover) Takeover(ctx context.Context) error {
 	return nil
 }
 
+// UndoProblems are the reasons the takeover cannot be undone now: as a takeover, it is for a group that is at home with nothing open, since what the
+// live decider has begun (a promotion, a request, an outage it counts, a drill, a home it is to start again) nobody else here would end.
+func (h *Handover) UndoProblems(ctx context.Context) []string {
+	var p []string
+	if _, on, err := ReadTakeover(h.File); err != nil {
+		p = append(p, err.Error())
+	} else if !on {
+		return []string{"group " + h.Group + " is not taken over here"}
+	}
+	if h.Killed != nil && h.Killed() {
+		p = append(p, "the kill switch is set")
+	}
+	if h.Leftover {
+		if run, err := h.DB.RunningPlan(ctx, h.Group); err != nil {
+			p = append(p, err.Error())
+		} else if run != nil {
+			p = append(p, "plan "+run.ID+" is running")
+		}
+		return p
+	}
+	p = append(p, h.OpenProblems(ctx)...)
+	if m, on, err := ReadDrill(h.DrillFile); err != nil {
+		p = append(p, err.Error())
+	} else if on && h.now().Before(m.Until) {
+		p = append(p, "drill mode is on (hermes failover drill end "+h.Group+")")
+	}
+	if _, on, err := ReadQuiesced(h.QuiescedFile); err != nil {
+		p = append(p, err.Error())
+	} else if on {
+		p = append(p, "the home's services were stopped, and the live decider is still to start them again")
+	}
+	return p
+}
+
+// Undo ends Hermes's deciding of the group on this host: it refuses (changing nothing) unless the group is idle, then removes the takeover file. It holds
+// the live decider's run lock meanwhile, so that no run begins anything between the checks and the removal.
+func (h *Handover) Undo(ctx context.Context) error {
+	if h.Lock != nil {
+		release, err := h.Lock()
+		if errors.Is(err, ErrLockBusy) {
+			return &Refusal{[]string{"a run of the live decider is in progress: try again when it has ended"}}
+		}
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	if p := h.UndoProblems(ctx); len(p) > 0 {
+		return &Refusal{p}
+	}
+	if err := RemoveTakeover(h.File); err != nil {
+		return fmt.Errorf("removing the takeover file: %w", err)
+	}
+	h.event(ctx, "takeover", "Hermes no longer decides group "+h.Group+" here (the takeover was undone by "+h.By+")")
+	return nil
+}
+
 // OpenProblems are the reasons the group is not idle for Hermes: it is promoted or a request is open or the home is down in the live state, a plan is
-// running or failed, or the promoted marker is set. A drill of the group and a sync of its standby both need none.
+// running or failed, or the promoted marker is set. A drill of the group, a sync of its standby and the undo of its takeover all need none.
 func (h *Handover) OpenProblems(ctx context.Context) []string {
 	var p []string
 	if h.DB != nil {

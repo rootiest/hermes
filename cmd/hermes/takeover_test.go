@@ -347,3 +347,60 @@ func TestTheStandingCheckIgnoresAnUnaskedHomeAndRemembersWhatItTold(t *testing.T
 		t.Errorf("a change after a restart is told: %v", told)
 	}
 }
+
+func TestTakeoverUndoOnAHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	mf := filepath.Join(home, "manifest.yaml")
+	if err := os.WriteFile(mf, []byte(tierManifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wait := undoWait
+	undoWait = 0
+	defer func() { undoWait = wait }()
+	run := func(host string, args ...string) (int, string) {
+		var out, errb bytes.Buffer
+		code := failoverTakeover(append([]string{"--manifest", mf, "--host", host, "--undo"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	file := failover.TakeoverPath(dataDir(), "c")
+	taken := func() bool { _, on, _ := failover.ReadTakeover(file); return on }
+	take := func() {
+		t.Helper()
+		if err := failover.WriteTakeover(file, failover.Takeover{Since: time.Now(), By: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	take()
+	if code, msg := run("atlas", "zz"); code != 1 || !strings.Contains(msg, `no failover group "zz"`) {
+		t.Errorf("%d %q", code, msg)
+	}
+	if code, msg := run("atlas", "c", "--check"); code != 0 || !strings.Contains(msg, "can be undone now") || !taken() {
+		t.Errorf("--check changes nothing: %d %q", code, msg)
+	}
+	release, err := lockFile(liveRunLock("c"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := run("atlas", "c"); code != 1 || !strings.Contains(msg, "in progress") || !taken() {
+		t.Errorf("a run is under way: %d %q", code, msg)
+	}
+	release()
+	if code, msg := run("atlas", "c"); code != 0 || !strings.Contains(msg, "heracles may still promote it") || taken() {
+		t.Errorf("%d %q", code, msg)
+	}
+	if code, msg := run("atlas", "c"); code != 1 || !strings.Contains(msg, "not taken over here") {
+		t.Errorf("again: %d %q", code, msg)
+	}
+	// a host that the manifest no longer has decide the group, with the marker of when it held it: the file is a leftover
+	take()
+	os.MkdirAll(filepath.Join(home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(home, "docker/failover/PROMOTED-C"), nil, 0o644)
+	if code, msg := run("atlas", "c"); code != 1 || !strings.Contains(msg, "marker is set") {
+		t.Errorf("a backup with its marker: %d %q", code, msg)
+	}
+	if code, msg := run("prometheus", "c"); code != 0 || taken() || strings.Contains(msg, "promote") {
+		t.Errorf("the home: %d %q", code, msg)
+	}
+}

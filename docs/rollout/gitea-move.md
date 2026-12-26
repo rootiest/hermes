@@ -69,7 +69,8 @@ resume, undo, point of no return): a promotion's steps with a different trigger 
    stopped, the marker cleared, the home's services started again.
 6. Point the group's target here.
 
-It refuses a group the live decider has taken over here (a decider would be asked to fail back the moment the home stops answering), a group
+It refuses a group the live decider has taken over here (a decider would be asked to fail back the moment the home stops answering;
+`hermes failover takeover --undo <group>` ends that, [failover.md](failover.md)), a group
 with a pool (a move points a DNS target), and a service with no replica. No maintenance page: the home's Caddy answers 502 for the few minutes
 Gitea is stopped. One by hand on the home, before the move, if wanted: `echo "Moving to Prometheus" > ~/docker/caddy/errors/maintenance/gitea`.
 

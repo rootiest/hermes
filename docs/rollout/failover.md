@@ -228,8 +228,21 @@ skew, `hermes failover check-standby`), and the promoted marker is absent. It is
 Both real groups were taken over from their bash watchers on 2026-10-22 (group B at 03:30 UTC, group A at 03:59 UTC). Then the takeover also
 commented out the watcher's cron line under the watcher's own lock (`failover_groups.<g>.watcher: {script, lock}` in the manifest), and
 `hermes failover handback` was its reverse. Once the bash failover was retired (docs/rollout/bash-failover-retirement.md), `handback` had nothing to hand back to
-and was removed with the `watcher` key; a takeover now only switches Hermes on, as it would for a new group. To stop Hermes deciding a group, remove
-its takeover file (the live decider then does nothing for it) or set the kill switch.
+and was removed with the `watcher` key; a takeover now only switches Hermes on, as it would for a new group.
+
+**Undoing a takeover** (2026-12). `hermes failover takeover --undo <group>`, on the host that took it over, has Hermes stop deciding the group **there**;
+`--check` beside it only says whether that can be done now. It hands the group to nobody, which is why it is not called a handback: a later decider
+that has taken the group over decides it from then on ([second-backup.md](second-backup.md), D1), and with none nobody does. To keep every decider from
+acting, hold the group (`hermes failover hold <group> <why>`). It waits up to 30 seconds for a run of the live decider to end, and refuses, changing
+nothing, unless:
+
+- the group is taken over here, and the kill switch is not set;
+- the group is idle: not promoted, the marker absent, the home not down, no request open, no plan running, and the last one not failed;
+- drill mode is off, and the home is not still to be started again after a drill or an undone promotion (the live decider does that, within minutes).
+
+It removes the takeover file and records a `takeover` event. A planned move needs it when the group is taken over on the host it moves to. On a host the
+manifest no longer has decide the group, the file is only a leftover, which would take effect the day the host becomes a backup again: there it refuses
+only for the kill switch or a plan that runs. `/problems` of the group's first decider names a group it has not taken over.
 
 - `hermes failover status` lists each group this host decides with its **decider**: `bash (shadow: would be)` while its watcher decides (the
   shadow's state, as if it had acted), `hermes since <time>` once taken over (the live decider's real state: promoted or at home, the open

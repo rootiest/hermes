@@ -222,6 +222,9 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
                                        before each), newest first; --verify reads each one through (read-only)
        hermes failover takeover [--check] <group>   Hermes decides the group from now on (docs/rollout/failover.md, M4e): the takeover file on, once the live
                                        decider runs, the home is healthy, the plans build and the standby is ready. --check only says whether it can be done now.
+       hermes failover takeover --undo [--check] <group>   Hermes stops deciding the group on this host (before a planned move of it here, or where
+                                       the manifest no longer has this host decide it): refused while the group is promoted, down or drilled,
+                                       or a request or plan of it is open
        hermes failover drill [--for 60m] start|home|end <group>   drill mode, on the group's decider: its home seen as down, then healthy again;
                                        the real requests and plans follow (docs/rollout/failover.md, M4d E4e). A real group must be taken over first, and "start"
                                        has its home stop its services. It ends on its own after an hour.

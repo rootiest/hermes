@@ -5,6 +5,9 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,7 +61,10 @@ func tierRig(t *testing.T) (*manifest.Manifest, *state.DB) {
 // fakeProbes: heracles answers on whichever of the API, ping and witnesses are listed; asked records what was asked.
 type fakeProbes struct {
 	api, ping bool
-	reachers  []string // witnesses that reach heracles
+	decides   failover.Decides
+	reachers  []string                 // witnesses that reach heracles
+	heard     map[string]time.Duration // how long ago each witness that answers heard heracles's Hermes
+	moved     bool                     // the group's target no longer points at the home
 	internet  bool
 	mu        sync.Mutex // the API and ping are asked at once
 	asked     []string
@@ -68,7 +74,9 @@ func (f *fakeProbes) ask(q string) { f.mu.Lock(); f.asked = append(f.asked, q); 
 
 func (f *fakeProbes) probes() tierProbes {
 	return tierProbes{
-		API:      func(_ context.Context, h string) bool { f.ask("api " + h); return f.api },
+		API:      func(_ context.Context, h string) (bool, failover.Decides) { f.ask("api " + h); return f.api, f.decides },
+		Heard:    func(_ context.Context, w, h string) (time.Duration, bool) { d, ok := f.heard[w]; return d, ok },
+		Home:     func(context.Context) bool { return !f.moved },
 		Ping:     func(_ context.Context, h string) bool { f.ask("ping " + h); return f.ping },
 		Reach:    func(_ context.Context, w, h string) bool { return slices.Contains(f.reachers, w) },
 		Internet: func(context.Context) bool { return f.internet },
@@ -80,7 +88,7 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 	ctx := context.Background()
 	db.SetPlacement(ctx, state.Placement{Group: "c", Owner: "prometheus", Epoch: 1, Since: time.Now()})
 	f := &fakeProbes{internet: true}
-	atlas := tierFor(m, "c", "atlas", filepath.Join(t.TempDir(), "none"), db, f.probes())
+	atlas, _ := tierFor(m, "c", "atlas", filepath.Join(t.TempDir(), "none"), db, f.probes(), time.Now)
 	for name, c := range map[string]struct {
 		api, ping bool
 		reachers  []string
@@ -107,7 +115,7 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 	// heracles, the first, never asks about anyone; it is held only by another backup holding the group
 	hmarker := filepath.Join(t.TempDir(), "PROMOTED-C")
 	f.asked = nil
-	heracles := tierFor(m, "c", "heracles", hmarker, db, f.probes())
+	heracles, _ := tierFor(m, "c", "heracles", hmarker, db, f.probes(), time.Now)
 	if held, _, _ := heracles(ctx, failover.State{}, false); held || len(f.asked) != 0 {
 		t.Errorf("the first decider: held %v, asked %v", held, f.asked)
 	}
@@ -137,11 +145,11 @@ func TestTheGateAsEachDeciderSeesIt(t *testing.T) {
 func TestACopysLagFromTheReplicasInstalls(t *testing.T) {
 	m, db := tierRig(t)
 	ctx := context.Background()
-	if askOnlyFor(m, "c", "heracles", db, time.Now) != nil {
+	if askOnlyFor(m, "c", "heracles", db, nil, time.Now) != nil {
 		t.Fatal("the first decider has no such rule")
 	}
 	down := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	ask := askOnlyFor(m, "c", "atlas", db, func() time.Time { return down })
+	ask := askOnlyFor(m, "c", "atlas", db, func() string { return "" }, func() time.Time { return down })
 	st := failover.State{DownSince: down}
 	if got := ask(ctx, st); !strings.Contains(got, "no install of gitea's copy is recorded here") {
 		t.Errorf("nothing installed: %q", got)
@@ -205,5 +213,152 @@ func TestASecondDecidersRunnerButtonsAndTakeover(t *testing.T) {
 	}
 	if _, err := handoverFor(m, "c", "hestia", t.TempDir(), db); err == nil || !strings.Contains(err.Error(), "decided by [heracles atlas]") {
 		t.Errorf("hestia: %v", err)
+	}
+}
+
+// A first decider that is up and does not decide, or whose Hermes is silent while the machine answers, does not keep the next one from the group.
+func TestAFirstDeciderThatIsUpAndDoesNotDecide(t *testing.T) {
+	m, db := tierRig(t)
+	ctx := context.Background()
+	db.SetPlacement(ctx, state.Placement{Group: "c", Owner: "prometheus", Epoch: 1, Since: time.Now()})
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	f := &fakeProbes{internet: true, api: true, ping: true, reachers: []string{"hestia"}, decides: failover.DecidesNo}
+	atlas, silent := tierFor(m, "c", "atlas", filepath.Join(t.TempDir(), "none"), db, f.probes(), func() time.Time { return now })
+	look := func(after time.Duration) (bool, string) {
+		t.Helper()
+		now = now.Add(after)
+		held, _, why := atlas(ctx, failover.State{}, false)
+		return held, why + silent()
+	}
+	if held, why := look(0); held || why != "" {
+		t.Errorf("heracles says that it does not decide: atlas does, on its own: %v %q", held, why)
+	}
+	f.decides = failover.DecidesYes
+	if held, _ := look(time.Minute); !held {
+		t.Error("heracles decides again: atlas is held")
+	}
+	f.decides = failover.DecidesUnsaid
+	if held, _ := look(time.Minute); !held {
+		t.Error("a Hermes that does not say is taken to decide")
+	}
+	// its Hermes goes silent while the machine answers
+	f.api, f.heard = false, map[string]time.Duration{"hestia": 11 * time.Minute}
+	if held, _ := look(time.Minute); !held {
+		t.Error("silent just now: held")
+	}
+	if held, _ := look(9 * time.Minute); !held {
+		t.Error("silent for 9 minutes: held")
+	}
+	if held, why := look(time.Minute); held || !strings.Contains(why, "its Hermes has not answered for 10 min") {
+		t.Errorf("silent for 10 minutes: atlas asks, and says why it does not act on its own: %v %q", held, why)
+	}
+	if why := askOnlyFor(m, "c", "atlas", db, silent, time.Now)(ctx, failover.State{}); !strings.Contains(why, "heracles is up") {
+		t.Errorf("a person's to allow: %q", why)
+	}
+	for name, sign := range map[string]func(*fakeProbes){
+		"hestia still hears it":         func(f *fakeProbes) { f.heard = map[string]time.Duration{"hestia": time.Minute} },
+		"no other host answers":         func(f *fakeProbes) { f.heard = nil },
+		"the group's target has moved":  func(f *fakeProbes) { f.moved = true },
+		"only a witness reaches it now": func(f *fakeProbes) { f.ping = false },
+	} {
+		was, moved, ping := f.heard, f.moved, f.ping
+		sign(f)
+		if held, why := look(time.Minute); !held || !strings.Contains(why, "heracles can act") {
+			t.Errorf("%s: %v %q", name, held, why)
+		}
+		f.heard, f.moved, f.ping = was, moved, ping
+	}
+	// an answer in between starts the ten minutes over
+	f.api = true
+	look(time.Minute)
+	f.api = false
+	if held, _ := look(time.Minute); !held {
+		t.Error("it answered a minute ago: held")
+	}
+}
+
+// What a decider's answer says, from this build and from one before it.
+func TestWhatADecidersHermesAnswers(t *testing.T) {
+	m, _ := tierRig(t)
+	answer, code := "", http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code); fmt.Fprint(w, answer) }))
+	defer srv.Close()
+	old := peerBase
+	peerBase = func(manifest.Host) string { return srv.URL }
+	defer func() { peerBase = old }()
+	for name, c := range map[string]struct {
+		answer string
+		code   int
+		want   failover.Decides
+	}{
+		"it decides c":                  {`{"host":"heracles","decides":["a","c"]}`, 200, failover.DecidesYes},
+		"it decides another group":      {`{"host":"heracles","decides":["a"]}`, 200, failover.DecidesNo},
+		"it decides nothing":            {`{"host":"heracles","decides":[]}`, 200, failover.DecidesNo},
+		"it cannot tell":                {`{"host":"heracles","decides":null}`, 200, failover.DecidesUnsaid},
+		"a build from before":           {`{"host":"heracles","markers":[{"group":"c"}],"groups":[]}`, 200, failover.DecidesUnsaid},
+		"another host":                  {`{"host":"atlas","decides":[]}`, 200, failover.DecidesUnsaid},
+		"an error, from a Hermes there": {`no`, 500, failover.DecidesUnsaid},
+	} {
+		answer, code = c.answer, c.code
+		if ok, d := askDecides(context.Background(), m, srv.Client(), "heracles", "c"); !ok || d != c.want {
+			t.Errorf("%s: %v %v", name, ok, d)
+		}
+	}
+	srv.Close()
+	if ok, d := askDecides(context.Background(), m, http.DefaultClient, "heracles", "c"); ok || d != failover.DecidesUnsaid {
+		t.Errorf("no answer: %v %v", ok, d)
+	}
+}
+
+// A host says that it decides a group only when it is taken over there and its decider ends its runs, or carries out a plan; /problems of the first
+// decider says when it does not.
+func TestAHostSaysWhichGroupsItDecides(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", "")
+	m, db := tierRig(t)
+	ctx := context.Background()
+	now := time.Now()
+	lines := func(self string, up time.Duration) string {
+		return strings.Join(deciderProblems(m, self, db, now.Add(-up), func() time.Time { return now })(ctx), "\n")
+	}
+	want := func(what string, groups ...string) {
+		t.Helper()
+		if got, err := decidedHere(ctx, m, "heracles", db, now); err != nil || !slices.Equal(got, groups) {
+			t.Errorf("%s: %v %v", what, got, err)
+		}
+	}
+	want("not taken over")
+	if got := lines("heracles", time.Minute); !strings.Contains(got, "failover group c is not taken over") || !strings.Contains(got, "hermes failover takeover c") {
+		t.Errorf("the first decider says so: %q", got)
+	}
+	if got := lines("atlas", time.Hour) + lines("hestia", time.Hour); got != "" {
+		t.Errorf("a later decider, or none, does not: %q", got)
+	}
+	file := failover.TakeoverPath(dataDir(), "c")
+	if err := failover.WriteTakeover(file, failover.Takeover{Since: now.Add(-time.Hour), By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	want("taken over, and no run has ended")
+	if got := lines("heracles", time.Minute); got != "" {
+		t.Errorf("Hermes has just started: %q", got)
+	}
+	if got := lines("heracles", 10*time.Minute); !strings.Contains(got, "does not run here") {
+		t.Errorf("and it stays so: %q", got)
+	}
+	db.SaveShadow(ctx, failover.LiveStateKey("c"), []byte("{}"), now.Add(-time.Minute))
+	want("it runs", "c")
+	if got := lines("heracles", time.Hour); got != "" {
+		t.Errorf("nothing to say: %q", got)
+	}
+	db.SaveShadow(ctx, failover.LiveStateKey("c"), []byte("{}"), now.Add(-10*time.Minute))
+	want("its last run ended ten minutes ago")
+	db.CreatePlan(ctx, state.Plan{ID: "c-promote-1", Group: "c", Kind: "promote", Created: now.Add(-9 * time.Minute)})
+	want("that run carries out a plan", "c")
+	os.WriteFile(file, []byte("{"), 0o600)
+	if _, err := decidedHere(ctx, m, "heracles", db, now); err == nil {
+		t.Error("a takeover file that cannot be read is not none")
+	}
+	if got := lines("heracles", time.Hour); !strings.Contains(got, "cannot be read") {
+		t.Errorf("%q", got)
 	}
 }

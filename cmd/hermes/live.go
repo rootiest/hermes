@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -34,6 +35,55 @@ func liveGroups(m *manifest.Manifest, self string) []string {
 		}
 	}
 	return out
+}
+
+// decidedHere are the groups this host decides now: taken over here, and the live decider's last whole run no older than failover.DecidingFor. A run that
+// takes longer carries out a plan, which is recorded as running. A Hermes that restarts over and over, and ends no run, decides nothing.
+func decidedHere(ctx context.Context, m *manifest.Manifest, self string, db *state.DB, now time.Time) ([]string, error) {
+	var out []string
+	for _, name := range liveGroups(m, self) {
+		if _, on, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), name)); err != nil {
+			return nil, err
+		} else if !on {
+			continue
+		}
+		raw, ran, err := db.LoadShadow(ctx, failover.LiveStateKey(name))
+		if err != nil {
+			return nil, err
+		}
+		plan, err := db.RunningPlan(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if plan != nil || (raw != nil && now.Sub(ran) <= failover.DecidingFor) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// deciderProblems are the lines of /problems about the groups this host is the first decider of: one that is not taken over here, which is then a later
+// decider's or nobody's, and one whose decider does not run. started is when this Hermes started: a decider needs a moment for its first run.
+func deciderProblems(m *manifest.Manifest, self string, db *state.DB, started time.Time, now func() time.Time) func(context.Context) []string {
+	return func(ctx context.Context) []string {
+		var out []string
+		decided, derr := decidedHere(ctx, m, self, db, now())
+		for _, name := range liveGroups(m, self) {
+			if m.Decider(name) != self {
+				continue
+			}
+			_, on, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), name))
+			switch {
+			case err != nil:
+				out = append(out, fmt.Sprintf("failover group %s: its takeover file cannot be read: %v", name, err))
+			case !on:
+				out = append(out, fmt.Sprintf("failover group %s is not taken over: %s decides it first and does not (hermes failover takeover %s)", name, self, name))
+			case derr == nil && !slices.Contains(decided, name) && now().Sub(started) > 2*failover.DecidingFor:
+				out = append(out, fmt.Sprintf("failover group %s: its decider does not run here, though it is taken over (the log of Hermes says why)", name))
+			}
+		}
+		return out
+	}
 }
 
 // liveSeverity is how a live decider's notices are sent: the ones the bash watchers sent at high priority (took over, blocked, a failback that
@@ -100,6 +150,7 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 		if len(m.Deciders(name)) > 1 { // held as every decider holds the group (docs/rollout/second-backup.md, "A hold on every decider")
 			probes.Held = syncedHold(m, name, self)
 		}
+		tier, silent := tierFor(m, name, self, marker, db, liveTierProbes(m, name, home), time.Now)
 		l := &failover.Live{Group: name, Config: policyConfig(m, name, self), Observe: probes.Observe,
 			File: failover.TakeoverPath(dataDir(), name), DB: db, Logf: log.Printf,
 			Health: func(err error) {
@@ -109,7 +160,7 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 			Marker:    func() bool { _, err := os.Stat(marker); return err == nil },
 			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
 			ReadyFile: failover.ReadyPath(dataDir(), name), DrillFile: failover.DrillPath(dataDir(), name), QuiescedFile: failover.QuiescedPath(dataDir(), name),
-			Tier: tierFor(m, name, self, marker, db, liveTierProbes(m, name, home)), AskOnly: askOnlyFor(m, name, self, db, time.Now),
+			Tier: tier, Shared: len(m.Deciders(name)) > 1, AskOnly: askOnlyFor(m, name, self, db, silent, time.Now),
 			NoPool: probes.Pool == "", Grace: liveGrace}
 		until := "until then the shadow only records"
 		if m.Decider(name) != self {

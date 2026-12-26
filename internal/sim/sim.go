@@ -11,6 +11,7 @@
 package sim
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,6 +36,8 @@ type Host struct {
 	Up       bool // false: crashed (or powered off)
 	Hung     bool // up, answers ping, but nothing answers HTTP and Cloudflare's monitor fails
 	Internet bool // reachable from the internet, and can reach it
+	NoHermes bool // up, and answers ping, but its Hermes is down: it decides, fences and answers nothing
+	NotTaken bool // the group is not taken over on it: its Hermes answers, and decides nothing
 	Capacity int  // services it can start beyond what it runs (the backup's room, design.md 7.3)
 	Copies   map[string]*Copy
 }
@@ -181,6 +184,9 @@ type decider struct {
 	// words are what it last heard of each backup's marker (its own read from its file, the others' when it reaches them): a marker set while a
 	// backup cannot be reached is not known to it (docs/rollout/second-backup.md, D3)
 	words map[string]markerWord
+	saved time.Time // when its state was last saved
+	// silent is when each decider before it was first found with a silent Hermes, at every run since
+	silent map[string]time.Time
 	// startHome says that a promotion was undone under whose marker the home's fence may have stopped its copies: the home is asked to start them
 	startHome bool
 	// finishing: the plan this run carries on was decided before, so the checks of a decision do not apply to it
@@ -209,7 +215,7 @@ func (w *World) heardOwner(d *decider) string {
 // hear updates d's words of every backup it reaches now.
 func (w *World) hear(d *decider) {
 	for _, o := range w.deciders {
-		if o.backup == d.backup || w.reaches(d.host, o.backup) {
+		if o.backup == d.backup || w.reaches(d.host, o.backup) && !w.Hosts[o.backup].NoHermes {
 			present, since := w.markerOn(o)
 			d.words[o.backup] = markerWord{present, since}
 		}
@@ -370,7 +376,7 @@ func (w *World) fence() {
 	// the daemon's own policy (internal/fence), on the simulator's facts: the backup is heard when the tailnet reaches it, and a home whose receive of
 	// this promotion's data is done holds the group again (docs/rollout/failover.md, E4c). The minute is the simulator's tick, so nothing needs to settle.
 	facts := fence.Facts{Promoted: w.Marker, Owner: w.owner, Now: w.Now, Since: w.Now, ReceiveHolds: w.plans.receivedEpoch == w.Epoch}
-	if w.Marker && w.tailnet(w.c.Home, w.owner) {
+	if w.Marker && w.tailnet(w.c.Home, w.owner) && !w.Hosts[w.owner].NoHermes {
 		facts.Heard = w.Now
 	}
 	if !fence.Decide(facts, fence.Params{FreshFor: time.Minute}).Stop || fence.Spare(w.owner, w.said(w.owner), nil) != "" {
@@ -408,13 +414,13 @@ func (w *World) backupFence() {
 	}
 	for _, d := range w.deciders {
 		h := w.Hosts[d.backup]
-		if !h.Up {
+		if !h.Up || h.NoHermes {
 			continue
 		}
 		w.hear(d)
 		own, _ := w.markerOn(d)
 		f := fence.BackupFacts{Own: own, Owner: w.heardOwner(d), Now: w.Now, Since: w.Now}
-		if f.Owner != "" && w.reaches(d.backup, f.Owner) {
+		if f.Owner != "" && w.reaches(d.backup, f.Owner) && !w.Hosts[f.Owner].NoHermes {
 			f.Heard = w.Now
 		}
 		if !fence.DecideBackup(f, d.backup, w.c.Home, fence.Params{FreshFor: time.Minute}).Stop || fence.Spare(f.Owner, w.said(f.Owner), nil) != "" {
@@ -599,13 +605,19 @@ const CopyLag = 30 * time.Minute
 func (w *World) decide() {
 	for i, d := range w.deciders {
 		h := w.Hosts[d.host]
-		if !h.Up {
+		if !h.Up || h.NoHermes {
 			d.down = true
+			continue
+		}
+		if h.NotTaken {
 			continue
 		}
 		if d.down {
 			d.down = false
 			w.restarted(d)
+		}
+		if len(w.deciders) > 1 { // as the live runner's Shared
+			d.state, _ = failover.Resume(d.state, d.saved, w.Now)
 		}
 		o := w.observe(d.host)
 		w.hear(d)
@@ -617,7 +629,9 @@ func (w *World) decide() {
 			tf.Owner = owner
 		}
 		for _, a := range w.deciders[:i] {
-			tf.Ahead = append(tf.Ahead, failover.Ahead{Host: a.host, CanAct: w.reaches(d.host, a.host)})
+			ah := failover.Judge(a.host, w.look(d, a.host))
+			o.AskOnly = cmp.Or(o.AskOnly, ah.Silent)
+			tf.Ahead = append(tf.Ahead, ah)
 		}
 		if held, ahead, _ := failover.Tier(tf); held {
 			o.Held, o.Behind = true, ahead && !o.Held
@@ -630,7 +644,7 @@ func (w *World) decide() {
 			if down.IsZero() {
 				down = w.Now
 			}
-			if lag := down.Sub(w.pulledAt[d.backup]); lag > CopyLag {
+			if lag := down.Sub(w.pulledAt[d.backup]); lag > CopyLag && o.AskOnly == "" {
 				o.AskOnly = fmt.Sprintf("its copy is %d min behind", int(lag/time.Minute))
 			}
 		}
@@ -653,12 +667,34 @@ func (w *World) decide() {
 			w.Failbacks++
 			w.lastAction = w.Now
 		}
-		d.state = next
+		d.state, d.saved = next, w.Now
 		if o.Left == failover.LeftNothing {
 			w.repair(d)
 		}
 		w.startHome(d, o)
 	}
+}
+
+// look is what decider d finds of host, a decider before it, as the daemon's probes do.
+func (w *World) look(d *decider, host string) failover.Seen {
+	h := w.Hosts[host]
+	s := failover.Seen{Answers: w.tailnet(d.host, host) && !h.NoHermes, Decides: failover.DecidesYes, Pings: w.tailnet(d.host, host), Reached: w.reaches(d.host, host),
+		Sign: w.Moved() || w.DNSDown || !h.NoHermes}
+	if h.NotTaken {
+		s.Decides = failover.DecidesNo
+	}
+	if s.Answers {
+		delete(d.silent, host)
+		return s
+	}
+	if d.silent[host].IsZero() {
+		if d.silent == nil {
+			d.silent = map[string]time.Time{}
+		}
+		d.silent[host] = w.Now
+	}
+	s.Silent = w.Now.Sub(d.silent[host])
+	return s
 }
 
 // effects is the world as one decider's policy acts on it.

@@ -104,6 +104,9 @@ type View struct {
 	// Internet is whether this host sees the internet itself, looked at as it is asked, and only when it is (`?internet=1`): a home's self-fence asks
 	// the deciders of a group with two backups (docs/rollout/failover.md, "The self-fence").
 	Internet *bool `json:"internet,omitempty"`
+	// Decides are the groups this host really decides now: taken over here, with their live decider running. null when it cannot tell; a build from
+	// before it does not say.
+	Decides []string `json:"decides"`
 }
 
 // WordOf is what host, one of the group's backups, last said about the group's marker, among the words this host keeps.
@@ -225,8 +228,10 @@ type Keeper struct {
 	Peer func(ctx context.Context, host, group string) (present bool, since time.Time, err error)
 	// Copies says whether any of a group's copies runs on this host now; asked only while the group's marker is here. nil: the view does not say.
 	Copies func(ctx context.Context, group string) (bool, error)
-	Now    func() time.Time
-	Logf   func(string, ...any)
+	// Decides are the groups this host decides now (View.Decides); nil: the view does not say.
+	Decides func(ctx context.Context) ([]string, error)
+	Now     func() time.Time
+	Logf    func(string, ...any)
 }
 
 func (k *Keeper) now() time.Time {
@@ -419,7 +424,15 @@ func (k *Keeper) View(ctx context.Context) (*View, error) {
 			own[i].Copies = k.copies(ctx, own[i].Group)
 		}
 	}
-	return &View{Host: k.Self, TakenAt: k.now().UTC(), Marker: k.legacyMarker(), Markers: own, Groups: Derive(k.Manifest, markers, prev, k.now()),
+	var decides []string
+	if k.Decides != nil {
+		if decides, err = k.Decides(ctx); err != nil {
+			decides = nil // not known is not "none": the next decider then takes this one to decide
+		} else if decides == nil {
+			decides = []string{}
+		}
+	}
+	return &View{Decides: decides, Host: k.Self, TakenAt: k.now().UTC(), Marker: k.legacyMarker(), Markers: own, Groups: Derive(k.Manifest, markers, prev, k.now()),
 		Uncovered: uncovered(k.Manifest)}, nil
 }
 

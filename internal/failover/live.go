@@ -163,6 +163,8 @@ type Live struct {
 	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/rollout/second-backup.md): a decider
 	// before it can act (ahead), or another backup holds the group. drill is whether drill mode is on. nil: never held.
 	Tier func(ctx context.Context, st State, drill bool) (held, ahead bool, why string)
+	// Shared says that the group has other deciders: a run after a pause then starts afresh (Resume).
+	Shared bool
 	// AskOnly is Obs.AskOnly for this run (docs/rollout/second-backup.md, D2: why a person must allow a promotion here, "" for none); not read in a drill. nil: none.
 	AskOnly func(ctx context.Context, st State) string
 	Now     func() time.Time
@@ -241,6 +243,13 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	if raw != nil && !updated.Before(tk.Since) {
 		if err := json.Unmarshal(raw, &st); err != nil {
 			return fmt.Errorf("live state of group %s: %w", l.Group, err)
+		}
+	}
+	if l.Shared {
+		var dropped *Request
+		if st, dropped = Resume(st, updated, l.now()); dropped != nil {
+			l.record(ctx, "tier", fmt.Sprintf("this decider last ran at %s UTC: its request %s no longer stands, and it watches the home afresh", updated.UTC().Format("15:04"), dropped.ID))
+			l.Do.Status(dropped.ID, StatusCancelled)
 		}
 	}
 	cfg, drilling := l.Config, false

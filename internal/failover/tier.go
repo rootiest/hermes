@@ -6,17 +6,75 @@ package failover
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // A group's deciders are in order (docs/rollout/second-backup.md): the decider, then the group's other backups. Each runs the same policy; Tier says when one must
 // leave it held, as a hold file would. It is a pure function, used by the daemon and the simulator.
 
+// DecidingFor is how old the last whole run of a group's live decider may be for its host to say that it decides the group: a run is due every
+// LiveEvery. A decider that comes back after longer starts afresh (Resume).
+const DecidingFor = 3 * LiveEvery
+
+// SilentFor is how long the Hermes of a decider whose host answers must have been silent before the next one may ask.
+const SilentFor = 10 * time.Minute
+
+// Decides is what a decider's Hermes says of the group.
+type Decides int
+
+const (
+	DecidesUnsaid Decides = iota // it does not say: a build from before the question, or it cannot tell
+	DecidesYes                   // it has taken the group over and its decider runs
+	DecidesNo                    // it has not, or its decider does not run
+)
+
+// Seen is what a decider finds this run of one before it.
+type Seen struct {
+	Answers bool // its Hermes answers this host
+	Decides Decides
+	Pings   bool          // this host reaches the machine with its own tailscale ping
+	Reached bool          // a witness reaches it
+	Silent  time.Duration // for how long its Hermes has answered none of this host's runs
+	// Sign says that something else speaks for it being at work, or that this could not be ruled out: another host has heard its Hermes within
+	// SilentFor or none could say, the group's public name does not point at the home, or cannot be read. Only read of a silent Hermes.
+	Sign bool
+}
+
 // Ahead is a decider before this one in the group's order, as this one sees it now.
 type Ahead struct {
 	Host string
-	// CanAct is false only when everything says it cannot (D1): its Hermes API is silent over the tailnet, tailscale ping fails, and no witness
-	// reaches it. Any sign of it is true.
+	// CanAct is any sign that it decides the group, or may be about to (Judge).
 	CanAct bool
+	// Silent, with CanAct false, is why a promotion here must be a person's: its machine answers and its Hermes does not, so nothing proves that it is not
+	// running. "" when it is known not to decide.
+	Silent string
+}
+
+// Judge says whether the decider host can act (D1). It cannot when its Hermes says that it does not decide the group, or when everything is silent: its
+// Hermes, tailscale ping, and every witness. A machine that answers while its Hermes has been silent for SilentFor cannot either, as far as anyone can
+// tell; that is no proof, so the next decider asks and never acts on silence. A Hermes that does not say what it decides is taken to decide.
+func Judge(host string, s Seen) Ahead {
+	switch {
+	case s.Answers:
+		return Ahead{Host: host, CanAct: s.Decides != DecidesNo}
+	case !s.Pings && !s.Reached:
+		return Ahead{Host: host}
+	case s.Pings && !s.Sign && s.Silent >= SilentFor: // reached by a witness only: the path from here is what is cut
+		return Ahead{Host: host, Silent: fmt.Sprintf("%s is up while its Hermes has not answered for %d min, so it may still be deciding", host, mins(s.Silent))}
+	}
+	return Ahead{Host: host, CanAct: true}
+}
+
+// Resume is a decider's state at its first run after a pause, saved being when the last run ended: it was not deciding (DecidingFor), and one of the
+// group's other deciders may have asked, and acted, since. What it had counted and asked is dropped, so that it watches the outage from now on and never
+// promotes at once on a request that ran out while it was away. It is for a group with several deciders; dropped is the request that no longer stands.
+func Resume(s State, saved, now time.Time) (next State, dropped *Request) {
+	if s.Promoted || now.Sub(saved) <= DecidingFor {
+		return s, nil
+	}
+	dropped = s.Promote
+	s.clearPromote()
+	return s, dropped
 }
 
 // TierFacts are what one decider knows about the others, and about the group's placement.

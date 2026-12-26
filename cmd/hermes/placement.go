@@ -41,7 +41,8 @@ func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string
 		Copies: func(ctx context.Context, group string) (bool, error) {
 			copies, err := fenceCopies(m, group, self, home, standbyDocker())(ctx)
 			return len(copies) > 0, err
-		}}
+		},
+		Decides: func(ctx context.Context) ([]string, error) { return decidedHere(ctx, m, self, db, time.Now()) }}
 	go k.Run(ctx, placementInterval)
 	return placementStatus(k, func(ctx context.Context) bool { return anyAnswers(ctx, internetTargets) }), func() { db.Close() }
 }

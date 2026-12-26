@@ -280,9 +280,11 @@ func (m *machine) step(o Obs) {
 	m.stepWatching(o.HTTP, o.Tailscale, cf)
 }
 
-func (m *machine) clearPromote() {
-	m.s.DownSince, m.s.Promote = time.Time{}, nil
-	m.s.PromoteFails, m.s.PromoteRetry, m.s.BlockedAt, m.s.BlockedErr = 0, time.Time{}, time.Time{}, ""
+func (m *machine) clearPromote() { m.s.clearPromote() }
+
+func (s *State) clearPromote() {
+	s.DownSince, s.Promote = time.Time{}, nil
+	s.PromoteFails, s.PromoteRetry, s.BlockedAt, s.BlockedErr = 0, time.Time{}, time.Time{}, ""
 }
 func (m *machine) clearFailback() { m.s.UpSince, m.s.Failback = time.Time{}, nil }
 

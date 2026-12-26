@@ -4,7 +4,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/placement"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -24,12 +27,16 @@ const copyLag = 30 * time.Minute
 
 // tierProbes are what a decider asks about the deciders before it and the internet; variables for the tests.
 type tierProbes struct {
-	// API says whether host's Hermes answers GET /v1/placement over the tailnet.
-	API func(ctx context.Context, host string) bool
+	// API says whether host's Hermes answers GET /v1/placement over the tailnet, and whether it says that it decides the group.
+	API func(ctx context.Context, host string) (bool, failover.Decides)
 	// Ping is tailscale ping of host's tailnet address.
 	Ping func(ctx context.Context, host string) bool
 	// Reach asks witness w whether it reaches host (GET /v1/reach).
 	Reach func(ctx context.Context, w, host string) bool
+	// Heard asks witness w when it last heard host's Hermes about the group's marker; false when w does not answer or never heard it.
+	Heard func(ctx context.Context, w, host string) (ago time.Duration, ok bool)
+	// Home says whether the group's DNS target points at the home; false also when it cannot be read or the group has none.
+	Home func(ctx context.Context) bool
 	// Internet says whether this host reaches the internet itself: it can read the group's DNS target with its own token (anything answering on
 	// the internet when the group has none).
 	Internet func(ctx context.Context) bool
@@ -39,18 +46,26 @@ type tierProbes struct {
 func liveTierProbes(m *manifest.Manifest, group, home string) tierProbes {
 	client := &http.Client{Timeout: 5 * time.Second}
 	target := m.DNS.GroupTarget(group)
+	where := func(ctx context.Context) (string, error) {
+		return (executor.CloudflareDNS{Token: edgeTokenFile(m, home), TTL: m.DNS.TargetTTL()}).Address(ctx, target)
+	}
 	return tierProbes{
-		API: func(ctx context.Context, host string) bool {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(m.Hosts[host])+"/v1/placement", nil)
+		API: func(ctx context.Context, host string) (bool, failover.Decides) {
+			return askDecides(ctx, m, client, host, group)
+		},
+		Heard: func(ctx context.Context, w, host string) (time.Duration, bool) {
+			v, err := askView(ctx, m, client, w)
 			if err != nil {
+				return 0, false
+			}
+			return heardAgo(v, group, host)
+		},
+		Home: func(ctx context.Context) bool {
+			if target == "" {
 				return false
 			}
-			resp, err := client.Do(req)
-			if err != nil {
-				return false
-			}
-			resp.Body.Close()
-			return resp.StatusCode == http.StatusOK
+			now, err := where(ctx)
+			return err == nil && now != "" && now == m.Hosts[m.FailoverGroups[group].Home].Public
 		},
 		Ping: func(ctx context.Context, host string) bool {
 			return failover.TailscalePing(ctx, m.Hosts[host].Tailnet) == nil
@@ -63,15 +78,52 @@ func liveTierProbes(m *manifest.Manifest, group, home string) tierProbes {
 			if target == "" {
 				return anyAnswers(ctx, internetTargets)
 			}
-			_, err := (executor.CloudflareDNS{Token: edgeTokenFile(m, home), TTL: m.DNS.TargetTTL()}).Address(ctx, target)
+			_, err := where(ctx)
 			return err == nil
 		},
 	}
 }
 
-// canAct says whether a decider before this one could still act (D1): its Hermes answers, or tailscale ping reaches it, or a witness does. Only
-// when all three say no is it taken as unable to act. The witnesses are every other host but this one and the home.
-func (p tierProbes) canAct(ctx context.Context, m *manifest.Manifest, group, self, host string) bool {
+// askDecides asks host's Hermes whether it decides group. Any HTTP answer is an answer, an error too: a Hermes that says nothing of what it decides is
+// taken to decide.
+func askDecides(ctx context.Context, m *manifest.Manifest, client *http.Client, host, group string) (bool, failover.Decides) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(m.Hosts[host])+"/v1/placement", nil)
+	if err != nil {
+		return false, failover.DecidesUnsaid
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, failover.DecidesUnsaid
+	}
+	defer resp.Body.Close()
+	var v placement.View
+	switch {
+	case resp.StatusCode != http.StatusOK, json.NewDecoder(resp.Body).Decode(&v) != nil || v.Host != host || v.Decides == nil:
+		return true, failover.DecidesUnsaid
+	case slices.Contains(v.Decides, group):
+		return true, failover.DecidesYes
+	}
+	return true, failover.DecidesNo
+}
+
+// heardAgo is how long before a witness's answer it last heard host about the group's marker, by its own clock.
+func heardAgo(v placement.View, group, host string) (time.Duration, bool) {
+	for _, g := range v.Groups {
+		if g.Name != group {
+			continue
+		}
+		for _, w := range g.Words {
+			if w.Host == host {
+				return v.TakenAt.Sub(w.Heard), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// look is what self finds of host, a decider before it, all asked at once. The witnesses are every other host but this one and the home. silent is
+// how long its Hermes has been silent when it is silent now.
+func (p tierProbes) look(ctx context.Context, m *manifest.Manifest, group, self, host string, silent func(answers bool) time.Duration) failover.Seen {
 	var witnesses []string
 	for h := range m.Hosts {
 		if h != self && h != host && h != m.FailoverGroups[group].Home && m.Hosts[h].ServesAPI() {
@@ -79,35 +131,43 @@ func (p tierProbes) canAct(ctx context.Context, m *manifest.Manifest, group, sel
 		}
 	}
 	sort.Strings(witnesses)
-	yes := make(chan bool, 2+len(witnesses))
+	var s failover.Seen
+	reached := make([]bool, len(witnesses))
 	var wg sync.WaitGroup
-	try := func(f func() bool) {
-		wg.Add(1)
-		go func() { defer wg.Done(); yes <- f() }()
-	}
-	try(func() bool { return p.API(ctx, host) })
-	try(func() bool { return p.Ping(ctx, host) })
-	for _, w := range witnesses {
-		try(func() bool { return p.Reach(ctx, w, host) })
+	wg.Go(func() { s.Answers, s.Decides = p.API(ctx, host) })
+	wg.Go(func() { s.Pings = p.Ping(ctx, host) })
+	for i, w := range witnesses {
+		wg.Go(func() { reached[i] = p.Reach(ctx, w, host) })
 	}
 	wg.Wait()
-	close(yes)
-	for y := range yes {
-		if y {
-			return true
+	s.Reached = slices.Contains(reached, true)
+	if s.Silent = silent(s.Answers); s.Silent < failover.SilentFor {
+		return s
+	}
+	// silent to this host for long: is it to the others, and has nothing of the group moved? A promotion points the target before it starts a copy
+	lately, said := false, false
+	for _, w := range witnesses {
+		if ago, ok := p.Heard(ctx, w, host); ok {
+			said, lately = true, lately || ago < failover.SilentFor
 		}
 	}
-	return false
+	s.Sign = lately || !said || !p.Home(ctx)
+	return s
 }
 
 // tierFor is Live.Tier for self, one of group's deciders (docs/rollout/second-backup.md): whether this host's own marker was superseded (D3, read from marker, its
-// path), the owner from this host's placement, and, for a decider after the first, whether each one before it can act and whether this host
-// reaches the internet. The probes run only when the answer is not already known.
-func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p tierProbes) func(context.Context, failover.State, bool) (held, ahead bool, why string) {
+// path), the owner from this host's placement, and, for a decider after the first, whether each one before it can act (failover.Judge) and whether this host
+// reaches the internet. The probes run only when the answer is not already known. silent says, of the last run, why a promotion must be a person's: a
+// decider before this one whose machine is up and whose Hermes is silent.
+func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p tierProbes, now func() time.Time) (
+	tier func(context.Context, failover.State, bool) (held, ahead bool, why string), silent func() string) {
 	ds := m.Deciders(group)
 	i := slices.Index(ds, self)
 	home := m.FailoverGroups[group].Home
-	return func(ctx context.Context, st failover.State, drill bool) (bool, bool, string) {
+	since := map[string]time.Time{} // when each one's Hermes was first found silent, at every look since
+	why := ""
+	tier = func(ctx context.Context, st failover.State, drill bool) (bool, bool, string) {
+		why = ""
 		f := failover.TierFacts{Self: self, Home: home, Promoted: st.Promoted, Drill: drill}
 		if b, err := os.ReadFile(marker); err == nil {
 			f.Superseded = executor.MarkerSuperseded(b)
@@ -116,25 +176,41 @@ func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p t
 			f.Owner = places[group].Owner
 		}
 		if held, ahead, why := failover.Tier(f); held || f.Promoted || f.Owner == self || drill || i <= 0 {
+			clear(since) // nobody is looked at this run
 			return held, ahead, why
 		}
 		for _, h := range ds[:i] {
-			f.Ahead = append(f.Ahead, failover.Ahead{Host: h, CanAct: p.canAct(ctx, m, group, self, h)})
+			a := failover.Judge(h, p.look(ctx, m, group, self, h, func(answers bool) time.Duration {
+				if answers {
+					delete(since, h)
+					return 0
+				}
+				if since[h].IsZero() {
+					since[h] = now()
+				}
+				return now().Sub(since[h])
+			}))
+			why = cmp.Or(why, a.Silent)
+			f.Ahead = append(f.Ahead, a)
 		}
 		f.Internet = p.Internet(ctx)
 		return failover.Tier(f)
 	}
+	return tier, func() string { return why }
 }
 
 // askOnlyFor is Live.AskOnly for self when it is a decider after the first (nil for the first): how far its copy of each of the group's
 // services lagged the home when the home went down, from the replica's runs here (docs/rollout/second-backup.md, D2). Each subject the replica has run for in the
 // last week must have an install no later than that; the oldest of those installs is the copy's. One with none, or older than copyLag, makes the
-// promotion a person's.
-func askOnlyFor(m *manifest.Manifest, group, self string, db *state.DB, now func() time.Time) func(context.Context, failover.State) string {
+// promotion a person's. So does a decider before this one that may still be there (silent, tierFor's).
+func askOnlyFor(m *manifest.Manifest, group, self string, db *state.DB, silent func() string, now func() time.Time) func(context.Context, failover.State) string {
 	if slices.Index(m.Deciders(group), self) <= 0 {
 		return nil
 	}
 	return func(ctx context.Context, st failover.State) string {
+		if why := silent(); why != "" {
+			return why
+		}
 		down := st.DownSince
 		if down.IsZero() {
 			down = now()

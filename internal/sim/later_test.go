@@ -398,3 +398,50 @@ func TestTheHomeKeepsRunningWhenNoLaterBackupCouldPromote(t *testing.T) {
 		w.Close()
 	}
 }
+
+// The first decider is up and has not taken the group over (a re-homed group, before `hermes failover takeover`): it says so, and the next one decides,
+// with the usual timings.
+func TestAFirstDeciderThatHasNotTakenTheGroupOverLeavesItToTheNext(t *testing.T) {
+	w := groupC(nil)
+	defer w.Close()
+	w.Hosts["heracles"].NotTaken = true
+	w.Run(150, at(10, crash("prometheus")), at(70, restore("prometheus")))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1 && w.Failbacks == 1 && hasLine(w, "043 start gitea on atlas"), "atlas promotes on silence and fails back")
+	untouched(t, w, "heracles")
+	home(t, w)
+}
+
+// The first decider's machine is up and its Hermes is not: after ten minutes the next one asks. It cannot be sure, so it acts only when allowed.
+func TestAFirstDecidersSilentHermesIsAskedAboutAndNeverActedOnInSilence(t *testing.T) {
+	quiet := func(w *World) { w.Hosts["heracles"].NoHermes = true }
+	w := groupC(nil)
+	defer w.Close()
+	w.Run(200, at(5, quiet), at(10, crash("prometheus")))
+	clean(t, w)
+	traced(t, w, hasLine(w, "018 ask promote r1"), "atlas has seen it silent for 10 minutes at 15, and the home down for 3 at 18")
+	traced(t, w, w.Promotions == 0, "never on silence")
+	untouched(t, w, "heracles")
+	untouched(t, w, "atlas")
+
+	w = groupC(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	defer w.Close()
+	w.Run(90, at(5, quiet), at(10, crash("prometheus")), at(30, func(w *World) { w.Hosts["heracles"].NoHermes = false }))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1 && w.Owner() == "atlas" && hasLine(w, "019 start gitea on atlas"), "allowed: atlas promotes, and keeps the group when heracles's Hermes returns")
+	untouched(t, w, "heracles")
+}
+
+// The first decider had asked, and its Hermes went away. When it is back its request has long run out: it does not act on it at once, beside the next
+// decider that asked meanwhile, but watches the home afresh. Then it is the one that decides.
+func TestAFirstDeciderThatComesBackDoesNotActOnAnOldRequest(t *testing.T) {
+	w := groupC(nil)
+	defer w.Close()
+	set := func(v bool) func(*World) { return func(w *World) { w.Hosts["heracles"].NoHermes = v } }
+	w.Run(100, at(10, crash("prometheus")), at(15, set(true)), at(50, set(false)))
+	clean(t, w)
+	traced(t, w, hasLine(w, "013 ask promote r1") && hasLine(w, "028 ask promote r2"), "heracles asked at 13, atlas at 28")
+	traced(t, w, hasLine(w, "053 ask promote r3") && hasLine(w, "083 start gitea on the backup"), "heracles, back at 50, asks at 53 and promotes at 83")
+	traced(t, w, w.Promotions == 1 && w.Owner() == "heracles", "one promotion")
+	untouched(t, w, "atlas")
+}

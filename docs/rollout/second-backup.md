@@ -72,6 +72,7 @@ policy is **unchanged** (the golden tests stand). What differs is what the runne
 
 - **A decider ahead of it can act** (D1: one that cannot act has a silent Hermes API, fails `tailscale ping`, and no witness reaches it, for 3 minutes): the policy sees the group as held (`Obs.Held`, the hold file's path through `policy.go:210`: nothing
   is asked, counted or done). The n-th decider judges a promotion only while every decider ahead of it **cannot act**: decision D1.
+  *Since 2026-12:* a decider ahead that is up and does not decide does not count as able to act either: "D1 as it is now", under the decisions.
 - **Another backup holds the group** (the placement's owner is neither the home nor this host): held too. So a Heracles that comes back while
   Atlas serves does not ask to promote itself over Atlas.
 - **The owner decides its own failback.** A runner whose state is promoted (it holds the group) is never held by a decider ahead: Atlas,
@@ -159,6 +160,24 @@ the world. The invariants (one writer, never lose the last good copy, never act 
   is not cannot decide either. (b) failover.md's wording: Heracles down by **all three checks** as a home is judged (HTTPS at its address, ping,
   witnesses' view); a Heracles whose Hermes has crashed then blocks Atlas forever. Either way, Heracles refusing for lack of room does **not**
   hand over to Atlas (it is up and has decided).
+  **D1 as it is now** (2026-12; `failover.Judge`). As first built, any sign of the machine counted, so a first decider that was up and did not
+  decide (not taken over, or its Hermes down) kept every later one from the group, and nothing said so. Now each host says which groups it
+  **really decides** (`decides` in `GET /v1/placement`: taken over there, and its live decider ended a run in the last 3 minutes, or is carrying out a
+  plan), and a later decider reads it:
+
+  | The decider ahead | The later one |
+  |---|---|
+  | its Hermes answers and lists the group, or does not say (an older build, or it cannot tell) | held |
+  | its Hermes answers and does not list the group | decides, as if it were first |
+  | its Hermes is silent, its machine answers this host's ping, for less than 10 minutes | held |
+  | the same for 10 minutes, no other host has heard its Hermes in that time (at least one says so), and the group's DNS target still points at the home | asks, says why, and acts **only on Allow**: silence proves nothing |
+  | the same, but another host has heard it, none can say, only a witness reaches the machine, or the target moved or cannot be read (so also for a group without one) | held |
+  | nothing answers: its Hermes, ping, every witness | decides, as before |
+
+  Two deciders do not act at once: a decider of a group with several that ended no run for more than 3 minutes drops what it had counted and asked
+  (`failover.Resume`), so one that comes back never promotes at once on a request that ran out while it was away. It watches the home for 3 minutes
+  first, and hears within 30 seconds who holds the group; the later decider is held again as soon as the first one ends a run. The first decider's own
+  `/problems` says when it has not taken its group over, or does not run ([heartbeat.md](../heartbeat.md)).
 - **D2. A fresh copy.** Atlas promotes only from a copy installed within (a) **30 min** (three runs) and taken while the group was at home; older,
   it still asks but says the copy's age and never acts on silence (the 30-minute no-answer rule does not apply); **chosen**. (b) the same, but
   refused outright when older. (c) no freshness rule (as Heracles today). *As built* (PR 5a): the copy's lag is measured **when the home went

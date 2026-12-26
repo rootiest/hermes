@@ -580,7 +580,10 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   pair's order. An image only one copy runs (MollySocket beside ntfy on Atlas) is updated with its copy, or left as its own plan says. `--json`
   adds `pairs`, each with its copies' plans.
 - *Apply*, from the host that runs it, after that host's own services:
-  1. **Prepare every copy**, receivers first. Each claims the service for the pair (`~/.local/share/hermes/update-pair-<service>.json`: another pair
+  1. **Prepare every copy**, receivers first. **Each copy follows its own plan**: it plans the service again, by its own manifest, compose file and
+     update range, and goes on only when the updates the request names are the ones it plans (the images, their digests, the new tag, the folder,
+     compose file, old image and archived data); a tag that moved since the pair was planned stops it here, before anything stops, and the next run
+     plans again. The plan is kept in the claim, and the update and the rollback below use that one alone. Each claims the service for the pair (`~/.local/share/hermes/update-pair-<service>.json`: another pair
      update is refused until it is released or its time is up), opens its **maintenance window for the pair's whole budget** (each copy's update
      and a rollback of it, plus 10 minutes: one window over every host, ended at the release; an owner's window is left as it is), and a receiver
      **holds the replica's installs** of the service (`~/.local/share/hermes/replicas/<service>/.update-hold`, which every install checks under

@@ -25,7 +25,7 @@ type PairAgent interface {
 // The phases of a pair update, in the order the host that runs it asks for them.
 const (
 	PairPlan     = "plan"     // the copy's plan of the service here (changes nothing)
-	PairPrepare  = "prepare"  // claim the service, open the window, hold the replica's installs (a receiver), archive the data, pull and read the images
+	PairPrepare  = "prepare"  // plan the copy here again, claim the service, open the window, hold the replica's installs (a receiver), archive the data, pull and read the images
 	PairApply    = "apply"    // update the copy (the plan, archive, health check and rollback of any update)
 	PairRollback = "rollback" // take back a copy whose update committed, because a copy after it failed
 	PairRelease  = "release"  // end the claim, the hold and the window (keep: leave them to end by themselves, something needs a person)
@@ -39,7 +39,8 @@ type PairRequest struct {
 	Pair string `json:"pair,omitempty"`
 	// Hosts are the pair's copies in the order they are updated (prepare: the window's reason names them).
 	Hosts []string `json:"hosts,omitempty"`
-	// Items are this copy's items as its plan gave them (prepare, apply and rollback: what is pulled, updated or taken back is what was planned).
+	// Items are this copy's items as its plan gave them (prepare, apply and rollback). The copy follows its own plan: it only compares these with
+	// the one it makes when it is prepared, and refuses a prepare or an apply that names anything else.
 	Items json.RawMessage `json:"items,omitempty"`
 	// Budget is how long the pair update may take, in seconds (prepare: the window, the claim and the hold end by themselves after it).
 	Budget int64 `json:"budget,omitempty"`

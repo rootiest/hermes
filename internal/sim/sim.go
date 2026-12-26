@@ -130,7 +130,6 @@ type World struct {
 	lastAction time.Time // the last completed promotion or failback: requests before it are spent
 
 	selfFenceSt  selffence.State      // the home's self-fence
-	ownerSince   time.Time            // since when the group has had its present owner (a marker last changed)
 	owner        string               // the backup that holds the group ("" at home): the newest marker
 	pulledAt     map[string]time.Time // when each backup's copy was last sent from the home
 	promotedFrom map[string]int       // the promoted backup's newest write when it was promoted, per service
@@ -185,6 +184,11 @@ type decider struct {
 	// backup cannot be reached is not known to it (docs/rollout/second-backup.md, D3)
 	words map[string]markerWord
 	saved time.Time // when its state was last saved
+	// owner, epoch and since are its own record of the placement (placement.Derive); skew is how far its clock is ahead of the home's
+	owner string
+	epoch int64
+	since time.Time
+	skew  time.Duration
 	// silent is when each decider before it was first found with a silent Hermes, at every run since
 	silent map[string]time.Time
 	// startHome says that a promotion was undone under whose marker the home's fence may have stopped its copies: the home is asked to start them
@@ -219,6 +223,9 @@ func (w *World) hear(d *decider) {
 			present, since := w.markerOn(o)
 			d.words[o.backup] = markerWord{present, since}
 		}
+	}
+	if owner := cmp.Or(w.heardOwner(d), w.c.Home); owner != d.owner {
+		d.owner, d.epoch, d.since = owner, d.epoch+1, w.Now.Add(d.skew)
 	}
 }
 
@@ -504,14 +511,7 @@ func (w *World) selfFence() {
 
 // placementOf is what d answers the home about the group: the owner as its last run heard it (not what the world knows), and its own marker.
 func (w *World) placementOf(d *decider, own bool) *selffence.Placement {
-	p := &selffence.Placement{Owner: w.c.Home, Since: w.c.Start, Marker: own}
-	if owner := w.heardOwner(d); owner != "" {
-		p.Owner = owner
-	}
-	if p.Owner == w.owner || w.owner == "" && p.Owner == w.c.Home {
-		p.Since = w.ownerSince
-	}
-	return p
+	return &selffence.Placement{Host: d.host, Owner: d.owner, Epoch: d.epoch, Since: d.since, Age: w.Now.Add(d.skew).Sub(d.since), Marker: own}
 }
 
 // Moved says whether the group's target points away from the home.

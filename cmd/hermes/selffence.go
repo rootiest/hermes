@@ -88,6 +88,8 @@ type selfFencer struct {
 	notify      func(title, body string, critical bool)
 	logf        func(string, ...any)
 	lastWhy     string
+	waits       time.Time        // since when it is cut off no longer and cannot tell whether the group moved
+	waitsTold   bool             // and that the owner was told so
 	lastFail    string           // the start that failed last: each is recorded once, and the first told
 	unsaved     *selfFenceRecord // the record, while its file cannot be written
 }
@@ -186,16 +188,50 @@ func (s *selfFencer) check(ctx context.Context) (string, error) {
 		}
 		rec.Stopped, rec.Told = nil, false
 	case selffence.Release:
-		s.say(ctx, fmt.Sprintf("let go of %s: %s", orNothing(copyList(rec.Stopped)), why))
+		list := copyList(rec.Stopped)
+		s.say(ctx, fmt.Sprintf("let go of %s: %s", orNothing(list), why))
+		if len(rec.Stopped) > 0 {
+			body, atHome := fmt.Sprintf("The group moved while %s was cut off: %s stay stopped there, and return through the failback.", s.home, list), saidAtHome(f, s.home)
+			if atHome { // no failback comes
+				body = fmt.Sprintf("The group is at home again by its decider's word, but it moved while %s was cut off, or may have, so another copy may be newer: %s stay stopped, and "+
+					"nothing starts them unless a promotion was undone. Look at `hermes failover events -g %s` on its decider; when %s's data is the newest, start them with `docker compose up -d`.", s.home, list, s.group, s.home)
+			}
+			s.notify(fmt.Sprintf("%s's copies of group %s stay stopped", s.home, s.group), body, atHome)
+		}
 		rec.Stopped, rec.Told = nil, false
 	default:
 		if why != s.lastWhy && s.logf != nil && (rec.State.Fenced || !next.IsolatedSince.IsZero()) {
 			s.logf("self-fence: group %s: %s", s.group, why)
 		}
 	}
+	s.sayWaits(next, rec.Stopped, why)
 	s.lastWhy = why
 	rec.State = next
 	return why, s.save(rec)
+}
+
+// saidAtHome says whether the decider has the group at home and no host says that it has its marker.
+func saidAtHome(f selffence.Facts, home string) bool {
+	return f.Placement != nil && f.Placement.Owner == home && !f.Placement.Marker &&
+		!slices.ContainsFunc(f.Later, func(l selffence.Later) bool { return l.Holds != nil && *l.Holds })
+}
+
+// selfFenceWaits is how long a home that is cut off no longer may leave its copies stopped, not able to tell whether the group moved, before the owner
+// is told.
+const selfFenceWaits = 10 * time.Minute
+
+// sayWaits tells the owner, once, of copies that stay stopped because nobody can say whether the group moved.
+func (s *selfFencer) sayWaits(st selffence.State, stopped []fence.Copy, why string) {
+	switch {
+	case !st.Fenced || !st.IsolatedSince.IsZero() || len(stopped) == 0:
+		s.waits, s.waitsTold = time.Time{}, false
+	case s.waits.IsZero():
+		s.waits = st.Seen
+	case !s.waitsTold && st.Seen.Sub(s.waits) >= selfFenceWaits:
+		s.waitsTold = true
+		s.notify(fmt.Sprintf("%s's copies of group %s stay stopped", s.home, s.group),
+			fmt.Sprintf("%s: %s stay stopped on %s until it can tell (`hermes failover self-fence %s` there shows what it sees).", why, copyList(stopped), s.home, s.group), true)
+	}
 }
 
 func (s *selfFencer) say(ctx context.Context, detail string) {
@@ -357,7 +393,7 @@ func groupPlacement(v placement.View, group string) (*selffence.Placement, error
 			if g.Owner == "" {
 				return nil, errors.New("the decider has no owner for the group yet")
 			}
-			return &selffence.Placement{Owner: g.Owner, Since: g.Since, Marker: deciderMarker(v, group)}, nil
+			return &selffence.Placement{Host: v.Host, Owner: g.Owner, Epoch: g.Epoch, Since: g.Since, Age: v.TakenAt.Sub(g.Since), Marker: deciderMarker(v, group)}, nil
 		}
 	}
 	return nil, fmt.Errorf("the decider does not know group %s", group)

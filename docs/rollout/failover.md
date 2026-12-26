@@ -951,8 +951,10 @@ fence finds them (`receive.containers` narrows a live service to its standby con
 notice waits in the outbox until the home is reachable again. It starts those copies again, and only those, when it can tell the group did not
 move:
 
-- **From the decider:** the home is still the owner, has been since before the isolation began, and the marker is not set. Epochs are counted per
-  host, so the home compares the decider's `since` with when its own isolation began.
+- **From the decider:** the home is still the owner, with no change since before the isolation began, and the marker is not set. The clocks of two
+  hosts are never compared: the home remembers the owner and epoch its decider named while it was not cut off (epochs are counted per host, in its
+  state database, so a restart keeps them), and a change of these is a move. Without such a word (a fresh start, another decider), it compares how
+  long the owner has been the owner, by the decider's clock, with how long ago its own isolation began, and within a minute takes it as moved.
 - **Otherwise from Cloudflare:** the group's target still points at the home.
 - **With a second backup:** the decider may not have heard yet of a later one's promotion. Its word that the group is at home counts only once
   every later decider says that its own marker is not set or, when one is silent, the target still points at the home. A later decider that has the
@@ -965,6 +967,8 @@ A home cut off between its receive and the end of a failback already has the new
 still stands, unless a newer promotion took the group.
 
 When the decider says the group moved, it lets go and starts nothing: the fence keeps the copies stopped and the failback's receive starts them.
+The owner is told that they stay stopped, at critical when the group is at home by then (it moved and came back, or may have), since no failback
+comes. So is, after ten minutes, a home that is reachable again and still cannot tell whether the group moved.
 
 While it is cut off it keeps looking: a copy that comes up meanwhile (an update in progress that ends, a reboot) is stopped too and remembered with
 the others. To run one by hand, set the kill switch, which stops and starts nothing (the isolation is still counted). A copy that was already

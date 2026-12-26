@@ -483,6 +483,25 @@ func TestTheHomeStopsWhenItsOnlyReachableDeciderDoesNotDecide(t *testing.T) {
 	traced(t, w, !hasLine(w, "self-fence") && w.Promotions == 0 && w.Hosts["prometheus"].Copies["gitea"].Running, "one backup that does not decide")
 }
 
+// The home cut off with its first decider, then back, whatever the clocks of the two say: it never starts beside atlas's promotion, and starts again when
+// nothing moved.
+func TestTheSelfFenceDoesNotDependOnTheDecidersClock(t *testing.T) {
+	for _, skew := range []time.Duration{-5 * time.Minute, -5 * time.Second, 5 * time.Second, 5 * time.Minute} {
+		for _, verb := range []failover.Verb{failover.Allow, failover.Reject} {
+			w := groupC(func(c *Config) { providerGroup(c); c.Owner = Always(verb, 0) })
+			for _, d := range w.deciders {
+				d.skew, d.since = skew, d.since.Add(skew)
+			}
+			w.Run(120, at(5, providerCut), at(30, providerBack))
+			clean(t, w)
+			traced(t, w, hasLine(w, "007 self-fence"), "the home stops at 7")
+			traced(t, w, hasLine(w, "it starts its copies") == (verb == failover.Reject), fmt.Sprintf("%s, a clock %s ahead", verb, skew))
+			home(t, w)
+			w.Close()
+		}
+	}
+}
+
 // The Hermes of the only decider the home reaches goes silent: the home, cut off from everything else, stops its copies. With one backup nobody
 // promotes until that Hermes is back; with two, the next decider asks after ten minutes.
 func TestTheHomeStopsWhenItsDecidersHermesIsSilent(t *testing.T) {

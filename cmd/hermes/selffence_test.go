@@ -58,7 +58,7 @@ func newSelfFenceRig(t *testing.T, mode string) *selfFenceRig {
 		record: func(_ context.Context, d string) { r.events = append(r.events, d) },
 		notify: func(title, _ string, critical bool) { r.notified = append(r.notified, title) },
 	}
-	r.decider = &selffence.Placement{Owner: "atlas", Since: r.now.Add(-24 * time.Hour)}
+	r.decider = &selffence.Placement{Owner: "atlas", Since: r.now.Add(-24 * time.Hour), Age: 24 * time.Hour}
 	return r
 }
 
@@ -389,5 +389,33 @@ func TestTheHomeHasItsDataBackOnlyOnceThisPromotionsReceiveIsDone(t *testing.T) 
 	place("atlas", t0.Add(3*time.Minute))
 	if receivedBack(ctx, db, "a", "atlas") {
 		t.Error("the group is at home: nothing to tell")
+	}
+}
+
+// Copies that nothing will start again are never let go of in silence: neither those of a group that is at home and moved meanwhile, nor those a home
+// leaves stopped because it cannot tell.
+func TestCopiesThatStayStoppedAreTold(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.decider = &selffence.Placement{Host: "heracles", Owner: "atlas", Epoch: 3, Age: 24 * time.Hour}
+	r.run(t, time.Minute)
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	r.cut, r.decider = false, &selffence.Placement{Host: "heracles", Owner: "atlas", Epoch: 5, Age: time.Minute}
+	r.run(t, time.Minute)
+	if len(r.running) != 0 || len(r.notified) != 2 || r.notified[1] != "atlas's copies of group a stay stopped" {
+		t.Errorf("moved and back: %v %v", r.running, r.notified)
+	}
+
+	r = newSelfFenceRig(t, selffence.ModeOn)
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	r.cut, r.decider = false, nil // the internet is back, and neither the decider nor Cloudflare says anything
+	r.run(t, 9*time.Minute)
+	if len(r.notified) != 1 {
+		t.Errorf("not at once: %v", r.notified)
+	}
+	r.run(t, 30*time.Minute)
+	if len(r.running) != 0 || len(r.notified) != 2 || r.notified[1] != "atlas's copies of group a stay stopped" {
+		t.Errorf("told once: %v %v", r.running, r.notified)
 	}
 }

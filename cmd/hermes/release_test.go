@@ -112,6 +112,14 @@ release: {site: hermes.example.org, hosts: [h1], from: [desk]}
 	if code, out, errb := deploy("h2", "h1"); code != 0 || !strings.Contains(out, "h2: a Home Assistant OS host needs a deploy with the hardware token (make deploy TOKEN=1 HOSTS=h2") || !strings.Contains(out, "to 1 host(s)") {
 		t.Errorf("%d %q %q", code, out, errb)
 	}
+	os.WriteFile(r.manifest, []byte(strings.Replace(readText(t, r.manifest), "from: [desk]", "from: [desk], couriers: [h1]", 1)), 0o600)
+	if code, out, errb := deploy("h1", "h2"); code != 0 || !strings.Contains(out, "h2 would get it from h1 once every other host runs it") || !strings.Contains(out, "to 1 host(s)") {
+		t.Errorf("%d %q %q", code, out, errb)
+	}
+	// a release without a binary for that host is not passed on
+	if code, out, errb := deploy("--version", "v9", "--binary", "linux/amd64="+r.manifest, "--haos-platform", "linux/arm64", "h1", "h2"); code != 0 || !strings.Contains(out, "h2: a Home Assistant OS host needs") {
+		t.Errorf("%d %q %q", code, out, errb)
+	}
 	if code, _, errb := deploy("h2"); code != 1 || !strings.Contains(errb, "no host is left") {
 		t.Errorf("%d %q", code, errb)
 	}

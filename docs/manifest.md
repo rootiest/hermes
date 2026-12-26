@@ -234,7 +234,11 @@ release:
   from: [workstation]        # the devices that may send a release, by their tailnet address
   channels: {email: deploy-email, app: deploy-app, ntfy: deploy-ntfy, mattermost: deploy-mattermost}   # a channel's name: its route
   notify: [email, app]       # the channels of a deploy that names none (NOTIFY=)
+  couriers: [atlas, heracles]   # the hosts that pass a release on to the Home Assistant OS hosts
 ```
+
+`couriers` is optional. The first one passes an approved release on once every other host runs it, and each next one steps in 20 minutes later when it
+did not ([haos.md](haos.md#passed-on-by-a-courier)). None may be a `haos` host itself, and each is listed once.
 
 `channels` are the ways the owner is asked to approve a deploy and told how it ended
 ([passkey-deploys.md](passkey-deploys.md#where-the-owner-is-asked-and-told)). Each has a route of [`notifications.routes`](#notifiers-and-notifications) of

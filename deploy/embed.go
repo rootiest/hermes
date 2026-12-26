@@ -7,7 +7,7 @@ package deploy
 
 import "embed"
 
-// Files are install-on-host.sh and what it needs beside the binary and the manifest.
+// Files are install-on-host.sh and what it needs beside the binary and the manifest, and under haos/ what a Home Assistant OS host needs instead.
 //
-//go:embed install-on-host.sh run-install.sh hermes.service hermes-job
+//go:embed install-on-host.sh run-install.sh hermes.service hermes-job haos/install-haos.sh haos/config.yaml haos/Dockerfile
 var Files embed.FS

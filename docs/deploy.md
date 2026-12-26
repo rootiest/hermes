@@ -36,7 +36,7 @@ used. [passkey-deploys.md](passkey-deploys.md) describes it. `TOKEN=1` signs wit
 what the rest of this page describes. `SIGN_KEY=` and `AS_OWNER=1` belong to that way and choose it by themselves. It is needed:
 
 - before and after pinning other owner keys ([passkey-deploys.md](passkey-deploys.md#runbooks))
-- for a first install, and for a Home Assistant OS host ([haos.md](haos.md))
+- for a first install, and for a Home Assistant OS host without a courier ([haos.md](haos.md#passed-on-by-a-courier))
 - when the approval page, the login in front of it or the passkey is not available
 
 `APPROVE=1` still works and says the default out loud. `deploy/deploy.sh`, run by itself, uses the hardware token unless it is given `-a`. A passkey

@@ -83,8 +83,42 @@ The add-on has no access to Docker or the Supervisor API, and asks for none.
 If any of that fails, it puts back the add-on folder, the manifest pair and the version the Supervisor ran. A manifest-only deploy (`-M`) changes
 only the manifest pair and restarts the add-on. It does nothing when the add-on already runs that manifest.
 
-A deploy approved with a passkey (`make deploy`, [passkey-deploys.md](passkey-deploys.md)) skips a `haos` host and says so: the add-on serves no
-API to send a release to, and cannot replace itself. Deploy it with the hardware token: `make deploy TOKEN=1 HOSTS=talos`.
+### Passed on by a courier
+
+A deploy approved with a passkey (`make deploy`, [passkey-deploys.md](passkey-deploys.md)) cannot reach a `haos` host by itself: the add-on serves no API to
+send a release to, and cannot replace itself. The hosts in the manifest's `release.couriers` pass it on:
+
+1. The deploy names the host in the release the owner approves, builds its binary, and leaves that with the couriers it goes to. A courier keeps it
+   in `~/.local/share/hermes/carry/` once the approval has verified there.
+2. A courier looks every minute, and waits until **every other host of the manifest** is healthy on that release. Once it has seen that, a host that goes
+   down later changes nothing.
+3. The first courier passes it on. Each next one waits 20 minutes longer, and does it only if the host still does not run the release.
+4. On the host, `hermes release receive` checks it with the owner keys pinned **there**: both signatures (ML-DSA-87), that the release names this host,
+   that the manifest and the binary are the signed ones, and that it is newer than what runs and than the last one taken. Then the usual installer runs, with
+   its health check and rollback.
+5. The courier tells the owner, on the channels of `release.notify`. A host that cannot be reached is tried every minute, and the owner hears of it once,
+   a day after the approval. A release that was refused or rolled back is not tried again: it needs a new deploy.
+
+A manifest-only deploy takes the same way. A newer release replaces one that still waits, and a deploy with the hardware token ends the wait.
+
+**What a courier can do.** Its SSH key runs one command on the host, from the courier's address, and nothing else: no shell, no forwarding. So someone
+who takes over a courier can hold a release back, or send one the owner has approved for this host with a passkey and that is newer than what runs there.
+They cannot change one or make one. The difference to the other hosts is the time: an approval is taken after its ten minutes here, because the host may
+have been away. Such a release may be one that failed on the others.
+
+**Setting it up**, once, with a Hermes that knows couriers on every host (the `haos` host too: `make deploy TOKEN=1`):
+
+1. Add `couriers` to the manifest's `release` and deploy it. Until the next steps are done the deploys skip the host and say why.
+2. On each courier, run `hermes release courier-key`. It makes `~/.config/hermes/courier.key`, writes the host's SSH key down in `courier.known_hosts` (compare the
+   fingerprint it shows), and prints one line.
+3. Add each line to the authorized keys in the SSH add-on's configuration, and restart that add-on.
+4. Test it from a courier. This asks for a release that does not exist, and must answer `"state":"none"` without an error:
+
+   ```sh
+   ssh -F /dev/null -i ~/.config/hermes/courier.key -o IdentitiesOnly=yes -o UserKnownHostsFile=~/.config/hermes/courier.known_hosts root@<tailnet address> status 00000000000000000000000000000000
+   ```
+
+To retire a courier, take its line out of the SSH add-on and its name out of `release.couriers`. Its log says what it waits for: `journalctl --user -u hermes | grep courier:`.
 
 `make pin` pins owner keys in the add-on's home the same way, restarting the add-on through the Supervisor.
 

@@ -25,7 +25,6 @@ import (
 	"syscall"
 	"time"
 
-	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/trust"
 )
 
@@ -53,6 +52,8 @@ type Host struct {
 	Now          func() time.Time
 	// Start starts the installer in a stage, outside the daemon's own service (SystemdRun).
 	Start func(ctx context.Context, id, stage string) error
+	// CanCarry says why this host cannot pass a release on to a Home Assistant OS host; nil when it is not a courier at all.
+	CanCarry func() error
 
 	mu sync.Mutex
 }
@@ -89,6 +90,10 @@ func (h *Host) Routes(mux *http.ServeMux, allow func(http.HandlerFunc) http.Hand
 	}))
 	mux.HandleFunc("PUT /v1/release/stage/{id}/binary", allow(func(w http.ResponseWriter, r *http.Request) {
 		err := h.TakeBinary(r.PathValue("id"), http.MaxBytesReader(w, r.Body, maxBinary))
+		answer(w, map[string]bool{"ok": true}, err)
+	}))
+	mux.HandleFunc("PUT /v1/release/stage/{id}/carry", allow(func(w http.ResponseWriter, r *http.Request) {
+		err := h.TakeCarried(r.PathValue("id"), http.MaxBytesReader(w, r.Body, maxBinary))
 		answer(w, map[string]bool{"ok": true}, err)
 	}))
 	mux.HandleFunc("POST /v1/release/stage/{id}/approve", allow(func(w http.ResponseWriter, r *http.Request) {
@@ -183,12 +188,8 @@ func (h *Host) Stage(req StageRequest) (StageReply, error) {
 	}
 	if rel.ManifestOnly() {
 		// this Hermes will run it, so it says now whether it can
-		m, err := manifest.Parse(bytes.NewReader(req.Manifest))
-		if err == nil {
-			err = m.Validate()
-		}
-		if err != nil {
-			return rep, refuse(http.StatusUnprocessableEntity, "hermes %s, which runs here, refuses the manifest (deploy Hermes with it): %v", h.Version, err)
+		if err := h.reads(req.Manifest); err != nil {
+			return rep, err
 		}
 	} else if rel.Binaries[h.Platform] == "" {
 		return rep, refuse(http.StatusUnprocessableEntity, "the release has no binary for %s", h.Platform)
@@ -196,32 +197,63 @@ func (h *Host) Stage(req StageRequest) (StageReply, error) {
 	if rep.Manifest, err = os.ReadFile(h.ManifestPath); err != nil {
 		return rep, err
 	}
+	files := map[string][]byte{fileReleaseSig: req.ReleaseSig, fileManifest: req.Manifest, fileStatement: req.Statement}
+	if req.Carry != nil {
+		if err := h.checkCarry(*req.Carry, rel); err != nil {
+			rep.CannotWhy = err.Error()
+			req.Carry = nil
+		} else if files[fileCarry], err = json.Marshal(req.Carry); err != nil {
+			return rep, err
+		}
+	}
+	rep.Carries = req.Carry != nil
 	dir := filepath.Join(h.stages(), stagePrefix+rel.ID)
+	needs := func(file string) bool { return !rel.ManifestOnly() && !exists(filepath.Join(dir, file)) }
 	if err := os.MkdirAll(h.stages(), 0o755); err != nil {
 		return rep, err
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		if errors.Is(err, os.ErrExist) { // the same request again: its answer was lost
-			rep.NeedBinary = !rel.ManifestOnly() && !exists(filepath.Join(dir, fileBinary))
+			rep.NeedBinary, rep.NeedCarry = needs(fileBinary), rep.Carries && needs(fileCarried)
 			return rep, nil
 		}
 		return rep, err
 	}
 	// (0644, as the installer copies the manifest with its mode; the folder itself is private)
-	for name, b := range map[string][]byte{fileReleaseSig: req.ReleaseSig, fileManifest: req.Manifest, fileStatement: req.Statement} {
+	for name, b := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0o644); err != nil {
 			os.RemoveAll(dir)
 			return rep, err
 		}
 	}
-	rep.NeedBinary = !rel.ManifestOnly() && !h.adopt(dir, rel)
+	h.adopt(dir, rel, req.Carry)
+	rep.NeedBinary, rep.NeedCarry = needs(fileBinary), rep.Carries && needs(fileCarried)
 	return rep, nil
+}
+
+// checkCarry says why this host does not pass a release on as asked.
+func (h *Host) checkCarry(c Carry, rel trust.Release) error {
+	if h.CanCarry == nil {
+		return errors.New("the manifest it runs does not name it in release.couriers")
+	}
+	for _, t := range c.Hosts {
+		if t == h.Self || !slices.Contains(rel.Hosts, t) {
+			return fmt.Errorf("the release is not signed for %q", t)
+		}
+	}
+	if len(c.Hosts) == 0 || (rel.Binaries[c.Platform] == "" && !rel.ManifestOnly()) {
+		return errors.New("the release has nothing to pass on")
+	}
+	return h.CanCarry()
 }
 
 // adopt clears the other releases staged here that are not being installed: one deploy at a time, the newest. A binary one of them already has, if it is
 // the one this release names, moves over, so asking again after an expiry sends nothing twice.
-func (h *Host) adopt(dir string, rel trust.Release) bool {
-	have := false
+func (h *Host) adopt(dir string, rel trust.Release, carry *Carry) {
+	want := map[string]string{fileBinary: h.Platform}
+	if carry != nil {
+		want[fileCarried] = carry.Platform
+	}
 	others, _ := filepath.Glob(filepath.Join(h.stages(), stagePrefix+"*"))
 	for _, o := range others {
 		if o == dir {
@@ -231,29 +263,51 @@ func (h *Host) adopt(dir string, rel trust.Release) bool {
 			if h.statusOf(o).State == StateRunning {
 				continue
 			}
-		} else if !have && !rel.ManifestOnly() && rel.CheckBinary(filepath.Join(o, fileBinary), h.Platform) == nil {
-			have = os.Rename(filepath.Join(o, fileBinary), filepath.Join(dir, fileBinary)) == nil
+		} else if !rel.ManifestOnly() {
+			for file, platform := range want {
+				if !exists(filepath.Join(dir, file)) && rel.CheckBinary(filepath.Join(o, file), platform) == nil {
+					_ = os.Rename(filepath.Join(o, file), filepath.Join(dir, file)) // when it fails the binary is sent again
+				}
+			}
 		}
 		os.RemoveAll(o)
 	}
-	return have
 }
 
 // TakeBinary stores a staged release's binary, if it is the one the release was signed for.
 func (h *Host) TakeBinary(id string, body io.Reader) error {
+	return h.take(id, fileBinary, func(string) (string, error) { return h.Platform, nil }, body)
+}
+
+// TakeCarried stores the binary a courier passes on, if it is the one the release was signed for.
+func (h *Host) TakeCarried(id string, body io.Reader) error {
+	return h.take(id, fileCarried, func(dir string) (string, error) {
+		c, err := readCarry(dir)
+		if err != nil {
+			return "", refuse(http.StatusConflict, "%s was not asked to pass this release on", h.Self)
+		}
+		return c.Platform, nil
+	}, body)
+}
+
+func (h *Host) take(id, file string, platformOf func(dir string) (string, error), body io.Reader) error {
 	h.mu.Lock()
 	dir, err := h.stage(id)
 	var rel trust.Release
+	var platform string
 	if err == nil {
 		rel, err = readRelease(dir)
+	}
+	if err == nil {
+		platform, err = platformOf(dir)
 	}
 	h.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	want := rel.Binaries[h.Platform]
+	want := rel.Binaries[platform]
 	if want == "" {
-		return refuse(http.StatusConflict, "the release has no binary for %s", h.Platform)
+		return refuse(http.StatusConflict, "the release has no binary for %s", platform)
 	}
 	f, err := os.CreateTemp(dir, "upload-")
 	if err != nil {
@@ -279,7 +333,7 @@ func (h *Host) TakeBinary(id string, body io.Reader) error {
 	if err := os.Chmod(f.Name(), 0o700); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, fileBinary))
+	return os.Rename(f.Name(), filepath.Join(dir, file))
 }
 
 // Approve takes the owner's approval of a staged release. Every check is made here, on this host's own pinned keys and clock: who carried it proves nothing.
@@ -327,6 +381,11 @@ func (h *Host) Approve(id string, a trust.Approval) (Status, error) {
 	}
 	if err := h.newer(s.Release); err != nil {
 		return Status{}, err
+	}
+	if exists(filepath.Join(dir, fileCarry)) { // kept apart from the stage, which the next deploy clears
+		if err := h.keepForOthers(dir, s.Release, man, sig, now); err != nil {
+			return Status{}, fmt.Errorf("keeping the release for the hosts it is passed on to: %w", err)
+		}
 	}
 	// The floor first: from here on this statement is used up, whatever happens next.
 	if err := h.setFloor(s.Release); err != nil {
@@ -385,11 +444,18 @@ func (h *Host) Install(ctx context.Context, id string) (Status, error) {
 	if _, err := trust.VerifyManifest(man, sig, keys, now); err != nil {
 		return st, refuse(http.StatusForbidden, "%v", err)
 	}
-	if s.Release.ManifestOnly() {
+	return h.launch(ctx, dir, s.Release, now)
+}
+
+// launch unpacks a release that is checked and approved, and starts its installer.
+func (h *Host) launch(ctx context.Context, dir string, rel trust.Release, now time.Time) (Status, error) {
+	st := h.statusOf(dir)
+	var err error
+	if rel.ManifestOnly() {
 		err = Unpack(dir, h.Self)
 	} else {
 		bin := filepath.Join(dir, fileBinary)
-		if err := s.Release.CheckBinary(bin, h.Platform); err != nil {
+		if err := rel.CheckBinary(bin, h.Platform); err != nil {
 			return st, refuse(http.StatusConflict, "%v", err)
 		}
 		uctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -406,13 +472,13 @@ func (h *Host) Install(ctx context.Context, id string) (Status, error) {
 	if err := os.WriteFile(started, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		return st, err
 	}
-	if err := h.Start(ctx, id, dir); errors.Is(err, errMayRun) {
+	if err := h.Start(ctx, rel.ID, dir); errors.Is(err, errMayRun) {
 		log.Printf("release: %v", err) // run-install.sh says so when it does; until then, and if it never does, this counts as started
 	} else if err != nil {
 		os.Remove(started)
 		return st, fmt.Errorf("the install could not be started, and nothing was changed: %w", err)
 	}
-	log.Printf("release: installing %s (%s)", s.Release.Version, trust.ShortDigest(s.Statement))
+	log.Printf("release: installing %s (%s)", rel.Version, trust.ShortDigest(rel.Bytes()))
 	return h.statusOf(dir), nil
 }
 

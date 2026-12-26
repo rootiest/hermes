@@ -236,11 +236,35 @@ install_local() {
   fi
 }
 
-# -a: everything from here is the release's own signatures and Hermes's API (docs/passkey-deploys.md).
 PLATFORM=$(go env GOOS)/$(go env GOARCH)
+HAOS_ARCH=${HERMES_HAOS_ARCH:-arm64}
+# platform HOST: the host's platform from the table (- for the usual systemd service)
+platform() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$1 == h { print ($7 == "" ? "-" : $7) }'; }
+
+# A Home Assistant OS host runs a build for its own architecture (a Raspberry Pi: arm64), built here beside the usual one.
+haos_hosts=()
+for h in "${want[@]}"; do [ "$(platform "$h")" != haos ] || haos_hosts+=("$h"); done
+BIN_HAOS="" SHA256_HAOS=""
+if [ ${#haos_hosts[@]} -gt 0 ] && [ "$MANIFEST_ONLY" != 1 ]; then
+  if [ "linux/$HAOS_ARCH" = "$PLATFORM" ]; then # a release has one binary for each platform
+    BIN_HAOS=$BIN
+  else
+    BIN_HAOS=bin/hermes-linux-$HAOS_ARCH
+    CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_HAOS" ./cmd/hermes
+  fi
+  SHA256_HAOS=$(sha256sum "$BIN_HAOS" | cut -d' ' -f1)
+  echo "deploy: hermes $VERSION for $HAOS_ARCH (sha256 ${SHA256_HAOS:0:12}...) for the Home Assistant OS add-on on: ${haos_hosts[*]}"
+fi
+
+# -a: everything from here is the release's own signatures and Hermes's API (docs/passkey-deploys.md).
 if [ "$APPROVE" = 1 ]; then
   args=(--manifest "$MANIFEST" --source "$from_manifest")
-  if [ "$MANIFEST_ONLY" != 1 ]; then args+=(--version "$VERSION" --binary "$PLATFORM=$BIN" --repo "$PWD" --source "$from_hermes"); fi
+  if [ "$MANIFEST_ONLY" != 1 ]; then
+    args+=(--version "$VERSION" --binary "$PLATFORM=$BIN" --repo "$PWD" --source "$from_hermes")
+    # the couriers pass it on to a Home Assistant OS host (docs/haos.md)
+    [ -z "$BIN_HAOS" ] || args+=(--haos-platform "linux/$HAOS_ARCH")
+    [ -z "$BIN_HAOS" ] || [ "$BIN_HAOS" = "$BIN" ] || args+=(--binary "linux/$HAOS_ARCH=$BIN_HAOS")
+  fi
   if [ "$DRY" = 1 ]; then args+=(--dry-run); fi
   args+=("${notify[@]+"${notify[@]}"}")
   # In the background, so that a signal to this script reaches it: it then takes the release back from the hosts and the page before it ends.
@@ -262,9 +286,6 @@ SSH=${DEPLOY_SSH:-ssh}
 SCP=${DEPLOY_SCP:-scp}
 DEPLOY_USER=${HERMES_DEPLOY_USER:-rootiest}
 HAOS_USER=${HERMES_HAOS_USER:-root}
-HAOS_ARCH=${HERMES_HAOS_ARCH:-arm64}
-# platform HOST: the host's platform from the table (- for the usual systemd service)
-platform() { printf '%s\n' "$table" | awk -F'\t' -v h="$1" '$1 == h { print ($7 == "" ? "-" : $7) }'; }
 # host_opts HOST: sets SSH_OPTS for reaching HOST (as the deploy user, or as root in a Home Assistant OS host's SSH add-on)
 host_opts() {
   local user=$DEPLOY_USER
@@ -274,21 +295,6 @@ host_opts() {
 # -o: the owner's keys from an agent session, over connections of this deploy's own (deploy/owner-ssh.sh)
 [ "$AS_OWNER" != 1 ] || owner_ssh_begin
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o "User=$DEPLOY_USER" ${OWNER_SSH_OPTS[@]+"${OWNER_SSH_OPTS[@]}"})
-
-# A Home Assistant OS host runs a build for its own architecture (a Raspberry Pi: arm64), built here beside the usual one.
-haos_hosts=()
-for h in "${want[@]}"; do [ "$(platform "$h")" != haos ] || haos_hosts+=("$h"); done
-BIN_HAOS="" SHA256_HAOS=""
-if [ ${#haos_hosts[@]} -gt 0 ] && [ "$MANIFEST_ONLY" != 1 ]; then
-  if [ "linux/$HAOS_ARCH" = "$PLATFORM" ]; then # a release has one binary for each platform
-    BIN_HAOS=$BIN
-  else
-    BIN_HAOS=bin/hermes-linux-$HAOS_ARCH
-    CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_HAOS" ./cmd/hermes
-  fi
-  SHA256_HAOS=$(sha256sum "$BIN_HAOS" | cut -d' ' -f1)
-  echo "deploy: hermes $VERSION for $HAOS_ARCH (sha256 ${SHA256_HAOS:0:12}...) for the Home Assistant OS add-on on: ${haos_hosts[*]}"
-fi
 
 # fingerprint FILE: the SHA256 fingerprint of a public key file, empty if it is not one.
 fingerprint() { ssh-keygen -lf "$1" 2>/dev/null | awk '{print $2}' | head -1; }

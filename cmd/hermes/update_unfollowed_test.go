@@ -13,9 +13,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/selffence"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
@@ -235,5 +238,36 @@ func TestOnlyTheGroupsBackupsReadItsMoves(t *testing.T) {
 	mv, err := movesOf(r.m, "atlas", open)(context.Background(), "heracles", "a")
 	if err != nil || !slices.Equal(mv, []api.SyncMove{{Service: "gitea", Compose: "gitea", From: giteaOld, To: giteaNew}}) {
 		t.Errorf("%+v %v", mv, err)
+	}
+}
+
+// A home whose self-fence has stopped its copies updates nothing, and asks no backup to follow: it cannot tell whether the group moved, and an
+// update would start what the self-fence stopped.
+func TestASelfFencedHomeUpdatesNothing(t *testing.T) {
+	r := newFollowRig(t)
+	ctx := context.Background()
+	if err := r.db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "atlas", Epoch: 1, Since: time.Now().Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := noteUnfollowed(ctx, r.db, "a", r.item, []string{"heracles"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := homeProblems(ctx, "a", "atlas", r.db); len(p) != 0 {
+		t.Fatalf("at home: %q", p)
+	}
+	rec := selfFenceRecord{State: selffence.State{Fenced: true, From: time.Now()}}
+	if err := writeSelfFence(selfFencePath("a"), rec); err != nil {
+		t.Fatal(err)
+	}
+	if p := homeProblems(ctx, "a", "atlas", r.db); len(p) != 0 {
+		t.Errorf("a dry run stopped nothing: %q", p)
+	}
+	rec.Stopped = []fence.Copy{{Service: "gitea", Dir: "docker/gitea", Compose: "gitea"}}
+	if err := writeSelfFence(selfFencePath("a"), rec); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := updateHomeDB(ctx, r.m, "a", "atlas", r.db, nil, true, false, &out, &errb); code != 1 || !strings.Contains(errb.String(), "the self-fence has stopped gitea/gitea") || len(r.asked) != 0 {
+		t.Errorf("%d %q, asked %d times", code, errb.String(), len(r.asked))
 	}
 }

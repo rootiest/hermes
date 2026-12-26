@@ -172,6 +172,15 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		if stopBefore(ctx, items[0].Service+" (group "+group+")", stderr) {
 			return 1
 		}
+		// planning and the updates before this one take minutes: the group may have moved, or this home been cut off, since the checks above
+		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
+			why := "not now: " + strings.Join(problems, "; ")
+			fmt.Fprintf(stderr, "hermes: group %s: %s: %s\n", group, labels(items), why)
+			for _, it := range items {
+				reportOf(ctx).outcome(group, it, updRefused, why)
+			}
+			return 1
+		}
 		win.cover(u.BudgetAll(items, len(g.Backups) > 0))
 		id := "update-" + group + "-" + items[0].Service + "-" + time.Now().UTC().Format("20060102T150405")
 		switch c := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); c {
@@ -743,7 +752,7 @@ func servedElsewhere(ctx context.Context, group, self string, db *state.DB) (str
 }
 
 // homeProblems are the reasons the home must not update now: the kill switch, a group that is promoted (the backup serves: the home's copies are
-// stopped), a plan of the group running here (a receive), or one that failed and needs a person.
+// stopped), a home whose self-fence has stopped them, a plan of the group running here (a receive), or one that failed and needs a person.
 func homeProblems(ctx context.Context, group, self string, db *state.DB) []string {
 	var p []string
 	if _, err := os.Stat(defaultKillSwitch()); err == nil {
@@ -753,6 +762,12 @@ func homeProblems(ctx context.Context, group, self string, db *state.DB) []strin
 		p = append(p, err.Error())
 	} else if owner != "" {
 		p = append(p, "the group is promoted ("+owner+" serves it): fail it back first")
+	}
+	// what the self-fence stopped is its own to start: an update would start it on a home that cannot tell whether the group moved
+	if rec, err := readSelfFence(selfFencePath(group)); err != nil {
+		p = append(p, "the self-fence's record: "+err.Error())
+	} else if rec.State.Fenced && len(rec.Stopped) > 0 {
+		p = append(p, "the self-fence has stopped "+copyList(rec.Stopped)+": this home was cut off")
 	}
 	if run, err := db.RunningPlan(ctx, group); err != nil {
 		p = append(p, err.Error())

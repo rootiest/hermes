@@ -429,7 +429,7 @@ home:
   `health.tcp`: the port must accept a connection, at this host's tailnet address for `{host}` (the Portainer agent, whose image has no shell or
   HTTP client for a healthcheck and whose API answers only the Portainer server). It is the weakest of the three, "it listens", and is for a
   service that offers nothing better.
-- *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while a plan of the group runs on the home (a
+- *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while the home's self-fence has stopped them, while a plan of the group runs on the home (a
   receive), or after one failed. An update a crash interrupted is carried on first, as it was planned (`~/.local/share/hermes/update-<group>.json`
   holds it until its plan ends). When another host serves the group by then, the home withdraws the update instead, wherever it was cut off, in its
   rollback too: the compose file and tags name the images from before again, the data archived before the update is back (what was there is moved

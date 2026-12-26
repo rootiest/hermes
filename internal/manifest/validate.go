@@ -457,6 +457,11 @@ func (m *Manifest) Validate() error {
 			}
 		}
 		validateUpdateArchive(where+".update."+UpdateArchiveKey, s, add)
+		for i, p := range s.Update.NoArchive {
+			if p == "" || p == "." || p == "/" || path.Clean(p) != p || strings.HasPrefix(p, "../") {
+				add(fmt.Sprintf("%s.update.%s[%d]", where, UpdateNoArchiveKey, i), "must be a clean path (under the home directory, or absolute) or a Docker volume's name, got %q", p)
+			}
+		}
 	}
 	// one copier per old pull: the services it fills are installed by Hermes all together, or none
 	for _, stamp := range sortedKeys(byPull) {

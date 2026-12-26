@@ -45,9 +45,10 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 			NetworkMode string                     `json:"network_mode"`
 			Networks    map[string]json.RawMessage `json:"networks"`
 			Volumes     []struct {
-				Type   string `json:"type"`
-				Source string `json:"source"`
-				Target string `json:"target"`
+				Type     string `json:"type"`
+				Source   string `json:"source"`
+				Target   string `json:"target"`
+				ReadOnly bool   `json:"read_only"`
 			} `json:"volumes"`
 		} `json:"services"`
 		Networks map[string]struct {
@@ -75,7 +76,7 @@ func ParseComposeJSON(b []byte) (Compose, error) {
 		}
 		sort.Strings(cs.Networks)
 		for _, v := range s.Volumes {
-			cs.Volumes = append(cs.Volumes, ComposeVolume{Type: v.Type, Source: v.Source, Target: v.Target})
+			cs.Volumes = append(cs.Volumes, ComposeVolume{Type: v.Type, Source: v.Source, Target: v.Target, ReadOnly: v.ReadOnly})
 		}
 		c.Services[name] = cs
 	}

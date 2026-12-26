@@ -120,8 +120,11 @@ type ComposeService struct {
 }
 
 // ComposeVolume is one mount of a compose service: Type "bind" (Source an absolute host path), "volume" (Source a volume's name, "" for an
-// anonymous one) or another compose type; Target is the path inside the container.
-type ComposeVolume struct{ Type, Source, Target string }
+// anonymous one) or another compose type; Target is the path inside the container, ReadOnly that the container cannot write to it.
+type ComposeVolume struct {
+	Type, Source, Target string
+	ReadOnly             bool
+}
 
 // ComposeBuild is a service's build: the context directory (absolute) and the Dockerfile in it.
 type ComposeBuild struct{ Context, Dockerfile string }

@@ -1068,3 +1068,22 @@ func TestDeployOrder(t *testing.T) {
 		}
 	}
 }
+
+// update.no_archive names the data an update leaves without a copy on purpose; the ranges beside it stay what they were.
+func TestUpdateNoArchive(t *testing.T) {
+	u := parse(t, base+"    update: {default: patch, no_archive: [docker/svc/cache, /srv/media, model-cache]}\n")
+	if r := u.Services["svc"].Update; r.For("svc") != "patch" || len(r.ByCompose) != 0 || !slices.Equal(r.NoArchive, []string{"docker/svc/cache", "/srv/media", "model-cache"}) {
+		t.Errorf("%+v", r)
+	}
+	if err := u.Validate(); err != nil {
+		t.Error(err)
+	}
+	for _, bad := range []string{`""`, "../x", "/", "docker/svc/", "."} {
+		if err := parse(t, base+"    update: {no_archive: ["+bad+"]}\n").Validate(); err == nil || !strings.Contains(err.Error(), "update.no_archive[0]") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	if _, err := Parse(strings.NewReader(base + "    update: {no_archive: {a: b}}\n")); err == nil || !strings.Contains(err.Error(), "list of folders") {
+		t.Errorf("%v", err)
+	}
+}

@@ -396,6 +396,20 @@ The `files` entry's `exclude` is not applied to the archive by itself: the rollb
 archive in its place, so what the archive left out (Gitea's `ssh` host keys, its queues) would be gone after a rollback, not kept. Name what to
 keep in `archive` instead.
 
+**Data an update keeps no copy of.** A rollback restores what the update archived and nothing else. The plan, the update task's digest and the weekly
+digest name each service whose image has read-write data the archive does not hold: a bind mount (but for the host's own folders, as `/` or the
+Docker socket) or a Docker volume. This is a warning and holds no update. A mount of which `data` or `archive` names a part is not reported, since
+the manifest then says what in it is the data. Answer it with a `data` entry, which has the update archive the folder; with `read_only` in the
+compose file when the service only reads it; or, when no copy is meant (a cache, a media library), with `no_archive`:
+
+```yaml
+  searxng:
+    update: {default: patch, no_archive: [docker/searxng/cache]}
+```
+
+Each entry is a folder relative to the home directory (what is in it is covered too), an absolute path outside it, or a Docker volume's name (for
+an anonymous volume, where it is mounted). It needs a Hermes that knows the field on every host first.
+
 In a failover group the home moves its compose file's tag only when every backup's compose file names the same image and can move with it; each backup moves its own as it follows the update (otherwise the plan says `NOFOLLOW`).
 
 `changelog` is where the service's release notes are, an http(s) URL in which `{version}` is replaced with a version's tag. The plan links each

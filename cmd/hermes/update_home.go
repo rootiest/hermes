@@ -374,6 +374,10 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	if len(paths) > 0 {
 		before = "its data from before: " + u.Archive(p.ID)
 	}
+	for _, l := range notKept(items) {
+		fmt.Fprintf(stdout, "  keeps no copy of %s: a rollback could not put it back\n", l.paths)
+		before += "; no copy was kept of " + l.paths
+	}
 	res, err := runner.Run(ctx, u.PlanForAll(p.ID, items))
 	if err != nil {
 		end := updFailed
@@ -787,6 +791,7 @@ func homePlanner(m *manifest.Manifest, group, self, home string) *update.HomePla
 		HealthTCP:  healthTCP(m, self),
 		Paths:      func(s string) []string { return failback.ServiceArchivePaths(m, group, s) },
 		Archive:    func(s string) []string { return m.Services[s].Update.Archive },
+		NoArchive:  func(s string) []string { return m.Services[s].Update.NoArchive },
 		Compose:    standby.ComposeCLI, HomeDir: home,
 	}
 	withVersions(h, m)
@@ -1032,6 +1037,14 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 		}
 		tw.Flush()
 	}
+	if lines := notKept(p.Items); len(lines) > 0 {
+		fmt.Fprintf(w, "\nread-write data an update keeps no copy of, so a rollback could not put it back (name it under data, or under update.no_archive when that is meant):\n")
+		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		for _, l := range lines {
+			fmt.Fprintf(tw, "  %s\t%s\n", l.service, l.paths)
+		}
+		tw.Flush()
+	}
 	parts := []string{fmt.Sprintf("%d to update", p.Count(update.HomeUpdate)), fmt.Sprintf("%d current", p.Count(update.HomeCurrent))}
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
@@ -1069,6 +1082,30 @@ func archiveLines(items []update.HomeItem) []string {
 			what += "\t(update.archive)"
 		}
 		out = append(out, "  "+b[0].Service+"\t"+what)
+	}
+	return out
+}
+
+// serviceData is a service and the data of it an update keeps no copy of.
+type serviceData struct{ service, paths string }
+
+// notKept is what the updates of the items keep no copy of (update.HomeItem.NotKept), one line per service.
+func notKept(items []update.HomeItem) []serviceData {
+	var order []string
+	by := map[string][]string{}
+	for _, it := range items {
+		for _, p := range it.NotKept {
+			if len(by[it.Service]) == 0 {
+				order = append(order, it.Service)
+			}
+			if !slices.Contains(by[it.Service], p) {
+				by[it.Service] = append(by[it.Service], p)
+			}
+		}
+	}
+	var out []serviceData
+	for _, s := range order {
+		out = append(out, serviceData{s, strings.Join(by[s], ", ")})
 	}
 	return out
 }

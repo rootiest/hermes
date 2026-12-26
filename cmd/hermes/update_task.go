@@ -144,7 +144,7 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 	}
 	t.planR, t.applyR = rep, nil
 	var p tasks.Plan
-	held, newer := 0, 0
+	held, newer, bare := 0, 0, 0
 	resumed := map[string]bool{}
 	for _, u := range rep.Interrupted { // carried on first, so they are items even when nothing else has an update
 		for _, it := range u.Pending.all() {
@@ -161,6 +161,7 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 		}
 	}
 	for _, hp := range rep.Plans {
+		bare += len(notKept(hp.Items))
 		for _, it := range hp.Items {
 			newer += len(it.Newer)
 			switch {
@@ -178,6 +179,9 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 	}
 	if newer > 0 {
 		note = append(note, fmt.Sprintf("%d newer versions not taken", newer))
+	}
+	if bare > 0 {
+		note = append(note, fmt.Sprintf("%d services with data an update keeps no copy of", bare))
 	}
 	note = append(note, rep.Notes...)
 	p.Note = strings.Join(note, "; ")
@@ -250,7 +254,10 @@ type digestLine struct {
 
 // The digest's sections, in the order it shows them.
 var digestSections = []string{"Rolled back", "Failed, needs a person", "Updated", "Would update (dry run)", "Not updated now", "Held by a check",
-	"Newer versions outside the range"}
+	secNotKept, "Newer versions outside the range"}
+
+// secNotKept is the section of the services whose data an update keeps no copy of: said before one of them has to be rolled back.
+const secNotKept = "No copy kept of some data"
 
 // Report sends the digest of a scheduled run (a run by hand prints its own plan). The lines said once each are remembered only once the digest
 // went out, so a digest that could not be sent says them again next time.
@@ -339,6 +346,9 @@ func (t *updateTask) digestLines(run state.Run) ([]digestLine, map[string]bool) 
 		}
 	}
 	for _, hp := range t.planR.Plans {
+		for _, l := range notKept(hp.Items) {
+			once(secNotKept, "notkept:"+l.service+":"+l.paths, fmt.Sprintf("%s: an update keeps no copy of %s, so a rollback could not put it back", l.service, l.paths))
+		}
 		for _, it := range hp.Items {
 			label := itemLabel(it)
 			if it.Action != update.HomeUpdate && it.Action != update.HomeCurrent && it.Action != update.HomePair && it.Candidate != "" && it.InRange {
@@ -375,7 +385,7 @@ func (t *updateTask) digestHead(run state.Run, lines []digestLine) (string, stri
 	}
 	var parts []string
 	for _, c := range []struct{ section, what string }{{"Updated", "updated"}, {"Rolled back", "rolled back"}, {"Failed, needs a person", "failed"},
-		{"Would update (dry run)", "would update"}, {"Held by a check", "held"}, {"Newer versions outside the range", "newer"}} {
+		{"Would update (dry run)", "would update"}, {"Held by a check", "held"}, {secNotKept, "without a copy of all data"}, {"Newer versions outside the range", "newer"}} {
 		if n := count[c.section]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}
@@ -423,14 +433,14 @@ func digestText(lines []digestLine) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// saveHeld keeps what a check holds and the newer versions for the weekly digest (digest.History.Held). A run that could not plan keeps the last ones.
+// saveHeld keeps what a check holds, the data an update keeps no copy of and the newer versions for the weekly digest (digest.History.Held). A run that could not plan keeps the last ones.
 func (t *updateTask) saveHeld(ctx context.Context, lines []digestLine) {
 	if t.db == nil || t.planR == nil {
 		return
 	}
 	held := []string{}
 	for _, l := range lines {
-		if l.section == "Held by a check" || l.section == "Newer versions outside the range" {
+		if l.section == "Held by a check" || l.section == secNotKept || l.section == "Newer versions outside the range" {
 			held = append(held, l.text)
 		}
 	}

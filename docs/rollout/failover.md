@@ -315,6 +315,10 @@ home:
   compared with the image that runs, `CURRENT` "the compose file pins the image that runs", or `UPDATE` when the compose file names another one.
   A rollback of such an update restores the data, but compose starts the pinned image again: name the old one in the compose file to go back
   (#256). An update that moves the compose file to a newer tag itself (#277, "Newer versions", below) keeps the file and puts it back.
+- *Data without a copy.* The plan lists the read-write data of each service that an update keeps no copy of, for a service that is current too, so
+  that it is known before a rollback needs it. It warns and does not hold, unlike `NOBACKUP`: a database always has data a new version migrates, while a
+  writable mount may as well be a cache, and holding each would stop those services' updates, fixes included, the night this came.
+  `update.no_archive` says it is meant ([manifest.md](../manifest.md#updates)).
 - *`version_lock`.* A lock on a tag (`gitea/gitea:28`) holds the service: it is updated within that tag only when named with `--service`. A lock on
   a digest (`repository@sha256:...`) is the target: the home converges on it (`UPDATE` when it runs another image, `CURRENT` "at its version_lock"),
   whatever the tag points at, and the registry is not asked; the standby then follows as for any update. A lock that names another image than

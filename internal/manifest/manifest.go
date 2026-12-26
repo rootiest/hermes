@@ -201,10 +201,16 @@ type UpdateRange struct {
 	// docker/gitea/data/gitea/conf]}`): for a service whose data folder is large and mostly left alone by a new version (Gitea's repositories),
 	// where archiving it whole keeps the service down for minutes. A database in its compose project is still archived with it (hermes #349).
 	Archive []string
+	// NoArchive is the read-write data an update leaves without a copy on purpose (`no_archive: [docker/searxng/cache]`): folders relative to the
+	// home directory, other paths absolute, or Docker volumes by name. Without it the plan says that a rollback could not put them back.
+	NoArchive []string
 }
 
-// UpdateArchiveKey is the key of the update map that holds Archive.
-const UpdateArchiveKey = "archive"
+// UpdateArchiveKey and UpdateNoArchiveKey are the keys of the update map that hold Archive and NoArchive.
+const (
+	UpdateArchiveKey   = "archive"
+	UpdateNoArchiveKey = "no_archive"
+)
 
 // UnmarshalYAML reads a plain range, or a map of compose services (and default) to ranges, with the archive list under UpdateArchiveKey.
 func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
@@ -223,6 +229,12 @@ func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
 			}
 			if u.Archive == nil {
 				u.Archive = []string{}
+			}
+			continue
+		}
+		if k == UpdateNoArchiveKey {
+			if err := v.Decode(&u.NoArchive); err != nil {
+				return fmt.Errorf("update.%s is a list of folders and Docker volumes: %w", UpdateNoArchiveKey, err)
 			}
 			continue
 		}

@@ -342,7 +342,7 @@ func TestAHostSaysWhichGroupsItDecides(t *testing.T) {
 	if got := lines("heracles", time.Minute); got != "" {
 		t.Errorf("Hermes has just started: %q", got)
 	}
-	if got := lines("heracles", 10*time.Minute); !strings.Contains(got, "does not run here") {
+	if got := lines("heracles", 10*time.Minute); !strings.Contains(got, "failover c has no decider running here") {
 		t.Errorf("and it stays so: %q", got)
 	}
 	db.SaveShadow(ctx, failover.LiveStateKey("c"), []byte("{}"), now.Add(-time.Minute))
@@ -358,7 +358,7 @@ func TestAHostSaysWhichGroupsItDecides(t *testing.T) {
 	if _, err := decidedHere(ctx, m, "heracles", db, now); err == nil {
 		t.Error("a takeover file that cannot be read is not none")
 	}
-	if got := lines("heracles", time.Hour); !strings.Contains(got, "cannot be read") {
+	if got := lines("heracles", time.Hour); !strings.HasPrefix(got, "failover c ") || !strings.Contains(got, "cannot be read") {
 		t.Errorf("%q", got)
 	}
 }

@@ -45,6 +45,7 @@ standby copies of group B or of a drill group on the same host (2026-10-23: `Con
 | `notifications daemon off: ...`, `notifications reload failed: ...`, `dns <target> ...`, `failover <group> ...` | a background loop or prerequisite in the daemon failed (configuration errors at once, network errors after 10 minutes; cleared when it works again) |
 | `failover <g> is not taken over: ...` | on the group's first decider: `hermes failover takeover <g>` was not run here (or was undone), so the next decider decides it, or nobody |
 | `failover <g> has no decider running here, ...` | on the first decider, taken over: no run of the live decider ended in the last 3 minutes (said from 6 minutes after Hermes starts) |
+| `failover <g> has a takeover file that cannot be read: ...` | on the first decider: whether the group is taken over here cannot be told, so nothing decides it here |
 | `report heartbeat stale (...)` | no successful scan for five minutes (and then nothing else is said) |
 
 A host in a [maintenance window](maintenance.md) reports its problems here exactly as before: this page says what is wrong, not whether anyone minds.

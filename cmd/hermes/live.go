@@ -75,7 +75,7 @@ func deciderProblems(m *manifest.Manifest, self string, db *state.DB, started ti
 			_, on, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), name))
 			switch {
 			case err != nil:
-				out = append(out, fmt.Sprintf("failover group %s: its takeover file cannot be read: %v", name, err))
+				out = append(out, fmt.Sprintf("failover %s has a takeover file that cannot be read: %v", name, err))
 			case !on:
 				out = append(out, fmt.Sprintf("failover %s is not taken over: %s decides it first and does not (hermes failover takeover %s)", name, self, name))
 			case derr == nil && !slices.Contains(decided, name) && now().Sub(started) > 2*failover.DecidingFor:

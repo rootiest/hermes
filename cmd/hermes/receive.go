@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -41,6 +42,9 @@ type receiver struct {
 	client  *http.Client
 	sign    func(req *http.Request, body []byte, target string) error // the reads of the backup's lent copies; nil: no host key
 	logf    func(string, ...any)
+	// earlier says what a step cut short by a restart of Hermes still has at work here (earlierHelper); nil: not asked.
+	earlier func(context.Context) error
+	plans   sync.WaitGroup // those running in this process
 	// build is failback.ReceivePlan unless a test sets it
 	build func(failback.Receive, string) (executor.Plan, error)
 
@@ -72,11 +76,30 @@ func startReceiver(ctx context.Context, m *manifest.Manifest, self, home string)
 		return nil, func() {}
 	}
 	killed := func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }
+	ctx, cancel := context.WithCancel(ctx)
 	r := &receiver{ctx: ctx, m: m, self: self, home: home, dataDir: dataDir(), bin: bin, db: db, logf: log.Printf,
 		runner: &executor.Runner{DB: db, KillSwitch: killed, Logf: log.Printf},
 		steps:  &executor.Steps{Home: home, Compose: executor.DockerCompose{}, Health: executor.DockerHealth, Root: executor.DockerRoot{}},
-		client: &http.Client{Timeout: 10 * time.Minute}, sign: replicaSigner(m, self)}
-	return r, func() { db.Close() }
+		client: &http.Client{Timeout: 10 * time.Minute}, sign: replicaSigner(m, self), earlier: earlierHelper(dockeract.New(dockeract.DefaultSocket), time.Now())}
+	// a stopping Hermes ends the step it is on, and finishes an undo that has begun
+	return r, func() { cancel(); r.plans.Wait(); db.Close() }
+}
+
+// earlierHelper is an error while a helper container from before started, when this Hermes began, still runs. Docker does not end it with the Hermes that
+// started it, and the step it does must not be done again beside it.
+func earlierHelper(d dockeract.API, started time.Time) func(context.Context) error {
+	return func(ctx context.Context) error {
+		cts, err := d.Containers(ctx)
+		if err != nil {
+			return err
+		}
+		for _, c := range cts {
+			if c.State == "running" && strings.HasPrefix(c.Name, executor.HelperPrefix) && c.Created.Before(started) {
+				return fmt.Errorf("the helper container %s, from before Hermes started, is still at work", c.Name)
+			}
+		}
+		return nil
+	}
 }
 
 // allowedCaller checks that this host is group's home and caller one of its backups.
@@ -159,8 +182,14 @@ func (r *receiver) start(id, why string, build func() (executor.Plan, error), do
 			return api.ReceiveStatus{}, err
 		}
 		r.logf("hermes: receive: %s (%s)", why, id)
+		r.plans.Add(1)
 		go func() {
-			res, err := r.runner.Run(r.ctx, p)
+			defer r.plans.Done()
+			var res executor.Result
+			err := r.clear(id)
+			if err == nil {
+				res, err = r.runner.Run(r.ctx, p)
+			}
 			switch {
 			case err != nil:
 				r.logf("hermes: receive %s did not start: %v", id, err)
@@ -181,6 +210,17 @@ func (r *receiver) start(id, why string, build func() (executor.Plan, error), do
 		}()
 	}
 	return r.status(id)
+}
+
+// clear says why the plan cannot be carried on yet: it was cut short, and what it had started is still at work. The backup asks again.
+func (r *receiver) clear(id string) error {
+	if r.earlier == nil {
+		return nil
+	}
+	if rec, err := r.db.GetPlan(r.ctx, id); err != nil || rec == nil || rec.Status != state.PlanRunning {
+		return err
+	}
+	return r.earlier(r.ctx)
 }
 
 // quiesceID is the id of the quiesce (or, with start, unquiesce) plan a backup asks for.

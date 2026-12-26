@@ -33,8 +33,15 @@ type Root interface {
 	Run(ctx context.Context, mounts []Mount, script string) error
 }
 
-// DockerRoot is `docker run --rm` of the helper image, named job-hermes-* (the catalog takes job-* containers for passing ones).
+// HelperPrefix starts the name of every helper container (the catalog takes job-* containers for passing ones).
+const HelperPrefix = "job-hermes-"
+
+// DockerRoot is `docker run --rm` of the helper image. Docker lets a container go on when the command that started it dies, so one whose context ends is
+// killed: a plan carried on would run its step again beside it. One that a crash of Hermes left goes on, and is waited for by its name (HelperPrefix).
 type DockerRoot struct{ Image string }
+
+// killWait is how long a helper container that is no longer wanted has to end.
+const killWait = 10 * time.Second
 
 // Run runs script with sh -c.
 func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) error {
@@ -44,7 +51,8 @@ func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) erro
 	}
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
-	args := []string{"run", "--rm", "--name", "job-hermes-" + hex.EncodeToString(b), "--network", "none"}
+	name := HelperPrefix + hex.EncodeToString(b)
+	args := []string{"run", "--rm", "--name", name, "--network", "none"}
 	for _, m := range mounts {
 		v := m.Host + ":" + m.Container
 		if m.ReadOnly {
@@ -54,6 +62,15 @@ func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) erro
 	}
 	args = append(args, image, "sh", "-c", script)
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Cancel = func() error {
+		kctx, cancel := context.WithTimeout(context.Background(), killWait)
+		defer cancel()
+		if exec.CommandContext(kctx, "docker", "kill", name).Run() == nil {
+			return nil // and the command ends with it
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.WaitDelay = killWait
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {

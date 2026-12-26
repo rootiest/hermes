@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -411,4 +412,84 @@ func (h *olderHome) Status(ctx context.Context, host, group, ref string) (api.Re
 		st.Status = state.PlanRunning
 	}
 	return st, err
+}
+
+// What a crash of Hermes left at work in a helper container is waited for: the receive is not carried on beside it. A new request does not wait.
+func TestAReceiveIsNotCarriedOnBesideWhatItLeftRunning(t *testing.T) {
+	ctx := context.Background()
+	gate := make(chan struct{})
+	close(gate)
+	r, _ := testReceiver(t, "atlas", gate)
+	started := time.Now()
+	docker := fakeContainers{cts: []dockeract.Container{
+		{Name: "job-hermes-1", State: "exited", Created: started.Add(-time.Hour)},
+		{Name: "job-hermes-2", State: "running", Created: started.Add(time.Minute)},
+		{Name: "gitea", State: "running", Created: started.Add(-time.Hour)}}}
+	if err := earlierHelper(docker, started)(ctx); err != nil {
+		t.Errorf("none is left: %v", err)
+	}
+	docker.cts = append(docker.cts, dockeract.Container{Name: "job-hermes-3", State: "running", Created: started.Add(-time.Minute)})
+	r.earlier = earlierHelper(docker, started)
+	r.Receive("a", "heracles", "f-1")
+	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "f-1"); return st.Status == state.PlanDone })
+	r.db.CreatePlan(ctx, state.Plan{ID: "a-receive-f-2", Group: "a", Kind: failback.KindReceive, Steps: []string{"wait"}, Created: time.Now()})
+	r.Receive("a", "heracles", "f-2")
+	r.plans.Wait()
+	if st, _ := r.Status("a", "heracles", "f-2"); st.Status != api.ReceiveInterrupted || !strings.Contains(st.Error, "job-hermes-3") {
+		t.Errorf("%+v", st)
+	}
+	docker.cts = docker.cts[:3]
+	r.earlier = earlierHelper(docker, started)
+	r.Receive("a", "heracles", "f-2")
+	waitFor(t, func() bool { st, _ := r.Status("a", "heracles", "f-2"); return st.Status == state.PlanDone })
+}
+
+// A stopping Hermes ends the step its receive is on, and waits for that and for an undo that has begun.
+func TestTheReceiverEndsWhatItRunsWhenHermesStops(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m, err := manifest.Parse(strings.NewReader(receiveManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, undoing := range []bool{false, true} {
+		r, end := startReceiver(context.Background(), m, "atlas", home)
+		began, undone := make(chan struct{}), false
+		r.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+			return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{
+				{Name: "stop", Do: func(context.Context) error { return nil }, Undo: func(context.Context) error {
+					close(began)
+					time.Sleep(50 * time.Millisecond)
+					undone = true
+					return nil
+				}},
+				{Name: "stage", Do: func(ctx context.Context) error {
+					if undoing {
+						return errors.New("no answer")
+					}
+					close(began)
+					<-ctx.Done()
+					return ctx.Err()
+				}}}}, nil
+		}
+		ref := map[bool]string{false: "f-1", true: "f-2"}[undoing]
+		if _, err := r.Receive("a", "heracles", ref); err != nil {
+			t.Fatal(err)
+		}
+		<-began
+		end()
+		db, err := state.Open(defaultStatePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := db.GetPlan(context.Background(), "a-receive-"+ref)
+		want := map[bool]string{false: state.PlanRunning, true: state.PlanUndone}[undoing]
+		if undone != undoing || rec == nil || rec.Status != want {
+			t.Errorf("undoing %v: undone %v, %+v", undoing, undone, rec)
+		}
+		if rec.Status == state.PlanRunning { // the next one may begin
+			_ = db.UpdatePlan(context.Background(), rec.ID, 0, state.PlanUndone, "", time.Now())
+		}
+		db.Close()
+	}
 }

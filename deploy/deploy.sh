@@ -250,7 +250,8 @@ if [ ${#haos_hosts[@]} -gt 0 ] && [ "$MANIFEST_ONLY" != 1 ]; then
     BIN_HAOS=$BIN
   else
     BIN_HAOS=bin/hermes-linux-$HAOS_ARCH
-    CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_HAOS" ./cmd/hermes
+    CGO_ENABLED=0 GOOS=linux GOARCH=$HAOS_ARCH go build -trimpath \
+      -ldflags "-s -w -X main.version=$VERSION -X main.changelog=$(deploy/changelog.sh | base64 -w0)" -o "$BIN_HAOS" ./cmd/hermes
   fi
   SHA256_HAOS=$(sha256sum "$BIN_HAOS" | cut -d' ' -f1)
   echo "deploy: hermes $VERSION for $HAOS_ARCH (sha256 ${SHA256_HAOS:0:12}...) for the Home Assistant OS add-on on: ${haos_hosts[*]}"

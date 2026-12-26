@@ -80,6 +80,13 @@ The add-on has no access to Docker or the Supervisor API, and asks for none.
 4. waits up to five minutes for `/healthz` on `127.0.0.1:<heartbeat_port>` to report the version and the manifest. A first build on a Raspberry
    Pi pulls its base image.
 
+5. asks Home Assistant to look at the add-on's version again (`homeassistant.update_entity` for `update.hermes_update`). Home Assistant does so only
+   every 15 minutes by itself, and until then offers an update that is already installed. If that does not work the install stands all the same.
+
+**Nothing has to be updated in Home Assistant.** The update it shows for Hermes while a deploy runs is that deploy. Its **changelog** lists the last 30
+merges, one section for each version. `deploy/changelog.sh` makes it from the git history when Hermes is built. It is inside the signed binary
+(`hermes release changelog`), and the installer puts it in `/addons/hermes/CHANGELOG.md`.
+
 If any of that fails, it puts back the add-on folder, the manifest pair and the version the Supervisor ran. A manifest-only deploy (`-M`) changes
 only the manifest pair and restarts the add-on. It does nothing when the add-on already runs that manifest.
 

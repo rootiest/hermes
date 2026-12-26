@@ -15,9 +15,10 @@ check() { # description, command...
   if "$@"; then ok "$d"; else bad "$d"; fi
 }
 
-for v in h1 h2; do
-  go build -o "$T/hermes-$v" -ldflags "-X main.version=$v" ./cmd/hermes
-done
+notes=$(printf '## h2\n\n- something new\n' | base64 -w0)
+go build -o "$T/hermes-h1" -ldflags "-X main.version=h1" ./cmd/hermes
+go build -o "$T/hermes-h2" -ldflags "-X main.version=h2 -X main.changelog=$notes" ./cmd/hermes
+unset SUPERVISOR_TOKEN
 cat > "$T/m1.yaml" <<'EOF'
 version: 1
 hosts:
@@ -51,6 +52,9 @@ EOF
 # curl: /healthz answers as the add-on runs: its installed version, with the manifest in its home, while started; $T/unhealthy makes it say no
 cat > "$T/bin/curl" <<EOF
 #!/bin/sh
+case "\$*" in
+  *homeassistant/update_entity*) { echo "\$*"; cat; } >> "$T/core.log"; [ ! -f "$T/core-fails" ]; exit ;;
+esac
 [ -f "$T/unhealthy" ] && exit 7
 [ "\$(cat "$T/sup/state" 2>/dev/null)" = started ] || exit 7
 m=\$(sha256sum "$T/home/.config/hermes/manifest.yaml" | cut -c1-12)
@@ -93,16 +97,23 @@ check "  it reports the manifest in use" grep -q "^install: hermes h1 reports ma
 
 # 3. update to a new version and manifest
 : > "$T/ha.log"
-out=$(run h2 "$T/m2.yaml") && r=0 || r=$?
+check "  a binary without a changelog leaves none" test ! -e "$T/addons/hermes/CHANGELOG.md"
+check "  and without the Supervisor's token Home Assistant is not asked" test ! -e "$T/core.log"
+out=$(SUPERVISOR_TOKEN=s3cret run h2 "$T/m2.yaml") && r=0 || r=$?
 check "an update succeeds" test "$r" = 0
+check "  Home Assistant is asked to look at the version again" grep -q 'update.hermes_update' "$T/core.log"
+check "  with the token on stdin, not on the command line" test "$(grep -c '^header = "Authorization: Bearer s3cret"$' "$T/core.log") $(grep -c s3cret "$T/core.log")" = "1 1"
+check "  the changelog from the binary is in the add-on's folder" test "$(head -1 "$T/addons/hermes/CHANGELOG.md")" = "## h2"
 check "  through ha apps update" grep -q '^apps update local_hermes' "$T/ha.log"
 check "  the add-on runs h2 on the new manifest" test "$(sup version)" = h2
 check "  the manifest is replaced, the old one kept" test "$(sum "$T/home/.config/hermes/manifest.yaml") $(sum "$T/home/.config/hermes/manifest.yaml.bak")" = "$(sum "$T/m2.yaml") $(sum "$T/m1.yaml")"
 
 # 4. the same release and manifest again: only a restart
 : > "$T/ha.log"
-out=$(run h2 "$T/m2.yaml") && r=0 || r=$?
+rm -f "$T/core.log"
+out=$(SUPERVISOR_TOKEN=s3cret run h2 "$T/m2.yaml") && r=0 || r=$?
 check "the same release again restarts it" test "$r" = 0
+check "  and Home Assistant has nothing to look at" test ! -e "$T/core.log"
 check "  without an update" bash -c "! grep -q 'apps update' '$T/ha.log' && grep -q '^apps restart' '$T/ha.log'"
 
 # 5. a manifest-only install of the manifest in use does nothing
@@ -118,10 +129,11 @@ check "a manifest-only install of another manifest succeeds" test "$r" = 0
 check "  it runs that manifest" grep -q "reports manifest $(sum "$T/m1.yaml") in use" <<<"$out"
 
 # 7. an update that never turns healthy is rolled back to the version and manifest before it
-touch "$T/unhealthy"
-out=$(run h1 "$T/m2.yaml") && r=0 || r=$?
-rm -f "$T/unhealthy"
+touch "$T/unhealthy" "$T/core-fails"
+out=$(SUPERVISOR_TOKEN=s3cret run h1 "$T/m2.yaml") && r=0 || r=$?
+rm -f "$T/unhealthy" "$T/core-fails"
 check "an unhealthy update fails" test "$r" != 0
+check "  Home Assistant is asked after a rollback too, and need not answer" grep -q 'Home Assistant was not told' <<<"$out"
 check "  it says it rolls back" grep -q 'install: rolling back' <<<"$out"
 check "  the add-on folder is back on h2" test "$("$T/addons/hermes/hermes" version)" = "hermes h2"
 check "  the Supervisor is back on h2" test "$(sup version)" = h2

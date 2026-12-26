@@ -145,6 +145,9 @@ func (e *shadowEffects) Promote() error { return e.act(KindPromote, "would promo
 
 func (e *shadowEffects) Failback() error { return e.act(KindFailback, "would fail back now") }
 
+// Abandon has nothing to undo: the shadow runs no plan.
+func (e *shadowEffects) Abandon(Kind) error { return nil }
+
 // act records the decision with the plan that would carry it out.
 func (e *shadowEffects) act(kind Kind, what string) error {
 	if e.s.Plan == nil {

@@ -13,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 const drillManifest = `version: 1
@@ -196,5 +198,64 @@ services:
 	}
 	if code := drillLastCopy(ctx, m, "c", "atlas", "drill-q-1", do(errors.New("no generation"), errors.New("unreachable")), &out, &errb); code != 1 || strings.Join(did, "|") != "last gitea|start the home|record the stop" {
 		t.Errorf("and if the home cannot be started: recorded for the live decider: %d %v", code, did)
+	}
+}
+
+// planRig is a group's plans on a state database of the test's, and a build of the plan the test gives.
+func planRig(t *testing.T) (groupPlans, func(...executor.Step) func(failback.Backup) (executor.Plan, error)) {
+	t.Helper()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	m, err := manifest.Parse(strings.NewReader(receiveManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return groupPlans{m: m, group: "a", self: "heracles", home: t.TempDir(), runner: &executor.Runner{DB: db}},
+		func(steps ...executor.Step) func(failback.Backup) (executor.Plan, error) {
+			return func(failback.Backup) (executor.Plan, error) {
+				return executor.Plan{Group: "a", Kind: failback.KindFailback, Steps: steps}, nil
+			}
+		}
+}
+
+func TestAPlanCutShortByAStopIsToldApartFromAFailure(t *testing.T) {
+	p, build := planRig(t)
+	ctx, stop := context.WithCancel(context.Background())
+	err := p.run(ctx, build(executor.Step{Name: "start", Do: func(ctx context.Context) error { stop(); return ctx.Err() }}))
+	if !errors.Is(err, failover.ErrStopped) {
+		t.Errorf("stopped: %v", err)
+	}
+	if err := p.run(context.Background(), build(executor.Step{Name: "start", Do: func(context.Context) error { return errors.New("no") }})); err == nil || errors.Is(err, failover.ErrStopped) {
+		t.Errorf("failed: %v", err)
+	}
+}
+
+func TestHowAPlanFailedIsToldToThePolicy(t *testing.T) {
+	no := func(context.Context) error { return errors.New("no") }
+	ok := func(context.Context) error { return nil }
+	p, build := planRig(t)
+	for name, c := range map[string]struct {
+		steps []executor.Step
+		want  error
+	}{
+		"undone":                      {[]executor.Step{{Name: "stop", Do: ok, Undo: ok}, {Name: "ask", Do: no}}, failover.ErrUndone},
+		"past the point of no return": {[]executor.Step{{Name: "ask", Do: ok, Commit: true}, {Name: "point", Do: no}}, failover.ErrHomeHasIt},
+		"the home began to serve":     {[]executor.Step{{Name: "ask it", Do: func(context.Context) error { return executor.NoReturn(errors.New("no")) }}}, failover.ErrHomeHasIt},
+		"its undo failed":             {[]executor.Step{{Name: "stop them", Do: ok, Undo: no}, {Name: "ask", Do: no}}, failover.ErrNotUndone},
+	} {
+		p.group = strings.ReplaceAll(name, " ", "-")
+		err := p.run(context.Background(), func(b failback.Backup) (executor.Plan, error) {
+			plan, err := build(c.steps...)(b)
+			plan.Group = p.group
+			return plan, err
+		})
+		for _, is := range []error{failover.ErrUndone, failover.ErrHomeHasIt, failover.ErrNotUndone} {
+			if errors.Is(err, is) != (is == c.want) {
+				t.Errorf("%s: %v, want %v", name, err, c.want)
+			}
+		}
 	}
 }

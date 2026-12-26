@@ -109,6 +109,13 @@ func TestMarkers(t *testing.T) {
 	if there() {
 		t.Error("set undone")
 	}
+	set.Do(ctx)
+	if err := Supersede(filepath.Join(s.Home, m), "atlas", at); err != nil {
+		t.Fatal(err)
+	}
+	if err := set.Undo(ctx); err == nil || !there() {
+		t.Errorf("a superseded marker is a person's to remove: %v", err)
+	}
 }
 
 func TestComposeSteps(t *testing.T) {
@@ -275,8 +282,9 @@ func TestPointTargetReadsBackAndUndoesToTheHome(t *testing.T) {
 		t.Error("with nothing to go back to there is no undo")
 	}
 	w := &fakeDNS{addr: map[string]string{"edge1.example.dev": "192.0.2.1"}, wrong: true}
-	if err := (&Steps{DNS: w}).PointTarget("edge1.example.dev", "192.0.2.2", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "after the change") ||
-		strings.Join(w.points, ",") != "edge1.example.dev 192.0.2.2,edge1.example.dev 192.0.2.1" {
+	noWait := func(context.Context, time.Duration) error { return nil }
+	if err := (&Steps{DNS: w, Sleep: noWait}).PointTarget("edge1.example.dev", "192.0.2.2", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "after the change") ||
+		strings.Join(w.points, ",") != strings.TrimSuffix(strings.Repeat("edge1.example.dev 192.0.2.2,edge1.example.dev 192.0.2.1,", 3), ",") {
 		t.Errorf("a read-back that disagrees fails, and the step puts back what was there (its own Undo is never run): %v %v", err, w.points)
 	}
 	if err := s.PointTarget("edge1.example.dev", "", "heracles", "").Do(ctx); err == nil || !strings.Contains(err.Error(), "no address") {
@@ -284,6 +292,46 @@ func TestPointTargetReadsBackAndUndoesToTheHome(t *testing.T) {
 	}
 	if err := (&Steps{}).PointTarget("edge1.example.dev", "192.0.2.2", "heracles", "").Do(ctx); !errors.Is(err, ErrNoDNS) {
 		t.Errorf("no DNS: %v", err)
+	}
+}
+
+// flakyDNS fails its first calls.
+type flakyDNS struct {
+	*fakeDNS
+	fail int
+}
+
+func (f *flakyDNS) Address(ctx context.Context, name string) (string, error) {
+	if f.fail > 0 {
+		f.fail--
+		return "", errors.New("Cloudflare answered 502")
+	}
+	return f.fakeDNS.Address(ctx, name)
+}
+
+// Pointing a target, and undoing it, tries three times five seconds apart, as the pools' unpin; an undo leaves a target that is another host's.
+func TestPointTargetTriesThreeTimes(t *testing.T) {
+	ctx := context.Background()
+	const name, home, here, other = "edge1.example.dev", "192.0.2.1", "192.0.2.2", "192.0.2.9"
+	var slept []time.Duration
+	d := &flakyDNS{fakeDNS: &fakeDNS{addr: map[string]string{name: home}}}
+	s := &Steps{DNS: d, Sleep: func(_ context.Context, w time.Duration) error { slept = append(slept, w); return nil }}
+	st := s.PointTarget(name, here, "heracles", home)
+	d.fail = 2
+	if err := st.Do(ctx); err != nil || d.addr[name] != here || len(slept) != 2 || slept[0] != 5*time.Second {
+		t.Errorf("the third try: %v %v %v", err, d.addr, slept)
+	}
+	d.fail = 2
+	if err := st.Undo(ctx); err != nil || d.addr[name] != home {
+		t.Errorf("undone at the third: %v %v", err, d.addr)
+	}
+	d.fail, slept = 3, nil
+	if err := st.Do(ctx); err == nil || len(slept) != 2 || d.addr[name] != home {
+		t.Errorf("gives up after three: %v %v %v", err, slept, d.addr)
+	}
+	d.addr[name] = other
+	if err := st.Undo(ctx); err != nil || d.addr[name] != other {
+		t.Errorf("another host has it: %v %v", err, d.addr)
 	}
 }
 

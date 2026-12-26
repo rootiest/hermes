@@ -700,7 +700,8 @@ read-only, and it is how the `agents` user, which cannot read the owner's home, 
 - *The wait for the home* is where two writers could happen, so it decides carefully: done passes; undone or refused undoes this plan (the copies
   start here again); a receive that failed after the home began to serve ends this plan without undoing it (`executor.NoReturn`); a home that
   stops answering after it has answered once may be serving, so the same; a home that never answered is taken not to have the request, and this
-  plan is undone.
+  plan is undone. A home whose Hermes restarted during its receive says `interrupted` (its record says running and nothing runs it): the backup
+  sends the same request again, and the receive goes on from the step it was on. The stop and start of a drill and a move are carried on the same way.
 - The manifest says what the scripts hard-coded: `failover_groups.<g>.promote: {stop}` and `failback: {readable, verify: [{url, status}]}`.
 
 **The shadow runs on the plans (E4b, built 2026-10-19).** When the shadow decider's policy promotes or fails back it builds the real plan from the
@@ -720,16 +721,62 @@ home's receive: the invariants hold every minute and the group ends where it sho
   would have been refused.
 - *The failback's point of no return* was the home answering at its public address, as failback-*.sh have it (they start the backup's copies again
   when that check fails). But by then the home's receive is done and its copies serve: starting the backup's again can make two writers, and a
-  crash in that window left none (the home fenced, the backup stopped). It is now the home's receive done; the checks after it fail the plan for a
-  person, and undo nothing.
+  crash in that window left none (the home fenced, the backup stopped). It is now the home's receive done; the checks after it
+  undo nothing.
 - *Only forward past the point of no return* (`executor.Runner.Continue`, which the decider uses for every decision): a plan a crash left running
   is resumed; a plan that failed past its point of no return is carried on from the step that failed, never started again (a failback started
-  afresh after the home had served moved stale data over it: writes lost); a plan that failed short of it (an undo failed) stops every new plan of
-  its kind until a person has looked (`ErrNeedsPerson`). A named plan asked again (the home's receive) carries on the same way.
-- *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`).
+  afresh after the home had served moved stale data over it: writes lost). A plan that failed short of it because an undo failed has its undo finished
+  first, from the step it stopped at, and then a new plan starts (2026-12-25; it used to stop every new plan of its kind). Two things are never
+  undone by a later run: a copy that runs on the backup, or has run there since the promotion began (`Step.Keep`: it may hold writes no other copy
+  has), whose promotion is carried on instead; and a failback the home may have begun to receive. What is left to a person (`ErrNeedsPerson`) is a
+  promotion another backup's superseded and a plan whose steps a deploy changed: `hermes failover plans` lists the plans, and `hermes failover
+  resolve <plan>` ends one by what the host holds (marker, copies, DNS target; refused while they disagree; `--undo` undoes a promotion whose copy
+  may go). A plan is history once a done plan of the other direction is newer. A named plan asked again (the home's receive) carries on the same way.
+- *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`). A promotion sets
+  its marker again the same way, so that no copy starts without it.
+- *Hermes stopping is not a failure* (2026-12-25): a plan whose context is cancelled undoes nothing and stays `running` for the next start, and the
+  decider says nothing about it. An undo that has begun is finished first. Before it undoes a step it records that step as not done any more, so a plan
+  that goes on after an undo was cut short, or failed, does that step again (a copy may be half stopped). The replica installs nothing over a copy of
+  the group that runs on its backup, marker or not.
 - *The fence* (docs/rollout/failover.md's continuous boot guard, `internal/fence`) leaves a home alone once its receive of the current promotion's
   data has begun (`ReceiveHolds`): the backup's marker is still there until the failback clears it, and fencing then would stop the copies that
   serve.
+
+*A plan the decider did not see the end of* (2026-12-25). The policy's state is saved once a run has ended, so a Hermes that dies in a plan comes
+back to a state that does not know of it. The plan's own record does, and every run reads it before it judges the home (`failback.Unsettled`,
+`failover.Obs.Left`, `internal/failover/left.go`):
+
+- *Short of the first copy's start* (or an undo that failed): while the home is down the decision carries it on, as before. Once any check sees the
+  home, it is undone instead (`Runner.Abandon`): the target points home, the marker goes. The home's fence may have stopped the home's copies while
+  the marker stood, and a fence starts nothing, so the decider asks the home to start them two and a half minutes later, when that fence cannot act
+  on the marker any more (the request a drill ends with; asked again every minute, and told after the third failure). An undo that fails is told and
+  tried again with the promotion's backoff.
+- *A copy runs on the backup, or ran since the promotion began, or the point of no return is past:* the promotion is finished, whatever the home does,
+  since that copy may hold writes no other has. The group is then promoted, the home's fence stops the home's copies, and a failback is offered.
+- *Done:* the group is promoted.
+- *Unclear* (another host was given the group since, by where its target points; a superseded promotion; steps a deploy changed): nothing is done, and
+  the owner is told every hour until `hermes failover resolve` or a person settles it.
+
+A decider after the first settles its own promotion too, although the first decides again: whoever has the group's marker is not held, and one that
+stopped before its marker is undone once the home is seen ([second-backup.md](second-backup.md), 5a).
+
+The same for a failback, of a group that is promoted (2026-12-25):
+
+- *The home has the data* (its receive is done, or the request may have reached it): the failback only goes forward. A failure there leaves the
+  backup's copies stopped, so it does not wait for the next reminder: the notice says that the group may not be reachable, and the plan is carried on
+  from the step that failed after 1, 2, 4, 8, then every 15 minutes, with nobody asked again. Pointing the group's target is itself tried three
+  times, five seconds apart, as the pool was.
+- *The home goes away in that state:* the owner is told, every hour, that nothing serves and that the newest data is on the home. Nothing is started
+  on the backup: its copies are from before the move. The failback is finished as soon as the home answers.
+- *Short of that,* when the undo failed, or Hermes died in it and the home is gone again: the backup's copies are started again, tried with the same
+  backoff. With the home there and the owner's decision standing, the failback is carried on.
+- *Done:* the group is at home; a second failback would put the backup's older data over it. For the same reason none is asked for while the group's
+  target points at another host than this backup (another one has served it since): the owner is told. Once the target points home and neither the marker
+  nor a running copy is left on the backup, the group counts as moved home.
+
+A hold, drill mode and the kill switch apply as to any decision. The simulator crashes the decider before every step, and as the plan ends, with the
+home back first, with a client writing to the home over the tailnet, and with a second backup that took the group meanwhile; and it fails every step of
+a failback under an owner who never answers.
 
 *Room* (design.md 7.3; the rule is the owner's choice of 2026-10-19). A promotion's first step, before anything is pinned, checks that the
 group's memory budgets and those of what keeps running on the backup (its own services and the live ones, less what `promote.stop` stops) fit

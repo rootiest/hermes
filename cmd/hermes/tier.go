@@ -103,11 +103,11 @@ func (p tierProbes) canAct(ctx context.Context, m *manifest.Manifest, group, sel
 // tierFor is Live.Tier for self, one of group's deciders (docs/rollout/second-backup.md): whether this host's own marker was superseded (D3, read from marker, its
 // path), the owner from this host's placement, and, for a decider after the first, whether each one before it can act and whether this host
 // reaches the internet. The probes run only when the answer is not already known.
-func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p tierProbes) func(context.Context, failover.State, bool) (bool, string) {
+func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p tierProbes) func(context.Context, failover.State, bool) (held, ahead bool, why string) {
 	ds := m.Deciders(group)
 	i := slices.Index(ds, self)
 	home := m.FailoverGroups[group].Home
-	return func(ctx context.Context, st failover.State, drill bool) (bool, string) {
+	return func(ctx context.Context, st failover.State, drill bool) (bool, bool, string) {
 		f := failover.TierFacts{Self: self, Home: home, Promoted: st.Promoted, Drill: drill}
 		if b, err := os.ReadFile(marker); err == nil {
 			f.Superseded = executor.MarkerSuperseded(b)
@@ -115,8 +115,8 @@ func tierFor(m *manifest.Manifest, group, self, marker string, db *state.DB, p t
 		if places, err := db.Placements(ctx); err == nil {
 			f.Owner = places[group].Owner
 		}
-		if held, why := failover.Tier(f); held || f.Promoted || drill || i <= 0 {
-			return held, why
+		if held, ahead, why := failover.Tier(f); held || f.Promoted || f.Owner == self || drill || i <= 0 {
+			return held, ahead, why
 		}
 		for _, h := range ds[:i] {
 			f.Ahead = append(f.Ahead, failover.Ahead{Host: h, CanAct: p.canAct(ctx, m, group, self, h)})

@@ -100,6 +100,9 @@ start docker/portainer`
 			t.Errorf("%s is undone if the promotion fails before it serves", s.Name)
 		}
 	}
+	if !p.Steps[3].UndoFailed || p.Steps[5].UndoFailed {
+		t.Error("a first start that fails part way stops what it started; the starts after the point of no return are not undone")
+	}
 	p, _ = PromotePlan(Backup{M: m, Group: "b", Self: "atlas", HomeDir: "/h", Steps: &executor.Steps{Home: "/h"}})
 	if got := names(p); got != "pin the heracles pool\nset the promoted marker docker/failover/PROMOTED-REV\nstart docker/hub (hub-support)\nwait for hub-support to be healthy <" {
 		t.Errorf("group b: the hub's standby container only:\n%s", got)
@@ -319,6 +322,17 @@ func TestAskingTheHomeToReceive(t *testing.T) {
 		t.Errorf("a home that lost the request is asked again: %+v %v", res, a.calls)
 	}
 
+	a = &fakeAsker{answers: []api.ReceiveStatus{st("running"), st("interrupted"), st("running"), st("done")}}
+	if res, _, _ := runAsk(t, a, time.Minute); res.Status != state.PlanDone || !strings.HasPrefix(a.calls[2], "post ") || a.calls[3] != "get" {
+		t.Errorf("a home whose Hermes restarted is asked again, once: %+v %v", res, a.calls)
+	}
+
+	stuck := api.ReceiveStatus{Plan: "p", Status: "interrupted", Error: "the kill switch is on"}
+	a = &fakeAsker{answers: []api.ReceiveStatus{stuck, stuck, stuck, stuck, stuck}}
+	if res, _, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanFailed || !strings.Contains(res.Err.Error(), "the kill switch is on") {
+		t.Errorf("a home that cannot go on says why: %+v", res)
+	}
+
 	a = &fakeAsker{errs: []error{down, down, down, down}, answers: []api.ReceiveStatus{st("done")}}
 	if res, undone, _ := runAsk(t, a, 3*time.Second); res.Status != state.PlanUndone || !undone || !strings.Contains(res.Err.Error(), "never answered") {
 		t.Errorf("a home that never answered has not the request: %+v %v", res, undone)
@@ -336,6 +350,34 @@ func TestAskingTheHomeToReceive(t *testing.T) {
 
 	if err := AskReceive(a, "atlas", "a", time.Second, time.Second, nil).Do(context.Background()); err == nil || !strings.Contains(err.Error(), "not in a plan") {
 		t.Error("outside a plan there is no name for the request")
+	}
+}
+
+// A plan resumed at its request to the home may have been heard before the restart: a home that does not answer now is not taken for one that
+// never had the request, so the copies here are not started beside it.
+func TestAResumedRequestToASilentHomeUndoesNothing(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, stop := context.WithCancel(context.Background())
+	undone := false
+	a := &fakeAsker{answers: []api.ReceiveStatus{{Status: "running"}}}
+	plan := func(sleep func(context.Context, time.Duration) error) executor.Plan {
+		return executor.Plan{Group: "a", Kind: KindFailback, Steps: []executor.Step{
+			{Name: "stop the copies", Do: func(context.Context) error { return nil }, Undo: func(context.Context) error { undone = true; return nil }},
+			AskReceive(a, "atlas", "a", 3*time.Second, time.Second, sleep)}}
+	}
+	r := &executor.Runner{DB: db}
+	if res, err := r.Run(ctx, plan(func(ctx context.Context, _ time.Duration) error { stop(); return ctx.Err() })); err != nil || !errors.Is(res.Err, executor.ErrStopped) || undone {
+		t.Fatalf("stopped while it waits: %+v %v %v", res, err, undone)
+	}
+	down := errors.New("connection refused")
+	a.calls, a.errs = nil, []error{down, down, down, down}
+	res, err := r.Continue(context.Background(), plan(func(context.Context, time.Duration) error { return nil }))
+	if err != nil || res.Status != state.PlanFailed || undone || !strings.Contains(res.Err.Error(), "may be serving") {
+		t.Errorf("%+v %v %v", res, err, undone)
 	}
 }
 
@@ -570,6 +612,47 @@ func TestTheBackupAsksTheHomeToQuiesceAndWaits(t *testing.T) {
 	stub.status = state.PlanRunning
 	if err := QuiesceHome(context.Background(), a, "atlas", "a", "drill-q-3", false, time.Millisecond, 20*time.Millisecond); err == nil || !strings.Contains(err.Error(), "still running") {
 		t.Errorf("never done: %v", err)
+	}
+}
+
+// scriptedQuiescer answers the looks in order (an error or a status), the last repeated, and says how it was asked.
+type scriptedQuiescer struct {
+	answers []any
+	calls   []string
+}
+
+func (s *scriptedQuiescer) next(call string) (api.ReceiveStatus, error) {
+	a := s.answers[min(len(s.calls), len(s.answers)-1)]
+	s.calls = append(s.calls, call)
+	if err, ok := a.(error); ok {
+		return api.ReceiveStatus{}, err
+	}
+	return api.ReceiveStatus{Plan: "p", Status: a.(string)}, nil
+}
+
+func (s *scriptedQuiescer) Quiesce(context.Context, string, string, string, bool) (api.ReceiveStatus, error) {
+	return s.next("post")
+}
+
+func (s *scriptedQuiescer) QuiesceStatus(context.Context, string, string, string, bool) (api.ReceiveStatus, error) {
+	return s.next("get")
+}
+
+func TestAQuiesceOutlivesARestartOfTheHomesHermes(t *testing.T) {
+	down := errors.New("connection refused")
+	ask := func(answers ...any) (string, error) {
+		q := &scriptedQuiescer{answers: answers}
+		err := QuiesceHome(context.Background(), q, "atlas", "a", "q-1", false, time.Millisecond, 30*time.Millisecond)
+		return strings.Join(q.calls, ","), err
+	}
+	if calls, err := ask("running", down, down, "interrupted", "running", "done"); err != nil || calls != "post,get,get,get,post,get" {
+		t.Errorf("the same request carries the plan on: %s %v", calls, err)
+	}
+	if calls, err := ask(down); err == nil || calls != "post" {
+		t.Errorf("a home that did not take the request: %s %v", calls, err)
+	}
+	if _, err := ask("running", down); err == nil || !errors.Is(err, down) {
+		t.Errorf("a home that does not come back: %v", err)
 	}
 }
 

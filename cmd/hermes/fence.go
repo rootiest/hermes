@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -49,30 +50,68 @@ func composeDirOn(m *manifest.Manifest, id, host, home string) string {
 // services the group's receive block names (the hub stops only hub-support, the rest of its directory is not the group's).
 func fenceCopies(m *manifest.Manifest, group, self, home string, docker dockeract.API) func(context.Context) ([]fence.Copy, error) {
 	return func(ctx context.Context) ([]fence.Copy, error) {
-		cts, err := docker.Containers(ctx)
-		if err != nil {
-			return nil, err
-		}
-		g := m.FailoverGroups[group]
-		var only map[string][]string
-		if g.Receive != nil {
-			only = g.Receive.Containers
-		}
 		var out []fence.Copy
-		for _, id := range m.GroupServices(group) {
-			dir := composeDirOn(m, id, self, home)
-			for _, ct := range cts {
-				if ct.State != "running" || filepath.Clean(ct.Labels["com.docker.compose.project.working_dir"]) != dir {
-					continue
-				}
-				svc := ct.Labels["com.docker.compose.service"]
-				if svc == "" || !wanted(only[id], svc) {
-					continue
-				}
-				out = append(out, fence.Copy{Service: id, Dir: dir, Compose: svc})
+		err := eachCopy(ctx, m, group, self, home, docker, func(c fence.Copy, ct dockeract.Container) error {
+			if ct.State == "running" {
+				out = append(out, c)
+			}
+			return nil
+		})
+		return out, err
+	}
+}
+
+// eachCopy calls f with each container of the group's copies on this host, running or not, until it fails.
+func eachCopy(ctx context.Context, m *manifest.Manifest, group, self, home string, docker dockeract.API, f func(fence.Copy, dockeract.Container) error) error {
+	cts, err := docker.Containers(ctx)
+	if err != nil {
+		return err
+	}
+	g := m.FailoverGroups[group]
+	var only map[string][]string
+	if g.Receive != nil {
+		only = g.Receive.Containers
+	}
+	for _, id := range m.GroupServices(group) {
+		dir := composeDirOn(m, id, self, home)
+		for _, ct := range cts {
+			svc := ct.Labels["com.docker.compose.service"]
+			if svc == "" || filepath.Clean(ct.Labels["com.docker.compose.project.working_dir"]) != dir || !wanted(only[id], svc) {
+				continue
+			}
+			if err := f(fence.Copy{Service: id, Dir: dir, Compose: svc}, ct); err != nil {
+				return err
 			}
 		}
-		return out, nil
+	}
+	return nil
+}
+
+// containerStarted is when a container last started (a variable for the tests).
+var containerStarted = func(ctx context.Context, id string) (time.Time, error) {
+	out, err := exec.CommandContext(ctx, "docker", "inspect", "-f", "{{.State.StartedAt}}", id).Output()
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, strings.TrimSpace(string(out)))
+}
+
+// copiesRan is failback.Backup.Ran: which of the group's copies runs on this host, or has run and stopped since a time.
+func copiesRan(m *manifest.Manifest, group, self, home string) func(context.Context, time.Time) (string, error) {
+	return func(ctx context.Context, since time.Time) (string, error) {
+		var ran []string
+		err := eachCopy(ctx, m, group, self, home, standbyDocker(), func(c fence.Copy, ct dockeract.Container) error {
+			if ct.State == "running" {
+				ran = append(ran, c.String()+" runs here")
+				return nil
+			}
+			at, err := containerStarted(ctx, ct.ID)
+			if err == nil && !at.Before(since) {
+				ran = append(ran, c.String()+" ran here at "+at.UTC().Format("2006-01-02 15:04 UTC"))
+			}
+			return err
+		})
+		return strings.Join(ran, ", "), err
 	}
 }
 

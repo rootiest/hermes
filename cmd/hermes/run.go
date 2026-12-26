@@ -352,8 +352,10 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		return err
 	case <-ctx.Done():
 		// the tasks first, while the API, the notifier and the heartbeat pages still serve: an update in progress finishes its service (it may take
-		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366)
+		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366). So does a promotion or a failback: the
+		// home of a failback fetches its data from this API (liveGrace)
 		closeTasks()
+		closeLive()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)

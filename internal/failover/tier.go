@@ -24,7 +24,8 @@ type TierFacts struct {
 	Self, Home string
 	// Owner is the placement's owner of the group ("" when not known): the backup whose promoted marker is newest, else the home.
 	Owner string
-	// Promoted says this decider's own policy holds the group: it decides its own failback, whatever the deciders before it can do.
+	// Promoted says this decider's own policy holds the group: it decides its own failback, whatever the deciders before it can do. So does one that
+	// is the Owner without it: its promotion set the marker and did not end, and every other decider leaves the group to it.
 	Promoted bool
 	Ahead    []Ahead
 	// Internet: this decider reaches the internet itself (it can read the group's DNS target); only read when Ahead is not empty.
@@ -36,17 +37,18 @@ type TierFacts struct {
 	Superseded string
 }
 
-// Tier says whether this decider's policy is held this run, and why.
-func Tier(f TierFacts) (bool, string) {
+// Tier says whether this decider's policy is held this run, and why. ahead says that it is only because a decider before it can act, no other backup
+// holding the group: it decides nothing, and still settles what a promotion of its own left (Obs.Behind).
+func Tier(f TierFacts) (held, ahead bool, why string) {
 	switch {
 	case f.Superseded != "":
-		return true, fmt.Sprintf("this host's promotion was superseded by %s's: a person reconciles its writes and removes its marker", f.Superseded)
+		return true, false, fmt.Sprintf("this host's promotion was superseded by %s's: a person reconciles its writes and removes its marker", f.Superseded)
 	case f.Promoted:
-		return false, ""
+		return false, false, ""
 	case f.Owner != "" && f.Owner != f.Home && f.Owner != f.Self:
-		return true, f.Owner + " holds the group"
-	case f.Drill:
-		return false, ""
+		return true, false, f.Owner + " holds the group"
+	case f.Drill, f.Owner != "" && f.Owner == f.Self:
+		return false, false, ""
 	}
 	var can []string
 	for _, a := range f.Ahead {
@@ -56,9 +58,9 @@ func Tier(f TierFacts) (bool, string) {
 	}
 	switch {
 	case len(can) > 0:
-		return true, fmt.Sprintf("%s can act: it decides", strings.Join(can, " and "))
+		return true, true, fmt.Sprintf("%s can act: it decides", strings.Join(can, " and "))
 	case len(f.Ahead) > 0 && !f.Internet:
-		return true, "this host is cut off from the internet"
+		return true, false, "this host is cut off from the internet"
 	}
-	return false, ""
+	return false, false, ""
 }

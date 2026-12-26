@@ -270,3 +270,145 @@ func TestAReceiveRemovesTheArchivesOfEarlierOnes(t *testing.T) {
 		})
 	}
 }
+
+// directAsker is the real step's Asker over the real receiver, without HTTP: what it was asked, and a hook before each status.
+type directAsker struct {
+	r           func() *receiver
+	posts, gets int
+	beforeGet   func(n int)
+}
+
+func (a *directAsker) Receive(_ context.Context, _, group, ref string) (api.ReceiveStatus, error) {
+	a.posts++
+	return a.r().Receive(group, "heracles", ref)
+}
+
+func (a *directAsker) Status(_ context.Context, _, group, ref string) (api.ReceiveStatus, error) {
+	a.gets++
+	if a.beforeGet != nil {
+		a.beforeGet(a.gets)
+	}
+	return a.r().Status(group, "heracles", ref)
+}
+
+// The home's Hermes restarts during its receive: the record still says running and nothing runs it. The backup's next look is told so and asks
+// again, which resumes the plan from the step it was on.
+func TestAReceiveTheHomesRestartInterruptedIsResumed(t *testing.T) {
+	for _, finished := range []bool{false, true} { // the restart in the middle of the step, or just after the plan ended
+		gate := make(chan struct{})
+		first, _ := testReceiver(t, "atlas", gate)
+		stop, stopped := context.WithCancel(context.Background())
+		first.ctx = stop
+		var ran []string
+		first.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+			return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{
+				{Name: "stage", Do: func(context.Context) error { ran = append(ran, "stage"); return nil }},
+				{Name: "install", Do: func(ctx context.Context) error {
+					ran = append(ran, "install")
+					select {
+					case <-gate:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}}}}, nil
+		}
+		cur := first
+		a := &directAsker{r: func() *receiver { return cur }}
+		a.beforeGet = func(n int) {
+			if n != 2 {
+				return
+			}
+			if finished {
+				close(gate)
+			}
+			waitFor(t, func() bool { // the old process: killed in the step, or ended
+				rec, _ := first.db.GetPlan(context.Background(), "a-receive-a-failback-1")
+				return rec != nil && rec.Done == map[bool]int{false: 1, true: 2}[finished]
+			})
+			stopped()
+			waitFor(t, func() bool { first.mu.Lock(); defer first.mu.Unlock(); return len(first.active) == 0 })
+			cur = &receiver{ctx: context.Background(), m: first.m, self: first.self, home: first.home, db: first.db, runner: first.runner, logf: t.Logf, build: first.build}
+			if !finished {
+				close(gate)
+			}
+		}
+		step := failback.AskReceive(a, "atlas", "a", time.Hour, 10*time.Second, func(context.Context, time.Duration) error { time.Sleep(5 * time.Millisecond); return nil })
+		db, err := state.Open(filepath.Join(t.TempDir(), "backup.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		res, err := (&executor.Runner{DB: db}).Run(context.Background(), executor.Plan{ID: "a-failback-1", Named: true, Group: "a", Kind: failback.KindFailback, Steps: []executor.Step{step}})
+		if err != nil || res.Status != state.PlanDone {
+			t.Fatalf("finished %v: %+v %v (%d posts, %d gets)", finished, res, err, a.posts, a.gets)
+		}
+		want := map[bool]string{false: "stage,install,install", true: "stage,install"}[finished]
+		if got := strings.Join(ran, ","); got != want || a.posts != map[bool]int{false: 2, true: 1}[finished] {
+			t.Errorf("finished %v: ran %s with %d posts, want %s", finished, got, a.posts, want)
+		}
+	}
+}
+
+// A home whose Hermes is from before "interrupted" says "running" of a receive its restart cut short: the backup waits out its time, undoes nothing,
+// and its next try sends the request again, which carries the receive on.
+func TestAReceiveInterruptedOnAnOlderHomeIsCarriedOnByTheNextTry(t *testing.T) {
+	r, _ := testReceiver(t, "atlas", nil)
+	ran := 0
+	r.build = func(rc failback.Receive, id string) (executor.Plan, error) {
+		return executor.Plan{ID: id, Named: true, Group: rc.Group, Kind: failback.KindReceive, Steps: []executor.Step{
+			{Name: "install", Do: func(context.Context) error { ran++; return nil }}}}, nil
+	}
+	db, err := state.Open(filepath.Join(t.TempDir(), "backup.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	home := &olderHome{directAsker: directAsker{r: func() *receiver { return r }}, lost: true}
+	undone := false
+	plan := func() executor.Plan {
+		ask := failback.AskReceive(home, "atlas", "a", time.Minute, 10*time.Second, func(context.Context, time.Duration) error {
+			if !home.lost { // the receive runs in the background
+				waitFor(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return len(r.active) == 0 })
+			}
+			return nil
+		})
+		ask.Commit = true
+		return executor.Plan{Group: "a", Kind: failback.KindFailback, Steps: []executor.Step{
+			{Name: "stop", Do: func(context.Context) error { return nil }, Undo: func(context.Context) error { undone = true; return nil }}, ask}}
+	}
+	back := &executor.Runner{DB: db}
+	res, err := back.Continue(context.Background(), plan())
+	if err != nil || !errors.Is(res.Err, executor.ErrPastNoReturn) || undone || ran != 0 || home.posts != 1 {
+		t.Fatalf("it may be serving: %+v %v, undone %v, ran %d, %d posts", res, err, undone, ran, home.posts)
+	}
+	home.lost = false
+	res2, err := back.Continue(context.Background(), plan())
+	if err != nil || res2.ID != res.ID || res2.Status != state.PlanDone || ran != 1 || home.posts != 2 {
+		t.Errorf("the next try: %+v %v, ran %d, %d posts", res2, err, ran, home.posts)
+	}
+}
+
+// olderHome records the first request as running and runs nothing (lost: its Hermes restarted at once), and never says "interrupted".
+type olderHome struct {
+	directAsker
+	lost bool
+}
+
+func (h *olderHome) Receive(ctx context.Context, host, group, ref string) (api.ReceiveStatus, error) {
+	if !h.lost {
+		return h.directAsker.Receive(ctx, host, group, ref)
+	}
+	h.posts++
+	id, _ := failback.ReceiveID(group, ref)
+	err := h.r().db.CreatePlan(ctx, state.Plan{ID: id, Group: group, Kind: failback.KindReceive, Steps: []string{"install"}, Created: time.Now()})
+	return api.ReceiveStatus{Plan: id, Status: state.PlanRunning}, err
+}
+
+func (h *olderHome) Status(ctx context.Context, host, group, ref string) (api.ReceiveStatus, error) {
+	st, err := h.directAsker.Status(ctx, host, group, ref)
+	if st.Status == api.ReceiveInterrupted {
+		st.Status = state.PlanRunning
+	}
+	return st, err
+}

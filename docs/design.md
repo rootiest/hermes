@@ -259,7 +259,9 @@ A promotion is a plan the decider asks the owner about and the backup runs: chec
 the standby copies. **Room** is the backup's declared `ram_mb` less a margin, against the budgets of what it would then run; a backup without room
 refuses, and the turn does not pass to the next backup by itself. A failback is offered after the home has been healthy for 5 minutes and goes
 straight home from any backup: stop the copies on the backup, move the newest data home (the home's old data set aside), check, point the target
-back, clear the marker. Each step has an undo, and a failed step puts the services back where they were serving. A planned move (`hermes failover
+back, clear the marker. Each step has an undo, and a failed step puts the services back where they were serving; past its point of no return (a copy
+serves) a plan only goes forward, and is tried again until it ends. A restart of Hermes undoes nothing: the next run settles what a plan left from its
+record, before it judges the home ([rollout/failover.md](rollout/failover.md), "A plan the decider did not see the end of"). A planned move (`hermes failover
 move`) and an emergency promotion are the same operation with different triggers.
 
 ### 7.5 The DNS flip

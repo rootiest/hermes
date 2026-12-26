@@ -13,8 +13,11 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=5
 # A stop (a restart, a deploy) lets a scheduled update in progress finish the service it is on: Hermes waits up to 15 minutes for it (updateGrace in
-# cmd/hermes/update_task.go, hermes #366). This must stay above that, or systemd kills it mid-update; the next run carries such an update on.
+# cmd/hermes/update_task.go, hermes #366), and up to 10 for a promotion or failback in progress (liveGrace in cmd/hermes/live.go), at the same time.
+# This must stay above both, or systemd kills it mid-way; the next start carries such an update or plan on.
 TimeoutStopSec=20min
+# only Hermes itself is asked to stop: the default asks its docker compose processes too, which would end the step it is waiting for
+KillMode=mixed
 NoNewPrivileges=yes
 # Hermes retries its own bind (the tailnet address may not exist yet at boot) and reconnects to Docker's event stream, so it needs no
 # ordering against docker.service or tailscaled, which a user unit cannot name anyway.

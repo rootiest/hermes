@@ -133,7 +133,7 @@ refuses to install (an `error` run saying so), so the two never write one standb
 **C1 (SQLite).** Each generation is fetched and checked as for a comparison (size and SHA-256 against the index and the header), then installed
 into the standby path unless it is already there (`installed`, "unchanged"): written beside it, synced and renamed over it, with its owner and
 mode, and its `-wal` and `-shm` removed, as the old pulls did. Nothing is installed while the host is promoted (its `promoted_marker`, and on the first backup of a drill group that group's own `marker`: a drill promotion serves the copy all the same), while
-the standby container runs (the hub's `hub-support` on Atlas: the generation is tried again once it stops), while the kill switch is set, or
+the standby container runs (the hub's `hub-support` on Atlas, or any copy of a failover group's service on its backup: the generation is tried again once it stops), while the kill switch is set, or
 while a live pair's update holds the service here (`replicas/<service>/.update-hold`, checked under the install lock and ended by itself at its
 time: [failover.md](failover.md), "Updating a live pair"; a move's install is refused then too). A
 service that runs on the host live (ntfy on Atlas) is stopped around the replace and always started again, and only when its copy changed. What an

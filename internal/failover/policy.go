@@ -14,8 +14,10 @@
 //   - Down for Request: the owner is asked (Allow, Reject). Unanswered, the request is sent again every Resend with the same id. Allow acts at once;
 //     Reject holds, and asks again with a new id every Remind; no answer in Approve acts. Recovery first cancels the request. A promotion that
 //     fails is tried again after a backoff (1, 2, 4, 8, then every 15 minutes) and said once, again on a new error or after an hour (hermes #94).
+//   - A promotion that did not end (Hermes died in it) is settled first (left.go): finished when it only goes forward, undone once the home is seen.
 //   - Promoted, the home healthy for Failback: the owner is asked about failback the same way. The home going down again cancels it. A failback that
-//     fails keeps serving and waits for the next reminder.
+//     fails keeps serving and waits for the next reminder; one that fails once the home has the data is tried again after the same backoff, with
+//     nobody asked again, until the home serves (left.go).
 package failover
 
 import (
@@ -77,6 +79,12 @@ type Obs struct {
 	// AskOnly, when set, says why a promotion must be allowed by a person (docs/rollout/second-backup.md, D2: a later backup's copy older than it may promote on
 	// its own, "its copy is 47 min old"): the request says it, and no answer is never taken as yes.
 	AskOnly string
+	// Behind, with Held, says that it is held only because a decider before this one can act: a promotion of this host's own that stopped short is
+	// still undone once the home is seen, since no other decider knows of it.
+	Behind bool
+	// Left is what a plan this host's state does not know the end of has left, and LeftWhy why that is unclear (LeftUnclear).
+	Left    Left
+	LeftWhy string
 }
 
 // Kind is what a request asks about.
@@ -111,6 +119,10 @@ const (
 	StatusCancelled    = "cancelled"
 )
 
+// ErrStopped is what an effect returns when Hermes stops before its plan has ended (or as it would begin): nothing failed, nothing is said, and the
+// next start's run comes to the same decision and carries the plan on.
+var ErrStopped = errors.New("Hermes is stopping: the plan is carried on at the next start")
+
 // Effects is everything the policy does to the world.
 type Effects interface {
 	NewID() string
@@ -120,6 +132,8 @@ type Effects interface {
 	Answers(id string) []Answer
 	Promote() error
 	Failback() error
+	// Abandon undoes what stands of the group's last plan of a kind (Obs.Left was LeftShort).
+	Abandon(Kind) error
 	Notify(Note)
 	Status(id, status string)
 	Log(string)
@@ -183,6 +197,9 @@ type State struct {
 	PromoteRetry time.Time `json:",omitzero"`
 	BlockedAt    time.Time `json:",omitzero"`
 	BlockedErr   string    `json:",omitempty"`
+	// Undo is the undo of a plan that was cut short, tried again while it fails; Finish a failback the home has the data of.
+	Undo   Retry `json:",omitzero"`
+	Finish Retry `json:",omitzero"`
 }
 
 // Step is one run of the watcher. The state it is given is not changed: a run that dies half-way leaves the caller's copy as it was.
@@ -218,12 +235,17 @@ func (m *machine) step(o Obs) {
 			m.clearFailback()
 		} else {
 			m.clearPromote()
+			if o.Behind && o.seen() && (o.Left == LeftNothing || o.Left == LeftShort || o.Left == LeftUnclear) {
+				m.settlePromotion(o)
+			}
 		}
 		return
 	}
 	if m.s.Promoted {
 		// the pool is pinned on purpose, so Cloudflare's view is irrelevant: watch for the home coming back
-		m.stepPromoted(o.HTTP == Up && o.Tailscale == Up)
+		if up := o.HTTP == Up && o.Tailscale == Up; !m.settleFailback(o, up) {
+			m.stepPromoted(up)
+		}
 		return
 	}
 	if o.Pool == PoolUnknown {
@@ -243,6 +265,9 @@ func (m *machine) step(o Obs) {
 	}
 	if o.Pool == PoolDisabled {
 		m.clearPromote()
+		return
+	}
+	if m.settlePromotion(o) {
 		return
 	}
 	cf := Up
@@ -409,44 +434,56 @@ func (m *machine) promote(why string, n int) {
 		return // a failed promotion waits out its backoff; the request stands
 	}
 	m.logf("down %d min: promoting (%s)", n, why)
-	if err := m.fx.Promote(); err != nil {
-		// the request stands, so it is tried again, after a backoff (hermes #94; core.sh tried every run, with a notice each time)
-		m.s.PromoteFails++
-		wait := promoteBackoff(m.s.PromoteFails)
-		m.s.PromoteRetry = m.now.Add(wait)
-		m.logf("promotion failed (%d in a row): %v; trying again in %d min", m.s.PromoteFails, err, mins(wait))
-		if e := err.Error(); m.s.PromoteFails == 1 || e != m.s.BlockedErr || m.now.Sub(m.s.BlockedAt) >= BlockedEvery {
-			m.s.BlockedAt, m.s.BlockedErr = m.now, e
-			m.fx.Notify(Note{Title: m.c.Backup + " failover blocked", Priority: "high", Tags: []string{"warning"},
-				Body: fmt.Sprintf("%s has been down %d min but promotion failed: %v. Hermes tries again by itself (next in %d min; you are told again if the error changes, or in an hour).", m.c.Home, n, err, mins(wait))})
-		}
+	err := m.fx.Promote()
+	if errors.Is(err, ErrStopped) {
+		m.logf("promotion: %v", err)
 		return
 	}
-	m.fx.Status(m.s.Promote.ID, StatusPromoted)
+	if err != nil {
+		m.blocked(err, fmt.Sprintf("%s has been down %d min but promotion failed", m.c.Home, n))
+		return
+	}
+	m.tookOver(fmt.Sprintf("%s was down %d min (%s). %s now runs on %s. You will be asked before it moves home.", m.c.Home, n, why, m.c.What, m.c.Backup))
+}
+
+// blocked notes a promotion that failed: the request stands, so it is tried again, after a backoff (hermes #94; core.sh tried every run, with a
+// notice each time). what begins the notice.
+func (m *machine) blocked(err error, what string) {
+	m.s.PromoteFails++
+	wait := promoteBackoff(m.s.PromoteFails)
+	m.s.PromoteRetry = m.now.Add(wait)
+	m.logf("promotion failed (%d in a row): %v; trying again in %d min", m.s.PromoteFails, err, mins(wait))
+	if e := err.Error(); m.s.PromoteFails == 1 || e != m.s.BlockedErr || m.now.Sub(m.s.BlockedAt) >= BlockedEvery {
+		m.s.BlockedAt, m.s.BlockedErr = m.now, e
+		m.fx.Notify(Note{Title: m.c.Backup + " failover blocked", Priority: "high", Tags: []string{"warning"},
+			Body: fmt.Sprintf("%s: %v. Hermes tries again by itself (next in %d min; you are told again if the error changes, or in an hour).", what, err, mins(wait))})
+	}
+}
+
+// tookOver makes the group promoted, and says so.
+func (m *machine) tookOver(body string) {
+	if r := m.s.Promote; r != nil {
+		m.fx.Status(r.ID, StatusPromoted)
+	}
 	m.clearPromote()
-	m.s.Promoted = true
-	m.fx.Notify(Note{Title: fmt.Sprintf("%s took over %s", m.c.Backup, m.c.What), Priority: "high", Tags: []string{"white_check_mark"},
-		Body: fmt.Sprintf("%s was down %d min (%s). %s now runs on %s. You will be asked before it moves home.", m.c.Home, n, why, m.c.What, m.c.Backup)})
+	m.s.Promoted, m.s.Undo = true, Retry{}
+	m.fx.Notify(Note{Title: fmt.Sprintf("%s took over %s", m.c.Backup, m.c.What), Priority: "high", Tags: []string{"white_check_mark"}, Body: body})
 }
 
 func (m *machine) failback(why string, n int) {
 	m.logf("healthy %d min: failing back (%s)", n, why)
 	m.fx.Notify(Note{Title: "Moving " + m.c.What + " back to " + m.c.Home, Priority: "default", Tags: []string{"arrows_counterclockwise"},
 		Body: fmt.Sprintf("Starting now (%s). Expect a short interruption.", why)})
-	if err := m.fx.Failback(); err != nil {
-		m.logf("failback failed: %v", err)
-		m.fx.Notify(Note{Title: "Failback to " + m.c.Home + " failed", Priority: "high", Tags: []string{"warning"},
-			Body: fmt.Sprintf("%s is still serving %s (%v). It will try again after the next reminder interval.", m.c.Backup, m.c.What, err)})
-		// keep serving; ask again later instead of retrying every run
-		r := m.s.Failback
-		r.Rejected, r.Remind, r.Ignore = true, m.now, m.now
+	err := m.fx.Failback()
+	if errors.Is(err, ErrStopped) {
+		m.logf("failback: %v", err)
 		return
 	}
-	m.fx.Status(m.s.Failback.ID, StatusFailbackDone)
-	m.clearFailback()
-	m.s.Promoted = false
-	m.fx.Notify(Note{Title: m.c.What + " is back on " + m.c.Home, Priority: "default", Tags: []string{"white_check_mark"},
-		Body: fmt.Sprintf("Failback complete (%s).", why)})
+	if err != nil {
+		m.failbackFailed(err)
+		return
+	}
+	m.wentHome(fmt.Sprintf("Failback complete (%s).", why))
 }
 
 func (c Check) String() string {

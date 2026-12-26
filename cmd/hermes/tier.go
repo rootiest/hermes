@@ -146,7 +146,12 @@ func askOnlyFor(m *manifest.Manifest, group, self string, db *state.DB, now func
 				return "its copy's installs could not be read here: " + err.Error()
 			}
 			installed := map[string]time.Time{} // subject -> its newest install before the home went down
-			for _, r := range runs {            // newest first
+			if s := m.Services[id]; s.Replica != nil && s.Replica.Install {
+				for _, part := range s.ReplicaSubjects() {
+					installed[part] = time.Time{}
+				}
+			}
+			for _, r := range runs { // newest first
 				if _, ok := installed[r.Subject]; !ok {
 					installed[r.Subject] = time.Time{}
 				}

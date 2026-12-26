@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -634,6 +635,34 @@ func (s Service) ComposeDir(host string) string {
 		return d
 	}
 	return s.Compose
+}
+
+// ReplicaSubjects returns the subject names recorded in state.db for a service's replicated data (a SQLite file's base name, or a files
+// tree's base name followed by "/"), in manifest order and without duplicates. BoltDB entries are omitted because install replicates them
+// as part of the files tree that holds them.
+func (s Service) ReplicaSubjects() []string {
+	var out []string
+	seen, seenTree := map[string]bool{}, map[string]bool{}
+	for _, d := range s.Data {
+		name := path.Base(d.Path)
+		if d.Volume != "" {
+			if d.Kind == KindFiles && d.Path == "" {
+				name = d.Volume
+			}
+			if d.Standby == "" || d.Container == "" {
+				continue
+			}
+		}
+		switch {
+		case d.Kind == KindSQLite && !seen[name]:
+			seen[name] = true
+			out = append(out, name)
+		case d.Kind == KindFiles && !seenTree[name]:
+			seenTree[name] = true
+			out = append(out, name+"/")
+		}
+	}
+	return out
 }
 
 // NoLogo is the explicit "this service has no logo" value of Service.Logo.

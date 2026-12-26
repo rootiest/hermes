@@ -171,6 +171,19 @@ func TestACopysLagFromTheReplicasInstalls(t *testing.T) {
 	if got := ask(ctx, st); !strings.Contains(got, "(blobs/)") {
 		t.Errorf("an install after the outage began: %q", got)
 	}
+	// a declared part with no record at all in replica_runs still triggers ask-only
+	run("blobs/", state.VerdictInstalled, time.Minute)
+	s := m.Services["gitea"]
+	s.Data = []manifest.Data{
+		{Path: "docker/gitea/data/gitea/gitea.db", Kind: manifest.KindSQLite},
+		{Path: "docker/gitea/data", Kind: manifest.KindFiles, Exclude: []string{"gitea/gitea.db*"}},
+		{Path: "docker/gitea/data/extra.db", Kind: manifest.KindSQLite},
+	}
+	s.Replica = &manifest.Replica{Install: true, TaskConfig: manifest.TaskConfig{Mode: manifest.ModeOn, Schedule: "every 10m"}}
+	m.Services["gitea"] = s
+	if got := ask(ctx, st); !strings.Contains(got, "(extra.db)") {
+		t.Errorf("a declared part with no record at all: %q", got)
+	}
 }
 
 // Each decider that is a backup runs a live decider, and a press for its request is recorded there; takeover is accepted on atlas.

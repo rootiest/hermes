@@ -136,7 +136,7 @@ func readyHost(t *testing.T) *Checker {
 			return fakeInfo{d}, nil
 		},
 		FreeBytes: func(string) (uint64, error) { return 40 << 30, nil },
-		Refreshed: func(context.Context, string) (time.Time, time.Duration, bool, error) {
+		Refreshed: func(context.Context, string, string) (time.Time, time.Duration, bool, error) {
 			return now.Add(-3 * time.Minute), 5 * time.Minute, true, nil
 		},
 		Crontab: func() (string, error) { return "*/5 * * * * caddy-sync\n# 0 4 * * * docker image prune -af\n", nil }}
@@ -280,7 +280,7 @@ func TestAStaleOrUnrecordedStandbyCopyFails(t *testing.T) {
 	c := readyHost(t)
 	c.M.Hosts["heracles"].Maintenance.Prune.CIImageTags = nil
 	now := c.now()
-	c.Refreshed = func(_ context.Context, s string) (time.Time, time.Duration, bool, error) {
+	c.Refreshed = func(_ context.Context, s, _ string) (time.Time, time.Duration, bool, error) {
 		switch s {
 		case "gitea":
 			return now.Add(-3 * time.Hour), 30 * time.Minute, true, nil // a 30 minute schedule allows 95 minutes
@@ -297,7 +297,7 @@ func TestAStaleOrUnrecordedStandbyCopyFails(t *testing.T) {
 		t.Errorf("pocket-id: %+v", r)
 	}
 	// within its own allowance a copy is fine
-	c.Refreshed = func(context.Context, string) (time.Time, time.Duration, bool, error) {
+	c.Refreshed = func(context.Context, string, string) (time.Time, time.Duration, bool, error) {
 		return now.Add(-80 * time.Minute), 30 * time.Minute, true, nil
 	}
 	rep, _ = c.Run(context.Background())

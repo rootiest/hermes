@@ -149,9 +149,9 @@ type Checker struct {
 	Stat func(string) (fs.FileInfo, error)
 	// FreeBytes is the free space on the filesystem that holds path.
 	FreeBytes func(path string) (uint64, error)
-	// Refreshed is when the standby copy of a service Hermes installs was last refreshed (a run that installed it or found it current), and how
-	// often it should be; ok false when there is no record.
-	Refreshed func(ctx context.Context, service string) (at time.Time, every time.Duration, ok bool, err error)
+	// Refreshed is when one part of a service's standby copy Hermes installs (a database name, or "<tree>/") was last refreshed (a run that
+	// installed it or found it current), and how often it should be; ok false when there is no record.
+	Refreshed func(ctx context.Context, service, part string) (at time.Time, every time.Duration, ok bool, err error)
 	// HomeImages is the image ID the home runs for each image reference of the group's services (empty when it cannot be asked: the skew is then
 	// not judged). Optional.
 	HomeImages func(ctx context.Context) (map[string]string, error)
@@ -406,7 +406,7 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 	}
 }
 
-// checkData is the standby copy of each service that keeps data: installed on this host by Hermes, and refreshed lately.
+// checkData is each part of the standby copy of each service that keeps data: installed on this host by Hermes, and refreshed lately.
 func (c *Checker) checkData(ctx context.Context, add func(string, string, Status, string, ...any)) {
 	for _, id := range c.M.GroupServices(c.Group) {
 		if why := c.M.CopyMissing(id, c.Self); why != "" {
@@ -417,18 +417,20 @@ func (c *Checker) checkData(ctx context.Context, add func(string, string, Status
 		if c.Refreshed == nil || svc.Replica == nil || !svc.Replica.Install {
 			continue
 		}
-		at, every, ok, err := c.Refreshed(ctx, id)
-		switch {
-		case err != nil:
-			add(id, "data", Warn, "the replica records could not be read: %v", err)
-		case !ok:
-			add(id, "data", Fail, "no record that Hermes has ever refreshed the standby copy")
-		default:
-			limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/rollout/replication.md)
-			if age := c.now().Sub(at); age > limit {
-				add(id, "data", Fail, "the standby copy was last refreshed %s ago (more than %s)", age.Round(time.Minute), limit)
-			} else {
-				add(id, "data", OK, "refreshed %s ago", age.Round(time.Second))
+		for _, part := range svc.ReplicaSubjects() {
+			at, every, ok, err := c.Refreshed(ctx, id, part)
+			switch {
+			case err != nil:
+				add(id, "data", Warn, "%s: the replica records could not be read: %v", part, err)
+			case !ok:
+				add(id, "data", Fail, "%s: no record that Hermes has ever refreshed the standby copy", part)
+			default:
+				limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/rollout/replication.md)
+				if age := c.now().Sub(at); age > limit {
+					add(id, "data", Fail, "%s: the standby copy was last refreshed %s ago (more than %s)", part, age.Round(time.Minute), limit)
+				} else {
+					add(id, "data", OK, "%s: refreshed %s ago", part, age.Round(time.Second))
+				}
 			}
 		}
 	}

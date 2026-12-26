@@ -22,6 +22,14 @@ type StageRequest struct {
 	Statement  []byte `json:"statement"`
 	ReleaseSig []byte `json:"release_sig"`
 	Manifest   []byte `json:"manifest"`
+	// Carry asks a courier to keep the release for the Home Assistant OS hosts, and pass it on once it is approved and every other host runs it.
+	Carry *Carry `json:"carry,omitempty"`
+}
+
+// Carry is what a courier passes on: to which hosts, and the platform of the binary they run (none in a manifest-only release).
+type Carry struct {
+	Hosts    []string `json:"hosts"`
+	Platform string   `json:"platform,omitempty"`
 }
 
 // StageReply is what the host answers: what it runs now, for the approval page, and whether it needs the binary sent.
@@ -31,10 +39,14 @@ type StageReply struct {
 	Platform   string `json:"platform"`
 	Manifest   []byte `json:"manifest"` // the one in use
 	NeedBinary bool   `json:"need_binary"`
+	Carries    bool   `json:"carries,omitempty"`      // it passes the release on, as asked
+	NeedCarry  bool   `json:"need_carry,omitempty"`   // and needs the binary for that sent
+	CannotWhy  string `json:"cannot_carry,omitempty"` // or why it does not
 }
 
 // The states of a release on a host.
 const (
+	StateNone     = "none"     // not here
 	StateStaged   = "staged"   // files taken, not approved
 	StateApproved = "approved" // the approval verified, not installed yet
 	StateRunning  = "running"  // the install runs

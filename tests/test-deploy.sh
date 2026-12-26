@@ -805,6 +805,14 @@ HERMES_BIN=$D/hermes-args deploy -a -M -n -m "$D/fleet-n.yaml" >/dev/null || tru
 check "approve: without -N nothing is passed on about channels" test "$(grep -c '\[release\]\[deploy\]' "$D/args.log") $(grep -c 'notify' "$D/args.log")" = "1 0"
 HERMES_BIN=$D/hermes-args deploy -a -M -n -N "email app" -m "$D/fleet-n.yaml" >/dev/null || true
 check "approve: and with it the names go on as given" grep -qF '[--notify][email app]' "$D/args.log"
+# A Home Assistant OS host gets the release from the couriers: its binary goes along, and the plan says who passes it on.
+{ sed -e '/^release: /d' -e 's/^devices:/  h4: {tailnet: 100.64.0.4, role: standalone, platform: haos, heartbeat_port: 8098, ssh: [ha4]}\ndevices:/' "$D/fleet-a.yaml"
+  printf 'release: {site: hermes.example.org, hosts: [h1], from: [desk], couriers: [h2, h1]}\n'; } > "$D/fleet-c.yaml"
+out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -n -m "$D/fleet-c.yaml") && r=0 || r=$?
+check "approve: a Home Assistant OS host gets it from the couriers" \
+  test "$r $(grep -c 'h4 would get it from h2 or h1 once every other host runs it' <<<"$out") $(grep -c 'to 3 host(s)' <<<"$out")" = "0 1 1"
+out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -n -m "$D/fleet-c.yaml" h3 h4) && r=0 || r=$?
+check "approve: and is skipped when no courier is among the hosts" test "$r $(grep -c 'h4: a Home Assistant OS host needs a deploy with the hardware token' <<<"$out")" = "0 1"
 check "approve: make deploy passes NOTIFY= on, and only when it is given" \
   test "$(make -n deploy NOTIFY="email app" | grep -c -- '-a -N "email app"') $(make -n deploy NOTIFY= | grep -c -- '-N')" = "1 0"
 asks() { make -n deploy "$@" 2>/dev/null | grep -c -- 'deploy.sh .*-a' || true; }

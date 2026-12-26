@@ -26,6 +26,9 @@ type Release struct {
 	// Without them both go by the severity's route.
 	Channels map[string]string `yaml:"channels,omitempty"`
 	Notify   []string          `yaml:"notify,omitempty"` // the channels of a deploy that chooses none
+	// Couriers are the hosts that pass an approved release on to the Home Assistant OS hosts, which serve no API, once every other host runs it: the first
+	// one does, and each next one steps in when those before it did not (docs/haos.md).
+	Couriers []string `yaml:"couriers,omitempty"`
 }
 
 // AllChannels is what a deploy says for every channel, so no channel is called that.
@@ -76,6 +79,16 @@ func (m *Manifest) validateRelease(add func(string, string, ...any)) {
 		}
 		if slices.Contains(r.From[:i], d) {
 			add("release.from", "%q is listed twice", d)
+		}
+	}
+	for i, h := range r.Couriers {
+		if host, ok := m.Hosts[h]; !ok {
+			add("release.couriers", "%q is not a host of this manifest", h)
+		} else if !host.ServesAPI() {
+			add("release.couriers", "cannot include %s, a %s host: it is one that gets its releases from them", h, PlatformHAOS)
+		}
+		if slices.Contains(r.Couriers[:i], h) {
+			add("release.couriers", "%q is listed twice", h)
 		}
 	}
 	for _, c := range sortedKeys(r.Channels) {

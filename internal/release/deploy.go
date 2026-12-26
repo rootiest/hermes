@@ -40,6 +40,8 @@ type Deploy struct {
 	Targets  []Target // in order; the first is the canary
 	Pages    []Target // the hosts that serve the approval page
 	Skipped  []string // hosts it does not go to, and why, for the page
+	Couriers []string // of the targets, the ones asked to pass the release on
+	Carry    Carry    // to these hosts, which serve no API; none when nothing is passed on
 	Source   []string
 	Notify   []string // the channels the owner is asked on, by name (NOTIFY=); none for the page's usual ones
 	// Commits and Changes describe the release against what the hosts run, for the page.
@@ -182,7 +184,7 @@ func (d *Deploy) sign(targets []Target) error {
 		sums[p] = sum
 	}
 	d.rel = trust.NewRelease(d.Version, d.Manifest, sums, d.now(), trust.ApprovalLifetime)
-	d.rel.Hosts = hostNames(targets)
+	d.rel.Hosts = append(hostNames(targets), d.Carry.Hosts...)
 	d.stmt = d.rel.Bytes()
 	var err error
 	d.sig, err = d.Signer.Sign(d.stmt)
@@ -205,9 +207,22 @@ func (d *Deploy) stage(ctx context.Context, targets []Target) []staged {
 			d.mu.Lock()
 			d.withdrawLater[t.Name] = t
 			d.mu.Unlock()
-			s.err = d.callJSON(ctx, http.MethodPost, t.URL+"/v1/release/stage", StageRequest{Statement: d.stmt, ReleaseSig: d.sig, Manifest: d.Manifest}, &s.rep)
+			req := StageRequest{Statement: d.stmt, ReleaseSig: d.sig, Manifest: d.Manifest}
+			if len(d.Carry.Hosts) > 0 && slices.Contains(d.Couriers, t.Name) {
+				req.Carry = &d.Carry
+			}
+			s.err = d.callJSON(ctx, http.MethodPost, t.URL+"/v1/release/stage", req, &s.rep)
+			var no *refusal
+			if errors.As(s.err, &no) && strings.Contains(no.msg, `unknown field "carry"`) {
+				req.Carry = nil
+				s.err = d.callJSON(ctx, http.MethodPost, t.URL+"/v1/release/stage", req, &s.rep)
+				s.rep.CannotWhy = "it runs an older Hermes"
+			}
 			if s.err == nil && s.rep.NeedBinary {
-				s.err = d.send(ctx, t, s.rep.Platform)
+				s.err = d.send(ctx, t, s.rep.Platform, "/binary")
+			}
+			if s.err == nil && s.rep.NeedCarry {
+				s.err = d.send(ctx, t, d.Carry.Platform, "/carry")
 			}
 			out[i] = s
 		})
@@ -216,13 +231,13 @@ func (d *Deploy) stage(ctx context.Context, targets []Target) []staged {
 	return out
 }
 
-func (d *Deploy) send(ctx context.Context, t Target, platform string) error {
+func (d *Deploy) send(ctx context.Context, t Target, platform, path string) error {
 	f, err := os.Open(d.Binaries[platform])
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return d.call(ctx, 5*time.Minute, http.MethodPut, d.stageURL(t)+"/binary", f, nil)
+	return d.call(ctx, 5*time.Minute, http.MethodPut, d.stageURL(t)+path, f, nil)
 }
 
 func (d *Deploy) stageURL(t Target) string { return t.URL + "/v1/release/stage/" + d.rel.ID }
@@ -263,13 +278,15 @@ func (d *Deploy) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	d.couriers(replies)
 	if err := d.sign(targets); err != nil {
 		return err
 	}
-	targets, _, left2, err := d.sort(d.stage(ctx, targets))
+	targets, again, left2, err := d.sort(d.stage(ctx, targets))
 	if err != nil {
 		return err
 	}
+	d.couriers(again)
 	left = append(left, left2...)
 
 	approval, err := d.ask(ctx, targets, replies, left)
@@ -277,6 +294,43 @@ func (d *Deploy) Run(ctx context.Context) error {
 		return err
 	}
 	return d.roll(ctx, targets, left, approval)
+}
+
+// couriers keeps the couriers that pass the release on. Without one the hosts it was for are skipped, and the page says so.
+func (d *Deploy) couriers(replies map[string]StageReply) {
+	if len(d.Carry.Hosts) == 0 {
+		return
+	}
+	var can, why []string
+	for _, c := range d.Couriers {
+		switch rep, ok := replies[c]; {
+		case ok && rep.Carries:
+			can = append(can, c)
+		case ok && rep.CannotWhy != "":
+			why = append(why, c+": "+oneLine(rep.CannotWhy))
+		default:
+			why = append(why, c+" is not in this deploy")
+		}
+	}
+	for _, w := range why {
+		d.say("not passed on by %s", w)
+	}
+	d.Couriers = can
+	if len(can) == 0 {
+		for _, h := range d.Carry.Hosts {
+			d.Skipped = append(d.Skipped, h+": no courier passes the release on ("+strings.Join(why, "; ")+"); it needs a deploy with the hardware token (make deploy TOKEN=1 HOSTS="+h+")")
+			d.say("%s", d.Skipped[len(d.Skipped)-1])
+		}
+		d.Carry = Carry{}
+	}
+}
+
+// follows says how the hosts without an API get the release.
+func (d *Deploy) follows() string {
+	if len(d.Carry.Hosts) == 0 {
+		return ""
+	}
+	return strings.Join(d.Carry.Hosts, ", ") + " gets it from " + strings.Join(d.Couriers, " or ") + " once every other host runs it"
 }
 
 // sort splits what the hosts answered: one that refuses the release, or a canary that does not answer, ends the deploy.
@@ -602,6 +656,10 @@ wait:
 	}
 	missing := append(failed, left...)
 	text := "Installed on " + strings.Join(done, ", ") + "."
+	if f := d.follows(); f != "" {
+		d.say("%s", f)
+		text += " " + f + "."
+	}
 	if len(goesOn) > 0 {
 		d.say("STILL INSTALLING on: %s (how it ends is on the host: hermes version)", strings.Join(goesOn, ", "))
 		text += " Still installing on " + strings.Join(goesOn, ", ") + "."

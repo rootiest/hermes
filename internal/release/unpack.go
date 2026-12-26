@@ -5,9 +5,9 @@ package release
 
 import (
 	"fmt"
-	"io/fs"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -46,8 +46,8 @@ func Unpack(stage, host string) error {
 		return fmt.Errorf("the manifest is not valid: %w", err)
 	}
 	h, ok := m.Hosts[host]
-	if !ok || !h.ServesAPI() {
-		return fmt.Errorf("the manifest has no host %s that installs this way", host)
+	if !ok {
+		return fmt.Errorf("the manifest has no host %s", host)
 	}
 	addr, err := netip.ParseAddr(h.Tailnet) // the values go into a file bash reads: each is of a kind that holds nothing special to it
 	if err != nil {
@@ -67,16 +67,16 @@ func Unpack(stage, host string) error {
 	if h.HeartbeatPort > 0 {
 		fmt.Fprintf(&env, "HEARTBEAT_PORT=%d\n", h.HeartbeatPort)
 	}
-	names, err := fs.ReadDir(deploy.Files, ".")
-	if err != nil {
-		return err
+	files := []string{"run-install.sh", "install-on-host.sh", "hermes.service", "hermes-job"}
+	if h.HAOS() {
+		files = []string{"run-install.sh", "haos/install-haos.sh", "haos/config.yaml", "haos/Dockerfile"}
 	}
-	for _, n := range names {
-		b, err := deploy.Files.ReadFile(n.Name())
+	for _, n := range files {
+		b, err := deploy.Files.ReadFile(n)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(stage, n.Name()), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(stage, path.Base(n)), b, 0o644); err != nil {
 			return err
 		}
 	}

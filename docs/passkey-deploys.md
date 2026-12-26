@@ -42,7 +42,7 @@ Each host checks everything itself, with the keys pinned on it and its own clock
 3. The passkey is a pinned one made for `release.site`, and it signed **this** statement's challenge, on `https://<release.site>` (the origin and the
    relying party), not inside another site's frame, touched and with its user verified.
 4. The approval arrived before `expires`, at most 15 minutes after `made` (a deploy asks for 10). The page stops taking one 20 seconds earlier, so that it
-   still reaches every host.
+   still reaches every host. A Home Assistant OS host is the exception: a courier brings it the release later.
 5. The release is newer than the one in use, and newer than the last one approved there. That one is written to
    `~/.local/share/hermes/approved-release.json` before anything else happens, so an approval is used once, even one whose install then failed.
 6. The install starts within 30 minutes of the approval. The keys and hashes are checked once more just before it.
@@ -71,8 +71,10 @@ A deploy that is rejected, expires or is interrupted (Ctrl-C, a closed terminal,
 left out or failed needs a new deploy. `DRY=1`, `HOSTS=`, `CANARY=`, `MANIFEST_ONLY=1`, `MANIFEST=` and `LOCAL=1` work as they do with `TOKEN=1`, and
 the page says so when what ships is not `origin/main`.
 
-A Home Assistant OS host (Talos) is skipped, with a note: its add-on serves no API and cannot replace itself. Deploy it with the hardware token:
-`make deploy TOKEN=1 HOSTS=talos` ([haos.md](haos.md)).
+A Home Assistant OS host (Talos) serves no API and cannot replace itself. It gets the same release a little later from another host, a **courier**
+(`release.couriers`), once every other host runs it, and checks both signatures itself
+([haos.md](haos.md#passed-on-by-a-courier)). The deploy names it on the page and at its end, but does not wait for it. Without a courier it is skipped, with a note:
+`make deploy TOKEN=1 HOSTS=talos` deploys it.
 
 ## Where the owner is asked, and told
 
@@ -118,7 +120,7 @@ It holds against:
 
 - someone who has the release key, the workstation's address or both, without the passkey
 - someone who takes over the page's host, the proxy, RootiestID or the notification: they can hide, delay or reject a request, never approve one
-- a replayed, changed, late or redirected approval
+- a replayed, changed, late or redirected approval (a late one can reach a Home Assistant OS host: [haos.md](haos.md#passed-on-by-a-courier))
 - a quantum computer that breaks the elliptic curves SSH and TLS use
 
 It does not hold against:

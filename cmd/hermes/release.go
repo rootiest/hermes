@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,11 +41,16 @@ const releaseUsage = `usage:
         the keys pinned in FILE (default ~/.config/hermes/owner.keys): their kind and fingerprint; exit 1 if a host would refuse the file
   hermes release sign --key SSHKEY [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--out FILE] MANIFEST
         sign a release at the workstation, with the owner's SSH key (a hardware token asks for a touch) and the release key; no --binary: the manifest only
-  hermes release deploy --manifest FILE [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--repo DIR] [--source TEXT ...] [--notify LIST] HOST ...
+  hermes release deploy --manifest FILE [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--repo DIR] [--source TEXT ...] [--notify LIST]
+                        [--haos-platform OS/ARCH] HOST ...
         send a release to the hosts, ask the owner to approve it with a passkey, and install it, the first host alone first (make deploy).
         --notify asks on these channels of the manifest (release.channels) instead of its usual ones, and says there how it ended: email,app or all
   hermes release unpack --host NAME STAGE
         write the installer inside this binary into a stage (a host runs this on a release that was approved)
+  hermes release courier-key [--host NAME]
+        on a host of release.couriers: make the key it passes releases on with, and print the line that lets it in on a Home Assistant OS host (docs/haos.md)
+  hermes release receive --host NAME
+        on a Home Assistant OS host: what a courier's key runs there; it takes a release only with the owner's approval
 docs/passkey-deploys.md describes all of it.
 `
 
@@ -182,6 +188,7 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 			via = &s
 			return nil
 		})
+		haos := fs.String("haos-platform", "", "the platform of the --binary that Home Assistant OS hosts run")
 		if !parse(1, -1) {
 			return 2
 		}
@@ -189,7 +196,7 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 			fs.Usage()
 			return 2
 		}
-		d, m, err := newDeploy(*man, *relKey, *ver, bins, fs.Args(), stdout)
+		d, m, err := newDeploy(*man, *relKey, *ver, *haos, bins, fs.Args(), stdout)
 		if err != nil {
 			return fail(err)
 		}
@@ -208,6 +215,9 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 		if *dry {
 			if len(channels) > 0 {
 				fmt.Fprintf(stdout, "deploy: would ask by: %s\n", strings.Join(channels, ", "))
+			}
+			if len(d.Carry.Hosts) > 0 {
+				fmt.Fprintf(stdout, "deploy: %s would get it from %s once every other host runs it\n", strings.Join(d.Carry.Hosts, ", "), strings.Join(d.Couriers, " or "))
 			}
 			fmt.Fprintf(stdout, "deploy: would send %s to %s host(s) and ask for approval on https://%s; dry run, nothing changed\n", d.Version, strconv.Itoa(len(d.Targets)), d.Site)
 			return 0
@@ -231,6 +241,28 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if err := release.Unpack(fs.Arg(0), *host); err != nil {
+			return fail(err)
+		}
+		return 0
+	case "receive":
+		host := fs.String("host", "", "this host's name in the manifest")
+		if !parse(0, 0) || *host == "" {
+			return 2
+		}
+		rep := receiveRelease(context.Background(), *host, os.Getenv("SSH_ORIGINAL_COMMAND"), os.Stdin)
+		if err := json.NewEncoder(stdout).Encode(rep); err != nil {
+			return fail(err)
+		}
+		if rep.Error != "" {
+			return 1
+		}
+		return 0
+	case "courier-key":
+		host := fs.String("host", "", "this host's name in the manifest (default: by its tailnet address)")
+		if !parse(0, 0) {
+			return 2
+		}
+		if err := courierKey(*host, stdout, stderr); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -363,8 +395,9 @@ func chosenChannels(list string, has map[string]string) ([]string, error) {
 	return out, nil
 }
 
-// newDeploy checks what can be checked here and works out who is asked. A Home Assistant OS host is left out: its add-on serves no API.
-func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout io.Writer) (*release.Deploy, *manifest.Manifest, error) {
+// newDeploy checks what can be checked here and works out who is asked. A Home Assistant OS host serves no API: the couriers among the hosts pass the release
+// on to it, and without one it is left out. haosPlatform is the binary such a host runs.
+func newDeploy(manifestPath, relKey, ver, haosPlatform string, binList, hosts []string, stdout io.Writer) (*release.Deploy, *manifest.Manifest, error) {
 	raw, m, err := readManifest(manifestPath)
 	if err != nil {
 		return nil, nil, err
@@ -390,9 +423,19 @@ func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout
 	target := func(name string) release.Target {
 		return release.Target{Name: name, URL: "http://" + net.JoinHostPort(m.Hosts[name].Tailnet, strconv.Itoa(api.DefaultPort))}
 	}
+	for _, c := range m.Release.Couriers {
+		if slices.Contains(hosts, c) && (len(bins) == 0 || bins[haosPlatform] != "") {
+			d.Couriers = append(d.Couriers, c)
+		}
+	}
+	if len(bins) > 0 {
+		d.Carry.Platform = haosPlatform
+	}
 	for _, h := range hosts {
 		host, ok := m.Hosts[h]
 		switch {
+		case ok && !host.ServesAPI() && len(d.Couriers) > 0:
+			d.Carry.Hosts = append(d.Carry.Hosts, h)
 		case !ok:
 			return nil, nil, fmt.Errorf("%s is not a host in the manifest", h)
 		case !host.ServesAPI():
@@ -403,7 +446,7 @@ func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout
 		}
 	}
 	if len(d.Targets) == 0 {
-		return nil, nil, errors.New("no host is left to deploy to")
+		return nil, nil, errors.New("no host is left to deploy to (a Home Assistant OS host alone: make deploy TOKEN=1)")
 	}
 	for _, h := range m.Release.Hosts {
 		d.Pages = append(d.Pages, target(h))
@@ -527,10 +570,20 @@ func startRelease(ctx context.Context, m *manifest.Manifest, self, manifestPath 
 	if m.Release == nil {
 		return func() {}, nil
 	}
-	srv.Release = append(srv.Release, &release.Host{
+	h := &release.Host{
 		Self: self, Version: version, Platform: platform(), Site: m.Release.Site, Root: dataDir(), ManifestPath: manifestPath, KeysPath: defaultOwnerKeys(),
 		Start: release.SystemdRun,
-	})
+	}
+	srv.Release = append(srv.Release, h)
+	if slices.Contains(m.Release.Couriers, self) {
+		ssh := courierSSH(m)
+		h.CanCarry = ssh.Ready
+		c := &release.Courier{Self: self, Manifest: m, Root: dataDir(), ManifestPath: manifestPath, Health: release.HTTPHealth, Send: ssh.Send}
+		if notifier != nil {
+			c.Notify = releaseNote(notifier.Send, self+"/release")
+		}
+		go c.Run(ctx, time.Minute)
+	}
 	if !slices.Contains(m.Release.Hosts, self) {
 		return func() {}, nil
 	}

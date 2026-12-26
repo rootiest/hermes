@@ -123,10 +123,11 @@ func (w *aliveWatch) begin() bool {
 	return true
 }
 
-// planned says whether the host's maintenance window was open when it stopped, which is up to one beat after alive. The window may have ended since.
+// planned says whether the host's maintenance window was open when it stopped, which is up to one beat after alive. The window may have ended since. One that
+// Hermes opened to update services does not count: an update never restarts the host.
 func (w *aliveWatch) planned(alive time.Time) bool {
 	st, err := maintenance.Read(w.window, w.now())
-	if err != nil || st.Until.IsZero() {
+	if err != nil || st.Until.IsZero() || isUpdateWindow(st.Reason) {
 		return false
 	}
 	return !alive.Add(w.every).Before(st.Started) && alive.Before(st.Until)

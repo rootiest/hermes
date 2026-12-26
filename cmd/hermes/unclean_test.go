@@ -107,19 +107,23 @@ func TestACleanRebootIsNotTold(t *testing.T) {
 func TestAnUncleanStopInAMaintenanceWindowIsNotTold(t *testing.T) {
 	for name, c := range map[string]struct {
 		opened, down time.Duration // the window's start after the last beat, and how long the host was away
+		reason       string
 		quiet        bool
 	}{
-		"in the window":                          {-10 * time.Minute, time.Minute, true},
-		"back after the window ended":            {-10 * time.Minute, 2 * time.Hour, true},
-		"opened between the last beat and that":  {30 * time.Second, time.Minute, true},
-		"after a window that had already closed": {-3 * time.Hour, time.Minute, false},
+		"in the window":                          {-10 * time.Minute, time.Minute, "kernel", true},
+		"back after the window ended":            {-10 * time.Minute, 2 * time.Hour, "kernel", true},
+		"opened between the last beat and that":  {30 * time.Second, time.Minute, "kernel", true},
+		"after a window that had already closed": {-3 * time.Hour, time.Minute, "kernel", false},
+		"a person's window for an update":        {-10 * time.Minute, time.Minute, "updating the kernel", true},
+		"Hermes's own, updating services":        {-10 * time.Minute, time.Minute, updateWindowReason("atlas"), false},
+		"Hermes's own, updating a pair":          {-10 * time.Minute, time.Minute, "updating ntfy on atlas and heracles together", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newAliveRig(t)
 			r.beats(r.start(), 1)
 			at := r.now.Add(c.opened)
 			maintNow = func() time.Time { return at }
-			if code, _, errs := hermes(t, []string{"maintenance", "on", "30m", "kernel"}); code != 0 {
+			if code, _, errs := hermes(t, []string{"maintenance", "on", "30m", c.reason}); code != 0 {
 				t.Fatal(errs)
 			}
 			r.back("boot-2", c.down)
@@ -223,6 +227,10 @@ func TestRunDaemonTellsOfAnUncleanStop(t *testing.T) {
 	path := filepath.Join(n.home, ".local", "share", "hermes", "alive.json")
 	os.MkdirAll(filepath.Dir(path), 0o755)
 	os.WriteFile(path, []byte(`{"boot_id":"boot-0","alive":"2020-01-02T03:04:05Z"}`), 0o644)
+	// a window opened since is about other work, and does not hold the message
+	if code, _, errs := hermes(t, []string{"maintenance", "on", "30m", "kernel"}); code != 0 {
+		t.Fatal(errs)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ready, done := make(chan string, 1), make(chan error, 1)

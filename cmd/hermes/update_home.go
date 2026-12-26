@@ -161,7 +161,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		fmt.Fprintln(stdout, "Nothing to update.")
 		return code
 	}
-	win := &updateWindow{path: defaultMaintenancePath(), reason: "updating group " + group + "'s services"}
+	win := &updateWindow{path: defaultMaintenancePath(), reason: updateWindowReason("group " + group)}
 	defer win.close()
 	for _, items := range update.Batches(plan.Items) {
 		if stopBefore(ctx, items[0].Service+" (group "+group+")", stderr) {
@@ -803,6 +803,14 @@ type updateWindow struct {
 	path, reason string
 	owned        bool
 	now          func() time.Time
+}
+
+// updateWindowReason is the reason of the window a run opens to update the services of what: this host, or a group.
+func updateWindowReason(what string) string { return "updating " + what + "'s services" }
+
+// isUpdateWindow says whether a window with this reason was opened by an update run (updateWindowReason) or a pair's update (pairAgent.prepare), not a person.
+func isUpdateWindow(reason string) bool {
+	return strings.HasPrefix(reason, "updating ") && (strings.HasSuffix(reason, "'s services") || strings.HasSuffix(reason, " together"))
 }
 
 func (w *updateWindow) cover(d time.Duration) {

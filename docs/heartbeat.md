@@ -58,7 +58,7 @@ file as soon as it is asked to stop. A shutdown asks it too, so:
 |---|---|---|
 | no file | a clean reboot, a Hermes that was stopped or restarted, a first install | none |
 | the file, from this boot | Hermes was killed, the host kept running | none |
-| the file, from another boot | the host stopped without shutting down | one, unless the last known time alive is in the host's [maintenance window](maintenance.md) (the log says so) |
+| the file, from another boot | the host stopped without shutting down | one, unless the last known time alive is in the host's [maintenance window](maintenance.md) (the log says so). A window Hermes opened itself to update services does not count |
 
 - **A message not sent yet** (Hermes or the host stops again within the first minute) is sent after the next start, with the same last known time alive.
 - **A clock that is behind** the last known time alive (a Raspberry Pi learns the time from the network) is waited for, up to 10 minutes more. After that the message

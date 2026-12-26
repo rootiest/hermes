@@ -28,6 +28,8 @@ func TestAHAOSHostServesTheHeartbeatPagesAndNoAPI(t *testing.T) {
 	if err := os.WriteFile(mf, []byte(haosManifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	bootRig(t)
+	alive := filepath.Join(dir, ".local", "share", "hermes", "alive.json") // there while it runs, so an unclean stop is noticed (docs/heartbeat.md)
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
@@ -78,6 +80,14 @@ func TestAHAOSHostServesTheHeartbeatPagesAndNoAPI(t *testing.T) {
 	if code, _ := get("/net.json"); code != http.StatusNotFound {
 		t.Errorf("/net.json = %d, want 404 without a netprobe block", code)
 	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(alive); err == nil {
+			break
+		} else if time.Now().After(end) {
+			t.Errorf("the alive file while Hermes runs: %v", err)
+			break
+		}
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -86,6 +96,9 @@ func TestAHAOSHostServesTheHeartbeatPagesAndNoAPI(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("daemon did not stop")
+	}
+	if _, err := os.Stat(alive); !os.IsNotExist(err) {
+		t.Errorf("a stopped Hermes leaves the alive file: %v", err)
 	}
 }
 

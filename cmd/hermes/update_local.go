@@ -276,7 +276,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 		fmt.Fprintln(stdout, "Nothing to update.")
 		return code
 	}
-	win := &updateWindow{path: l.maintPath, reason: "updating " + l.self + "'s services"}
+	win := &updateWindow{path: l.maintPath, reason: updateWindowReason(l.self)}
 	defer win.close()
 	for _, items := range update.Batches(localItems(plan.Items)) {
 		svc := items[0].Service

@@ -220,7 +220,7 @@ func (r *updateResumer) heard(ctx context.Context, group string) bool {
 		return false
 	}
 	fresh := func(host string) (state.GroupMarker, bool) {
-		w, ok := words[placement.WordKey(r.l.m, group, host)]
+		w, ok := placement.WordOf(r.l.m, words, group, host)
 		return w, ok && !w.Seen.Before(r.started.Truncate(time.Second))
 	}
 	if owner, err := servedElsewhere(ctx, group, r.l.self, r.l.db); err != nil {

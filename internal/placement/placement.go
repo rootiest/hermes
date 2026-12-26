@@ -81,7 +81,17 @@ type GroupMarker struct {
 	// Superseded names the backup whose newer promotion superseded this one (docs/rollout/second-backup.md, D3): the file is there, but it is no owner's, and it is
 	// answered as not present.
 	Superseded string `json:"superseded,omitempty"`
+	// Copies says, with Present, whether any of the group's copies runs on this host now: CopiesRun, CopiesStopped or CopiesUnknown (Docker did not
+	// say). "" from a build before it, which does not say.
+	Copies string `json:"copies,omitempty"`
 }
+
+// What GroupMarker.Copies says.
+const (
+	CopiesRun     = "running"
+	CopiesStopped = "stopped"
+	CopiesUnknown = "unknown"
+)
 
 // View is what GET /v1/placement answers and `hermes placement` prints.
 type View struct {
@@ -96,13 +106,10 @@ type View struct {
 	Internet *bool `json:"internet,omitempty"`
 }
 
-// WordKey is where the word of a group's backup is kept (state.GroupMarker.Key): the first backup's under the group, as a build from before second
-// backups keeps it.
-func WordKey(m *manifest.Manifest, group, host string) string {
-	if bs := m.FailoverGroups[group].Backups; len(bs) > 0 && bs[0] == host {
-		return state.WordKey(group, "")
-	}
-	return state.WordKey(group, host)
+// WordOf is what host, one of the group's backups, last said about the group's marker, among the words this host keeps.
+func WordOf(m *manifest.Manifest, words map[string]state.GroupMarker, group, host string) (state.GroupMarker, bool) {
+	bs := m.FailoverGroups[group].Backups
+	return state.BackupWord(words, group, host, len(bs) > 0 && bs[0] == host)
 }
 
 // Derive works out every group's placement from the backups' last words about the markers and the placements recorded before, which give the
@@ -126,7 +133,7 @@ func Derive(m *manifest.Manifest, markers map[string]state.GroupMarker, prev map
 		var heard []string
 		var latest time.Time
 		for _, b := range fg.Backups {
-			mk, ok := markers[WordKey(m, name, b)]
+			mk, ok := WordOf(m, markers, name, b)
 			if !ok {
 				continue
 			}
@@ -151,7 +158,7 @@ func Derive(m *manifest.Manifest, markers map[string]state.GroupMarker, prev map
 		default:
 			g.Owner, g.Reason = fg.Home, fmt.Sprintf("at home: %s %s no %s", strings.Join(heard, " and "), has(len(heard)), marker)
 			g.Heard = latest
-			if w := markers[WordKey(m, name, fg.Backups[0])]; heard[0] == fg.Backups[0] {
+			if w, _ := WordOf(m, markers, name, fg.Backups[0]); heard[0] == fg.Backups[0] {
 				g.Heard = w.Seen
 			}
 		}
@@ -216,8 +223,10 @@ type Keeper struct {
 	DB       *state.DB
 	// Peer asks another host whether it has the promoted marker of a group it is a backup of, and since when its promotion began.
 	Peer func(ctx context.Context, host, group string) (present bool, since time.Time, err error)
-	Now  func() time.Time
-	Logf func(string, ...any)
+	// Copies says whether any of a group's copies runs on this host now; asked only while the group's marker is here. nil: the view does not say.
+	Copies func(ctx context.Context, group string) (bool, error)
+	Now    func() time.Time
+	Logf   func(string, ...any)
 }
 
 func (k *Keeper) now() time.Time {
@@ -332,6 +341,10 @@ func (k *Keeper) Refresh(ctx context.Context) error {
 	var errs []error
 	for _, name := range k.groups() {
 		bs := k.Manifest.FailoverGroups[name].Backups
+		// before anyone is asked: with a manifest that changed the group's backups, another host's old word would be read as one of theirs
+		if err := k.DB.ForgetWords(ctx, name, bs); err != nil {
+			return err
+		}
 		for i, h := range bs {
 			var present bool
 			var since time.Time
@@ -346,11 +359,7 @@ func (k *Keeper) Refresh(ctx context.Context) error {
 					continue
 				}
 			}
-			w := state.GroupMarker{Group: name, Present: present, Since: since, Seen: k.now()}
-			if i > 0 {
-				w.Host = h
-			}
-			if err := k.DB.SetGroupMarker(ctx, w); err != nil {
+			if err := k.DB.SetBackupWord(ctx, state.GroupMarker{Group: name, Host: h, Present: present, Since: since, Seen: k.now()}, i == 0); err != nil {
 				return err
 			}
 		}
@@ -378,6 +387,22 @@ func (k *Keeper) Refresh(ctx context.Context) error {
 	return nil
 }
 
+// copiesWait is how long Docker has to say what runs: well under the 5 seconds a peer waits for the whole answer.
+const copiesWait = 2 * time.Second
+
+func (k *Keeper) copies(ctx context.Context, group string) string {
+	ctx, cancel := context.WithTimeout(ctx, copiesWait)
+	defer cancel()
+	run, err := k.Copies(ctx, group)
+	switch {
+	case err != nil:
+		return CopiesUnknown
+	case run:
+		return CopiesRun
+	}
+	return CopiesStopped
+}
+
 // View is the placement as recorded, with this host's marker as it is now.
 func (k *Keeper) View(ctx context.Context) (*View, error) {
 	markers, err := k.DB.GroupMarkers(ctx)
@@ -388,7 +413,13 @@ func (k *Keeper) View(ctx context.Context) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &View{Host: k.Self, TakenAt: k.now().UTC(), Marker: k.legacyMarker(), Markers: k.ownMarkers(), Groups: Derive(k.Manifest, markers, prev, k.now()),
+	own := k.ownMarkers()
+	for i := range own {
+		if own[i].Present && k.Copies != nil {
+			own[i].Copies = k.copies(ctx, own[i].Group)
+		}
+	}
+	return &View{Host: k.Self, TakenAt: k.now().UTC(), Marker: k.legacyMarker(), Markers: own, Groups: Derive(k.Manifest, markers, prev, k.now()),
 		Uncovered: uncovered(k.Manifest)}, nil
 }
 

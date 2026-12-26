@@ -93,6 +93,10 @@ the group when it went down, its writes are newer than anything Atlas has, and a
   one (a host's own `promoted_marker` speaks for one group only, `failover.go:233-239`). Atlas's `PROMOTED-REV` (group B) is untouched.
 - Every host asks **every** backup of each group about it (`placement.go:254`), and each host lists in its `/v1/placement` `markers` every group
   it is a backup of (`placement.go:239`). The wire format is unchanged: a word is already per answering host (`cmd/hermes/placement.go:69-76`).
+- *Since 2026-12:* every backup's word is kept at `g/<group>@<host>`, the first one's at `g/<group>` **as well** (one statement writes both), for a
+  build from before that; of the two the newer counts, so an update or a rollback forgets no promotion (`state.BackupWord`). When the manifest
+  changes a group's backups, the words of the hosts that are none any more are dropped, and so is `g/<group>` when it is another host's than the
+  first backup's (`state.ForgetWords`, before anyone is asked). As first built:
 - Kept in the same table with no schema change (a rolled-back build refuses a newer schema): the first backup's word stays at `g/<group>` (so
   a rolled-back build reads the same row), each other backup's at `g/<group>@<host>`, which an old build parses as an unknown group and ignores
   (`state/placement.go:118`, `placement.go:93`).

@@ -373,7 +373,7 @@ func (w *World) fence() {
 	if w.Marker && w.tailnet(w.c.Home, w.owner) {
 		facts.Heard = w.Now
 	}
-	if !fence.Decide(facts, fence.Params{FreshFor: time.Minute}).Stop {
+	if !fence.Decide(facts, fence.Params{FreshFor: time.Minute}).Stop || fence.Spare(w.owner, w.said(w.owner), nil) != "" {
 		return
 	}
 	for _, s := range w.c.Services {
@@ -382,6 +382,22 @@ func (w *World) fence() {
 			w.logf("fence: %s stops its copy of %s (the backup holds the group, epoch %d)", w.c.Home, s, w.Epoch)
 		}
 	}
+}
+
+// said is what a backup answers a fence that asks it right before a stop: its marker, and whether any of its copies runs.
+func (w *World) said(host string) fence.Said {
+	s := fence.Said{Copies: fence.CopiesStopped}
+	for _, d := range w.deciders {
+		if d.backup == host {
+			s.Marker, _ = w.markerOn(d)
+		}
+	}
+	for _, c := range w.Hosts[host].Copies {
+		if c.Running {
+			s.Copies = fence.CopiesRun
+		}
+	}
+	return s
 }
 
 // backupFence is each backup's fence of a group with two (docs/rollout/second-backup.md, D3), the daemon's policy (fence.DecideBackup): a backup whose own promotion
@@ -401,7 +417,7 @@ func (w *World) backupFence() {
 		if f.Owner != "" && w.reaches(d.backup, f.Owner) {
 			f.Heard = w.Now
 		}
-		if !fence.DecideBackup(f, d.backup, w.c.Home, fence.Params{FreshFor: time.Minute}).Stop {
+		if !fence.DecideBackup(f, d.backup, w.c.Home, fence.Params{FreshFor: time.Minute}).Stop || fence.Spare(f.Owner, w.said(f.Owner), nil) != "" {
 			continue
 		}
 		for _, s := range w.c.Services {

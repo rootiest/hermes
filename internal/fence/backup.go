@@ -62,13 +62,14 @@ type Backup struct {
 	Marker            string // this backup's promoted marker for the group, absolute
 	Copies            func(ctx context.Context) ([]Copy, error)
 	Stop              func(ctx context.Context, copies []Copy) error
+	Ask               func(ctx context.Context, host string) (Said, error) // asked right before a stop, as Fence.Ask
 	Killed            func() bool
 	Notify            func(Note)
 	Record            func(ctx context.Context, kind, detail string)
 	Now               func() time.Time
 	Logf              func(string, ...any)
 
-	lastWould string
+	lastWould, spared string
 }
 
 func (b *Backup) now() time.Time {
@@ -103,15 +104,11 @@ func (b *Backup) Facts(ctx context.Context) (BackupFacts, error) {
 	p := places[b.Group]
 	f.Owner, f.Since = p.Owner, p.Since
 	if i := slices.Index(b.Backups, p.Owner); i >= 0 {
-		host := p.Owner
-		if i == 0 {
-			host = ""
-		}
 		words, err := b.DB.GroupMarkers(ctx)
 		if err != nil {
 			return f, err
 		}
-		if w, ok := words[state.WordKey(b.Group, host)]; ok && w.Present {
+		if w, ok := state.BackupWord(words, b.Group, p.Owner, i == 0); ok && w.Present {
 			f.Heard = w.Seen
 		}
 	}
@@ -129,7 +126,7 @@ func (b *Backup) Check(ctx context.Context) (string, error) {
 	}
 	d := DecideBackup(f, b.Self, b.Home, b.Params)
 	if !d.Stop {
-		b.lastWould = ""
+		b.lastWould, b.spared = "", ""
 		return d.Why, nil
 	}
 	copies, err := b.Copies(ctx)
@@ -145,6 +142,15 @@ func (b *Backup) Check(ctx context.Context) (string, error) {
 	if list == "" {
 		list = "no copy (none runs)"
 	}
+	if why := ask(ctx, b.Ask, f.Owner); why != "" {
+		if b.lastWould = ""; why != b.spared {
+			b.spared = why
+			b.logf("fence: group %s: %s: %s", b.Group, d.Why, why)
+			b.record(ctx, "fence", "left "+list+" and the marker as they are: "+why)
+		}
+		return why, nil
+	}
+	b.spared = ""
 	mode := b.Mode
 	if mode == "" {
 		mode = ModeDryRun

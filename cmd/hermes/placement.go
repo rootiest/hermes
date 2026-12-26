@@ -11,15 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/placement"
@@ -40,7 +37,11 @@ func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string
 		log.Printf("placement: %v; GET /v1/placement is off", err)
 		return nil, func() {}
 	}
-	k := &placement.Keeper{Self: self, Manifest: m, Home: home, DB: db, Peer: httpPeer(m, &http.Client{Timeout: 5 * time.Second}), Logf: log.Printf}
+	k := &placement.Keeper{Self: self, Manifest: m, Home: home, DB: db, Peer: httpPeer(m, &http.Client{Timeout: 5 * time.Second}), Logf: log.Printf,
+		Copies: func(ctx context.Context, group string) (bool, error) {
+			copies, err := fenceCopies(m, group, self, home, standbyDocker())(ctx)
+			return len(copies) > 0, err
+		}}
 	go k.Run(ctx, placementInterval)
 	return placementStatus(k, func(ctx context.Context) bool { return anyAnswers(ctx, internetTargets) }), func() { db.Close() }
 }
@@ -62,38 +63,52 @@ func placementStatus(k *placement.Keeper, internet func(context.Context) bool) f
 // read by that, as it always was, but only for a group it is the first backup of, and the only one: its marker is then the group's.
 func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string, string) (bool, time.Time, error) {
 	return func(ctx context.Context, host, group string) (bool, time.Time, error) {
-		url := "http://" + net.JoinHostPort(m.Hosts[host].Tailnet, strconv.Itoa(api.DefaultPort)) + "/v1/placement"
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return false, time.Time{}, err
-		}
-		resp, err := c.Do(req)
-		if err != nil {
-			return false, time.Time{}, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return false, time.Time{}, fmt.Errorf("answered %s", resp.Status)
-		}
-		var v placement.View
-		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
-			return false, time.Time{}, fmt.Errorf("unreadable placement: %w", err)
-		}
-		if v.Host != host {
-			return false, time.Time{}, fmt.Errorf("its answer says nothing of its promoted marker (host %q)", v.Host)
-		}
-		for _, gm := range v.Markers {
-			if gm.Group == group {
-				return gm.Present, gm.Since, nil
-			}
-		}
-		// a peer from before group markers has one marker, which is the group's only when it backs up that one group, as its first backup: it is not
-		// read for a host the manifest has as the first backup of two, or for a later backup (fail static: the recorded owner stands)
-		if bs := m.FailoverGroups[group].Backups; len(v.Markers) == 0 && v.Marker != nil && len(bs) > 0 && bs[0] == host && firstBackupOf(m, host) <= 1 {
-			return v.Marker.Present, time.Time{}, nil
-		}
-		return false, time.Time{}, fmt.Errorf("its answer says nothing of the promoted marker of group %s (host %q)", group, v.Host)
+		gm, err := askMarker(ctx, m, c, host, group)
+		return gm.Present, gm.Since, err
 	}
+}
+
+// askView asks a host's API for its placement (GET /v1/placement).
+func askView(ctx context.Context, m *manifest.Manifest, c *http.Client, host string) (placement.View, error) {
+	var v placement.View
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(m.Hosts[host])+"/v1/placement", nil)
+	if err != nil {
+		return v, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return v, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return v, fmt.Errorf("answered %s", resp.Status)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return v, fmt.Errorf("unreadable placement: %w", err)
+	}
+	if v.Host != host {
+		return v, fmt.Errorf("its answer says nothing of its promoted marker (host %q)", v.Host)
+	}
+	return v, nil
+}
+
+// askMarker is httpPeer's question, with everything the host says of the marker.
+func askMarker(ctx context.Context, m *manifest.Manifest, c *http.Client, host, group string) (placement.GroupMarker, error) {
+	v, err := askView(ctx, m, c, host)
+	if err != nil {
+		return placement.GroupMarker{}, err
+	}
+	for _, gm := range v.Markers {
+		if gm.Group == group {
+			return gm, nil
+		}
+	}
+	// a peer from before group markers has one marker, which is the group's only when it backs up that one group, as its first backup: it is not
+	// read for a host the manifest has as the first backup of two, or for a later backup (fail static: the recorded owner stands)
+	if bs := m.FailoverGroups[group].Backups; len(v.Markers) == 0 && v.Marker != nil && len(bs) > 0 && bs[0] == host && firstBackupOf(m, host) <= 1 {
+		return placement.GroupMarker{Group: group, Present: v.Marker.Present}, nil
+	}
+	return placement.GroupMarker{}, fmt.Errorf("its answer says nothing of the promoted marker of group %s (host %q)", group, v.Host)
 }
 
 // firstBackupOf is how many groups (drill groups aside) the host is the first backup of.

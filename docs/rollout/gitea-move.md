@@ -103,6 +103,9 @@ After the move (done 2026-10-25, rootiest-infra #73, #74, #75, #76):
 - The re-home's deploy had the fence in **dry-run**, and needed it: every host's last word about group C's marker was Prometheus's "present" (from the
   move), and a host that took the new manifest before Heracles did (Atlas, the canary) read the group as Heracles's for 30 s, until Heracles could
   answer for the new marker. A fence that was on could have stopped Prometheus's Gitea in that window. On in the next deploy (#75).
+  *Since 2026-12 a re-home needs no dry-run fence:* a word is kept with the host that said it, and the fence asks the other host before it stops
+  anything ([failover.md](failover.md), "Fencing and the boot guard"). That Hermes must run on every host **before** the manifest that re-homes the
+  group is deployed: a word an older build kept does not say whose it is.
 - Group C taken over by Heracles (`hermes failover takeover c`, 22:37 UTC, after `check-standby c` and `takeover --check c` passed).
 - **Atlas's copy kept, not removed** (the owner, 2026-10-25): Atlas is to be group C's second backup (M4g), and the copy is 7 GB. Gitea's
   `fallbacks: [heracles, atlas]` and `replica.to: [heracles, atlas]` keep it current (the first run copied the day since the move, under 1 MB of

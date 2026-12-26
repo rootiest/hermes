@@ -564,3 +564,84 @@ func TestASupersededMarkerIsNoOwners(t *testing.T) {
 		t.Errorf("heracles's answer: %+v", mk)
 	}
 }
+
+// Group c after a planned move (docs/rollout/gitea-move.md): the manifest makes atlas, the first backup it was moved to, its home, and prometheus its first
+// backup, which does not answer for the group yet. Atlas's word that it had the marker does not become prometheus's.
+func TestANewHomeIsNotTakenForPromotedByItsOldWord(t *testing.T) {
+	ctx := context.Background()
+	m := loadTwo(t)
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	g := m.FailoverGroups["c"]
+	g.Home, g.Backups = "prometheus", []string{"atlas", "heracles"}
+	m.FailoverGroups["c"] = g
+	k := &Keeper{Self: "hestia", Manifest: m, Home: t.TempDir(), DB: db, Now: func() time.Time { return t0 }, Logf: t.Logf,
+		Peer: func(_ context.Context, host, group string) (bool, time.Time, error) {
+			return host == "atlas" && group == "c", time.Time{}, nil
+		}}
+	if err := k.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	owner := func() string {
+		ps, err := db.Placements(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ps["c"].Owner
+	}
+	if owner() != "atlas" {
+		t.Fatalf("moved to atlas: %q", owner())
+	}
+	g.Home, g.Backups = "atlas", []string{"prometheus", "heracles"}
+	m.FailoverGroups["c"] = g
+	k.Peer = func(_ context.Context, host, group string) (bool, time.Time, error) {
+		if host == "prometheus" {
+			return false, time.Time{}, errors.New("its answer says nothing of the promoted marker of group c")
+		}
+		return false, time.Time{}, nil
+	}
+	if err := k.Refresh(ctx); err == nil {
+		t.Fatal("prometheus does not answer for the group yet")
+	}
+	if owner() != "atlas" {
+		t.Errorf("atlas is the home and serves; the placement says %q", owner())
+	}
+}
+
+// A host says whether the group's copies run on it, while its marker is there.
+func TestTheViewSaysWhetherAPromotedGroupsCopiesRun(t *testing.T) {
+	ctx := context.Background()
+	m := loadTwo(t)
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	run, derr := true, error(nil)
+	var asked []string
+	k := &Keeper{Self: "atlas", Manifest: m, Home: t.TempDir(), DB: db, Copies: func(_ context.Context, g string) (bool, error) { asked = append(asked, g); return run, derr }}
+	os.MkdirAll(filepath.Join(k.Home, "docker/failover"), 0o755)
+	os.WriteFile(filepath.Join(k.Home, "docker/failover/PROMOTED-C"), nil, 0o644)
+	for _, c := range []struct {
+		run  bool
+		err  error
+		want string
+	}{{true, nil, CopiesRun}, {false, nil, CopiesStopped}, {false, errors.New("docker is not answering"), CopiesUnknown}} {
+		run, derr = c.run, c.err
+		v, err := k.View(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, gm := range v.Markers {
+			if want := map[string]string{"c": c.want}[gm.Group]; gm.Copies != want {
+				t.Errorf("group %s: %q, want %q", gm.Group, gm.Copies, want)
+			}
+		}
+	}
+	if len(asked) != 3 {
+		t.Errorf("only the group whose marker is here is looked at: %v", asked)
+	}
+}

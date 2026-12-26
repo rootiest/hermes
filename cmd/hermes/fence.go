@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/placement"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -150,12 +152,28 @@ func fenceStop(ctx context.Context, copies []fence.Copy) error {
 	return nil
 }
 
+// fenceAsk asks a host whether it has the group's promoted marker and whether its copies run, now (fence.Spare).
+func fenceAsk(m *manifest.Manifest, group string) func(context.Context, string) (fence.Said, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	return func(ctx context.Context, host string) (fence.Said, error) {
+		gm, err := askMarker(ctx, m, client, host, group)
+		s := fence.Said{Marker: gm.Present}
+		switch gm.Copies {
+		case placement.CopiesRun:
+			s.Copies = fence.CopiesRun
+		case placement.CopiesStopped:
+			s.Copies = fence.CopiesStopped
+		}
+		return s, err
+	}
+}
+
 // fenceFor builds one group's fence.
 func fenceFor(m *manifest.Manifest, group, self, home string, db *state.DB, docker dockeract.API, send func(title, body string)) *fence.Fence {
 	g := m.FailoverGroups[group]
 	return &fence.Fence{
 		Group: group, Home: g.Home, Backups: g.Backups, Mode: g.Fence, Params: fence.DefaultParams, DB: db,
-		Copies: fenceCopies(m, group, self, home, docker), Stop: fenceStop,
+		Copies: fenceCopies(m, group, self, home, docker), Stop: fenceStop, Ask: fenceAsk(m, group),
 		Killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		Notify: func(n fence.Note) {
 			if send != nil {
@@ -188,7 +206,7 @@ func backupFenceFor(m *manifest.Manifest, group, self, home string, db *state.DB
 	g := m.FailoverGroups[group]
 	return &fence.Backup{
 		Group: group, Self: self, Home: g.Home, Backups: g.Backups, Mode: g.Fence, Params: fence.DefaultParams, DB: db,
-		Marker: absUnder(home, m.GroupMarker(group)), Copies: fenceCopies(m, group, self, home, docker), Stop: fenceStop,
+		Marker: absUnder(home, m.GroupMarker(group)), Copies: fenceCopies(m, group, self, home, docker), Stop: fenceStop, Ask: fenceAsk(m, group),
 		Killed: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil },
 		Notify: func(n fence.Note) {
 			if send != nil {
@@ -322,6 +340,12 @@ func failoverFence(args []string, stdout, stderr io.Writer) int {
 	sort.Strings(names)
 	fmt.Fprintf(stdout, "  copies running here: %s\n", orNone(names))
 	if d.Stop && len(copies) > 0 {
+		said, err := f.Ask(ctx, facts.Owner)
+		if why := fence.Spare(facts.Owner, said, err); why != "" {
+			d = fence.Decision{Why: why}
+		}
+	}
+	if d.Stop && len(copies) > 0 {
 		fmt.Fprintf(stdout, "decision: stop them (%s)", d.Why)
 		if mode != fence.ModeOn {
 			fmt.Fprintf(stdout, "; fence is %s, so it would not", mode)
@@ -364,6 +388,12 @@ func backupFenceStatus(m *manifest.Manifest, group, self, home, statePath, socke
 	}
 	fmt.Fprintln(stdout)
 	d := fence.DecideBackup(f, self, b.Home, b.Params)
+	if d.Stop {
+		said, err := b.Ask(ctx, f.Owner)
+		if why := fence.Spare(f.Owner, said, err); why != "" {
+			d = fence.Decision{Why: why}
+		}
+	}
 	if d.Stop {
 		fmt.Fprintf(stdout, "decision: stop its copies and mark its marker superseded (%s)", d.Why)
 		if mode != fence.ModeOn {

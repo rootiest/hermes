@@ -225,7 +225,8 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover drill [--for 60m] start|home|end <group>   drill mode, on the group's decider: its home seen as down, then healthy again;
                                        the real requests and plans follow (docs/rollout/failover.md, M4d E4e). A real group must be taken over first, and "start"
                                        has its home stop its services. It ends on its own after an hour.
-       hermes failover fence <group>          what the home's fence sees and would do now: the backup's marker, how fresh, the copies running here
+       hermes failover fence <group>          what the home's fence sees and would do now: the backup's marker, how fresh, the copies running here, and
+                                       what the backup, asked now, says before anything would be stopped
                                        (read-only; the daemon's fence is failover_groups.<g>.fence: off, dry-run (default) or on)
        hermes failover self-fence <group>     what the home's self-fence sees now: the internet, its decider (and what it says of the group),
                                        the pool when fenced, and what it would decide (read-only)

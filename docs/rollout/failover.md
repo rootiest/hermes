@@ -91,6 +91,13 @@ requests; Tailscale identity on the API; the kill switch and `mode: off | dry-ru
   the group's `receive.containers` names (the hub stops only `hub-support`). They are stopped with `docker compose stop`, never removed. A stop is
   recorded as a `fence` failover event and told to the owner at **critical**; one that fails is tried again at the next look.
 
+  **The host that holds the group is asked right before a stop** (`fence.Spare`; `GET /v1/placement`, `markers[].present` and `.copies`). What was
+  heard may be two minutes old, long enough for a move to be undone and the home's copies to run again, and nothing starts what the fence stops.
+  Nothing is stopped when that host cannot be asked, says that it has no marker (or a superseded one), or says that none of its copies runs: there
+  is then no second writer, and these copies may be the only good ones. A host that has the marker and says nothing of its copies (its Docker does
+  not answer, or its Hermes is older) is taken to run them, since leaving stale copies up beside it would be two writers. What was left running is
+  a `fence` event, once per reason, and is asked about again every 30 seconds: a home that reaches the new owner only after a while is stopped then.
+
   `failover_groups.<g>.fence` is `dry-run` (the default: it says once per change what it would stop, and stops nothing), `on`, or `off`.
   `hermes failover fence <group>` shows, read-only and whatever the mode, what the fence sees (the marker, how fresh, the receive, the copies running
   here) and what it would do. Self-fencing (a home that sees neither the internet nor its decider) is separate and not yet in the daemon.

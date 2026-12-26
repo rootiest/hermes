@@ -97,13 +97,22 @@ func askDecides(ctx context.Context, m *manifest.Manifest, client *http.Client, 
 	}
 	defer resp.Body.Close()
 	var v placement.View
-	switch {
-	case resp.StatusCode != http.StatusOK, json.NewDecoder(resp.Body).Decode(&v) != nil || v.Host != host || v.Decides == nil:
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&v) != nil || v.Host != host {
 		return true, failover.DecidesUnsaid
-	case slices.Contains(v.Decides, group):
-		return true, failover.DecidesYes
 	}
-	return true, failover.DecidesNo
+	return true, decidesOf(v, group)
+}
+
+// decidesOf is what a host's answer says of whether it decides group. The group's next decider and its home's self-fence read it alike: were they to
+// differ, the one could promote while the other keeps the home's copies running.
+func decidesOf(v placement.View, group string) failover.Decides {
+	switch {
+	case v.Decides == nil:
+		return failover.DecidesUnsaid
+	case slices.Contains(v.Decides, group):
+		return failover.DecidesYes
+	}
+	return failover.DecidesNo
 }
 
 // heardAgo is how long before a witness's answer it last heard host about the group's marker, by its own clock.

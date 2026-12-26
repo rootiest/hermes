@@ -286,7 +286,7 @@ func selfFenceLook(m *manifest.Manifest, group, home string) func(ctx context.Co
 			defer wg.Done()
 			if v, err := askView(ctx, m, client, decider, len(later) > 0); err == nil {
 				// it answers, whether or not it knows the group's owner yet
-				f.Decider, f.DeciderOnline = true, v.Internet
+				f.Decider, f.DeciderOnline, f.DeciderAbstains = true, v.Internet, decidesOf(v, group) == failover.DecidesNo
 				f.Placement, _ = groupPlacement(v, group)
 			} else if pub := m.Hosts[decider].Public; pub != "" {
 				f.Decider = anyAnswers(ctx, []string{net.JoinHostPort(pub, "443")})
@@ -341,7 +341,7 @@ func askLater(ctx context.Context, m *manifest.Manifest, c *http.Client, name, g
 	if err != nil {
 		return l
 	}
-	l.Answers, l.Online = true, v.Internet
+	l.Answers, l.Online, l.Abstains = true, v.Internet, decidesOf(v, group) == failover.DecidesNo
 	for _, gm := range v.Markers {
 		if gm.Group == group {
 			l.Holds = &gm.Present
@@ -549,6 +549,9 @@ func failoverSelfFence(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(stdout)
 	if len(f.Later) > 0 {
 		fmt.Fprintf(stdout, "  its decider sees the internet: %s\n", said(f.DeciderOnline))
+		if f.DeciderAbstains {
+			fmt.Fprintln(stdout, "  its decider says that it does not decide the group: the next one does")
+		}
 	}
 	for _, l := range f.Later {
 		if !l.Answers {

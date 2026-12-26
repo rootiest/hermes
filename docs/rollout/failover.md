@@ -940,9 +940,11 @@ In a group with a second backup, a decider that answers is not enough by itself.
 ([second-backup.md](second-backup.md), D1), so a home and a first backup at one provider, both without the internet and still seeing each other,
 would leave the home running while the second backup is promoted. The home therefore also asks each decider whether it sees the internet itself
 (`GET /v1/placement?internet=1`, answered as `internet`) and asks the later deciders too. It counts itself cut off when it has no internet and,
-going through the deciders in order, comes to one that does not answer before it comes to one that sees the internet. A decider that answers sees
-the home and does not promote; one that also has the internet is seen by those after it, which then leave the group to it. A decider that does not
-say (an older build) counts as having no internet. In a group with one backup nothing more is asked and nothing changes.
+going through the deciders in order, comes to one that does not answer before it comes to one that sees the internet and decides the group. A
+decider that answers sees the home and does not promote; one that also has the internet is seen by those after it, which then leave the group to
+it, unless it says that it does not decide the group (`decides`, [second-backup.md](second-backup.md), D1): the next one then decides, so the home
+goes on to that one. A decider that does not say whether it has the internet (an older build) counts as having none, and one that does not say
+whether it decides counts as deciding, as the later deciders take it. In a group with one backup nothing more is asked and nothing changes.
 
 Cut off for `SelfFenceAfter` (2 minutes with the default 3-minute request delay), it stops the group's copies that are running, as the
 fence finds them (`receive.containers` narrows a live service to its standby containers), records exactly which, and sends a critical notice. The

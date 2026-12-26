@@ -445,3 +445,66 @@ func TestAFirstDeciderThatComesBackDoesNotActOnAnOldRequest(t *testing.T) {
 	traced(t, w, w.Promotions == 1 && w.Owner() == "heracles", "one promotion")
 	untouched(t, w, "atlas")
 }
+
+// A first decider that sees the internet and answers the home, and does not decide the group: the next one does, and the home, which cannot reach it,
+// stops its copies before that one can promote.
+func TestTheHomeStopsWhenItsOnlyReachableDeciderDoesNotDecide(t *testing.T) {
+	cut := func(w *World) {
+		w.Hosts["prometheus"].Internet = false
+		w.Cut("prometheus", "atlas")
+		w.Cut("prometheus", "hestia")
+	}
+	back := func(w *World) {
+		w.Hosts["prometheus"].Internet = true
+		w.Heal("prometheus", "atlas")
+		w.Heal("prometheus", "hestia")
+	}
+	notTaken := func(w *World) { w.Hosts["heracles"].NotTaken = true }
+	w := groupC(providerGroup)
+	defer w.Close()
+	w.Run(120, at(0, notTaken), at(5, cut), at(60, back))
+	clean(t, w)
+	traced(t, w, hasLine(w, "007 self-fence") && hasLine(w, "009 start gitea on atlas"), "the home stops at 7, atlas starts at 9")
+	home(t, w)
+
+	// the takeover is undone while the home is cut off: until then the first decider held the others back, and the home ran on
+	w = groupC(providerGroup)
+	defer w.Close()
+	w.Run(120, at(5, cut), at(20, notTaken), at(60, back))
+	clean(t, w)
+	traced(t, w, hasLine(w, "022 self-fence") && firstLine(w, "start gitea on atlas") > 22, "the home stops two minutes after the undo, before atlas starts")
+	home(t, w)
+
+	// nobody else decides: nothing can be promoted, and the home runs on
+	w = groupC(func(c *Config) { providerGroup(c); c.Later = nil })
+	defer w.Close()
+	w.Run(60, at(0, notTaken), at(5, cut))
+	clean(t, w)
+	traced(t, w, !hasLine(w, "self-fence") && w.Promotions == 0 && w.Hosts["prometheus"].Copies["gitea"].Running, "one backup that does not decide")
+}
+
+// The Hermes of the only decider the home reaches goes silent: the home, cut off from everything else, stops its copies. With one backup nobody
+// promotes until that Hermes is back; with two, the next decider asks after ten minutes.
+func TestTheHomeStopsWhenItsDecidersHermesIsSilent(t *testing.T) {
+	for _, later := range [][]string{nil, {"atlas"}} {
+		w := groupC(func(c *Config) { providerGroup(c); c.Later = later })
+		w.Run(120, at(5, func(w *World) {
+			w.Hosts["prometheus"].Internet, w.Hosts["heracles"].NoHermes = false, true
+			w.Cut("prometheus", "atlas")
+			w.Cut("prometheus", "hestia")
+		}), at(40, func(w *World) {
+			w.Hosts["prometheus"].Internet, w.Hosts["heracles"].NoHermes = true, false
+			w.Heal("prometheus", "atlas")
+			w.Heal("prometheus", "hestia")
+		}))
+		clean(t, w)
+		traced(t, w, hasLine(w, "007 self-fence"), "the home stops at 7")
+		if later != nil {
+			traced(t, w, firstLine(w, "start gitea on atlas") >= 15, "atlas, allowed, promotes after ten silent minutes")
+		} else {
+			traced(t, w, w.Promotions == 0, "nobody promotes")
+		}
+		home(t, w)
+		w.Close()
+	}
+}

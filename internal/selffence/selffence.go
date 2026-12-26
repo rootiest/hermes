@@ -11,8 +11,8 @@
 // failback's receive starts them. It never starts anything it did not stop.
 //
 // A group with a second backup has deciders after the first (docs/rollout/second-backup.md), which may act once the ones before them cannot. So a decider
-// the home sees keeps it running only while no later one could act without the home knowing: that decider sees the internet itself (the later ones then
-// see it, and leave the group to it), or every later one answers the home too (and so sees it up). A home and a first backup cut off together, still
+// the home sees keeps it running only while no later one could act without the home knowing: that decider decides the group and sees the internet
+// itself (the later ones then see it, and leave the group to it), or every later one answers the home too (and so sees it up). A home and a first backup cut off together, still
 // seeing each other, are cut off (Facts.cutOff), and what that backup says of the group is not enough to start again (unmoved).
 //
 // Decide is the whole policy, a pure function, used by the daemon and by the simulator (internal/sim), so what the simulator proves is what runs.
@@ -42,6 +42,8 @@ type Facts struct {
 	// DeciderOnline is whether the decider says it sees the internet itself; nil when it did not say (it is not asked in a group with one backup, and a
 	// build from before the question does not answer it), which counts as no.
 	DeciderOnline *bool
+	// DeciderAbstains: the decider says that it does not decide the group (failover.DecidesNo). The next one then decides, whatever this one sees.
+	DeciderAbstains bool
 	// Later are the group's deciders after the first, in order, as the home sees them now; empty for a group with one backup.
 	Later []Later
 	// PoolPinned is the home's Cloudflare pool as Cloudflare says it is now: true pinned (disabled), false not; nil when it could not be asked.
@@ -66,24 +68,31 @@ type Later struct {
 	Answers bool  // its Hermes answers the home over the tailnet: it sees the home, and does not promote
 	Online  *bool // whether it says it sees the internet itself; nil when it did not say
 	Holds   *bool // whether it says it has the group's promoted marker; nil when it did not say
+	// Abstains: it says that it does not decide the group (Facts.DeciderAbstains).
+	Abstains bool
 }
 
 // cutOff says whether the group may be promoted without the home knowing, and why. The deciders act in order, each only while every one before it cannot
-// (failover.Tier): one that answers the home does not act itself, and with the internet it is seen by the ones after it, so none of them does.
+// (failover.Tier): one that answers the home does not act itself, and with the internet it is seen by the ones after it, so none of them does. One that
+// says it does not decide the group holds none of them back: only the ones after it count.
 func (f Facts) cutOff() (cut bool, why string) {
 	switch {
 	case f.Internet:
 		return false, ""
 	case !f.Decider:
 		return true, "it has seen neither the internet nor its decider"
-	case yes(f.DeciderOnline):
+	case yes(f.DeciderOnline) && !f.DeciderAbstains:
 		return false, ""
+	}
+	before := "its decider does not see it either"
+	if f.DeciderAbstains {
+		before = "its decider does not decide the group"
 	}
 	for _, l := range f.Later {
 		if !l.Answers {
-			return true, fmt.Sprintf("it has not seen the internet, its decider does not see it either, and %s, which may then decide, does not answer", l.Host)
+			return true, fmt.Sprintf("it has not seen the internet, %s, and %s, which may then decide, does not answer", before, l.Host)
 		}
-		if yes(l.Online) {
+		if yes(l.Online) && !l.Abstains {
 			return false, ""
 		}
 	}

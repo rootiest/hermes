@@ -159,12 +159,13 @@ func TestTheDecidersMarkerIsReadByGroup(t *testing.T) {
 
 // A home asks the deciders of a group with two backups whether they see the internet; a build from before the question answers without a word about it.
 func TestTheDecidersAreAskedWhetherTheySeeTheInternet(t *testing.T) {
-	old := false
+	old, decides := false, ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		online := ""
 		if r.URL.Query().Get("internet") == "1" && !old {
 			online = `"internet": false, `
 		}
+		online += decides
 		fmt.Fprintf(w, `{"host": "heracles", %s"markers": [{"group": "a", "present": true}, {"group": "c", "present": false}], "groups": [{"name": "c", "owner": "daedalus"}]}`, online)
 	}))
 	defer srv.Close()
@@ -179,6 +180,18 @@ func TestTheDecidersAreAskedWhetherTheySeeTheInternet(t *testing.T) {
 	if v, err := askView(context.Background(), m, c, "heracles", false); err != nil || v.Internet != nil {
 		t.Errorf("a group with one backup asks nothing more than before: %+v %v", v, err)
 	}
+	if l.Abstains {
+		t.Error("a build that does not say what it decides is taken to decide")
+	}
+	decides = `"decides": ["a"], `
+	if l = askLater(context.Background(), m, c, "heracles", "c"); !l.Abstains {
+		t.Errorf("it decides another group and not this one: %+v", l)
+	}
+	decides = `"decides": ["a", "c"], `
+	if l = askLater(context.Background(), m, c, "heracles", "c"); l.Abstains {
+		t.Errorf("it decides this one: %+v", l)
+	}
+	decides = ""
 	old = true
 	if l = askLater(context.Background(), m, c, "heracles", "c"); !l.Answers || l.Online != nil || l.Holds == nil {
 		t.Errorf("an older build answers and does not say: %+v", l)

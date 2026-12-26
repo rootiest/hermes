@@ -454,7 +454,7 @@ func (w *World) selfFence() {
 	}
 	f := selffence.Facts{Now: w.Now, Internet: home.Internet, Received: w.Marker && w.plans.receivedEpoch == w.Epoch}
 	for i, d := range w.deciders {
-		answers := w.tailnet(w.c.Home, d.host)
+		answers := w.tailnet(w.c.Home, d.host) && !w.Hosts[d.host].NoHermes
 		online, own := w.Hosts[d.host].Internet, false
 		if answers {
 			own, _ = w.markerOn(d)
@@ -463,10 +463,10 @@ func (w *World) selfFence() {
 		case i == 0 && answers:
 			f.Decider, f.Placement = true, w.placementOf(d, own)
 			if len(w.deciders) > 1 {
-				f.DeciderOnline = &online
+				f.DeciderOnline, f.DeciderAbstains = &online, w.Hosts[d.host].NotTaken
 			}
 		case i > 0 && answers:
-			f.Later = append(f.Later, selffence.Later{Host: d.host, Answers: true, Online: &online, Holds: &own})
+			f.Later = append(f.Later, selffence.Later{Host: d.host, Answers: true, Online: &online, Holds: &own, Abstains: w.Hosts[d.host].NotTaken})
 		case i > 0:
 			f.Later = append(f.Later, selffence.Later{Host: d.host})
 		}

@@ -130,16 +130,20 @@ func TestADeciderCutOffTooIsNoSightOfTheWorldWhenALaterOneMayAct(t *testing.T) {
 		f    Facts
 		stop bool
 	}{
-		"one backup, the decider cut off too":               {Facts{Decider: true, DeciderOnline: yesNo(false)}, false},
-		"one backup, a decider that does not say":           {Facts{Decider: true}, false},
-		"the later one silent, the decider cut off too":     {Facts{Decider: true, DeciderOnline: yesNo(false), Later: []Later{silent}}, true},
-		"the later one silent, a decider that says nothing": {Facts{Decider: true, Later: []Later{silent}}, true},
-		"the later one silent, the decider online":          {Facts{Decider: true, DeciderOnline: yesNo(true), Later: []Later{silent}}, false},
-		"the later one answers":                             {Facts{Decider: true, DeciderOnline: yesNo(false), Later: []Later{off}}, false},
-		"the second later one silent, the first cut off":    {Facts{Decider: true, Later: []Later{off, silent}}, true},
-		"the second later one silent, the first online":     {Facts{Decider: true, Later: []Later{on, silent}}, false},
-		"the internet, and no one answers":                  {Facts{Internet: true, Later: []Later{silent}}, false},
-		"no decider, a later one answers":                   {Facts{Later: []Later{on}}, true},
+		"one backup, the decider cut off too":                            {Facts{Decider: true, DeciderOnline: yesNo(false)}, false},
+		"one backup, a decider that does not say":                        {Facts{Decider: true}, false},
+		"the later one silent, the decider cut off too":                  {Facts{Decider: true, DeciderOnline: yesNo(false), Later: []Later{silent}}, true},
+		"the later one silent, a decider that says nothing":              {Facts{Decider: true, Later: []Later{silent}}, true},
+		"the later one silent, the decider online":                       {Facts{Decider: true, DeciderOnline: yesNo(true), Later: []Later{silent}}, false},
+		"the later one answers":                                          {Facts{Decider: true, DeciderOnline: yesNo(false), Later: []Later{off}}, false},
+		"the second later one silent, the first cut off":                 {Facts{Decider: true, Later: []Later{off, silent}}, true},
+		"the later one silent, the decider online and not deciding":      {Facts{Decider: true, DeciderOnline: yesNo(true), DeciderAbstains: true, Later: []Later{silent}}, true},
+		"the later one answers, the decider online and not deciding":     {Facts{Decider: true, DeciderOnline: yesNo(true), DeciderAbstains: true, Later: []Later{off}}, false},
+		"one backup, which does not decide":                              {Facts{Decider: true, DeciderAbstains: true}, false},
+		"the second later one silent, the first online and not deciding": {Facts{Decider: true, Later: []Later{{Host: "x", Answers: true, Online: yesNo(true), Abstains: true}, silent}}, true},
+		"the second later one silent, the first online":                  {Facts{Decider: true, Later: []Later{on, silent}}, false},
+		"the internet, and no one answers":                               {Facts{Internet: true, Later: []Later{silent}}, false},
+		"no decider, a later one answers":                                {Facts{Later: []Later{on}}, true},
 	} {
 		st, stopped := State{}, false
 		for m := 0.0; m <= 3; m += 0.25 {

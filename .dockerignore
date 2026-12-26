@@ -1,0 +1,2 @@
+# ci/Dockerfile copies the checkout into a layer that anyone can pull: keep the git folder out of it
+.git

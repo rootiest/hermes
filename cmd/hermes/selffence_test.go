@@ -171,23 +171,26 @@ func TestTheDecidersAreAskedWhetherTheySeeTheInternet(t *testing.T) {
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}}}
-	h := manifest.Host{Tailnet: "100.64.0.2"}
-	l := askLater(context.Background(), c, h, "heracles", "c")
+	m := &manifest.Manifest{Hosts: map[string]manifest.Host{"heracles": {Tailnet: "100.64.0.2"}, "atlas": {Tailnet: "100.64.0.1"}}}
+	l := askLater(context.Background(), m, c, "heracles", "c")
 	if !l.Answers || l.Online == nil || *l.Online || l.Holds == nil || *l.Holds {
 		t.Errorf("it answers, does not see the internet and does not hold group c: %+v", l)
 	}
-	if v, err := askView(context.Background(), c, h, false); err != nil || v.Internet != nil {
+	if v, err := askView(context.Background(), m, c, "heracles", false); err != nil || v.Internet != nil {
 		t.Errorf("a group with one backup asks nothing more than before: %+v %v", v, err)
 	}
 	old = true
-	if l = askLater(context.Background(), c, h, "heracles", "c"); !l.Answers || l.Online != nil || l.Holds == nil {
+	if l = askLater(context.Background(), m, c, "heracles", "c"); !l.Answers || l.Online != nil || l.Holds == nil {
 		t.Errorf("an older build answers and does not say: %+v", l)
 	}
-	if l = askLater(context.Background(), c, h, "heracles", "x"); l.Holds != nil {
+	if l = askLater(context.Background(), m, c, "heracles", "x"); l.Holds != nil {
 		t.Errorf("no word on a group is not known, not no: %+v", l)
 	}
+	if l = askLater(context.Background(), m, c, "atlas", "c"); l.Answers {
+		t.Errorf("another host's answer is not this one's: %+v", l)
+	}
 	srv.Close()
-	if l = askLater(context.Background(), c, h, "heracles", "c"); l.Answers {
+	if l = askLater(context.Background(), m, c, "heracles", "c"); l.Answers {
 		t.Errorf("silent: %+v", l)
 	}
 }

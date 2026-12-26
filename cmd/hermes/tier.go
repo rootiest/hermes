@@ -54,7 +54,7 @@ func liveTierProbes(m *manifest.Manifest, group, home string) tierProbes {
 			return askDecides(ctx, m, client, host, group)
 		},
 		Heard: func(ctx context.Context, w, host string) (time.Duration, bool) {
-			v, err := askView(ctx, m, client, w)
+			v, err := askView(ctx, m, client, w, false)
 			if err != nil {
 				return 0, false
 			}

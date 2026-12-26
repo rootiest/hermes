@@ -278,13 +278,13 @@ func selfFenceLook(m *manifest.Manifest, group, home string) func(ctx context.Co
 		var wg sync.WaitGroup
 		for i, h := range later {
 			wg.Add(1)
-			go func() { defer wg.Done(); f.Later[i] = askLater(ctx, client, m.Hosts[h], h, group) }()
+			go func() { defer wg.Done(); f.Later[i] = askLater(ctx, m, client, h, group) }()
 		}
 		wg.Add(2)
 		go func() { defer wg.Done(); f.Internet = anyAnswers(ctx, internetTargets) }()
 		go func() {
 			defer wg.Done()
-			if v, err := askView(ctx, client, m.Hosts[decider], len(later) > 0); err == nil {
+			if v, err := askView(ctx, m, client, decider, len(later) > 0); err == nil {
 				// it answers, whether or not it knows the group's owner yet
 				f.Decider, f.DeciderOnline = true, v.Internet
 				f.Placement, _ = groupPlacement(v, group)
@@ -334,33 +334,10 @@ func anyAnswers(ctx context.Context, addrs []string) bool {
 	return false
 }
 
-// askView is a decider's GET /v1/placement over the tailnet; internet asks it too whether it sees the internet itself (a build from before the question
-// answers without a word about it).
-func askView(ctx context.Context, c *http.Client, decider manifest.Host, internet bool) (placement.View, error) {
-	var v placement.View
-	url := peerBase(decider) + "/v1/placement"
-	if internet {
-		url += "?internet=1"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return v, err
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return v, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return v, fmt.Errorf("answered %s", resp.Status)
-	}
-	return v, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v)
-}
-
 // askLater is what one of the group's deciders after the first says: whether it sees the internet, and its own promoted marker for the group.
-func askLater(ctx context.Context, c *http.Client, h manifest.Host, name, group string) selffence.Later {
+func askLater(ctx context.Context, m *manifest.Manifest, c *http.Client, name, group string) selffence.Later {
 	l := selffence.Later{Host: name}
-	v, err := askView(ctx, c, h, true)
+	v, err := askView(ctx, m, c, name, true)
 	if err != nil {
 		return l
 	}

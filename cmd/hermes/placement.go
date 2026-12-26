@@ -17,6 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/placement"
@@ -69,10 +70,15 @@ func httpPeer(m *manifest.Manifest, c *http.Client) func(context.Context, string
 	}
 }
 
-// askView asks a host's API for its placement (GET /v1/placement).
-func askView(ctx context.Context, m *manifest.Manifest, c *http.Client, host string) (placement.View, error) {
+// askView asks a host's API for its placement (GET /v1/placement); internet asks it too whether it sees the internet itself (a build from before the
+// question answers without a word about it).
+func askView(ctx context.Context, m *manifest.Manifest, c *http.Client, host string, internet bool) (placement.View, error) {
 	var v placement.View
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(m.Hosts[host])+"/v1/placement", nil)
+	url := peerBase(m.Hosts[host]) + "/v1/placement"
+	if internet {
+		url += "?internet=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return v, err
 	}
@@ -84,7 +90,7 @@ func askView(ctx context.Context, m *manifest.Manifest, c *http.Client, host str
 	if resp.StatusCode != http.StatusOK {
 		return v, fmt.Errorf("answered %s", resp.Status)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v); err != nil {
 		return v, fmt.Errorf("unreadable placement: %w", err)
 	}
 	if v.Host != host {
@@ -95,7 +101,7 @@ func askView(ctx context.Context, m *manifest.Manifest, c *http.Client, host str
 
 // askMarker is httpPeer's question, with everything the host says of the marker.
 func askMarker(ctx context.Context, m *manifest.Manifest, c *http.Client, host, group string) (placement.GroupMarker, error) {
-	v, err := askView(ctx, m, c, host)
+	v, err := askView(ctx, m, c, host, false)
 	if err != nil {
 		return placement.GroupMarker{}, err
 	}

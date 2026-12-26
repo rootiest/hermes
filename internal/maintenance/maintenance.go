@@ -101,7 +101,7 @@ func ParseDuration(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// Open starts a window of length d at now, replacing one that is already open (that is how it is extended or shortened). The reason is one line.
+// Open starts a window of length d at now, or extends an active one (keeping its Started time, and its reason when the new one is empty). The reason is one line.
 func Open(path string, now time.Time, d time.Duration, reason string) (State, error) {
 	if path == "" {
 		return State{}, errors.New("no home directory to keep the maintenance file in")
@@ -110,7 +110,14 @@ func Open(path string, now time.Time, d time.Duration, reason string) (State, er
 		return State{}, fmt.Errorf("a window is between %s and %s, not %s", Min, Max, d)
 	}
 	reason = strings.Join(strings.Fields(reason), " ")
-	st := State{Active: true, Until: now.Add(d).UTC().Truncate(time.Second), Started: now.UTC().Truncate(time.Second), Reason: reason}
+	started := now.UTC().Truncate(time.Second)
+	if cur, err := Read(path, now); err == nil && cur.Active {
+		started = cur.Started
+		if reason == "" {
+			reason = cur.Reason
+		}
+	}
+	st := State{Active: true, Until: now.Add(d).UTC().Truncate(time.Second), Started: started, Reason: reason}
 	line := fmt.Sprintf("%d %d %s\n", st.Until.Unix(), st.Started.Unix(), reason)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return State{}, err

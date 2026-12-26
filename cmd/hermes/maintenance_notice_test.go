@@ -84,7 +84,7 @@ func TestMaintenanceNoticeLivesAsLongAsTheWindow(t *testing.T) {
 
 	maintNow = func() time.Time { return maintT0.Add(40 * time.Minute) }
 	code, out, errs = hermes(t, []string{"maintenance", "done", "--complete", "Atlas is back", "--for", "2h", "--state", st})
-	if code != 0 || !strings.Contains(out, "maintenance off (it was open for 20m0s)") || len(f.withdrawn) != 2 || f.withdrawn[1] != again.ID || len(f.posted) != 3 {
+	if code != 0 || !strings.Contains(out, "maintenance off (it was open for 40m0s)") || len(f.withdrawn) != 2 || f.withdrawn[1] != again.ID || len(f.posted) != 3 {
 		t.Fatalf("done: %d %q %q %v", code, out, errs, f.withdrawn)
 	}
 	c := f.posted[2]

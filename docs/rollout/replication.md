@@ -114,10 +114,11 @@ The plan was a helper-container action. The facts changed it: ntfy's `user.db` u
 ### M3e: the evidence (S)
 The weekly report, the shadow log lines, drift for a mismatch that lasts, and the docs. Then the week.
 
-*Built (2026-10-17), M3e.* A `replicate.Shadow` runs on every host that compares (the fallbacks), reads `replica_runs` every 10 minutes and does three things.
+*Built (2026-10-17), M3e.* A `replicate.Shadow` runs on every host that compares (the fallbacks), reads `replica_runs` every 10 minutes and does four things.
 
 - **Log lines, once per change and once per clean day** (`journalctl --user -u hermes | grep shadow:`): `shadow: replica gitea (gitea.db) matches the standby (day 3 of 7)`, `... is ready: it has matched the standby for 7 d`, `... does not match the standby (since 14:02 UTC)`, `... could not be compared (since ...)`, `... has not been compared for 2 h`. The same line is not repeated while nothing changes; a restart says each subject's state once.
 - **Drift findings** (warn, in the catalog's drift and so on `GET /v1/drift` and the fleet view; **not** `/problems` lines, since the old pull still serves the fallback and a mismatch is evidence, not an outage): `replica-mismatch` when the latest comparison is a mismatch **and the run of mismatches has lasted** `max(1 h, 2 intervals)`, `replica-gap` for the same with comparisons that could not be made, and `replica-stale` when nothing was compared for `max(30 min, 3 intervals + 10 min)`, whatever the last verdict was. A single odd comparison is never a finding; the message says since when and what the newest comparison said (the differing tables or files).
+- **Old runs go:** once a day it deletes the `replica_runs` older than 14 days, so `hermes replicate report --days` looks back no further.
 - **`hermes replicate report`** with the manifest (`--manifest`, `--host`, found by default as for `sync`) lists exactly what this host compares, including subjects with no comparison yet (`not compared yet`), checks the schedule was kept (`only 1,200 comparisons of the 2,016 the schedule gives`) and says when each waiting subject becomes ready (`clean for 3 d of 7 d, ready Sat 24 Oct 21:40`). Without a manifest it lists whatever is recorded, as before.
 
 The week itself is read from `hermes replicate report` on Heracles and on Atlas (group B). A mismatch resets that subject's clock; the plan for the end of it (which services go `on`, and what M4 needs) is decided from that report, not before.
@@ -135,7 +136,10 @@ into the standby path unless it is already there (`installed`, "unchanged"): wri
 mode, and its `-wal` and `-shm` removed, as the old pulls did. Nothing is installed while the host is promoted (its `promoted_marker`, and on the first backup of a drill group that group's own `marker`: a drill promotion serves the copy all the same), while
 the standby container runs (the hub's `hub-support` on Atlas, or any copy of a failover group's service on its backup: the generation is tried again once it stops), while the kill switch is set, or
 while a live pair's update holds the service here (`replicas/<service>/.update-hold`, checked under the install lock and ended by itself at its
-time: [failover.md](failover.md), "Updating a live pair"; a move's install is refused then too). A
+time: [failover.md](failover.md), "Updating a live pair"; a move's install is refused then too). An install
+that is under way when the host is promoted has 45 seconds to end, so that the copy about to serve is whole; then it stops where it is and changes
+nothing more (an `error` run saying so). The promotion waits for it after it has set the marker and before it starts a copy: up to 60 seconds for all
+the group's services together, and then it goes on. A
 service that runs on the host live (ntfy on Atlas) is stopped around the replace and always started again, and only when its copy changed. What an
 application writes on mere use (a token's last use, message counters) does not count as a change for such a service when the manifest names it in
 `install_ignore`, as tables or `table.column`; a new or revoked token still does. The next real change brings those values along. A
@@ -147,8 +151,15 @@ standby file that is not Hermes's user's (ntfy's `user.db`, root's) is read and 
 helper container first (`chown -R`, as the old pull re-owned what a standby container had chowned), the plan is applied file by file (each
 fetched beside its place, checked against the owner's hash and renamed in), and the standby is walked again and checked against the owner's
 manifest. A file that cannot be written makes the run an `error`; a file that changed or went on the owner during the copy leaves the standby
-differing for now (an `error` saying so) and the next generation takes it. Over the byte bound (2 GiB unless `max_gb`) nothing is installed:
+differing for now (an `error` saying so) and the next generation takes it. After three files in a row that the owner gave no answer for, the rest is left. Over the byte bound (2 GiB unless `max_gb`) nothing is installed:
 the first big copy is made by hand with `hermes replicate sync --apply --large`.
+
+**A source that lost its data** (a mount that did not come up, a restore into the wrong place) does not empty its standby copies. Nothing is installed
+from a tree with no files while the standby has some, or from one that lacks more than half of the standby's files (and at least 10 of them); nor from
+a database under a quarter of the standby copy's size (both are compact snapshots, so the size follows what is in them). The run is an `error` that
+says how much is missing, and the standby goes out of date and says so (C4). When the source is right, install it by hand:
+`hermes replicate sync <service> <tree or database> --apply --large`. A planned move takes the same care with the home's last copy: it is refused, and
+the move undone, until such a sync has been run.
 
 **The shadow copies go.** A service that installs keeps nothing in `~/.local/share/hermes/replicas/<service>/` but its install lock and the
 temporary file of a fetch, so at every install run (under the lock) Hermes removes what the comparison kept there: each subject's database copy and

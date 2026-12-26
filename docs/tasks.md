@@ -15,7 +15,7 @@ source of intent, and the file can be deleted without losing a decision (the nex
 - `task_items`: the objects of each run's plan (kind, id, the reason it was chosen, bytes) and what happened to each: `planned` (a dry-run), `done`, `failed` or `skipped` (dropped when re-checked just before applying).
   This is the audit trail of every removal.
 
-Runs older than 90 days are deleted. The daemon and `hermes tasks` open the same file at the same time (WAL mode, a five second busy timeout). A database written by a newer Hermes is refused
+Runs older than 90 days are deleted; the replica runs (every few minutes for each standby copy) after 14 days, once a day, and the file is compacted when most of it is free space. The daemon and `hermes tasks` open the same file at the same time (WAL mode, a five second busy timeout). A database written by a newer Hermes is refused
 rather than touched, so rolling back to an older release never damages it. The schema changes only by appended, numbered migrations.
 
 Today the file holds only task history, which is rebuilt by running the tasks, so it is **not** in the restic jobs. It joins them before M2e stores the icon deployment records, the one part that cannot be rebuilt (the restic job copies any live `*.db` under its paths with `VACUUM INTO`, so a WAL database is safe to include; issue #35).

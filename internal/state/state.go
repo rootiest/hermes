@@ -898,6 +898,28 @@ func (d *DB) PruneReplicaRuns(ctx context.Context, before time.Time) (int64, err
 	return res.RowsAffected()
 }
 
+// compactAt is how much of the file must be free pages, beside half of it, before Compact rewrites it.
+const compactAt = 8 << 20
+
+// Compact gives the space of deleted rows back to the disk when it is most of the file (VACUUM), and says whether it did. Deleting rows leaves the file as
+// large as it was, and the backup copies the file. Others wait for it, a second or so for the tens of megabytes this file may hold.
+func (d *DB) Compact(ctx context.Context) (bool, error) {
+	var pages, free, size int64
+	for q, v := range map[string]*int64{"page_count": &pages, "freelist_count": &free, "page_size": &size} {
+		if err := d.db.QueryRowContext(ctx, `PRAGMA `+q).Scan(v); err != nil {
+			return false, err
+		}
+	}
+	if free*size < compactAt || 2*free < pages {
+		return false, nil
+	}
+	if _, err := d.db.ExecContext(ctx, `VACUUM`); err != nil {
+		return false, err
+	}
+	_, _ = d.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`) // now, if nobody reads: else the next checkpoint does it
+	return true, nil
+}
+
 // RunsBetween lists the runs that started in [since, until), oldest first, that a digest reports: every run that did not end ok, and every run of
 // itemsTask with its items (the update task's, whose items say what was updated, rolled back or failed). At most limit runs (the newest).
 func (d *DB) RunsBetween(ctx context.Context, since, until time.Time, itemsTask string, limit int) ([]Run, error) {

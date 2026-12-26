@@ -93,6 +93,16 @@ func TestOnlyTheDeciderThatIsTheFirstBackupRunsADrillGroup(t *testing.T) {
 	if p, err := failback.FailbackPlan(b); err != nil || !strings.Contains(strings.Join(p.Names(), "\n"), "ask atlas to receive group d's data") {
 		t.Errorf("failback: %v %v", p.Names(), err)
 	}
+	// and what it runs waits for this host's installs (backup alone does not: a repair starts again what serves already)
+	seen := errors.New("seen")
+	if err := plans.run(t.Context(), func(b failback.Backup) (executor.Plan, error) {
+		if b.WaitInstalls == nil {
+			t.Error("a promotion that is run waits for the installs")
+		}
+		return executor.Plan{}, seen
+	}); err != seen {
+		t.Error(err)
+	}
 }
 
 func TestDrillModeIsTurnedOnAndOffOnTheDecider(t *testing.T) {

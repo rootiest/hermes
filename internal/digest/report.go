@@ -137,8 +137,8 @@ func Render(in Input) Report {
 				add(SecLost, h.Host, fmt.Sprintf("%s %s: %s (%s)", n.Created.Format("Mon 15:04"), n.Severity, label(n.Title, n.Key), n.Status))
 				lost++
 			}
-			if n.Severity != "warn" && n.Severity != "critical" || strings.HasSuffix(n.Source, "/digest") {
-				continue // the digest's own push must not make the next week unclean
+			if n.Severity != "warn" && n.Severity != "critical" || strings.HasSuffix(n.Source, "/digest") || strings.HasSuffix(n.Source, "/release") {
+				continue // the digest's own push must not make the next week unclean, and a request to approve a deploy is a question, not an issue
 			}
 			k := n.Key
 			if k == "" {

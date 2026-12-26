@@ -209,7 +209,7 @@ func TestReadVitals(t *testing.T) {
 	if !reflect.DeepEqual(lines[:5], want) {
 		t.Errorf("first lines:\n got %q\nwant %q", lines[:5], want)
 	}
-	if !strings.HasPrefix(lines[5], "load 0.13 ") || !strings.HasPrefix(lines[6], "disk_used_pct ") || len(lines) != 7 {
+	if !strings.HasPrefix(lines[5], "load 0.13 ") || !strings.HasPrefix(lines[6], "disk_used_pct ") || !strings.HasPrefix(lines[7], "root_ro ") || len(lines) != 8 {
 		t.Errorf("load and disk lines: %q", lines[5:])
 	}
 }

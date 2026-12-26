@@ -112,6 +112,14 @@ Dedupe and rate limits live in the same function, so a flapping condition cannot
 
 **Dedupe** suppresses a message only when one with the **same key and the same severity** was delivered inside the window (default one hour, what `alert.sh` does per kind). A different severity under the same key always goes through, so a recovery (lower) and an escalation (higher) are never swallowed by the failure they follow; `--no-dedupe` sends regardless. A message that failed to deliver never suppresses its retry. Critical messages are never rate limited, but they are deduped like the rest.
 
+### When the disk is read-only
+
+A kernel that no longer trusts a file system makes it read-only, and then `state.db` cannot take a message either: nothing can be logged or queued, and a
+send that waits for the log may fail. So the daemon looks every minute whether the root file system and the one that holds its state still take
+writes, and tells a change to read-only as one `critical` message through an engine of its own **without a state database**, with the secrets it read at
+start when they cannot be read any more. What no notifier takes goes to the other hosts as usual (relay), and is tried again every minute until
+somebody has it. The line on `/problems` ([heartbeat.md](heartbeat.md)) needs no disk either, so the status page, on another host, says it too.
+
 ### The endpoint
 
 `POST /v1/notify` takes the message above and answers with a receipt (the status and each attempt). It is the **only** write endpoint before M4. It can be called by a **host** only (the existing identity check, fails closed; the owner's devices are refused for now, they have no need), is limited to 60 posts a minute per host, and cannot change any state on the host beyond the notification log, which is why it is allowed ahead of the M4 actions. Binding the API to the tailnet address and the whois check are unchanged. [api.md](api.md) and [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md) rule 9 are amended when this is built to say "read-only except `/v1/notify`".

@@ -135,7 +135,7 @@ func (f *haosFleet) roll(t *testing.T, manifestOnly bool, change func(*Deploy)) 
 	t.Helper()
 	var out bytes.Buffer
 	d := f.deploy(&out)
-	d.Manifest, d.Couriers, d.Carry = []byte(haosNew), []string{"a", "b"}, Carry{Hosts: []string{"t"}, Platform: here}
+	d.Manifest, d.Couriers, d.Carry, d.Whole = []byte(haosNew), []string{"a", "b"}, Carry{Hosts: []string{"t"}, Platform: here}, true
 	if manifestOnly {
 		d.Version, d.Binaries, d.Carry.Platform = "manifest-x", nil, ""
 	}
@@ -161,6 +161,9 @@ func TestACourierPassesAReleaseOnOnceEveryHostRunsIt(t *testing.T) {
 	if !strings.Contains(out, "t gets it from a or b once every other host runs it") {
 		t.Errorf("%s", out)
 	}
+	if len(f.told) != 1 || !strings.Contains(f.told[0], "Approve") {
+		t.Errorf("told before t had it: %q", f.told)
+	}
 	// one host is not there yet: nothing goes to t
 	f.down["c"] = true
 	f.carry["a"].Tick(t.Context())
@@ -177,7 +180,7 @@ func TestACourierPassesAReleaseOnOnceEveryHostRunsIt(t *testing.T) {
 	if f.t.current() != "new2" || strings.TrimSpace(f.t.read("sup")) != "new2" || f.t.read(".config/hermes/manifest.yaml") != haosNew {
 		t.Fatalf("t runs %s, asked %q, told %q", f.t.current(), f.sent, f.told)
 	}
-	if last := f.lastTold(); !strings.Contains(last, "t has new2 too, passed on by a") {
+	if last := f.lastTold(); !strings.Contains(last, "Deploy new2 is done: Installed on a, b, c, t.") {
 		t.Errorf("told %q", last)
 	}
 	n, told := len(f.sent), len(f.told)
@@ -201,8 +204,103 @@ func TestTheNextCourierStepsIn(t *testing.T) {
 	}
 	f.clock.forward(2 * time.Minute)
 	f.carry["b"].Tick(t.Context())
-	if f.t.read(".config/hermes/manifest.yaml") != haosNew || f.t.current() != "old1" || !strings.Contains(f.lastTold(), "passed on by b") {
+	if f.t.read(".config/hermes/manifest.yaml") != haosNew || f.t.current() != "old1" || !strings.Contains(f.lastTold(), "is done: Installed on a, b, c, t.") {
 		t.Errorf("t runs %s; told %q", f.t.current(), f.told)
+	}
+	delete(f.down, "a") // back, it finds that t has the release, and says nothing more
+	told := len(f.told)
+	f.carry["a"].Tick(t.Context())
+	f.clock.forward(courierStep)
+	f.carry["a"].Tick(t.Context())
+	f.clock.forward(courierStep)
+	f.carry["a"].Tick(t.Context())
+	if len(f.told) > told+1 || f.keptBy("a") != 0 {
+		t.Errorf("kept %d, told %q", f.keptBy("a"), f.told[told:])
+	}
+}
+
+func TestTheNextCourierStepsInForOneThatCannotReachIt(t *testing.T) {
+	t.Parallel()
+	f := newHAOSFleet(t)
+	f.roll(t, true, nil)
+	f.cut = errors.New("no route")
+	f.carry["a"].Tick(t.Context())
+	f.carry["b"].Tick(t.Context())
+	f.clock.forward(courierStep + time.Minute)
+	f.cut = nil // for b
+	f.carry["b"].Tick(t.Context())
+	f.carry["a"].Tick(t.Context())
+	if len(f.told) != 2 || !strings.Contains(f.told[1], "is done") || f.keptBy("a")+f.keptBy("b") != 0 {
+		t.Errorf("told %q", f.told)
+	}
+}
+
+func TestAHostThatHasItAlreadyEndsTheDeployToo(t *testing.T) {
+	t.Parallel()
+	f := newHAOSFleet(t)
+	f.roll(t, true, nil)
+	write(t, filepath.Join(f.t.home, ".config/hermes/manifest.yaml"), haosNew, 0o600)
+	f.down["c"] = true
+	f.carry["a"].Tick(t.Context())
+	if len(f.told) != 1 {
+		t.Fatalf("told before every host had it: %q", f.told)
+	}
+	delete(f.down, "c")
+	f.carry["b"].Tick(t.Context())
+	f.carry["a"].Tick(t.Context())
+	if len(f.told) != 2 || !strings.Contains(f.told[1], "is done") || len(f.sent) != 0 {
+		t.Errorf("told %q, asked %q", f.told, f.sent)
+	}
+}
+
+func TestTheResultIsToldAgainWhenNobodyTookIt(t *testing.T) {
+	t.Parallel()
+	f := newHAOSFleet(t)
+	f.roll(t, true, nil)
+	f.notify = func(string, string) error { return errors.New("no notifier") }
+	f.carry["a"].Tick(t.Context())
+	f.notify = nil
+	f.carry["a"].Tick(t.Context())
+	f.carry["a"].Tick(t.Context())
+	if len(f.told) != 2 || !strings.Contains(f.told[1], "is done") || f.keptBy("a") != 0 {
+		t.Errorf("told %q", f.told)
+	}
+}
+
+func TestADeployThatFailsIsToldOnce(t *testing.T) {
+	t.Parallel()
+	f := newHAOSFleet(t)
+	write(t, filepath.Join(f.hosts[2].home, "sick"), "", 0o644) // c rolls back
+	f.roll(t, false, func(*Deploy) {})
+	if len(f.told) != 2 || !strings.Contains(f.told[1], "did not finish: Installed on a, b.") {
+		t.Fatalf("told %q", f.told)
+	}
+	f.clock.forward(2 * courierLate)
+	f.carry["a"].Tick(t.Context())
+	f.carry["b"].Tick(t.Context())
+	if len(f.told) != 2 || len(f.sent) != 0 {
+		t.Errorf("told %q, asked %q", f.told, f.sent)
+	}
+}
+
+func TestADeployToSomeHostsIsToldByTheWorkstation(t *testing.T) {
+	t.Parallel()
+	f := newHAOSFleet(t)
+	f.roll(t, true, func(d *Deploy) { d.Whole = false })
+	if len(f.told) != 2 || !strings.Contains(f.told[1], "is done") {
+		t.Errorf("told %q", f.told)
+	}
+}
+
+func TestTheResultFollowsTheChannelsOfTheRequest(t *testing.T) {
+	c := &Courier{Manifest: &manifest.Manifest{Release: &manifest.Release{Channels: map[string]string{"app": "r-app", "email": "r-email"}, Notify: []string{"app"}}}}
+	var routes []string
+	c.Notify = func(_ context.Context, n Note) error { routes = append(routes, n.Route); return nil }
+	for _, via := range [][]string{nil, {"email"}, {"gone"}} {
+		c.done(t.Context(), kept{carry: Carry{Notify: via}})
+	}
+	if got := strings.Join(routes, " "); got != "r-app r-email r-app" {
+		t.Error(got)
 	}
 }
 
@@ -221,7 +319,7 @@ func TestAHostThatStaysAwayIsReportedOnce(t *testing.T) {
 		f.carry["a"].Tick(t.Context())
 		f.carry["b"].Tick(t.Context())
 	}
-	if len(f.told) != told+1 || !strings.Contains(f.lastTold(), "t still waits for manifest-x") || !strings.Contains(f.lastTold(), "no route") {
+	if len(f.told) != told+1 || !strings.Contains(f.lastTold(), "manifest-x did not finish: t does not have it yet") || !strings.Contains(f.lastTold(), "no route") {
 		t.Errorf("told %q", f.told[told:])
 	}
 	f.cut = nil // back again
@@ -237,7 +335,7 @@ func TestAFailedInstallThereIsNotTriedAgain(t *testing.T) {
 	f.roll(t, false, nil)
 	write(t, filepath.Join(f.t.home, "sick"), "", 0o644)
 	f.carry["a"].Tick(t.Context())
-	if f.t.read(".config/hermes/manifest.yaml") != haosOld || !strings.Contains(f.lastTold(), "t did not take new2: its install failed") || f.keptBy("a") != 0 {
+	if f.t.read(".config/hermes/manifest.yaml") != haosOld || !strings.Contains(f.lastTold(), "new2 did not finish: t did not take it: its install failed") || f.keptBy("a") != 0 {
 		t.Errorf("kept %d, told %q", f.keptBy("a"), f.told)
 	}
 	n, told := len(f.sent), len(f.told)
@@ -274,10 +372,12 @@ func TestAManifestDoesNotWaitForAReleaseThatFailed(t *testing.T) {
 	t.Parallel()
 	f := newHAOSFleet(t)
 	write(t, filepath.Join(f.hosts[0].home, "sick"), "", 0o644)
-	f.roll(t, false, func(*Deploy) {}) // ends at the canary
+	f.roll(t, false, func(*Deploy) {}) // ends at the canary a, which has started it; it is taken back from b
+	f.clock.forward(2 * courierLate)
 	f.carry["a"].Tick(t.Context())
-	if f.keptBy("a") != 1 || len(f.sent) != 0 {
-		t.Fatalf("a keeps %d, asked %q", f.keptBy("a"), f.sent)
+	f.clock.forward(-2 * courierLate) // the installer goes by the real clock
+	if f.keptBy("a") != 1 || f.keptBy("b") != 0 || len(f.sent) != 0 || len(f.told) != 2 {
+		t.Fatalf("a keeps %d, b keeps %d, asked %q, told %q", f.keptBy("a"), f.keptBy("b"), f.sent, f.told)
 	}
 	f.clock.forward(time.Minute)
 	last := haosNew + "# later\n"

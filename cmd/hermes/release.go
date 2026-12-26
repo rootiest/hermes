@@ -205,7 +205,7 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 			if d.Notify, err = chosenChannels(*via, m.Release.Channels); err != nil {
 				return fail(err)
 			}
-			channels = d.Notify
+			channels, d.Carry.Notify = d.Notify, d.Notify
 		}
 		d.Source = source
 		d.Changes = manifestChanges(d.Manifest)
@@ -444,6 +444,10 @@ func newDeploy(manifestPath, relKey, ver, haosPlatform string, binList, hosts []
 		default:
 			d.Targets = append(d.Targets, target(h))
 		}
+	}
+	d.Whole = true
+	for name, h := range m.Hosts {
+		d.Whole = d.Whole && (!h.ServesAPI() || slices.Contains(hosts, name))
 	}
 	if len(d.Targets) == 0 {
 		return nil, nil, errors.New("no host is left to deploy to (a Home Assistant OS host alone: make deploy TOKEN=1)")

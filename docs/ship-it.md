@@ -79,7 +79,8 @@ their docs. When one changed, say so and ask before doing anything with it.
    their phone within seconds and lasts 10 minutes, so ask first, and give them the digest it
    prints to compare. The canary goes first; each host is tried once, and one that was left out or
    failed needs a new deploy. A Home Assistant OS host follows later from a
-   courier ([haos.md](haos.md#passed-on-by-a-courier)), which tells the owner itself: say so.
+   courier ([haos.md](haos.md#passed-on-by-a-courier)), which sends the only
+   notification that the deploy is done: say so.
    **With the hardware token**, when the user asks for it or the passkey way is not available:
    `make deploy TOKEN=1`. It finds the signing key itself (the inserted YubiKey, else the
    first pinned key file that signs; [deploy.md](deploy.md)). Add `SIGN_KEY=<key>` only for a key

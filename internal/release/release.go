@@ -30,6 +30,7 @@ type StageRequest struct {
 type Carry struct {
 	Hosts    []string `json:"hosts"`
 	Platform string   `json:"platform,omitempty"`
+	Notify   []string `json:"notify,omitempty"` // the channels the owner was asked on, when the deploy chose them (NOTIFY=): the result goes there too
 }
 
 // StageReply is what the host answers: what it runs now, for the approval page, and whether it needs the binary sent.

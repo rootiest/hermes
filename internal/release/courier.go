@@ -30,8 +30,9 @@ import (
 const (
 	fileCarry   = "carry.json"     // in a stage and a kept release: what a courier passes on, and to whom
 	fileCarried = "hermes.carried" // the binary for those hosts
+	filePassed  = "passed"         // this courier started an install of it
 	fileSettled = "settled"        // when a courier first saw every other host run it
-	fileTold    = "told"           // the owner was told that it is late
+	fileTold    = "told"           // the owner knows that it is late, or that the deploy did not finish
 
 	// The kinds of the courier's messages, in their IDs: a host that was late may still get the release, and the owner hears of both.
 	noteLate    = "deploy-carry-late"
@@ -40,7 +41,8 @@ const (
 	// courierStep is how long each courier leaves to the ones before it, from when the release had settled.
 	courierStep = 20 * time.Minute
 	// courierLate is how old an approval gets before the owner is told that a host still waits for it.
-	courierLate = 24 * time.Hour
+	// It is long enough for the next courier to have tried. Until then the owner has heard nothing since the approval.
+	courierLate = time.Hour
 	// courierFollow is how long one look follows an install: the first build on a Raspberry Pi pulls its base image.
 	courierFollow = 15 * time.Minute
 )
@@ -55,6 +57,15 @@ func readCarry(dir string) (Carry, error) {
 }
 
 func keptIn(root string) string { return filepath.Join(root, "carry") }
+
+// keptAs is where this host keeps a release for others, if it does.
+func (h *Host) keptAs(id string) []string {
+	if !idRE.MatchString(id) {
+		return nil
+	}
+	dirs, _ := filepath.Glob(filepath.Join(keptIn(h.Root), "[0-9]*-"+id))
+	return dirs
+}
 
 // keepForOthers puts an approved release aside for the hosts it is passed on to. A whole release replaces every one kept before it; a manifest alone comes
 // after them, because the binary before it is still needed.
@@ -273,29 +284,45 @@ func (c *Courier) Tick(ctx context.Context) {
 			left = append(left, h)
 		}
 	}
-	if len(left) == 0 {
-		log.Printf("courier: %s has %s", strings.Join(newest.carry.Hosts, ", "), newest.rel.Version)
-		c.drop(list)
+	if len(left) == 0 && !c.mine(newest) && !c.first(ctx) {
+		c.drop(list) // the courier before it tells the owner
 		return
 	}
 	settled, why := c.settled(ctx, newest, want)
+	index := slices.Index(c.Manifest.Release.Couriers, c.Self)
 	switch {
 	case ctx.Err() != nil:
 		return
 	case why != "":
 		why = "waits: " + why
-	case c.now().Before(settled.Add(time.Duration(slices.Index(c.Manifest.Release.Couriers, c.Self)) * courierStep)):
+	case c.now().Before(settled.Add(time.Duration(index) * courierStep)):
 		why = "leaves it to the courier before it for now"
 	}
 	if why != "" {
-		c.say(newest.rel.Version + " for " + strings.Join(left, ", ") + ": " + why)
-		c.late(ctx, newest, left, why)
+		c.say(newest.rel.Version + " for " + strings.Join(newest.carry.Hosts, ", ") + ": " + why)
+		if len(left) > 0 {
+			c.late(ctx, newest, left, why)
+		}
 		return
 	}
-	done := true
+	// until the next courier's turn an install that is found there can only be this one's, whose answer was lost, or that of one that is gone
+	turn := index == len(c.Manifest.Release.Couriers)-1 || c.now().Before(settled.Add(time.Duration(index+1)*courierStep))
+	if len(left) == 0 {
+		log.Printf("courier: %s has %s", strings.Join(newest.carry.Hosts, ", "), newest.rel.Version)
+		if (c.mine(newest) || turn) && !c.done(ctx, newest) {
+			return // told on the next look
+		}
+		c.drop(list)
+		return
+	}
+	over, installed := true, 0
 	for _, h := range left {
-		if err := c.pass(ctx, h, list); err != nil {
-			done = false
+		ok, err := c.pass(ctx, h, list)
+		if ok {
+			installed++
+		}
+		if err != nil {
+			over = false
 			if ctx.Err() != nil {
 				return
 			}
@@ -304,9 +331,20 @@ func (c *Courier) Tick(ctx context.Context) {
 			c.late(ctx, newest, []string{h}, why)
 		}
 	}
-	if done {
+	if installed == len(left) && (c.mine(newest) || turn && c.first(ctx)) && !c.done(ctx, newest) {
+		return
+	}
+	if over {
 		c.drop(list)
 	}
+}
+
+// mine says whether this courier started an install of the release, so that it is the one to say how that ended.
+func (c *Courier) mine(k kept) bool { return exists(filepath.Join(k.dir, filePassed)) }
+
+// done tells the owner that the whole deploy is: the workstation leaves that to the courier, because these hosts are the last ones.
+func (c *Courier) done(ctx context.Context, k kept) bool {
+	return c.tell(ctx, noteCarried, k, true, "Installed on "+strings.Join(k.rel.Hosts, ", ")+".")
 }
 
 // settled says since when every host that installs releases by itself runs this one, or what is missing. Once seen it stays so: a host that goes down later
@@ -356,24 +394,28 @@ func (c *Courier) late(ctx context.Context, k kept, hosts []string, why string) 
 	if c.now().Before(k.approved.Add(courierLate)) || exists(told) || !c.first(ctx) {
 		return
 	}
-	if c.tell(ctx, noteLate, k, false, strings.Join(hosts, ", ")+" still waits for "+k.rel.Version+", approved "+k.approved.Format("2006-01-02 15:04 UTC")+". "+why+".") {
+	if c.tell(ctx, noteLate, k, false, strings.Join(hosts, ", ")+" does not have it yet (approved "+k.approved.Format("2006-01-02 15:04 UTC")+"). "+why+". It is tried again until it works.") {
 		_ = os.WriteFile(told, nil, 0o600)
 	}
 }
 
-// tell sends the owner one message, on the usual channels of a deploy, and says whether any took it.
+// tell sends the owner one message, on the channels the request went out on, and says whether any took it.
 func (c *Courier) tell(ctx context.Context, kind string, k kept, ok bool, text string) bool {
 	if c.Notify == nil {
 		return false
 	}
-	title := "Hermes deploy finished"
+	title := "Deploy " + k.rel.Version + " is done"
 	if !ok {
-		title = "Hermes deploy: a host is behind"
+		title = "Deploy " + k.rel.Version + " did not finish"
 	}
 	routes := map[string]string{"": ""}
 	if r := c.Manifest.Release; len(r.Notify) > 0 {
+		via := slices.DeleteFunc(slices.Clone(k.carry.Notify), func(ch string) bool { return r.Channels[ch] == "" }) // one the manifest no longer has
+		if len(via) == 0 {
+			via = r.Notify
+		}
 		routes = map[string]string{}
-		for _, ch := range r.Notify {
+		for _, ch := range via {
 			routes[ch] = r.Channels[ch]
 		}
 	}
@@ -393,35 +435,37 @@ func (c *Courier) tell(ctx context.Context, kind string, k kept, ok bool, text s
 }
 
 // pass gives a host the releases it does not have, the oldest first. An error means that it is tried again; what a host has refused, or failed to install, is
-// told to the owner and not tried again, because an approval is used once.
-func (c *Courier) pass(ctx context.Context, host string, list []kept) error {
+// told to the owner and not tried again, because an approval is used once. ok says that the host runs the newest one now.
+func (c *Courier) pass(ctx context.Context, host string, list []kept) (ok bool, err error) {
 	newest := list[len(list)-1]
-	mine := false // this courier started an install
+	tells := func() bool { return c.mine(newest) || c.first(ctx) }
 	for _, k := range list {
 		rep, err := c.Send(ctx, host, "status "+k.rel.ID, nil)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if rep.Error != "" {
-			return errors.New(rep.Error)
+			return false, errors.New(rep.Error)
 		}
 		if rep.State == StateNone {
 			log.Printf("courier: passing %s on to %s", k.rel.Version, host)
 			if rep, err = c.send(ctx, host, k); err != nil {
-				return err
+				return false, err
 			}
-			mine = mine || rep.Error == ""
+			if rep.Error == "" {
+				_ = os.WriteFile(filepath.Join(newest.dir, filePassed), nil, 0o600)
+			}
 		}
 		for until := time.Now().Add(courierFollow); rep.Error == "" && rep.State == StateRunning; {
 			if time.Now().After(until) {
-				return errors.New("its install has not finished")
+				return false, errors.New("its install has not finished")
 			}
 			if err := sleep(ctx, orDefault(c.Poll, 10*time.Second)); err != nil {
-				return err
+				return false, err
 			}
 			next, err := c.Send(ctx, host, "status "+k.rel.ID, nil)
 			if err != nil {
-				return err
+				return false, err
 			}
 			if next.Code != http.StatusServiceUnavailable {
 				rep = next
@@ -434,30 +478,27 @@ func (c *Courier) pass(ctx context.Context, host string, list []kept) error {
 			log.Printf("courier: %s does not take %s: %s", host, k.rel.Version, rep.Error)
 			continue
 		case rep.Error != "" && rep.Code >= 500: // busy, or something that may pass
-			return errors.New(rep.Error)
+			return false, errors.New(rep.Error)
 		}
 		why := rep.Error
 		if why == "" {
 			why = fmt.Sprintf("its install failed (%s, status %d); it was rolled back where it had a release before", rep.State, rep.RC)
 		}
 		log.Printf("courier: %s: %s: %s\n%s", host, k.rel.Version, why, printable(rep.Log))
-		if mine || c.first(ctx) {
-			c.tell(ctx, noteCarried, k, false, host+" did not take "+k.rel.Version+": "+why+". It needs a new deploy.")
+		if tells() {
+			c.tell(ctx, noteCarried, k, false, host+" did not take it: "+why+". It needs a new deploy.")
 		}
-		return nil
+		return false, nil
 	}
 	if r, err := c.running(ctx, host); err != nil || !targetOf(list).met(r) {
 		log.Printf("courier: %s does not run %s after all", host, newest.rel.Version)
-		if mine || c.first(ctx) {
-			c.tell(ctx, noteCarried, newest, false, host+" does not run "+newest.rel.Version+". Look at it, or deploy it again.")
+		if tells() {
+			c.tell(ctx, noteCarried, newest, false, host+" does not run it. Look at it, or deploy it again.")
 		}
-		return nil
+		return false, nil
 	}
 	log.Printf("courier: %s runs %s", host, newest.rel.Version)
-	if mine {
-		c.tell(ctx, noteCarried, newest, true, host+" has "+newest.rel.Version+" too, passed on by "+c.Self+".")
-	}
-	return nil
+	return true, nil
 }
 
 func (c *Courier) send(ctx context.Context, host string, k kept) (Reply, error) {

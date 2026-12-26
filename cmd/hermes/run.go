@@ -33,6 +33,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/probe"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
 type runOptions struct {
@@ -106,6 +107,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		addr = net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(api.DefaultPort))
 	}
 
+	health := newDaemonHealth()
 	readOnlyProblems := startReadOnlyWatch(ctx, m, self, home)
 	iconsDrift, iconsStatus, closeIcons := startIcons(ctx, m, self, home, o.docker)
 	defer closeIcons()
@@ -207,7 +209,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if notifier != nil {
 		reload = func() (string, error) { return reloadNotify(notifier, m, self, home) }
 	}
-	go watchReload(ctx, hup, reload)
+	go watchReloadWithHealth(ctx, hup, reload, health)
 
 	var auth api.Authorizer = api.NewAllowlist(m)
 	authMode := "allowlist of the manifest's host and device addresses"
@@ -248,9 +250,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	closeDrills := startDrills(ctx, m, self, home, notifier, lender)
 	defer closeDrills()
-	closeLive := startLive(ctx, m, self, home, notifier, lender)
+	closeLive := startLive(ctx, m, self, home, notifier, lender, health)
 	defer closeLive()
-	closeEdgeLive := startEdgeLive(ctx, m, self, home, notifier)
+	closeEdgeLive := startEdgeLive(ctx, m, self, home, notifier, health)
 	defer closeEdgeLive()
 	netLatest, closeNetProbe := startNetProbe(ctx, m, self, home) // the connectivity probe (docs/netprobe.md)
 	defer closeNetProbe()
@@ -264,6 +266,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv.ComposeHashes = composeHashes(m, self, home) // what the backups compare their compose with (docs/rollout/second-backup.md, "Compose drift")
 	srv.Holds = holdKeeper{m: m, self: self}         // the other deciders of a group this host decides read and set its hold (docs/rollout/second-backup.md)
+	if len(update.ScopeOf(m, self).Groups) > 0 {
+		srv.Moves = movesOf(m, self, func() (*state.DB, error) { return state.Open(defaultStatePath()) }) // what a backup asks when it syncs by hand
+	}
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}
@@ -323,13 +328,14 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 				return nil
 			}}
 		var owners func() map[string]string // the recorded owner of each failover group, for /problems
-		var updates func(context.Context) []string
+		var updates, deciders func(context.Context) []string
 		if pdb, err := state.Open(defaultStatePath()); err != nil {
 			log.Printf("hermes: /maintenance lists no plans: %v", err)
 		} else {
 			planned.DB = pdb
 			defer pdb.Close()
 			updates = updateProblems(m, self, pdb)
+			deciders = deciderProblems(m, self, pdb, time.Now(), time.Now)
 			owners = func() map[string]string {
 				out := map[string]string{}
 				ps, err := pdb.Placements(context.Background())
@@ -343,7 +349,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, updates, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, health.Problems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
 		hostProblems = pages.Problems
 		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}

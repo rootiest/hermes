@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -158,8 +159,34 @@ func (p *JobPath) UnmarshalYAML(n *yaml.Node) error {
 		*p = JobPath{}
 		return n.Decode(&p.Path)
 	}
-	type plain JobPath
-	return n.Decode((*plain)(p))
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("backup_job.paths entry must be a path or {path, ro}")
+	}
+	*p = JobPath{}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		var key string
+		if err := n.Content[i].Decode(&key); err != nil {
+			return err
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate key %q in backup_job.paths", key)
+		}
+		seen[key] = true
+		switch key {
+		case "path":
+			if err := n.Content[i+1].Decode(&p.Path); err != nil {
+				return err
+			}
+		case "ro":
+			if err := n.Content[i+1].Decode(&p.RO); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("field %s not found in type manifest.JobPath", key)
+		}
+	}
+	return nil
 }
 
 // UpdateRange is a service's update range: one for all its compose services (`update: patch`), or one per compose service with a default for
@@ -174,10 +201,16 @@ type UpdateRange struct {
 	// docker/gitea/data/gitea/conf]}`): for a service whose data folder is large and mostly left alone by a new version (Gitea's repositories),
 	// where archiving it whole keeps the service down for minutes. A database in its compose project is still archived with it (hermes #349).
 	Archive []string
+	// NoArchive is the read-write data an update leaves without a copy on purpose (`no_archive: [docker/searxng/cache]`): folders relative to the
+	// home directory, other paths absolute, or Docker volumes by name. Without it the plan says that a rollback could not put them back.
+	NoArchive []string
 }
 
-// UpdateArchiveKey is the key of the update map that holds Archive.
-const UpdateArchiveKey = "archive"
+// UpdateArchiveKey and UpdateNoArchiveKey are the keys of the update map that hold Archive and NoArchive.
+const (
+	UpdateArchiveKey   = "archive"
+	UpdateNoArchiveKey = "no_archive"
+)
 
 // UnmarshalYAML reads a plain range, or a map of compose services (and default) to ranges, with the archive list under UpdateArchiveKey.
 func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
@@ -196,6 +229,12 @@ func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
 			}
 			if u.Archive == nil {
 				u.Archive = []string{}
+			}
+			continue
+		}
+		if k == UpdateNoArchiveKey {
+			if err := v.Decode(&u.NoArchive); err != nil {
+				return fmt.Errorf("update.%s is a list of folders and Docker volumes: %w", UpdateNoArchiveKey, err)
 			}
 			continue
 		}
@@ -582,6 +621,13 @@ func Parse(r io.Reader) (*Manifest, error) {
 		}
 		return nil, fmt.Errorf("manifest: %w", err)
 	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return nil, fmt.Errorf("manifest: %w", err)
+		}
+		return nil, errors.New("manifest: multiple YAML documents are not allowed")
+	}
 	return &m, nil
 }
 
@@ -601,6 +647,34 @@ func (s Service) ComposeDir(host string) string {
 		return d
 	}
 	return s.Compose
+}
+
+// ReplicaSubjects returns the subject names recorded in state.db for a service's replicated data (a SQLite file's base name, or a files
+// tree's base name followed by "/"), in manifest order and without duplicates. BoltDB entries are omitted because install replicates them
+// as part of the files tree that holds them.
+func (s Service) ReplicaSubjects() []string {
+	var out []string
+	seen, seenTree := map[string]bool{}, map[string]bool{}
+	for _, d := range s.Data {
+		name := path.Base(d.Path)
+		if d.Volume != "" {
+			if d.Kind == KindFiles && d.Path == "" {
+				name = d.Volume
+			}
+			if d.Standby == "" || d.Container == "" {
+				continue
+			}
+		}
+		switch {
+		case d.Kind == KindSQLite && !seen[name]:
+			seen[name] = true
+			out = append(out, name)
+		case d.Kind == KindFiles && !seenTree[name]:
+			seenTree[name] = true
+			out = append(out, name+"/")
+		}
+	}
+	return out
 }
 
 // NoLogo is the explicit "this service has no logo" value of Service.Logo.

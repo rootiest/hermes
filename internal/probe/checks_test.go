@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -220,8 +222,12 @@ func TestChecksCache(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := NewChecksCache(ctx, []CheckSpec{{ID: "x", Kind: "ping"}}, Env{}, time.Hour)
+	deadline := time.Now().Add(time.Second)
+	for len(c.Lines()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if got := c.Lines(); len(got) != 1 || got[0] != "x down unknown check kind ping" {
-		t.Errorf("the first run is synchronous: %q", got)
+		t.Errorf("the first run populates the cache: %q", got)
 	}
 	c.mu.Lock()
 	c.at = time.Now().Add(-6 * time.Minute)
@@ -254,4 +260,76 @@ func TestChecksMatterWithoutDocker(t *testing.T) {
 	if got := RunChecks(context.Background(), spec, env)[0]; got != "ct-matter down server not answering on 5580" {
 		t.Errorf("port closed: %q", got)
 	}
+}
+
+func TestDefaultEnvDockerTimesOut(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "docker")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := dockerCheckTimeout
+	dockerCheckTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { dockerCheckTimeout = old })
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := DefaultEnv().Docker(context.Background(), "exec", "z2m", "true")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected timeout error, got nil")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("DefaultEnv().Docker hung without a timeout")
+	}
+}
+
+func TestChecksCacheRunsFirstPassInBackground(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	unblock := make(chan struct{})
+	env := Env{
+		Docker: func(ctx context.Context, args ...string) (string, error) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-unblock:
+				return "", errors.New("missing")
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		},
+	}
+	made := make(chan *ChecksCache, 1)
+	go func() {
+		made <- NewChecksCache(ctx, []CheckSpec{{ID: "z", Kind: "z2m", Target: "z2m"}}, env, time.Hour)
+	}()
+	var c *ChecksCache
+	select {
+	case c = <-made:
+	case <-time.After(500 * time.Millisecond):
+		close(unblock)
+		t.Fatal("NewChecksCache blocked on the first check run")
+	}
+	<-started
+	if got := c.Lines(); got != nil {
+		t.Fatalf("before first run finishes: got %q, want nil", got)
+	}
+	close(unblock)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if got := c.Lines(); len(got) == 1 && got[0] == "z down container z2m missing" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("first run did not populate cache: %q", c.Lines())
 }

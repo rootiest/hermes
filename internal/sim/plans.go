@@ -112,7 +112,8 @@ func (w *World) setupPlans() {
 		if i == 0 {
 			host, suffix = w.c.Decider, ""
 		}
-		d := &decider{host: host, backup: b, cfg: w.c.Policy, lend: filepath.Join(dir, "lend"+suffix), words: map[string]markerWord{}}
+		d := &decider{host: host, backup: b, cfg: w.c.Policy, lend: filepath.Join(dir, "lend"+suffix), words: map[string]markerWord{},
+			owner: w.c.Home, epoch: 1, since: w.c.Start}
 		if i > 0 {
 			d.cfg.Backup = strings.ToUpper(b[:1]) + b[1:]
 		}
@@ -147,7 +148,6 @@ func (w *World) syncMarker() {
 	if owner != w.owner {
 		w.owner, w.Marker = owner, owner != ""
 		w.Epoch++
-		w.ownerSince = w.Now
 	}
 }
 

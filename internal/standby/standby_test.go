@@ -136,7 +136,7 @@ func readyHost(t *testing.T) *Checker {
 			return fakeInfo{d}, nil
 		},
 		FreeBytes: func(string) (uint64, error) { return 40 << 30, nil },
-		Refreshed: func(context.Context, string) (time.Time, time.Duration, bool, error) {
+		Refreshed: func(context.Context, string, string) (time.Time, time.Duration, bool, error) {
 			return now.Add(-3 * time.Minute), 5 * time.Minute, true, nil
 		},
 		Crontab: func() (string, error) { return "*/5 * * * * caddy-sync\n# 0 4 * * * docker image prune -af\n", nil }}
@@ -280,7 +280,7 @@ func TestAStaleOrUnrecordedStandbyCopyFails(t *testing.T) {
 	c := readyHost(t)
 	c.M.Hosts["heracles"].Maintenance.Prune.CIImageTags = nil
 	now := c.now()
-	c.Refreshed = func(_ context.Context, s string) (time.Time, time.Duration, bool, error) {
+	c.Refreshed = func(_ context.Context, s, _ string) (time.Time, time.Duration, bool, error) {
 		switch s {
 		case "gitea":
 			return now.Add(-3 * time.Hour), 30 * time.Minute, true, nil // a 30 minute schedule allows 95 minutes
@@ -297,7 +297,7 @@ func TestAStaleOrUnrecordedStandbyCopyFails(t *testing.T) {
 		t.Errorf("pocket-id: %+v", r)
 	}
 	// within its own allowance a copy is fine
-	c.Refreshed = func(context.Context, string) (time.Time, time.Duration, bool, error) {
+	c.Refreshed = func(context.Context, string, string) (time.Time, time.Duration, bool, error) {
 		return now.Add(-80 * time.Minute), 30 * time.Minute, true, nil
 	}
 	rep, _ = c.Run(context.Background())
@@ -537,5 +537,27 @@ func TestAServiceWithDataAndNoCopyHereIsNotReady(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The home's image under another tag than the compose file here names is skew, as another image of the same tag is: a takeover waits for it.
+func TestAnotherTagOnTheHomeIsSkew(t *testing.T) {
+	c := readyHost(t)
+	home := map[string]string{"gitea/gitea:28.3.2": "sha256:gitea2", "kutt-server:latest": "sha256:kutt1", "ghcr.io/pocket-id/pocket-id:v2": "sha256:pid1"}
+	c.HomeImages = func(context.Context) (map[string]string, error) { return home, nil }
+	rep, _ := c.Run(context.Background())
+	if r := findIn(rep, "gitea", "skew", "gitea/gitea:28.3.2"); r == nil || r.Status != Warn || !strings.Contains(r.Detail, "names gitea/gitea:28,") {
+		t.Errorf("%+v", rep.Results)
+	}
+	home["gitea/gitea:28"] = "sha256:gitea1"
+	rep, _ = c.Run(context.Background())
+	if r := find(rep, "gitea", "skew"); r != nil {
+		t.Errorf("the home runs the tag named here: %+v", r)
+	}
+	delete(home, "gitea/gitea:28")
+	delete(home, "gitea/gitea:28.3.2")
+	rep, _ = c.Run(context.Background())
+	if r := find(rep, "gitea", "skew"); r != nil {
+		t.Errorf("a service the home does not run says nothing: %+v", r)
 	}
 }

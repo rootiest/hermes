@@ -60,8 +60,11 @@ func failoverMove(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// a group the live decider judges could be asked to fail back the moment its home stops answering: a move is for a group no decider acts on
-	if _, taken, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), group)); err != nil || taken {
-		fmt.Fprintf(stderr, "hermes: group %s is taken over by Hermes's decider here: a move is for a group no decider acts on (%v)\n", group, err)
+	if _, taken, err := failover.ReadTakeover(failover.TakeoverPath(dataDir(), group)); err != nil {
+		fmt.Fprintf(stderr, "hermes: %v\n", err)
+		return 1
+	} else if taken {
+		fmt.Fprintf(stderr, "hermes: group %s is taken over by Hermes's decider here: a move is for a group no decider acts on (`hermes failover takeover --undo %s` first)\n", group, group)
 		return 1
 	}
 	home, _ := os.UserHomeDir()

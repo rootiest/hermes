@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -119,8 +120,11 @@ type ComposeService struct {
 }
 
 // ComposeVolume is one mount of a compose service: Type "bind" (Source an absolute host path), "volume" (Source a volume's name, "" for an
-// anonymous one) or another compose type; Target is the path inside the container.
-type ComposeVolume struct{ Type, Source, Target string }
+// anonymous one) or another compose type; Target is the path inside the container, ReadOnly that the container cannot write to it.
+type ComposeVolume struct {
+	Type, Source, Target string
+	ReadOnly             bool
+}
 
 // ComposeBuild is a service's build: the context directory (absolute) and the Dockerfile in it.
 type ComposeBuild struct{ Context, Dockerfile string }
@@ -149,9 +153,9 @@ type Checker struct {
 	Stat func(string) (fs.FileInfo, error)
 	// FreeBytes is the free space on the filesystem that holds path.
 	FreeBytes func(path string) (uint64, error)
-	// Refreshed is when the standby copy of a service Hermes installs was last refreshed (a run that installed it or found it current), and how
-	// often it should be; ok false when there is no record.
-	Refreshed func(ctx context.Context, service string) (at time.Time, every time.Duration, ok bool, err error)
+	// Refreshed is when one part of a service's standby copy Hermes installs (a database name, or "<tree>/") was last refreshed (a run that
+	// installed it or found it current), and how often it should be; ok false when there is no record.
+	Refreshed func(ctx context.Context, service, part string) (at time.Time, every time.Duration, ok bool, err error)
 	// HomeImages is the image ID the home runs for each image reference of the group's services (empty when it cannot be asked: the skew is then
 	// not judged). Optional.
 	HomeImages func(ctx context.Context) (map[string]string, error)
@@ -264,6 +268,7 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 		}
 		c.checkImage(label, cfg, n, s, local, home, used, add)
 	})
+	c.checkTags(used, home, add)
 	for _, id := range order {
 		c.checkDrift(ctx, id, visited[id], names[id], add)
 	}
@@ -406,7 +411,38 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 	}
 }
 
-// checkData is the standby copy of each service that keeps data: installed on this host by Hermes, and refreshed lately.
+// checkTags is the skew checkImage cannot see: the home runs a service's image under another tag than the compose file here names (a move of the
+// tag this host did not follow), so there is no image of one reference to compare.
+func (c *Checker) checkTags(used, home map[string]string, add func(string, string, Status, string, ...any)) {
+	named := map[string]bool{}
+	for ref := range used {
+		named[ref] = true
+	}
+	for _, ref := range slices.Sorted(maps.Keys(used)) {
+		if _, ok := home[ref]; ok {
+			continue
+		}
+		if other := OtherTags(ref, slices.Collect(maps.Keys(home)), named); len(other) > 0 {
+			add(used[ref], "skew", Warn, "the compose file here names %s, but the home runs %s: a promotion would start another version on the home's data (`hermes update services --sync-standby %s` makes a move of the tag that this host missed; a tag changed by hand is changed here by hand too)",
+				ref, strings.Join(other, " or "), c.Group)
+		}
+	}
+}
+
+// OtherTags are the references of ref's repository the home runs that nothing here names (named), sorted: what the home runs instead of ref, when it
+// does not run ref itself.
+func OtherTags(ref string, home []string, named map[string]bool) []string {
+	var out []string
+	for _, h := range home {
+		if h != ref && !named[h] && imageref.Name(h) == imageref.Name(ref) {
+			out = append(out, h)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// checkData is each part of the standby copy of each service that keeps data: installed on this host by Hermes, and refreshed lately.
 func (c *Checker) checkData(ctx context.Context, add func(string, string, Status, string, ...any)) {
 	for _, id := range c.M.GroupServices(c.Group) {
 		if why := c.M.CopyMissing(id, c.Self); why != "" {
@@ -417,18 +453,20 @@ func (c *Checker) checkData(ctx context.Context, add func(string, string, Status
 		if c.Refreshed == nil || svc.Replica == nil || !svc.Replica.Install {
 			continue
 		}
-		at, every, ok, err := c.Refreshed(ctx, id)
-		switch {
-		case err != nil:
-			add(id, "data", Warn, "the replica records could not be read: %v", err)
-		case !ok:
-			add(id, "data", Fail, "no record that Hermes has ever refreshed the standby copy")
-		default:
-			limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/rollout/replication.md)
-			if age := c.now().Sub(at); age > limit {
-				add(id, "data", Fail, "the standby copy was last refreshed %s ago (more than %s)", age.Round(time.Minute), limit)
-			} else {
-				add(id, "data", OK, "refreshed %s ago", age.Round(time.Second))
+		for _, part := range svc.ReplicaSubjects() {
+			at, every, ok, err := c.Refreshed(ctx, id, part)
+			switch {
+			case err != nil:
+				add(id, "data", Warn, "%s: the replica records could not be read: %v", part, err)
+			case !ok:
+				add(id, "data", Fail, "%s: no record that Hermes has ever refreshed the standby copy", part)
+			default:
+				limit := max(20*time.Minute, 3*every+5*time.Minute) // the replica-standby-stale rule (docs/rollout/replication.md)
+				if age := c.now().Sub(at); age > limit {
+					add(id, "data", Fail, "%s: the standby copy was last refreshed %s ago (more than %s)", part, age.Round(time.Minute), limit)
+				} else {
+					add(id, "data", OK, "%s: refreshed %s ago", part, age.Round(time.Second))
+				}
 			}
 		}
 	}

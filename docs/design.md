@@ -49,7 +49,7 @@ Hermes is the thing that must keep working during an outage, so these are rules 
 
 1. **Fail static.** If Hermes crashes, hangs or loses contact, services keep running and nothing is stopped automatically. A missing heartbeat
    raises an alert; it never triggers a failover. The one exception is the **self-fence**: a home that sees neither the internet nor its decider
-   for longer than the time before its group could first be promoted stops its own copies of that group, because the rest of the fleet may be
+   (or only deciders cut off with it, while another may act) for longer than the time before its group could first be promoted stops its own copies of that group, because the rest of the fleet may be
    about to move them, and starts them again only when it can tell the group has not moved ([rollout/failover.md](rollout/failover.md)).
 2. **Never two writers.** A host serves a group's standby copies only while it holds the group's promoted marker, and the home's **fence** stops
    the home's copies once another owner's marker has been heard and the promotion has stood for a minute. The fence and the self-fence only ever

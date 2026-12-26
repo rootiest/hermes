@@ -121,9 +121,12 @@ logs in with the owner's keys: [deploy.md](deploy.md)):
   into `stage/dumps/<container>.sql` or `.archive`, and its data directory left out of the snapshot.
 - Then `backup.sh` runs in the `restic-backup` image (restic 0.19, sqlite3, jq) with the paths mounted at their real
   locations: every SQLite database found is copied with `VACUUM INTO` into `stage/sqlite/<its path>`, checked with
-  `PRAGMA quick_check`, and the live file left out. A database that cannot be read within 15 seconds (Music Assistant
-  holds its own in exclusive mode) is backed up as it is, with a warning in the log. So is one whose copy, dump or check takes longer than
-  `RESTIC_TIMEOUT_SQLITE` seconds (1800 by default, for each), whose `-wal`, `-shm` or `-journal` is a link, or whose path holds a line break.
+  `PRAGMA quick_check`, and the live file left out. If `VACUUM INTO` fails because the database is locked within 15 seconds (Music Assistant
+  holds its own in exclusive mode), `backup.sh` falls back to copying the database and any `-wal` or `-journal` into `stage/sqlite.work`,
+  checking that none changed while copied (size, mtime and SHA-256) across a few retries, recovering and checking only the private copy with
+  `PRAGMA integrity_check`, and writing the result to `stage/sqlite/<its path>` (logged). A database that never settles, fails the check,
+  takes longer than `RESTIC_TIMEOUT_SQLITE` seconds (1800 by default, for each step), has a `-wal`, `-shm` or `-journal` that is a link,
+  or has a path holding a line break is backed up as it is, with a warning in the log.
   Any other file name works: a copy is made under a fixed name in `stage/sqlite.work` and then moved to its path, and the exclude file gets
   the name with restic's pattern characters escaped.
 - **A database named in `SQLITE_DUMP`** (job.env; the status page's `status.db` on Atlas and Heracles) is written as SQL text instead, into

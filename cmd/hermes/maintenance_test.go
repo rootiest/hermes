@@ -97,11 +97,25 @@ func TestMaintenanceOnRefusesWhatItCannotMean(t *testing.T) {
 }
 
 func TestMaintenanceOnAgainExtends(t *testing.T) {
-	maintRig(t)
+	_, st := maintRig(t)
 	hermes(t, []string{"maintenance", "on", "30m", "first"})
-	code, out, _ := hermes(t, []string{"maintenance", "on", "2h", "second"})
-	if code != 0 || !strings.Contains(out, "extended (it was open until 01:30 UTC)") || !strings.Contains(out, "until 03:00 UTC") {
-		t.Fatalf("%d %q", code, out)
+	db, err := state.Open(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordNotify(context.Background(), state.NotifyMessage{Created: maintT0.Add(5 * time.Minute), Source: "s", Severity: "warn", Route: "r", Title: "held before extend", Body: "b", Status: state.NotifyHeld}); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	maintNow = func() time.Time { return maintT0.Add(20 * time.Minute) }
+	code, out, _ := hermes(t, []string{"maintenance", "on", "2h"})
+	if code != 0 || !strings.Contains(out, "extended (it was open until 01:30 UTC)") || !strings.Contains(out, "until 03:20 UTC (2h0m0s): first") {
+		t.Fatalf("extend without reason: %d %q", code, out)
+	}
+	code, out, _ = hermes(t, []string{"maintenance", "off", "--state", st})
+	if code != 0 || !strings.Contains(out, "held: 1") || !strings.Contains(out, "held before extend") {
+		t.Fatalf("off after extend: %d %q", code, out)
 	}
 }
 

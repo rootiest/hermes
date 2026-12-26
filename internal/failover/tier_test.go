@@ -61,3 +61,44 @@ func TestAskOnlyNeverActsOnSilence(t *testing.T) {
 	s = Step(c, s, o, w.now, rec)
 	expect(t, "allowed: promoted", w.promotes, 1)
 }
+
+func TestWhenADeciderBeforeThisOneCanAct(t *testing.T) {
+	long := SilentFor + time.Minute
+	for name, c := range map[string]struct {
+		s      Seen
+		can    bool
+		silent bool // a person decides
+	}{
+		"it says that it decides":                                {Seen{Answers: true, Decides: DecidesYes, Pings: true}, true, false},
+		"it says that it does not":                               {Seen{Answers: true, Decides: DecidesNo, Pings: true, Reached: true}, false, false},
+		"a build that does not say":                              {Seen{Answers: true, Pings: true}, true, false},
+		"everything is silent":                                   {Seen{Silent: time.Minute}, false, false},
+		"its Hermes has just gone silent":                        {Seen{Pings: true, Reached: true, Silent: SilentFor - time.Minute}, true, false},
+		"its Hermes has been silent for long":                    {Seen{Pings: true, Silent: long}, false, true},
+		"silent here, and another host hears it":                 {Seen{Pings: true, Reached: true, Silent: long, Sign: true}, true, false},
+		"only a witness reaches it: the path here is what fails": {Seen{Reached: true, Silent: long}, true, false},
+	} {
+		a := Judge("heracles", c.s)
+		if a.Host != "heracles" || a.CanAct != c.can || (a.Silent != "") != c.silent {
+			t.Errorf("%s: %+v", name, a)
+		}
+	}
+	if a := Judge("heracles", Seen{Pings: true, Silent: 12 * time.Minute}); a.Silent != "heracles is up while its Hermes has not answered for 12 min, so it may still be deciding" {
+		t.Errorf("%q", a.Silent)
+	}
+}
+
+func TestADeciderThatWasAwayWatchesTheOutageAfresh(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	st := State{DownSince: now.Add(-40 * time.Minute), Promote: &Request{ID: "r1", At: now.Add(-35 * time.Minute)}, PromoteFails: 2}
+	if next, dropped := Resume(st, now.Add(-DecidingFor), now); dropped != nil || next.Promote == nil || next.DownSince.IsZero() {
+		t.Errorf("a restart is no pause: %+v %v", next, dropped)
+	}
+	if next, dropped := Resume(st, now.Add(-DecidingFor-time.Second), now); dropped == nil || dropped.ID != "r1" || next.Promote != nil || !next.DownSince.IsZero() || next.PromoteFails != 0 {
+		t.Errorf("after a pause: %+v %v", next, dropped)
+	}
+	held := State{Promoted: true, UpSince: now.Add(-time.Hour), Failback: &Request{ID: "f1"}}
+	if next, dropped := Resume(held, now.Add(-time.Hour), now); dropped != nil || next.Failback == nil || !next.Promoted {
+		t.Errorf("a decider that holds the group is the only one: %+v %v", next, dropped)
+	}
+}

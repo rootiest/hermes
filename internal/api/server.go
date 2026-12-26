@@ -60,6 +60,8 @@ type Server struct {
 	// Sync pulls a group's images here as its home runs them, when the home asks after an update (docs/rollout/failover.md, "Updating the home"); nil: this host
 	// is no group's first backup.
 	Sync StandbySyncer
+	// Moves answers GET /v1/update/moves/{group}, on a group's home, for its backups; nil: this host is no group's home.
+	Moves MovesReader
 	// Pair does this host's part of a live pair's update, for the host that runs it (docs/rollout/failover.md, "Updating a live pair"); nil: this host runs no
 	// copy of a pair.
 	Pair PairAgent
@@ -130,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/failover/hold/{group}", s.holdGet)
 	mux.HandleFunc("POST /v1/failover/hold", s.holdPost)
 	mux.HandleFunc("POST /v1/update/sync", s.syncPost)
+	mux.HandleFunc("GET /v1/update/moves/{group}", s.movesGet)
 	mux.HandleFunc("POST /v1/update/pair", s.pairPost)
 	mux.HandleFunc("POST /v1/act", s.actPost)
 	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)
@@ -194,13 +197,22 @@ func (s *Server) tasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
+type internetAsked struct{}
+
+// InternetAsked says whether a request for the placement also asks if this host sees the internet itself (`?internet=1`), which takes a look at it.
+func InternetAsked(ctx context.Context) bool { return ctx.Value(internetAsked{}) != nil }
+
 // placement answers with the failover groups and their owners; a host with none answers an empty list.
 func (s *Server) placement(w http.ResponseWriter, r *http.Request) {
 	if s.Placement == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"host": s.Self, "groups": []any{}, "uncovered": []any{}})
 		return
 	}
-	v, err := s.Placement(r.Context())
+	ctx := r.Context()
+	if r.URL.Query().Get("internet") == "1" {
+		ctx = context.WithValue(ctx, internetAsked{}, true)
+	}
+	v, err := s.Placement(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

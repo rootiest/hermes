@@ -179,7 +179,7 @@ func Render(in Input) Report {
 			if e.Kind == "drill" {
 				if strings.HasPrefix(e.Detail, drillOpens) {
 					drilling[e.Group] = true
-				} else if strings.HasPrefix(e.Detail, "drill mode expired") {
+				} else if strings.HasPrefix(e.Detail, "drill mode expired") || strings.HasPrefix(e.Detail, "drill mode ended") {
 					drilling[e.Group] = false
 				}
 				continue

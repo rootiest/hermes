@@ -10,7 +10,7 @@ hermes manifest check manifest.yaml     # prints "ok: N hosts, M services" (and 
 hermes icons check manifest.yaml ~/projects/rootiest-icons   # every declared icon exists in icons/color/ (see below)
 ```
 
-Unknown fields are rejected, so a typo cannot silently do nothing.
+Unknown fields and multiple YAML documents are rejected, so a typo or stray `---` cannot silently do nothing.
 
 ## Top level
 
@@ -18,7 +18,7 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 |---|---|
 | `version` | Schema version. Must be `1` |
 | `hosts` | Map of host name to host (below). Names are lowercase letters, digits and `-`, starting with a letter |
-| `devices` | Optional map of the owner's own machines (`nickname`, `tailnet`) that may read the Hermes API. Not hosts: they run no services |
+| `devices` | Optional map of the owner's own machines (`nickname`, `tailnet` in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, unique across hosts and devices) that may read the Hermes API. Not hosts: they run no services |
 | `access` | Optional. `tag` (the ACL tag every host carries), `owner` (the login whose devices may read the API) and `device_tags` (optional: ACL tags whose nodes may read it as devices too): switches the API from the address allowlist to Tailscale identity checks, see [api.md](api.md) |
 | `services` | Map of service id to service (below), same naming rule |
 | `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
@@ -32,8 +32,8 @@ Unknown fields are rejected, so a typo cannot silently do nothing.
 | Field | Meaning |
 |---|---|
 | `nickname` | Display name |
-| `tailnet` | Tailnet IP address. Hermes and its API bind here |
-| `public` | Public IP address, if any |
+| `tailnet` | Tailnet IP address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), unique across hosts and devices. Hermes and its API bind here |
+| `public` | Public IP address, if any (unique across hosts; hosts of a `dns` target require a public IPv4 address) |
 | `ssh` | SSH config aliases |
 | `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
 | `platform` | Where Hermes runs on the host. Unset means a systemd user service beside Docker. `haos` means a Home Assistant OS add-on: a `standalone` host that serves the heartbeat pages, sends notifications and runs the netprobe, with no API and nothing that needs Docker ([haos.md](haos.md)) |
@@ -328,7 +328,7 @@ A failover group is a home host and its ordered backups whose services move toge
 | `marker` | The group's own promoted marker, a file relative to the home directory (or absolute), the same path on every backup: it exists on the backup that holds the group. Without it the group uses its first backup's `promoted_marker`. Required with a second backup; no other group may use the same file on any of the group's backups, and it is no host's `promoted_marker` |
 | `promote` | `stop`: services a backup stops while it serves the group (Heracles's CI runner), started again by the failback once the old DNS answers for the group's target have expired (its TTL and 30 s, hermes #189). Each must run on one of the group's backups, and each backup stops only its own ([rollout/second-backup.md](rollout/second-backup.md)) |
 | `fence` | What the group's home does when its backup holds the group and its own copies run (docs/rollout/failover.md, "Fencing and the boot guard"): `dry-run` (the default: says what it would stop, stops nothing), `on` (stops them, tells the owner at critical) or `off`. `hermes failover fence <group>` shows what it sees. A drill group has none |
-| `self_fence` | What the group's home does when it sees neither the internet nor its decider (docs/rollout/failover.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
+| `self_fence` | What the group's home does when it sees neither the internet nor its decider, or, in a group with a second backup, only deciders that are cut off too (docs/rollout/failover.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
 | `notes` | Free text |
 
 A service joins a group with `failover: <group>`:
@@ -395,6 +395,20 @@ rollback moves aside and restores only these paths; everything else stays as the
 The `files` entry's `exclude` is not applied to the archive by itself: the rollback moves the whole archived folder aside and unpacks the
 archive in its place, so what the archive left out (Gitea's `ssh` host keys, its queues) would be gone after a rollback, not kept. Name what to
 keep in `archive` instead.
+
+**Data an update keeps no copy of.** A rollback restores what the update archived and nothing else. The plan, the update task's digest and the weekly
+digest name each service whose image has read-write data the archive does not hold: a bind mount (but for the host's own folders, as `/` or the
+Docker socket) or a Docker volume. This is a warning and holds no update. A mount of which `data` or `archive` names a part is not reported, since
+the manifest then says what in it is the data. Answer it with a `data` entry, which has the update archive the folder; with `read_only` in the
+compose file when the service only reads it; or, when no copy is meant (a cache, a media library), with `no_archive`:
+
+```yaml
+  searxng:
+    update: {default: patch, no_archive: [docker/searxng/cache]}
+```
+
+Each entry is a folder relative to the home directory (what is in it is covered too), an absolute path outside it, or a Docker volume's name (for
+an anonymous volume, where it is mounted). It needs a Hermes that knows the field on every host first.
 
 In a failover group the home moves its compose file's tag only when every backup's compose file names the same image and can move with it; each backup moves its own as it follows the update (otherwise the plan says `NOFOLLOW`).
 

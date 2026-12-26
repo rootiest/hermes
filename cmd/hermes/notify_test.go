@@ -241,11 +241,15 @@ func TestHostNotifiesAndStartNotify(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 	closeFn()
-	// secrets this host cannot read: logged, no engine, the daemon carries on
+	// secrets this host cannot read: logged, no engine, /problems reports it at once, the daemon carries on
 	os.Chmod(filepath.Join(r.home, ".config/hermes/notify-secrets.yaml"), 0o644)
-	if e, _, closeFn := startNotify(t.Context(), m, "h1", r.home); e != nil {
+	if e, p, closeFn := startNotify(t.Context(), m, "h1", r.home); e != nil {
 		t.Error("a secrets file others can read must switch notifications off, not be used")
 		closeFn()
+	} else if p == nil {
+		t.Error("unreadable secrets must be reported in /problems: got nil problems func")
+	} else if got := p(t.Context()); len(got) != 1 || !strings.HasPrefix(got[0], "notifications daemon off: ") {
+		t.Errorf("unreadable secrets must be reported in /problems: %v", got)
 	}
 }
 

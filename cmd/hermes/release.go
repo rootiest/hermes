@@ -519,6 +519,9 @@ func releaseNote(send func(context.Context, notify.Message) (notify.Receipt, err
 	}
 }
 
+// releaseListenHost overrides the approval page's listen host in tests when the manifest's tailnet IP is not on a local interface.
+var releaseListenHost string
+
 // startRelease gives the API what a deploy approved with a passkey needs on this host, and serves the approval page where the manifest says so.
 func startRelease(ctx context.Context, m *manifest.Manifest, self, manifestPath string, srv *api.Server, notifier *notify.Engine) (func(), error) {
 	if m.Release == nil {
@@ -537,7 +540,11 @@ func startRelease(ctx context.Context, m *manifest.Manifest, self, manifestPath 
 	}
 	srv.Release = append(srv.Release, page)
 	hs := &http.Server{Handler: page.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
-	addr := net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(m.Release.ListenPort()))
+	host := m.Hosts[self].Tailnet
+	if releaseListenHost != "" {
+		host = releaseListenHost
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(m.Release.ListenPort()))
 	go func() {
 		ln, err := listenRetry(ctx, addr)
 		if err != nil {

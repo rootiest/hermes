@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -172,18 +173,24 @@ func edgePoint(ctx context.Context, m *manifest.Manifest, t manifest.DNSTarget, 
 
 // edgeLiveDecider moves one live target.
 type edgeLiveDecider struct {
-	m     *manifest.Manifest
-	t     manifest.DNSTarget
-	mode  string
-	look  func(ctx context.Context) map[string]edgeView
-	token func() (string, error)
-	base  string // Cloudflare's API ("": the real one)
-	db    *state.DB
-	send  func(title, body string)
-	logf  func(string, ...any)
-	now   func() time.Time
-	last  string // what the last look said, so that it is said once
+	m      *manifest.Manifest
+	t      manifest.DNSTarget
+	mode   string
+	look   func(ctx context.Context) map[string]edgeView
+	token  func() (string, error)
+	base   string // Cloudflare's API ("": the real one)
+	db     *state.DB
+	health *daemonHealth
+	send   func(title, body string)
+	logf   func(string, ...any)
+	now    func() time.Time
+	last   string // what the last look said, so that it is said once
 }
+
+type edgeConfigError struct{ err error }
+
+func (e edgeConfigError) Error() string { return e.err.Error() }
+func (e edgeConfigError) Unwrap() error { return e.err }
 
 func (d *edgeLiveDecider) record(ctx context.Context, kind, detail string) {
 	if d.db == nil {
@@ -211,7 +218,10 @@ func viewsLine(views map[string]edgeView, hosts []string) string {
 func (d *edgeLiveDecider) check(ctx context.Context) error {
 	tok, err := d.token()
 	if err != nil {
-		return fmt.Errorf("the DNS token: %w", err)
+		return edgeConfigError{fmt.Errorf("the DNS token: %w", err)}
+	}
+	if tok == "" {
+		return edgeConfigError{errors.New("the DNS token is empty")}
 	}
 	c := &edgedns.Client{Token: tok, Base: d.base}
 	at, zone, rec, found, err := edgePoint(ctx, d.m, d.t, c)
@@ -281,12 +291,20 @@ func (d *edgeLiveDecider) Run(ctx context.Context) {
 	failing := ""
 	var pruned time.Time
 	for {
-		if err := d.check(ctx); err != nil && err.Error() != failing {
+		err := d.check(ctx)
+		switch {
+		case err != nil && err.Error() != failing:
 			failing = err.Error()
 			d.logf("dns live: %s: %v", d.t.Name, err)
-		} else if err == nil {
+		case err == nil:
 			failing = ""
 		}
+		delay := networkProblemDelay
+		var cfgErr edgeConfigError
+		if err == nil || errors.As(err, &cfgErr) {
+			delay = 0
+		}
+		d.health.Set(edgeLiveKey(d.t.Name), "dns "+d.t.Name, "cannot be judged", err, delay)
 		if d.db != nil && d.now().Sub(pruned) > 24*time.Hour {
 			pruned = d.now()
 			if _, err := d.db.PruneFailoverEvents(ctx, d.now().Add(-failover.EventRetention)); err != nil {
@@ -302,7 +320,7 @@ func (d *edgeLiveDecider) Run(ctx context.Context) {
 }
 
 // startEdgeLive runs the decider of each live target this host decides (docs/flip.md, step 2); its mode is dry-run unless the manifest says on.
-func startEdgeLive(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine) func() {
+func startEdgeLive(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine, health *daemonHealth) func() {
 	targets := liveTargets(m, self)
 	if len(targets) == 0 {
 		return func() {}
@@ -310,6 +328,9 @@ func startEdgeLive(ctx context.Context, m *manifest.Manifest, self, home string,
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		log.Printf("dns live: %v; no live target is decided here", err)
+		for _, t := range targets {
+			health.Set(edgeLiveKey(t.Name), "dns "+t.Name, "not deciding", err, 0)
+		}
 		return func() {}
 	}
 	var send func(title, body string)
@@ -321,7 +342,7 @@ func startEdgeLive(ctx context.Context, m *manifest.Manifest, self, home string,
 		}
 	}
 	for _, t := range targets {
-		d := &edgeLiveDecider{m: m, t: t, mode: t.LiveMode(), look: edgeLook(m, t, self), token: edgeTokenFile(m, home), db: db, send: send,
+		d := &edgeLiveDecider{m: m, t: t, mode: t.LiveMode(), look: edgeLook(m, t, self), token: edgeTokenFile(m, home), db: db, health: health, send: send,
 			logf: log.Printf, now: time.Now}
 		log.Printf("dns live: %s: %s; looking every %s at %v (leaves a host down %s, comes back after %s up)", t.Name, d.mode, edgeLiveEvery, t.Hosts,
 			edgelive.FailAfter, edgelive.HealAfter)

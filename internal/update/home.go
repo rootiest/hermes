@@ -69,6 +69,8 @@ type HomeItem struct {
 	Paths     []string `json:"paths,omitempty"`  // the data archived before the update (relative to the home directory)
 	// Scoped says Paths start from the manifest's update.archive, not the service's data entries (hermes #349): a rollback restores only those.
 	Scoped bool `json:"archive_scoped,omitempty"`
+	// NotKept is the read-write data of the service the update keeps no copy of (the NotKept function), said before the update and not held by it.
+	NotKept []string `json:"not_kept,omitempty"`
 	// With are the other compose services of its project that run, stopped with it while its data is archived and started again after (its
 	// database sidecar among them): the archive is a copy of data nothing writes. When the update archives no data, only those that share its
 	// network (network_mode: service:<it>), which its recreation would leave in the old container's network.
@@ -137,6 +139,8 @@ type HomePlanner struct {
 	// Archive is the manifest's update.archive of a service (nil, or none: Paths): when it names paths, the update archives those instead of Paths,
 	// and a rollback restores only those (hermes #349). A database of its compose project is still archived with them.
 	Archive func(service string) []string
+	// NoArchive is the manifest's update.no_archive of a service (nil: none): the data an update leaves without a copy on purpose.
+	NoArchive func(service string) []string
 	// Compose is the compose project in a directory (nil: an update stops and archives its compose service alone, as before #276). With it the
 	// update stops the project's other running services too, and archives its databases' data folders (HomeDir is what the paths are relative to).
 	Compose func(ctx context.Context, dir string) (standby.Compose, error)
@@ -236,6 +240,39 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 			it.ReleaseNotes = ReleaseNotes(cl, run.Source, u.Ref, it.Candidate)
 		}
 	}
+	h.sayNotKept(ctx, u, it)
+}
+
+// sayNotKept sets the item's NotKept, whatever its action, so that it is known before an update comes. It holds nothing: a service whose data has no
+// copy was updated before Hermes said so, and stopping every such service at once would leave them without their fixes. A service updated by hand, or
+// built here, is left out. A compose project that cannot be read here is what holds the update itself (project).
+func (h *HomePlanner) sayNotKept(ctx context.Context, u standby.Use, it *HomeItem) {
+	if h.Compose == nil || it.Range == imagever.None || it.Action == HomeBuilt {
+		return
+	}
+	cfg, err := h.Compose(ctx, u.Dir)
+	if err != nil {
+		return
+	}
+	kept, _ := h.archived(u.Service)
+	var meant []string
+	if h.NoArchive != nil {
+		meant = h.NoArchive(u.Service)
+	}
+	it.NotKept = NotKept(cfg, u.Compose, u.Ref, h.HomeDir, append(slices.Clone(kept), it.Paths...), meant)
+}
+
+// archived is the service's own data an update archives, and whether the manifest's update.archive names it (scoped) in place of its data entries.
+func (h *HomePlanner) archived(service string) (paths []string, scoped bool) {
+	if h.Archive != nil {
+		for _, p := range h.Archive(service) {
+			paths, scoped = addPath(paths, filepath.Clean(p)), true
+		}
+	}
+	if scoped {
+		return paths, true
+	}
+	return h.Paths(service), false
 }
 
 // judgeImage sets the item's action. It returns why a newer version inside the range is not taken ("" when it is, or there is none).
@@ -414,15 +451,7 @@ func (h *HomePlanner) ready(ctx context.Context, u standby.Use, run Running, it 
 		it.Action, it.Detail = HomeNoHealth, "it has no Docker healthcheck and the manifest gives it no health.http or health.tcp: there is no way to tell the new version works"
 		return
 	}
-	it.Paths = h.Paths(u.Service)
-	if h.Archive != nil {
-		if a := h.Archive(u.Service); len(a) > 0 {
-			it.Paths, it.Scoped = nil, true
-			for _, p := range a {
-				it.Paths = addPath(it.Paths, filepath.Clean(p))
-			}
-		}
-	}
+	it.Paths, it.Scoped = h.archived(u.Service)
 	hasDB := IsDatabase(u.Ref)
 	if h.Compose != nil {
 		ok, db := h.project(ctx, u, it)

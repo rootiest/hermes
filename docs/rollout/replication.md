@@ -174,7 +174,7 @@ bind-mounted; the whole folder is one tree, the BoltDB file in it, and an entry 
 `install` accepts when a tree holds it). The owner reads the folder through the container's archive endpoint, which runs as the Docker daemon and
 so reads root-only files, **holding the container paused only while the archive is copied to a scratch file** (at most 60 s and 1 GiB), never
 while it is extracted. The scratch file is made before the pause, and the container is thawed on every way out, panics included. A container
-that is not running is not paused (there is nothing to freeze), one that is already paused is somebody else's and is not touched, and the
+that is not running is not paused (there is nothing to freeze), one that is already paused is somebody else's and is not touched (unless Hermes's own pause record from an earlier run matches its container ID, in which case Hermes resumes it at startup or on the next copy), and the
 kill switch stops the pausing. While the old snapshot job runs, the owner's `stamp` makes Hermes start right after the job has finished (the job
 writes its stamp last, after thawing), so the two never hold the container paused at once.
 

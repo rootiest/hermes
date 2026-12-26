@@ -168,3 +168,74 @@ func TestATakeoverIsRefusedWhileTheStandbyIsNotReady(t *testing.T) {
 		t.Errorf("a ready standby: %v", err)
 	}
 }
+
+func (r *handoverRig) takenOver(t *testing.T) {
+	t.Helper()
+	if err := WriteTakeover(r.h.File, Takeover{Since: r.h.now().Add(-time.Hour), By: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	r.h.DrillFile, r.h.QuiescedFile = filepath.Join(r.dir, "drill"), filepath.Join(r.dir, "quiesced")
+}
+
+func TestATakeoverIsUndoneWhenTheGroupIsIdle(t *testing.T) {
+	r := newHandoverRig(t)
+	refused(t, r.h.Undo(context.Background()), "is not taken over here")
+	r.takenOver(t)
+	held := false
+	r.h.Lock = func() (func(), error) { held = true; return func() { held = false }, nil }
+	r.h.Killed = func() bool { // read among the checks
+		if !held {
+			t.Error("the checks are made under the live decider's run lock")
+		}
+		return false
+	}
+	if err := r.h.Undo(context.Background()); err != nil || held {
+		t.Fatalf("%v, the lock still held: %v", err, held)
+	}
+	if _, on, _ := ReadTakeover(r.h.File); on {
+		t.Error("still taken over")
+	}
+	evs, _ := r.h.DB.FailoverEvents(context.Background(), "b", time.Time{}, 0)
+	if len(evs) != 1 || evs[0].Kind != "takeover" || !strings.Contains(evs[0].Detail, "no longer decides group b") {
+		t.Errorf("an event says so: %+v", evs)
+	}
+	r.h.Lock, r.h.Killed = nil, nil
+	if err := r.h.Takeover(context.Background()); err != nil {
+		t.Errorf("and it can be taken over again: %v", err)
+	}
+}
+
+func TestAnUndoRefusesWhileSomethingIsOpenAndChangesNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup    func(t *testing.T, r *handoverRig)
+		want     string
+		leftover bool // refused also where this host no longer decides the group
+	}{
+		"promoted":           {func(t *testing.T, r *handoverRig) { r.liveState(t, State{Promoted: true}) }, "is promoted", false},
+		"the marker":         {func(t *testing.T, r *handoverRig) { r.touch(t, "PROMOTED-REV") }, "marker is set", false},
+		"a request is open":  {func(t *testing.T, r *handoverRig) { r.liveState(t, State{Promote: &Request{ID: "x"}}) }, "a request is open", false},
+		"the home is down":   {func(t *testing.T, r *handoverRig) { r.liveState(t, State{DownSince: r.h.now()}) }, "is down", false},
+		"a plan is running":  {func(t *testing.T, r *handoverRig) { r.plan(t, state.PlanRunning) }, "is running", true},
+		"a plan failed":      {func(t *testing.T, r *handoverRig) { r.plan(t, state.PlanFailed) }, "needs a person", false},
+		"the kill switch":    {func(t *testing.T, r *handoverRig) { r.h.Killed = func() bool { return true } }, "kill switch", true},
+		"a run is under way": {func(t *testing.T, r *handoverRig) { r.h.Lock = func() (func(), error) { return nil, ErrLockBusy } }, "in progress", true},
+		"a drill": {func(t *testing.T, r *handoverRig) {
+			WriteDrill(r.h.DrillFile, DrillMode{Home: DrillDown, Until: r.h.now().Add(time.Hour)})
+		}, "drill mode is on", false},
+		"the home is to be started": {func(t *testing.T, r *handoverRig) { StartHomeLater(r.h.QuiescedFile, r.h.now()) }, "start them again", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newHandoverRig(t)
+			r.takenOver(t)
+			c.setup(t, r)
+			refused(t, r.h.Undo(context.Background()), c.want)
+			if _, on, _ := ReadTakeover(r.h.File); !on {
+				t.Error("nothing is changed")
+			}
+			r.h.Leftover = true
+			if err := r.h.Undo(context.Background()); (err != nil) != c.leftover {
+				t.Errorf("on a host that no longer decides the group: %v", err)
+			}
+		})
+	}
+}

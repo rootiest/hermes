@@ -56,10 +56,20 @@ func TestABackupsFenceSupersedesItsOlderPromotion(t *testing.T) {
 	copies := []Copy{{Service: "gitea", Dir: "/h/docker/gitea", Compose: "gitea"}}
 	var stopped [][]Copy
 	var notes []Note
-	b := &Backup{Group: "c", Self: "heracles", Home: "prometheus", Backups: []string{"heracles", "atlas"}, Mode: ModeDryRun, Params: DefaultParams, DB: db,
+	said := Said{Marker: false}
+	b := &Backup{Ask: func(context.Context, string) (Said, error) { return said, nil }, Group: "c", Self: "heracles", Home: "prometheus", Backups: []string{"heracles", "atlas"}, Mode: ModeDryRun, Params: DefaultParams, DB: db,
 		Marker: marker, Copies: func(context.Context) ([]Copy, error) { return copies, nil },
 		Stop:   func(_ context.Context, c []Copy) error { stopped = append(stopped, c); copies = nil; return nil },
 		Notify: func(n Note) { notes = append(notes, n) }, Now: func() time.Time { return now }}
+	// atlas, asked, no longer has its marker: heracles's promotion is not superseded by what was heard before
+	b.Mode = ModeOn
+	if out, _ := b.Check(ctx); !strings.Contains(out, "atlas says that it does not hold the group") || len(stopped) != 0 {
+		t.Fatalf("nothing is stopped: %s", out)
+	}
+	if c, _ := os.ReadFile(marker); executor.MarkerSuperseded(c) != "" {
+		t.Fatalf("nor marked: %q", c)
+	}
+	said, b.Mode = Said{Marker: true, Copies: CopiesRun}, ModeDryRun
 	if out, _ := b.Check(ctx); !strings.HasPrefix(out, "dry run: would stop gitea/gitea") || len(stopped) != 0 {
 		t.Fatalf("a dry run changes nothing: %s", out)
 	}

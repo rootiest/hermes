@@ -835,16 +835,17 @@ EOF
 go build -o "$D/hang/hang" "$D/hang/main.go"
 "$D/hang/hang" "$D/hang/log" 2>/dev/null &
 hang=$!
-printf 'version: 1\nhosts:\n  h1: {tailnet: 127.0.0.77, role: witness, ssh: [a1]}\ndevices:\n  desk: {tailnet: 100.64.0.9}\nservices: {}\n%s\n' \
+printf 'version: 1\nhosts:\n  h1: {tailnet: 100.64.0.77, role: witness, ssh: [a1]}\ndevices:\n  desk: {tailnet: 100.64.0.9}\nservices: {}\n%s\n' \
   'release: {site: hermes.example.org, hosts: [h1], from: [desk]}' > "$D/fleet-h.yaml"
+# a tailnet address is not on this machine: the requests to it reach the server above as their proxy
 asked() { for _ in $(seq 300); do grep -q "$1" "$D/hang/log" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
-HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
+HTTP_PROXY=http://127.0.0.77:8421 HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
 pid=$!
 asked POST && kill -TERM "$pid"
 wait "$pid" && r=0 || r=$?
 check "approve: stopped by a signal, it takes the release back and fails" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
 : > "$D/hang/log"
-bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
+HTTP_PROXY=http://127.0.0.77:8421 bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
 pid=$!
 asked POST && kill -HUP "$pid"
 wait "$pid" && r=0 || r=$?

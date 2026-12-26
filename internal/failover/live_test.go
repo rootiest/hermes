@@ -766,3 +766,26 @@ func TestAPromotionThisDeciderDidNotSeeTheEndOf(t *testing.T) {
 		t.Errorf("held: %v %+v", *undone, r.w.notes)
 	}
 }
+
+// One of several deciders that did not run for a while does not act on the request it had open: another decider may have asked meanwhile.
+func TestASharedGroupsDeciderDropsItsRequestAfterAPause(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		r := newLiveRig(t)
+		r.l.Shared = shared
+		r.takeover(t)
+		*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+		r.minutes(t, 5)
+		if len(r.w.asks) != 1 {
+			t.Fatalf("asked once: %+v", r.w.asks)
+		}
+		*r.now = r.now.Add(40 * time.Minute) // Hermes was down; the request ran out meanwhile
+		r.minutes(t, 1)
+		if want := map[bool]int{false: 1, true: 0}[shared]; r.w.promoted != want {
+			t.Errorf("shared %v: promoted %d", shared, r.w.promoted)
+		}
+		r.minutes(t, 4)
+		if want := map[bool]int{false: 1, true: 2}[shared]; len(r.w.asks) != want {
+			t.Errorf("shared %v: asked %d times", shared, len(r.w.asks))
+		}
+	}
+}

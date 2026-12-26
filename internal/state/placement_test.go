@@ -113,3 +113,63 @@ func TestAWordPerBackupWithThePromotionsTime(t *testing.T) {
 		t.Errorf("the later backup's row: %d %v", raw, err)
 	}
 }
+
+// Every backup's word is kept with its host, the first backup's under the group as well, where a build from before that keeps it.
+func TestABackupsWordIsKeptWithItsHost(t *testing.T) {
+	d, _ := open(t)
+	word := func(host string, first bool) (GroupMarker, bool) {
+		t.Helper()
+		words, err := d.GroupMarkers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return BackupWord(words, "c", host, first)
+	}
+	say := func(host string, first, present bool, at int64) {
+		t.Helper()
+		if err := d.SetBackupWord(ctx, GroupMarker{Group: "c", Host: host, Present: present, Seen: ts(at)}, first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// an earlier build's word of the first backup, a promotion, is not forgotten by the update, also while that host does not answer
+	d.SetGroupMarker(ctx, GroupMarker{Group: "c", Present: true, Since: ts(2), Seen: ts(3)})
+	say("atlas", false, false, 4)
+	if err := d.ForgetWords(ctx, "c", []string{"heracles", "atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	if w, ok := word("heracles", true); !ok || !w.Present || !w.Since.Equal(ts(2)) {
+		t.Errorf("the earlier build's word: %+v %v", w, ok)
+	}
+	say("heracles", true, false, 5)
+	words, _ := d.GroupMarkers(ctx)
+	if w, ok := words["c"]; !ok || w.Present || !w.Seen.Equal(ts(5)) {
+		t.Errorf("an earlier build reads the first backup's word under the group: %+v %v", w, ok)
+	}
+	// rolled back for a while: what the earlier build heard later is the newer word
+	d.SetGroupMarker(ctx, GroupMarker{Group: "c", Present: true, Seen: ts(6)})
+	if w, _ := word("heracles", true); !w.Present {
+		t.Errorf("the newer of the two: %+v", w)
+	}
+	say("heracles", true, true, 7)
+	// the manifest changes: heracles is the home, atlas the first backup, hestia after it. Heracles's word is nobody's now
+	if err := d.ForgetWords(ctx, "c", []string{"atlas", "hestia"}); err != nil {
+		t.Fatal(err)
+	}
+	if w, ok := word("atlas", true); !ok || w.Present || !w.Seen.Equal(ts(4)) {
+		t.Errorf("atlas's own word: %+v %v", w, ok)
+	}
+	if words, _ = d.GroupMarkers(ctx); len(words) != 1 {
+		t.Errorf("heracles's words are dropped: %+v", words)
+	}
+	// the order of the backups changes: the shared row goes with the host whose word it is
+	say("atlas", true, true, 8)
+	if err := d.ForgetWords(ctx, "c", []string{"hestia", "atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	if w, ok := word("hestia", true); ok {
+		t.Errorf("hestia was never heard: %+v", w)
+	}
+	if w, ok := word("atlas", false); !ok || !w.Present {
+		t.Errorf("atlas's word stands: %+v %v", w, ok)
+	}
+}

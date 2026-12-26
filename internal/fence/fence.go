@@ -3,7 +3,7 @@
 
 // Package fence is the home's guard against a second writer (docs/rollout/failover.md, "The fence"): when the backup holds the group, the home does not run its
 // own copies of it. It is what `boot-guard.sh` did once at boot, done continuously. It only ever STOPS: it has no way to start anything (a host
-// never starts a service on its own initiative, docs/design.md section 6), it acts only on a fresh answer (fail static), and it leaves a home alone
+// never starts a service on its own initiative, docs/design.md section 6), it acts only on a fresh answer (fail static), which it asks for again right before a stop (Spare), and it leaves a home alone
 // whose own receive of this promotion has begun, since from then on the home's copies are the failback's to start and stop.
 package fence
 
@@ -96,7 +96,9 @@ type Fence struct {
 	// Copies are the group's copies running on this host now.
 	Copies func(ctx context.Context) ([]Copy, error)
 	// Stop stops them (and only stops: there is no Start).
-	Stop   func(ctx context.Context, copies []Copy) error
+	Stop func(ctx context.Context, copies []Copy) error
+	// Ask asks a host what it says of the group now, right before a stop.
+	Ask    func(ctx context.Context, host string) (Said, error)
 	Killed func() bool
 	// Notify tells the owner that copies were stopped (nil: nobody).
 	Notify func(Note)
@@ -106,6 +108,7 @@ type Fence struct {
 	Logf   func(string, ...any)
 
 	lastWould string // the dry run says it once per change
+	spared    string // why the last look stopped nothing it would have stopped, said once per change
 }
 
 func (f *Fence) now() time.Time {
@@ -133,18 +136,20 @@ func (f *Fence) Facts(ctx context.Context) (Facts, error) {
 	facts.Promoted = ok && p.Owner != "" && p.Owner != f.Home
 	facts.Owner, facts.Since = p.Owner, p.Since
 	// the group's marker, as the owner last said it. No word yet (the daemon asks as it starts) is not heard: a host row from before group markers
-	// would be one word for every group the backup holds, and the fence must not stop copies on another group's marker. The first backup's word is
-	// kept under the group, any other's under the group and the host.
+	// would be one word for every group the backup holds, and the fence must not stop copies on another group's marker. At home it is the first
+	// backup's word, for `hermes failover fence`.
 	gm, err := f.DB.GroupMarkers(ctx)
 	if err != nil {
 		return facts, err
 	}
-	key := state.WordKey(f.Group, "") // the first backup's, and so when the owner is no backup (at home, or not known)
-	if i := slices.Index(f.Backups, p.Owner); i > 0 {
-		key = state.WordKey(f.Group, p.Owner)
+	host := p.Owner
+	if !facts.Promoted && len(f.Backups) > 0 {
+		host = f.Backups[0]
 	}
-	if m, ok := gm[key]; ok && m.Present {
-		facts.Heard = m.Seen
+	if i := slices.Index(f.Backups, host); i >= 0 {
+		if m, ok := state.BackupWord(gm, f.Group, host, i == 0); ok && m.Present {
+			facts.Heard = m.Seen
+		}
 	}
 	if f.Killed != nil {
 		facts.Killed = f.Killed()
@@ -173,7 +178,7 @@ func (f *Fence) Check(ctx context.Context) (string, error) {
 	}
 	d := Decide(facts, f.Params)
 	if !d.Stop {
-		f.lastWould = ""
+		f.lastWould, f.spared = "", ""
 		return d.Why, nil
 	}
 	copies, err := f.Copies(ctx)
@@ -181,7 +186,7 @@ func (f *Fence) Check(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("looking for the copies running here: %w", err)
 	}
 	if len(copies) == 0 {
-		f.lastWould = ""
+		f.lastWould, f.spared = "", ""
 		return "the backup holds the group and none of its copies runs here", nil
 	}
 	names := make([]string, len(copies))
@@ -190,6 +195,17 @@ func (f *Fence) Check(ctx context.Context) (string, error) {
 	}
 	sort.Strings(names)
 	list := strings.Join(names, ", ")
+	if why := ask(ctx, f.Ask, facts.Owner); why != "" {
+		if f.lastWould = ""; why != f.spared {
+			f.spared = why
+			f.logf("fence: group %s: %s runs here: %s", f.Group, list, why)
+			if f.Record != nil {
+				f.Record(ctx, "fence", "left "+list+" running: "+why)
+			}
+		}
+		return why, nil
+	}
+	f.spared = ""
 	mode := f.Mode
 	if mode == "" {
 		mode = ModeDryRun

@@ -5,6 +5,9 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -83,4 +86,40 @@ func loadManifestFromString(s string) (*manifest.Manifest, error) {
 		return nil, err
 	}
 	return m, m.Validate()
+}
+
+// What the host that holds the group answers a fence that asks it right before a stop, by this build and by one that says nothing of its copies.
+func TestTheFenceAsksTheHostThatHoldsTheGroup(t *testing.T) {
+	m, _ := tierRig(t)
+	answer, code := "", http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(code)
+		fmt.Fprint(w, answer)
+	}))
+	defer srv.Close()
+	old := peerBase
+	peerBase = func(manifest.Host) string { return srv.URL }
+	defer func() { peerBase = old }()
+	ask := fenceAsk(m, "c")
+	for name, c := range map[string]struct {
+		answer string
+		code   int
+		spared string // "" for: the copies here are stopped
+	}{
+		"it serves":                         {`{"host":"heracles","markers":[{"group":"c","present":true,"copies":"running"}]}`, 200, ""},
+		"its copies are stopped":            {`{"host":"heracles","markers":[{"group":"c","present":true,"copies":"stopped"}]}`, 200, "none of its copies runs"},
+		"its Docker does not answer":        {`{"host":"heracles","markers":[{"group":"c","present":true,"copies":"unknown"}]}`, 200, ""},
+		"a build that says nothing of them": {`{"host":"heracles","markers":[{"group":"c","present":true}]}`, 200, ""},
+		"its marker is gone":                {`{"host":"heracles","markers":[{"group":"a","present":true},{"group":"c","present":false}]}`, 200, "does not hold"},
+		"superseded":                        {`{"host":"heracles","markers":[{"group":"c","present":false,"superseded":"atlas"}]}`, 200, "does not hold"},
+		"it does not know of the group yet": {`{"host":"heracles","markers":[{"group":"a","present":true}]}`, 200, "cannot be asked"},
+		"another host's answer":             {`{"host":"atlas","markers":[{"group":"c","present":true,"copies":"running"}]}`, 200, "cannot be asked"},
+		"an error":                          {`no`, 503, "cannot be asked"},
+	} {
+		answer, code = c.answer, c.code
+		said, err := ask(context.Background(), "heracles")
+		if why := fence.Spare("heracles", said, err); (why == "") != (c.spared == "") || !strings.Contains(why, c.spared) {
+			t.Errorf("%s: %q", name, why)
+		}
+	}
 }

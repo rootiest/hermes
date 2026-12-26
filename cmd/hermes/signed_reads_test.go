@@ -24,7 +24,7 @@ import (
 const signedReadsManifest = `version: 1
 hosts:
   h1: {tailnet: 100.64.0.1, role: worker, edge: true, require_signed_reads: SWITCH}
-  h2: {tailnet: 127.0.0.1, role: witness, edge: true, promoted_marker: docker/standby/PROMOTED, keys: ["KEY"]}
+  h2: {tailnet: 100.64.0.2, role: witness, edge: true, promoted_marker: docker/standby/PROMOTED, keys: ["KEY"]}
 failover_groups:
   g: {home: h1, backups: [h2], receive: {}}
 services:
@@ -56,14 +56,16 @@ func TestTheDaemonFollowsTheSwitchForSignedReads(t *testing.T) {
 			dir := t.TempDir()
 			mf := filepath.Join(dir, "m.yaml")
 			// without the group: its fences would look at the Docker of the machine the test runs on
-			y = strings.NewReplacer("failover_groups:\n  g: {home: h1, backups: [h2], receive: {}}\n", "", "    failover: g\n", "").Replace(y)
+			y = strings.NewReplacer("failover_groups:\n  g: {home: h1, backups: [h2], receive: {}}\n", "", "    failover: g\n", "").Replace(y) +
+				"access: {tag: tag:hermes, owner: me@example.com}\n"
 			if err := os.WriteFile(mf, []byte(y), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			tsSock := fakeTailscaleSocket(t, `{"Node":{"Name":"h2.tailnet.ts.net.","ComputedName":"h2","Tags":["tag:hermes"],"Addresses":["100.64.0.2/32"]},"UserProfile":{"LoginName":"tagged-devices"}}`)
 			ctx, cancel := context.WithCancel(context.Background())
 			ready, done := make(chan string, 1), make(chan error, 1)
 			go func() {
-				done <- runDaemon(ctx, runOptions{manifest: mf, host: "h1", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+				done <- runDaemon(ctx, runOptions{manifest: mf, host: "h1", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", tsSocket: tsSock, interval: time.Hour}, ready)
 			}()
 			defer func() { cancel(); <-done }()
 			var addr string

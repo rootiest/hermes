@@ -114,6 +114,42 @@ func TestParseDuration(t *testing.T) {
 	}
 }
 
+func TestExtendKeepsStartedAndReason(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "maintenance")
+	if _, err := Open(p, t0, 30*time.Minute, "replacing the disk"); err != nil {
+		t.Fatal(err)
+	}
+	t1 := t0.Add(20 * time.Minute)
+	st, err := Open(p, t1, 30*time.Minute, "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Started.Equal(t0) || !st.Until.Equal(t1.Add(30*time.Minute)) || st.Reason != "replacing the disk" {
+		t.Fatalf("extended without reason: got %+v, want started=%s reason=%q", st, t0, "replacing the disk")
+	}
+	got, err := Read(p, t1)
+	if err != nil || !got.Started.Equal(t0) || got.Reason != "replacing the disk" {
+		t.Fatalf("read after extend: %+v, %v", got, err)
+	}
+	t2 := t0.Add(25 * time.Minute)
+	st, err = Open(p, t2, time.Hour, "longer rebuild")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Started.Equal(t0) || st.Reason != "longer rebuild" {
+		t.Fatalf("extended with new reason: %+v", st)
+	}
+	// an expired window is not extended: a new window starts fresh
+	t3 := t0.Add(2 * time.Hour)
+	st, err = Open(p, t3, 15*time.Minute, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Started.Equal(t3) || st.Reason != "" {
+		t.Fatalf("after expiry: %+v", st)
+	}
+}
+
 func TestNoticeIsKeptBesideTheWindow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "maintenance")
 	if n, err := ReadNotice(path); n != nil || err != nil {

@@ -7,13 +7,37 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// fakeTailscaleSocket serves a fixed tailscaled whois JSON response on a Unix socket in a temporary directory.
+func fakeTailscaleSocket(t *testing.T, whoisJSON string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "t.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(whoisJSON))
+	}))
+	srv.Listener = l
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return sock
+}
 
 const daemonManifest = `
 version: 1
@@ -89,9 +113,9 @@ func TestRunDaemonSchedulesTasksAndServesThem(t *testing.T) {
 version: 1
 hosts:
   alpha: {tailnet: 100.64.0.1, role: witness, maintenance: {selftest: {mode: on, schedule: "every 1h"}}}
-devices:
-  me: {tailnet: 127.0.0.1}
+access: {tag: tag:hermes, owner: me@example.com}
 `
+	tsSock := fakeTailscaleSocket(t, `{"Node":{"Name":"me.tailnet.ts.net.","ComputedName":"me"},"UserProfile":{"LoginName":"me@example.com"}}`)
 	if err := os.WriteFile(mf, []byte(y), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +123,7 @@ devices:
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", tsSocket: tsSock, interval: time.Hour}, ready)
 	}()
 	var addr string
 	select {
@@ -161,9 +185,9 @@ hosts:
       caddy-sync: {max_age: 15m}
       restic: {max_age: 7h, artifact: report.json}
       lost: {max_age: 1h, artifact: not-there.json}
-devices:
-  me: {tailnet: 127.0.0.1}
+access: {tag: tag:hermes, owner: me@example.com}
 `
+	tsSock := fakeTailscaleSocket(t, `{"Node":{"Name":"me.tailnet.ts.net.","ComputedName":"me"},"UserProfile":{"LoginName":"me@example.com"}}`)
 	if err := os.WriteFile(mf, []byte(y), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +195,7 @@ devices:
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", interval: time.Hour}, ready)
+		done <- runDaemon(ctx, runOptions{manifest: mf, host: "alpha", docker: filepath.Join(dir, "none.sock"), listen: "127.0.0.1:0", tsSocket: tsSock, interval: time.Hour}, ready)
 	}()
 	var addr string
 	select {

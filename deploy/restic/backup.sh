@@ -9,11 +9,14 @@
 #   every path in /stage/job/paths is mounted at its own path, so snapshots show the host's real paths
 # Live SQLite databases cannot be copied file by file while their app writes, so every SQLite file found under the
 # paths is copied with VACUUM INTO (one read transaction, so a busy writer cannot restart it) to
-# /stage/sqlite/<its path>, checked, and the live file left out. A database that cannot be copied within 15 seconds
-# (an app holding it in exclusive locking mode, like Music Assistant), or whose copy or check takes longer than RESTIC_TIMEOUT_SQLITE seconds
-# (default 1800, each), stays in as it is (logged). A file's name is only ever an argument, never part of an SQL statement: each copy is made
-# as copy.db in a directory of its own and then moved to its path. Postgres and Mongo data directories are left out the same
-# way; dumps.sh dumped them first.
+# /stage/sqlite/<its path>, checked, and the live file left out. If VACUUM INTO fails because the database is locked
+# (an app holding it in exclusive locking mode, like Music Assistant), backup.sh retries copying the database and its
+# -wal or -journal into the work directory, checks that none changed while copied (size, mtime, SHA-256), opens only
+# the copy with sqlite3, runs PRAGMA integrity_check, and writes the result to the same place. A database that never
+# settles, fails the check, hits RESTIC_TIMEOUT_SQLITE (default 1800 s), or fails for another reason stays in as it is
+# (logged). A file's name is only ever an argument, never part of an SQL statement: each copy is made as copy.db in a
+# directory of its own and then moved to its path. Postgres and Mongo data directories are left out the same way;
+# dumps.sh dumped them first.
 # A database named in SQLITE_DUMP (job.env, space-separated) is written as SQL text instead, to /stage/sqlite/<its path>.sql (hermes #223): a
 # VACUUM INTO copy lays the tables out one after another, so when a table near the front (the status page's 48-hour samples) changes size, every
 # interior b-tree page behind it (which holds page numbers) changes too. Those sit about one per 100 pages, so nearly every chunk restic cuts
@@ -31,6 +34,7 @@ umask 077 # database copies; the reports below are made readable for the heartbe
 # the guard. The backup's 3 hours is kept: a large first upload of new photos over Hestia's home connection can take that long.
 t_backup=${RESTIC_TIMEOUT_BACKUP:-10800} t_forget=${RESTIC_TIMEOUT_FORGET:-900} t_prune=${RESTIC_TIMEOUT_PRUNE:-7200} t_ls=${RESTIC_TIMEOUT_LS:-600}
 t_sqlite=${RESTIC_TIMEOUT_SQLITE:-1800} # each copy, dump and check of a database: Gitea's 1.7 GB on a busy disk needs minutes
+t_sqlite_busy=${RESTIC_SQLITE_BUSY_MS:-15000}
 stage=${STAGE:-/stage}
 job=${JOB:-$stage/job} # paths, excludes, services: the manifest's, written by run.sh from `hermes backup job --files` (M5e); the tests point it elsewhere
 echo "== $(date -Iseconds) backup ($SOURCE)"
@@ -55,14 +59,113 @@ rm -rf "$stage/sqlite" "$work"
 # restic is given this folder below even when the host has no SQLite database (Prometheus: Postgres only); a missing path
 # makes restic exit 3 and the run stops before any report
 mkdir -p "$stage/sqlite" "$work"
-# sql <args>: the sqlite3 shell with its time limit. In safe mode, which refuses every command that reaches outside the database, except for
-# VACUUM INTO: it counts as an ATTACH there, so copy_db runs it without.
-sql() { timeout -k 30 "$t_sqlite" sqlite3 "$@" 2>/dev/null; }
+# sql_t <timeout> <args>: sqlite3 with a time limit; sql uses t_sqlite. In safe mode, which refuses every command that
+# reaches outside the database, except for VACUUM INTO: it counts as an ATTACH there, so copy_db runs it without.
+sql_t() { t=$1; shift; timeout -k 30 "$t" sqlite3 "$@" 2>/dev/null; }
+sql() { sql_t "$t_sqlite" "$@"; }
+# file_sig <path> <timeout>: "<type>|<size>|<mtime>|<sha256>" for a plain, non-symlink file (full mtime precision from stat %y)
+file_sig() {
+  [ ! -L "$1" ] && [ -f "$1" ] || return 1
+  st=$(stat -c '%F|%s|%y' "$1" 2>/dev/null) || return 1
+  case "$st" in "regular file|"*|"regular empty file|"*) ;; *) return 1 ;; esac
+  sum=$(timeout -k 30 "$2" sh -c 'sha256sum < "$1"' _ "$1" 2>/dev/null) || return 1
+  sum=${sum%% *}
+  [ "${#sum}" -eq 64 ] || return 1
+  printf '%s|%s\n' "$st" "$sum"
+}
+# side_sig <path> <timeout>: file_sig when present, "missing" when absent, fails if a symlink or unreadable
+side_sig() {
+  if [ -e "$1" ] || [ -L "$1" ]; then file_sig "$1" "$2"; else echo missing; fi
+}
+# verify_slot <src> <copy> <before_sig> <timeout>: proves <src> did not change and <copy> matches its checksum
+verify_slot() {
+  if [ "$3" = missing ]; then
+    [ ! -e "$1" ] && [ ! -L "$1" ]
+    return
+  fi
+  csig=$(file_sig "$2" "$4") || return 1
+  sig2=$(file_sig "$1" "$4") || return 1
+  [ "$3" = "$sig2" ] && [ "${3##*|}" = "${csig##*|}" ]
+}
+# copy_locked_db <database> <copy>: used only after VACUUM INTO failed because the database is locked. Copies the
+# database and any -wal/-journal into $work, proves none changed while copied, recovers and integrity-checks only the
+# copy, and writes a clean copy.db to <copy>. Never opens the original or writes beside it.
+copy_locked_db() {
+  src=$1 dst=$2
+  deadline=$(($(date +%s) + t_sqlite))
+  tries=5 i=0
+  while [ "$i" -lt "$tries" ]; do
+    i=$((i + 1))
+    rm -f "$work"/raw.db* "$work"/copy.db*
+    rem=$((deadline - $(date +%s)))
+    [ "$rem" -gt 0 ] || return 1
+    if [ -L "$src" ] || [ -L "$src-wal" ] || [ -L "$src-shm" ] || [ -L "$src-journal" ]; then
+      return 1
+    fi
+    sig_db="" sig_wal="" sig_jrn="" stable=1
+    sig_db=$(file_sig "$src" "$rem") || stable=0
+    [ "$stable" = 1 ] && { sig_wal=$(side_sig "$src-wal" "$rem") || stable=0; }
+    [ "$stable" = 1 ] && { sig_jrn=$(side_sig "$src-journal" "$rem") || stable=0; }
+    for suf in "" -wal -journal; do
+      [ "$stable" = 1 ] || break
+      case "$suf" in -wal) [ "$sig_wal" != missing ] || continue ;; -journal) [ "$sig_jrn" != missing ] || continue ;; esac
+      rem=$((deadline - $(date +%s)))
+      [ "$rem" -gt 0 ] || return 1
+      timeout -k 30 "$rem" cp -P -- "$src$suf" "$work/raw.db$suf" 2>/dev/null || stable=0
+    done
+    if [ "$stable" = 1 ]; then
+      rem=$((deadline - $(date +%s)))
+      [ "$rem" -gt 0 ] || return 1
+      verify_slot "$src" "$work/raw.db" "$sig_db" "$rem" || stable=0
+      [ "$stable" = 1 ] && { verify_slot "$src-wal" "$work/raw.db-wal" "$sig_wal" "$rem" || stable=0; }
+      [ "$stable" = 1 ] && { verify_slot "$src-journal" "$work/raw.db-journal" "$sig_jrn" "$rem" || stable=0; }
+    fi
+    if [ "$stable" = 1 ]; then
+      rem=$((deadline - $(date +%s)))
+      [ "$rem" -gt 0 ] || { rm -f "$work"/raw.db* "$work"/copy.db*; return 1; }
+      if [ "$(head -c 15 "$work/raw.db" 2>/dev/null)" = "SQLite format 3" ] &&
+         [ "$(sql_t "$rem" -safe "$work/raw.db" 'PRAGMA integrity_check')" = ok ]; then
+        rem=$((deadline - $(date +%s)))
+        if [ "$rem" -gt 0 ] &&
+           (cd "$work" && sql_t "$rem" raw.db "VACUUM INTO 'copy.db'") &&
+           [ -s "$work/copy.db" ] &&
+           [ "$(sql_t "$rem" -safe "$work/copy.db" 'PRAGMA quick_check')" = ok ]; then
+          rm -f "$work"/raw.db*
+          mv -f "$work/copy.db" "$dst"
+          printf 'sqlite: %s locked; copied from stable file copy\n' "$src"
+          return 0
+        fi
+      fi
+      rm -f "$work"/raw.db* "$work"/copy.db*
+      return 1
+    fi
+    rm -f "$work"/raw.db* "$work"/copy.db*
+    if [ "$i" -lt "$tries" ]; then
+      rem=$((deadline - $(date +%s)))
+      [ "$rem" -gt 0 ] || return 1
+      sleep 0.2 2>/dev/null || sleep 1
+    fi
+  done
+  return 1
+}
 # copy_db <database> <copy>: the subshell's directory is the private one, so the statement is always the same
 copy_db() {
-  rm -f "$work"/copy.db*
-  (cd "$work" && sql "$1" ".timeout 15000" "VACUUM INTO 'copy.db'") && [ "$(sql -safe "$work/copy.db" 'PRAGMA quick_check')" = ok ] &&
+  rm -f "$work"/copy.db* "$work"/raw.db* "$work/sql.err"
+  rc=0
+  (cd "$work" && timeout -k 30 "$t_sqlite" sqlite3 "$1" ".timeout $t_sqlite_busy" "VACUUM INTO 'copy.db'" 2> "$work/sql.err") || rc=$?
+  if [ "$rc" = 0 ] && [ "$(sql -safe "$work/copy.db" 'PRAGMA quick_check')" = ok ]; then
+    rm -f "$work/sql.err"
     mv -f "$work/copy.db" "$2"
+    return 0
+  fi
+  locked=0
+  case "$rc" in
+    5|6) locked=1 ;;
+    124|137) ;;
+    *) grep -qiE 'database (is|table is) locked' "$work/sql.err" 2>/dev/null && locked=1 ;;
+  esac
+  rm -f "$work"/copy.db* "$work/sql.err"
+  [ "$locked" = 1 ] && copy_locked_db "$1" "$2"
 }
 # literal: paths on stdin as lines of restic's exclude file that match only themselves (it reads patterns, and expands $variables)
 literal() { sed 's/[\\*?[]/\\&/g; s/\$/$$/g'; }
@@ -88,7 +191,7 @@ while IFS= read -r f; do
   case " ${SQLITE_DUMP:-} " in *" $f "*) dump=$usable ;; esac
   # .dump reads in one transaction and its last line is COMMIT; only when it finished. One that fails falls back to VACUUM INTO.
   if [ $dump = 1 ]; then
-    if sql -safe "$f" ".timeout 15000" ".dump" > "$copy.sql.tmp" && [ "$(tail -n 1 "$copy.sql.tmp")" = "COMMIT;" ]; then
+    if sql -safe "$f" ".timeout $t_sqlite_busy" ".dump" > "$copy.sql.tmp" && [ "$(tail -n 1 "$copy.sql.tmp")" = "COMMIT;" ]; then
       mv -f "$copy.sql.tmp" "$copy.sql"
       printf 'sqlite: %s dumped as SQL (%s MB)\n' "$f" "$(du -m "$copy.sql" | cut -f1)"
     else

@@ -94,3 +94,41 @@ func (s *Server) syncPost(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(out)
 	}
 }
+
+// MovesReader is a home's list of the moves of a compose tag in group that caller, one of its backups, has not followed yet (docs/rollout/failover.md,
+// "A group's backups follow a move"). ErrNotAllowed when this host is not the group's home or caller not one of its backups.
+type MovesReader func(ctx context.Context, caller, group string) ([]SyncMove, error)
+
+// MovesAnswer is what GET /v1/update/moves/{group} answers.
+type MovesAnswer struct {
+	Host  string     `json:"host"`
+	Group string     `json:"group"`
+	Moves []SyncMove `json:"moves"`
+}
+
+// movesGet handles GET /v1/update/moves/{group}: a backup that syncs asks the home which moves of a compose tag it missed. It changes nothing.
+func (s *Server) movesGet(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.caller(w, r)
+	if !ok {
+		return
+	}
+	if s.Moves == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "this host is no group's home"})
+		return
+	}
+	group := r.PathValue("group")
+	var moves []SyncMove
+	err := ErrNotAllowed
+	if id.Kind == "host" {
+		moves, err = s.Moves(r.Context(), id.Name, group)
+	}
+	switch {
+	case errors.Is(err, ErrNotAllowed):
+		log.Printf("api: refused %s from %s: %v", r.URL.Path, id.Name, err)
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not allowed"})
+	case err != nil:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusOK, MovesAnswer{Host: s.Self, Group: group, Moves: moves})
+	}
+}

@@ -14,7 +14,7 @@ way to say "I am working on this host" so planned restarts, deploys and reboots 
 - **Per host.** A window is on one host, in `~/.config/hermes/maintenance`. Atlas in maintenance does not silence Heracles: each node's own monitoring keeps reporting
   that a peer is down, which is the failure the two-node designs exist to catch. A message Heracles sends *about* Atlas is Heracles's, and is sent.
 - **Time-boxed.** `on` takes a duration, from 1 minute to 24 hours, and there is no way to open one that does not end. A forgotten window must not blind a host for days.
-  `on` again replaces the window (that is how it is extended or shortened); `off` ends it now.
+  `on` again replaces the window (that is how it is extended or shortened), keeping when it started and its reason when the new command gives none; `off` ends it now.
 - **Hold, not delay.** A held message is logged with the status `held` and is gone: it is not queued and not replayed when the window ends. A held alert about
   something that is still wrong is raised again by the thing that raises it (the check runs every minute); one about something that fixed itself is exactly the
   noise the window is for.

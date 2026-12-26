@@ -78,6 +78,8 @@ type pairClaim struct {
 	Until  time.Time `json:"until"`
 	Window string    `json:"window,omitempty"` // the reason of the maintenance window it opened ("" when one was open already)
 	Hold   bool      `json:"hold,omitempty"`
+	// Items is the copy's own plan of the service, made when it was prepared: what it updates and takes back is this, never a request's items.
+	Items []update.HomeItem `json:"items,omitempty"`
 }
 
 // pairAgent is one host's part of a pair update. Every source is injected: the real ones are realPairAgent's, the tests use fakes.
@@ -259,18 +261,65 @@ func (a *pairAgent) claimed(req api.PairRequest) (pairClaim, error) {
 	return c, nil
 }
 
-// items are the copy's items of the request, each of its service.
-func (a *pairAgent) items(req api.PairRequest) ([]update.HomeItem, error) {
+// asked are the updates of the copy the request names. They are only compared with the copy's own plan (fitsPlan).
+func asked(req api.PairRequest) ([]update.HomeItem, error) {
 	var items []update.HomeItem
 	if err := json.Unmarshal(req.Items, &items); err != nil {
 		return nil, fmt.Errorf("the items: %w", err)
 	}
-	for _, it := range items {
-		if it.Service != req.Service {
-			return nil, fmt.Errorf("an item of %s in a pair update of %s", it.Service, req.Service)
+	return updatesOf(items), nil
+}
+
+// fitsPlan says why the updates a request names are not the ones the copy planned itself ("" when they are): the same images of the same compose
+// services, each from the same image to the same one, in the same place. The other copies were compared on these, so a copy whose own plan differs
+// by now (a tag that moved, a changed manifest or compose file) must not go on.
+func fitsPlan(own, updates []update.HomeItem) string {
+	planned := map[string]update.HomeItem{}
+	for _, it := range own {
+		planned[it.Compose] = it
+	}
+	seen := map[string]bool{}
+	for _, it := range updates {
+		p, ok := planned[it.Compose]
+		switch {
+		case !ok || it.Service != p.Service:
+			return fmt.Sprintf("%s has no %q of %q to update", own[0].Service, it.Compose, it.Service)
+		case seen[it.Compose]:
+			return itemLabel(p) + " is named twice"
+		case p.Action != update.HomeUpdate:
+			return fmt.Sprintf("%s is %s here: %s", itemLabel(p), strings.ToUpper(p.Action), p.Detail)
+		case it.From != p.From || it.To != p.To:
+			return fmt.Sprintf("%s would take %s here, not %q", itemLabel(p), strings.TrimSpace(p.From+" "+p.To), strings.TrimSpace(it.From+" "+it.To))
+		case it.Ref != p.Ref || it.OldID != p.OldID || it.Dir != p.Dir || it.File != p.File || it.Written != p.Written || !slices.Equal(it.Paths, p.Paths):
+			return itemLabel(p) + "'s image, folder, compose file or archived data is another here"
+		}
+		seen[it.Compose] = true
+	}
+	for _, p := range updatesOf(own) {
+		if !seen[p.Compose] {
+			return itemLabel(p) + " has an update here that was not asked for"
 		}
 	}
-	return items, nil
+	return ""
+}
+
+// ownPlan is the copy's plan of the service, made here and now, when the updates the request names are its own.
+func (a *pairAgent) ownPlan(ctx context.Context, req api.PairRequest) ([]update.HomeItem, error) {
+	updates, err := asked(req)
+	if err != nil {
+		return nil, err
+	}
+	p, err := a.planner(req.Service).Plan(ctx, []string{req.Service})
+	if err != nil {
+		return nil, fmt.Errorf("planning %s here: %w", req.Service, err)
+	}
+	if len(p.Items) == 0 {
+		return nil, fmt.Errorf("%s could not be planned here: %s", req.Service, orDash(strings.Join(p.Unread, "; ")))
+	}
+	if why := fitsPlan(p.Items, updates); why != "" {
+		return nil, fmt.Errorf("%s's own plan is another: %s", a.self, why)
+	}
+	return leanItems(p.Items), nil
 }
 
 func updatesOf(items []update.HomeItem) []update.HomeItem {
@@ -289,13 +338,10 @@ func (a *pairAgent) record(ctx context.Context, db *state.DB, service, detail st
 
 // prepare readies the copy for the pair's update before any copy changes: the service is claimed for the pair, the host's maintenance window
 // opened for the pair's whole budget (one window over every host), a receiver's replica installs held, the data archived, and every new image
-// pulled and read. Nothing is stopped. A failure puts back what it set up.
+// pulled and read. Nothing is stopped. A failure puts back what it set up. The copy follows its own plan: it makes it here, refuses a request that
+// names other updates, and keeps it in the claim for the apply and the rollback.
 func (a *pairAgent) prepare(ctx context.Context, caller string, req api.PairRequest) (pairPrepared, error) {
 	var out pairPrepared
-	items, err := a.items(req)
-	if err != nil {
-		return out, err
-	}
 	stamp := update.PairStamp(req.Service, req.Pair)
 	if a.killed() {
 		return out, errors.New("the kill switch is set")
@@ -308,13 +354,18 @@ func (a *pairAgent) prepare(ctx context.Context, caller string, req api.PairRequ
 	if problems := localProblems(ctx, db, req.Service); len(problems) > 0 {
 		return out, fmt.Errorf("not now: %s", strings.Join(problems, "; "))
 	}
-	if c, ok := a.claim(req.Service); ok && c.Pair != req.Pair {
+	if c, ok := a.claim(req.Service); ok { // this pair's too: its plan is not made again while it may be applied
 		return out, fmt.Errorf("not now: the pair update %s (from %s) holds %s here until %s", c.Pair, c.By, req.Service, c.Until.UTC().Format(time.RFC3339))
+	}
+	items, err := a.ownPlan(ctx, req)
+	if err != nil {
+		a.record(ctx, db, req.Service, fmt.Sprintf("the pair update %s from %s was not prepared here: %v", req.Pair, caller, err))
+		return out, err
 	}
 	now := a.now()
 	budget := time.Duration(req.Budget) * time.Second
 	reason := fmt.Sprintf("updating %s on %s together", req.Service, strings.Join(req.Hosts, " and "))
-	c := pairClaim{Pair: req.Pair, By: caller, Hosts: req.Hosts, Until: now.Add(budget)}
+	c := pairClaim{Pair: req.Pair, By: caller, Hosts: req.Hosts, Until: now.Add(budget), Items: items}
 	if st, _ := maintenance.Read(a.maintPath, now); !st.Active {
 		if _, err := maintenance.Open(a.maintPath, now, min(max(budget, maintenance.Min), maintenance.Max), reason); err != nil {
 			return out, fmt.Errorf("the maintenance window: %w", err)
@@ -455,17 +506,25 @@ func (a *pairAgent) archiveBefore(ctx context.Context, service, stamp string, it
 	return files, notes, nil
 }
 
-// apply updates the copy as planned: the update of any service outside the groups (update-<service>-<time>, the pair's time), with its archive,
+// apply updates the copy as it planned when it was prepared (the claim's items): the update of any service outside the groups (update-<service>-<time>, the pair's time), with its archive,
 // health judgement and rollback. Its pending file is the one `hermes update` carries on after a crash, as for any update of it.
 func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied, error) {
-	items, err := a.items(req)
+	updates, err := asked(req)
 	if err != nil {
 		return pairApplied{}, err
 	}
-	if _, err := a.claimed(req); err != nil {
+	c, err := a.claimed(req)
+	if err != nil {
 		return pairApplied{}, err
 	}
-	items = updatesOf(items)
+	// refused, not an error: nothing was stopped here, which the coordinator must know to take the other copies back
+	if len(c.Items) == 0 {
+		return pairApplied{Status: pairRefused, Error: "the claim here holds no plan (another version of Hermes prepared it)"}, nil
+	}
+	if why := fitsPlan(c.Items, updates); why != "" {
+		return pairApplied{Status: pairRefused, Error: "it is not what was prepared here: " + why}, nil
+	}
+	items := updatesOf(c.Items)
 	if len(items) == 0 {
 		return pairApplied{}, errors.New("nothing to update here")
 	}
@@ -503,18 +562,16 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 	return ans, nil
 }
 
-// rollback takes the copy back from its update of the pair, which committed, because a copy after it failed.
+// rollback takes the copy back from its update of the pair, which committed, because a copy after it failed. What it takes back is the plan in the
+// claim: a plan made now would find the new version, and the request's items are not looked at.
 func (a *pairAgent) rollback(ctx context.Context, req api.PairRequest) (pairApplied, error) {
-	items, err := a.items(req)
+	c, err := a.claimed(req)
 	if err != nil {
 		return pairApplied{}, err
 	}
-	if _, err := a.claimed(req); err != nil {
-		return pairApplied{}, err
-	}
-	items = updatesOf(items)
+	items := updatesOf(c.Items)
 	if len(items) == 0 {
-		return pairApplied{}, errors.New("nothing was updated here")
+		return pairApplied{}, errors.New("the claim here holds no update to take back")
 	}
 	db, done, err := a.openDB()
 	if err != nil {
@@ -794,16 +851,21 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 	return end(updApplied, "every copy updated: "+strings.Join(p.Order, ", then "))
 }
 
-// itemsJSON is a copy's items as a request carries them: what the copy needs to pull, update or take back, without the report's newer versions
-// and release notes.
+// itemsJSON is a copy's items as a request carries them (leanItems): the copy compares them with its own plan, and an earlier Hermes there acts on
+// them.
 func itemsJSON(items []update.HomeItem) json.RawMessage {
+	b, _ := json.Marshal(leanItems(items))
+	return b
+}
+
+// leanItems are the items without the report's newer versions and release notes.
+func leanItems(items []update.HomeItem) []update.HomeItem {
 	lean := make([]update.HomeItem, len(items))
 	for i, it := range items {
 		it.Newer, it.ReleaseNotes, it.Note = nil, "", ""
 		lean[i] = it
 	}
-	b, _ := json.Marshal(lean)
-	return b
+	return lean
 }
 
 func indent(s string) string {

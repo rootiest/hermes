@@ -5,6 +5,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -29,7 +30,7 @@ type Marker struct {
 // has a marker for each, and a group with two backups a marker on each, so the word is kept per group and backup.
 type GroupMarker struct {
 	Group string
-	// Host is the backup that said it; "" for the group's first backup, whose word is kept where a build from before second backups reads it.
+	// Host is the backup that said it; "" for the word kept under the group alone, where an earlier build keeps its first backup's (BackupWord).
 	Host    string
 	Present bool
 	// Since is when the backup's promotion began, as its marker says (zero: the marker does not say, or it is not present).
@@ -37,10 +38,10 @@ type GroupMarker struct {
 	Seen  time.Time
 }
 
-// Key is where the word is kept in GroupMarkers: the group for its first backup, "<group>@<host>" for any other.
+// Key is where the word is kept in GroupMarkers: "<group>@<host>", or the group alone when it has no host.
 func (m GroupMarker) Key() string { return WordKey(m.Group, m.Host) }
 
-// WordKey is GroupMarker.Key: host "" is the group's first backup.
+// WordKey is GroupMarker.Key.
 func WordKey(group, host string) string {
 	if host == "" {
 		return group
@@ -48,9 +49,27 @@ func WordKey(group, host string) string {
 	return group + "@" + host
 }
 
+// said says whether two rows hold the same word: heard at the same moment, of the same promotion.
+func (m GroupMarker) said(o GroupMarker) bool {
+	return m.Present == o.Present && m.Since.Equal(o.Since) && m.Seen.Equal(o.Seen)
+}
+
+// BackupWord is what host, one of group's backups, last said (words are GroupMarkers'). Every word is kept with its host. The first backup's is kept
+// under the group alone as well, where a build from before that reads and writes it: the newer of the two is its word, so that neither a deploy nor
+// a rollback forgets a promotion. The group's own row does not say whose word it is; ForgetWords removes one that is another host's.
+func BackupWord(words map[string]GroupMarker, group, host string, first bool) (GroupMarker, bool) {
+	w, ok := words[WordKey(group, host)]
+	if first {
+		if old, has := words[WordKey(group, "")]; has && (!ok || old.Seen.After(w.Seen)) {
+			w, ok = old, true
+		}
+	}
+	return w, ok
+}
+
 // groupKey is where a group's marker is kept: in the promoted_markers table, in the key column, under a name no host has. A new table would have
 // bumped the schema, and a Hermes that is rolled back after a failed deploy refuses a schema it does not know (ErrNewer); the rows a build that
-// knows only hosts left behind are ignored by it. A later backup's row ("g/c@atlas") is, to a build that knows only first backups, a group it does
+// knows only hosts left behind are ignored by it. A host's row ("g/c@atlas") is, to a build that knows only first backups, a group it does
 // not have, and so ignored too.
 const groupKey = "g/"
 
@@ -127,6 +146,52 @@ func (d *DB) SetGroupMarker(ctx context.Context, m GroupMarker) error {
 	_, err := d.db.ExecContext(ctx, `INSERT INTO promoted_markers (host, present, seen) VALUES (?, ?, ?)
 		ON CONFLICT(host) DO UPDATE SET present = excluded.present, seen = excluded.seen`, groupKey+m.Key(), present(m), m.Seen.Unix())
 	return err
+}
+
+// SetBackupWord records the word of one of a group's backups, m.Host; the first backup's also under the group alone, for an earlier build (BackupWord),
+// in one statement, so that the two rows never say different things.
+func (d *DB) SetBackupWord(ctx context.Context, m GroupMarker, first bool) error {
+	q, args := `(?, ?, ?)`, []any{groupKey + m.Key(), present(m), m.Seen.Unix()}
+	if first {
+		q, args = q+`, (?, ?, ?)`, append(args, groupKey+m.Group, present(m), m.Seen.Unix())
+	}
+	_, err := d.db.ExecContext(ctx, `INSERT INTO promoted_markers (host, present, seen) VALUES `+q+`
+		ON CONFLICT(host) DO UPDATE SET present = excluded.present, seen = excluded.seen`, args...)
+	return err
+}
+
+// ForgetWords drops the words about group that are no backup's of it, backups being the manifest's now: a host's that is no longer one (it must not
+// speak for the group if it becomes one again, before it is asked), and the row under the group alone when it is the word of a host other than the
+// first backup. That row then says nothing until the first backup is heard: not known is not present, and the recorded owner stands with it.
+func (d *DB) ForgetWords(ctx context.Context, group string, backups []string) error {
+	words, err := d.GroupMarkers(ctx)
+	if err != nil || len(backups) == 0 {
+		return err
+	}
+	forget := func(w GroupMarker) error {
+		_, err := d.db.ExecContext(ctx, `DELETE FROM promoted_markers WHERE host = ?`, groupKey+w.Key())
+		return err
+	}
+	shared, has := words[WordKey(group, "")]
+	own, heard := words[WordKey(group, backups[0])]
+	mine := heard && own.said(shared)
+	for _, w := range words {
+		if w.Group != group || w.Host == "" {
+			continue
+		}
+		if has && !mine && w.Host != backups[0] && w.said(shared) {
+			if err := forget(shared); err != nil {
+				return err
+			}
+			has = false
+		}
+		if !slices.Contains(backups, w.Host) {
+			if err := forget(w); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // GroupMarkers returns the last word of every backup about its group's promoted marker, by GroupMarker.Key.

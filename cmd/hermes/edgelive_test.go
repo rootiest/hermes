@@ -20,7 +20,7 @@ import (
 
 const liveManifest = `version: 1
 hosts:
-  atlas: {tailnet: 100.64.0.1, public: 127.0.0.1, role: worker, edge: true}
+  atlas: {tailnet: 100.64.0.1, public: 192.0.2.1, role: worker, edge: true}
   heracles: {tailnet: 100.64.0.2, public: 192.0.2.2, role: witness, edge: true}
   prometheus: {tailnet: 100.64.0.3, public: 192.0.2.3, role: worker}
   hestia: {tailnet: 100.64.0.9, role: standalone}
@@ -78,6 +78,9 @@ func TestAWitnessThatSeesTheEdgeServeIsEnough(t *testing.T) {
 	defer func() { peerBase = old }()
 	t1 := m.DNS.Targets[0]
 	t1.Hosts = []string{"atlas"} // 127.0.0.1:443 refuses at once (nothing listens there in a test): prometheus sees no answer, so it asks
+	h := m.Hosts["atlas"]
+	h.Public = "127.0.0.1"
+	m.Hosts["atlas"] = h
 	views := edgeLook(m, t1, "prometheus")(context.Background())
 	v := views["atlas"]
 	// heracles is a witness here (no longer one of the target's hosts), and does not answer
@@ -120,7 +123,7 @@ func TestTheLiveDeciderMovesOnlyInModeOn(t *testing.T) {
 	for _, mode := range []string{"dry-run", "on"} {
 		t.Run(mode, func(t *testing.T) {
 			m := liveTestManifest(t, mode)
-			cf := &fakeLiveCloudflare{content: "127.0.0.1"} // atlas
+			cf := &fakeLiveCloudflare{content: "192.0.2.1"} // atlas
 			srv := cf.server()
 			defer srv.Close()
 			db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
@@ -171,7 +174,7 @@ func TestTheLiveDeciderMovesOnlyInModeOn(t *testing.T) {
 				t.Fatalf("came back early: %v", cf.writes)
 			}
 			step(2)
-			if strings.Join(cf.writes, ",") != "192.0.2.2 ttl 60,127.0.0.1 ttl 60" || len(sent) != 2 {
+			if strings.Join(cf.writes, ",") != "192.0.2.2 ttl 60,192.0.2.1 ttl 60" || len(sent) != 2 {
 				t.Fatalf("did not come back after 10 min: %v %v", cf.writes, sent)
 			}
 		})

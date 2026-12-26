@@ -51,6 +51,9 @@ type rig struct {
 	notes   []Note
 	events  []string
 	stopErr error
+	said    Said  // what the host that holds the group answers when it is asked
+	askErr  error // or why it does not
+	asked   []string
 	killed  bool
 	now     time.Time
 }
@@ -62,7 +65,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	r := &rig{db: db, now: t0, copies: []Copy{{Service: "hub", Dir: "docker/hub", Compose: "hub-support"}}}
+	r := &rig{db: db, now: t0, said: Said{Marker: true, Copies: CopiesRun}, copies: []Copy{{Service: "hub", Dir: "docker/hub", Compose: "hub-support"}}}
 	r.f = &Fence{Group: "b", Home: "heracles", Backups: []string{"atlas"}, Mode: ModeOn, Params: DefaultParams, DB: db,
 		Copies: func(context.Context) ([]Copy, error) { return r.copies, nil },
 		Stop: func(_ context.Context, c []Copy) error {
@@ -72,6 +75,10 @@ func newRig(t *testing.T) *rig {
 			r.stopped = append(r.stopped, c)
 			r.copies = nil // stopped
 			return nil
+		},
+		Ask: func(_ context.Context, host string) (Said, error) {
+			r.asked = append(r.asked, host)
+			return r.said, r.askErr
 		},
 		Killed: func() bool { return r.killed },
 		Notify: func(n Note) { r.notes = append(r.notes, n) },
@@ -303,5 +310,79 @@ func TestTheFenceReadsTheOwnersWord(t *testing.T) {
 	r.check(t)
 	if len(r.stopped) != 1 || len(r.notes) != 1 || !strings.Contains(r.notes[0].Title, "while iolaus serves group b") {
 		t.Errorf("stopped once, the owner named: %v %+v", r.stopped, r.notes)
+	}
+}
+
+// The stored word can be older than the end of the promotion: the host that is said to hold the group is asked right before a stop.
+func TestTheOwnerIsAskedRightBeforeAStop(t *testing.T) {
+	for name, c := range map[string]struct {
+		said Said
+		err  error
+		stop bool
+		why  string
+	}{
+		"it holds the group and serves":                   {Said{true, CopiesRun}, nil, true, "stopped"},
+		"its marker is gone: a move undone just now":      {Said{false, CopiesUnsaid}, nil, false, "does not hold the group"},
+		"its marker is there and none of its copies runs": {Said{true, CopiesStopped}, nil, false, "none of its copies runs"},
+		"it cannot be asked":                              {Said{}, errors.New("no route"), false, "cannot be asked"},
+		"an error is no answer, whatever came with it":    {Said{true, CopiesRun}, errors.New("cut short"), false, "cannot be asked"},
+		"an older Hermes, or a Docker that is silent":     {Said{true, CopiesUnsaid}, nil, true, "stopped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.promoted(t, 10*time.Minute, 90*time.Second)
+			r.said, r.askErr = c.said, c.err
+			got := r.check(t)
+			if (len(r.stopped) == 1) != c.stop || !strings.Contains(got, c.why) || len(r.asked) != 1 || r.asked[0] != "atlas" {
+				t.Fatalf("%q, stopped %v, asked %v", got, r.stopped, r.asked)
+			}
+			if c.stop {
+				return
+			}
+			r.check(t)
+			if len(r.events) != 1 || !strings.Contains(r.events[0], "left hub/hub-support running") || len(r.notes) != 0 {
+				t.Errorf("recorded once, and nobody told of a stop: %v %v", r.events, r.notes)
+			}
+			// it is asked again at every look: once it says that it serves, the stale copies here are stopped
+			r.said, r.askErr = Said{true, CopiesRun}, nil
+			if got := r.check(t); !strings.HasPrefix(got, "stopped") {
+				t.Errorf("%q", got)
+			}
+		})
+	}
+}
+
+// A home that starts again while a backup holds the group, and reaches it only after a while: nothing on the old word, the stop once it answers.
+func TestAHomeThatComesBackIsStoppedOnceItReachesTheOwner(t *testing.T) {
+	r := newRig(t)
+	r.promoted(t, 3*time.Hour, 2*time.Hour) // recorded before the reboot
+	r.askErr = errors.New("no route")
+	if got := r.check(t); !strings.Contains(got, "fail static") || len(r.asked) != 0 {
+		t.Fatalf("not heard since: %q %v", got, r.asked)
+	}
+	r.now = r.now.Add(20 * time.Minute)
+	r.askErr = nil
+	if err := r.db.SetBackupWord(context.Background(), state.GroupMarker{Group: "b", Host: "atlas", Present: true, Seen: r.now}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.check(t); !strings.HasPrefix(got, "stopped") {
+		t.Errorf("heard again: %q", got)
+	}
+}
+
+// The new home of a group that was moved: the word of the host that is the home now, from when it was the first backup, is not the word of the first
+// backup of today.
+func TestAnotherHostsWordIsNotTheFirstBackups(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	if err := r.db.SetBackupWord(ctx, state.GroupMarker{Group: "b", Host: "heracles", Present: true, Seen: r.now}, true); err != nil { // heracles was the backup
+		t.Fatal(err)
+	}
+	if err := r.db.ForgetWords(ctx, "b", []string{"atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	r.db.SetPlacement(ctx, state.Placement{Group: "b", Owner: "atlas", Epoch: 2, Since: r.now.Add(-10 * time.Minute)})
+	if f, err := r.f.Facts(ctx); err != nil || !f.Heard.IsZero() {
+		t.Errorf("atlas was never heard: %+v %v", f, err)
 	}
 }

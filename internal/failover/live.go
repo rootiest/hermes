@@ -163,10 +163,14 @@ type Live struct {
 	// Tier says whether this decider must leave the group alone this run, and why (failover.Tier on what it sees now, docs/rollout/second-backup.md): a decider
 	// before it can act (ahead), or another backup holds the group. drill is whether drill mode is on. nil: never held.
 	Tier func(ctx context.Context, st State, drill bool) (held, ahead bool, why string)
+	// Shared says that the group has other deciders: a run after a pause then starts afresh (Resume).
+	Shared bool
 	// AskOnly is Obs.AskOnly for this run (docs/rollout/second-backup.md, D2: why a person must allow a promotion here, "" for none); not read in a drill. nil: none.
 	AskOnly func(ctx context.Context, st State) string
 	Now     func() time.Time
 	Logf    func(string, ...any)
+	// Health, when set, is called after each run with its error (nil when healthy again).
+	Health func(error)
 	// Grace is how long Run lets a run in progress go on once its context has ended (Hermes stops), so that a plan can finish; one that does not is
 	// left as a crash leaves it. 0: not at all.
 	Grace time.Duration
@@ -239,6 +243,13 @@ func (l *Live) RunOnce(ctx context.Context) error {
 	if raw != nil && !updated.Before(tk.Since) {
 		if err := json.Unmarshal(raw, &st); err != nil {
 			return fmt.Errorf("live state of group %s: %w", l.Group, err)
+		}
+	}
+	if l.Shared {
+		var dropped *Request
+		if st, dropped = Resume(st, updated, l.now()); dropped != nil {
+			l.record(ctx, "tier", fmt.Sprintf("this decider last ran at %s UTC: its request %s no longer stands, and it watches the home afresh", updated.UTC().Format("15:04"), dropped.ID))
+			l.Do.Status(dropped.ID, StatusCancelled)
 		}
 	}
 	cfg, drilling := l.Config, false
@@ -456,6 +467,9 @@ func (l *Live) Run(ctx context.Context) {
 	failing := ""
 	for {
 		err := l.runSafely(run)
+		if l.Health != nil {
+			l.Health(err)
+		}
 		switch {
 		case err != nil && err.Error() != failing:
 			failing = err.Error()
@@ -572,8 +586,8 @@ func (e *liveEffects) Status(id, st string) {
 
 func (e *liveEffects) Log(msg string) { e.l.record(e.ctx, "log", msg) }
 
-// RemoveTakeover removes a group's takeover file (by hand: Hermes then decides nothing for it); a group that is not taken over is already as it
-// should be.
+// RemoveTakeover removes a group's takeover file (Handover.Undo: Hermes then decides nothing for it here); a group that is not taken over is already
+// as it should be.
 func RemoveTakeover(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

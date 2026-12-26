@@ -91,6 +91,13 @@ requests; Tailscale identity on the API; the kill switch and `mode: off | dry-ru
   the group's `receive.containers` names (the hub stops only `hub-support`). They are stopped with `docker compose stop`, never removed. A stop is
   recorded as a `fence` failover event and told to the owner at **critical**; one that fails is tried again at the next look.
 
+  **The host that holds the group is asked right before a stop** (`fence.Spare`; `GET /v1/placement`, `markers[].present` and `.copies`). What was
+  heard may be two minutes old, long enough for a move to be undone and the home's copies to run again, and nothing starts what the fence stops.
+  Nothing is stopped when that host cannot be asked, says that it has no marker (or a superseded one), or says that none of its copies runs: there
+  is then no second writer, and these copies may be the only good ones. A host that has the marker and says nothing of its copies (its Docker does
+  not answer, or its Hermes is older) is taken to run them, since leaving stale copies up beside it would be two writers. What was left running is
+  a `fence` event, once per reason, and is asked about again every 30 seconds: a home that reaches the new owner only after a while is stopped then.
+
   `failover_groups.<g>.fence` is `dry-run` (the default: it says once per change what it would stop, and stops nothing), `on`, or `off`.
   `hermes failover fence <group>` shows, read-only and whatever the mode, what the fence sees (the marker, how fresh, the receive, the copies running
   here) and what it would do. Self-fencing (a home that sees neither the internet nor its decider) is separate and not yet in the daemon.
@@ -221,8 +228,21 @@ skew, `hermes failover check-standby`), and the promoted marker is absent. It is
 Both real groups were taken over from their bash watchers on 2026-10-22 (group B at 03:30 UTC, group A at 03:59 UTC). Then the takeover also
 commented out the watcher's cron line under the watcher's own lock (`failover_groups.<g>.watcher: {script, lock}` in the manifest), and
 `hermes failover handback` was its reverse. Once the bash failover was retired (docs/rollout/bash-failover-retirement.md), `handback` had nothing to hand back to
-and was removed with the `watcher` key; a takeover now only switches Hermes on, as it would for a new group. To stop Hermes deciding a group, remove
-its takeover file (the live decider then does nothing for it) or set the kill switch.
+and was removed with the `watcher` key; a takeover now only switches Hermes on, as it would for a new group.
+
+**Undoing a takeover** (2026-12). `hermes failover takeover --undo <group>`, on the host that took it over, has Hermes stop deciding the group **there**;
+`--check` beside it only says whether that can be done now. It hands the group to nobody, which is why it is not called a handback: a later decider
+that has taken the group over decides it from then on ([second-backup.md](second-backup.md), D1), and with none nobody does. To keep every decider from
+acting, hold the group (`hermes failover hold <group> <why>`). It waits up to 30 seconds for a run of the live decider to end, and refuses, changing
+nothing, unless:
+
+- the group is taken over here, and the kill switch is not set;
+- the group is idle: not promoted, the marker absent, the home not down, no request open, no plan running, and the last one not failed;
+- drill mode is off, and the home is not still to be started again after a drill or an undone promotion (the live decider does that, within minutes).
+
+It removes the takeover file and records a `takeover` event. A planned move needs it when the group is taken over on the host it moves to. On a host the
+manifest no longer has decide the group, the file is only a leftover, which would take effect the day the host becomes a backup again: there it refuses
+only for the kill switch or a plan that runs. `/problems` of the group's first decider names a group it has not taken over.
 
 - `hermes failover status` lists each group this host decides with its **decider**: `bash (shadow: would be)` while its watcher decides (the
   shadow's state, as if it had acted), `hermes since <time>` once taken over (the live decider's real state: promoted or at home, the open
@@ -249,9 +269,9 @@ group's first backup (where the plans run), asks it on a quiet day. It is strict
 | `compose` | the directory is not there, or `docker compose config` cannot read it (a missing `env_file`, a bad variable, an unreadable include) | |
 | `network` | a network the services declare `external: true` (as `docker compose config --format json` resolves it) does not exist; the project's own networks are created by `compose up` and are not asked for | |
 | `image` / `build` | a built service has neither its image nor a Dockerfile in its build context here | an image is not here and would be **pulled** while the group is down, or a built image is not here but could be **built** (slow, and another build) |
-| `skew` | | an image is another one than on the home (its `/v1/services`): a newer version may migrate the data forward so the home cannot read it back (#139); an image each host builds itself always differs, so ship one image to both |
+| `skew` | | an image is another one than on the home (its `/v1/services`): a newer version may migrate the data forward so the home cannot read it back (#139); an image each host builds itself always differs, so ship one image to both; or the home runs the image under another tag than the compose file here names (a move of the tag this host missed) |
 | `home` | | the home could not be asked which images it runs (its Hermes restarting in a deploy, or down): skew is not judged. Said, not guessed, and not skew: it refuses a takeover but tells no one |
-| `data` | the standby copy Hermes installs was last refreshed longer ago than the `replica-standby-stale` allowance (`max(20 min, 3 intervals + 5 min)`), or never; or the service has `data` and Hermes installs no copy of it here, unless it says `standby_copy: none` ([manifest.md](../manifest.md#failover-groups)) | |
+| `data` | each part (database or file tree) of the standby copy Hermes installs was last refreshed longer ago than the `replica-standby-stale` allowance (`max(20 min, 3 intervals + 5 min)`), or never; or the service has `data` and Hermes installs no copy of it here, unless it says `standby_copy: none` ([manifest.md](../manifest.md#failover-groups)) | |
 | `disk` | free space under Docker's data directory is below the disk guard's `low` (5 GiB without one) | |
 | `prune` | a `ci_image_tags` pattern of the host's `prune` task matches a standby image, or the crontab has a `docker image prune -a` (a standby container is stopped by design, so its image looks unused) Run from a shell, a crontab that cannot be read is a warning; the daemon runs with `NoNewPrivileges`, which refuses the setgid `crontab` command, so there it judges only the prune task and says the crontab was not read (the first step of a promotion once warned "may not be able to start every service" for this reason, 2026-10-23). |
 
@@ -286,13 +306,15 @@ first backup:
 
 - *Without a flag* it prints, for each image a promotion would start here (the same walk as `check-standby`), the home's image ID, this host's, and
   what a sync would do: `MATCH`, `PULL` (the home's registry digest pulls exactly its image), `SHIP` (compose builds it, or the home's image has no
-  digest: no registry has it, ship it with `docker save | docker load`, as rootiest-hub `deploy/ship.sh` and `ship-kutt-image.sh` do) or `UNKNOWN`
-  (the home runs no container of it). It changes nothing. `--json` prints the plan.
-- *With `--sync-standby`* it pulls each `PULL` image by its digest (`docker pull repository@sha256:...`), tags it as the compose file names it
+  digest: no registry has it, ship it with `docker save | docker load`, as rootiest-hub `deploy/ship.sh` and `ship-kutt-image.sh` do), `DIFFERS`
+  (the home runs the image under another tag than the compose file here names) or `UNKNOWN`
+  (the home runs no container of it). It names the moves of a tag this host missed (below). It changes nothing. `--json` prints the plan.
+- *With `--sync-standby`* it first makes the moves of a compose tag this host missed ("A group's backups follow a move", below), then pulls each `PULL` image by its digest (`docker pull repository@sha256:...`), tags it as the compose file names it
   (`repository:tag` when the compose file pins `repository:tag@sha256:...`: Docker does not tag with a digest, and compose finds a pinned image by
   its digest alone), lists the images again and checks each is now the home's (another ID after the pull: `FAILED`, "another platform?"). It
   **never stops, starts or recreates a container**: the standby's copies are stopped, the old image stays with them, and the next promotion's
-  `compose up` starts the new one. Each pulled image is a failover event (`update`, `hermes failover events -g <group>`). Exit 1 when one failed.
+  `compose up` starts the new one. Each pulled image is a failover event (`update`, `hermes failover events -g <group>`). Exit 1 when one failed,
+  or still `DIFFERS`: that tag was not moved by an update Hermes has on record, and a person must change it.
 - *It refuses* (and pulls nothing) under the kill switch, in drill mode, and unless the group is idle (not promoted, no request open, no plan
   running or failed, no marker): a promoted standby's images are the group's live ones.
 
@@ -313,6 +335,10 @@ home:
   compared with the image that runs, `CURRENT` "the compose file pins the image that runs", or `UPDATE` when the compose file names another one.
   A rollback of such an update restores the data, but compose starts the pinned image again: name the old one in the compose file to go back
   (#256). An update that moves the compose file to a newer tag itself (#277, "Newer versions", below) keeps the file and puts it back.
+- *Data without a copy.* The plan lists the read-write data of each service that an update keeps no copy of, for a service that is current too, so
+  that it is known before a rollback needs it. It warns and does not hold, unlike `NOBACKUP`: a database always has data a new version migrates, while a
+  writable mount may as well be a cache, and holding each would stop those services' updates, fixes included, the night this came.
+  `update.no_archive` says it is meant ([manifest.md](../manifest.md#updates)).
 - *`version_lock`.* A lock on a tag (`gitea/gitea:28`) holds the service: it is updated within that tag only when named with `--service`. A lock on
   a digest (`repository@sha256:...`) is the target: the home converges on it (`UPDATE` when it runs another image, `CURRENT` "at its version_lock"),
   whatever the tag points at, and the registry is not asked; the standby then follows as for any update. A lock that names another image than
@@ -403,7 +429,7 @@ home:
   `health.tcp`: the port must accept a connection, at this host's tailnet address for `{host}` (the Portainer agent, whose image has no shell or
   HTTP client for a healthcheck and whose API answers only the Portainer server). It is the weakest of the three, "it listens", and is for a
   service that offers nothing better.
-- *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while a plan of the group runs on the home (a
+- *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while the home's self-fence has stopped them, while a plan of the group runs on the home (a
   receive), or after one failed. An update a crash interrupted is carried on first, as it was planned (`~/.local/share/hermes/update-<group>.json`
   holds it until its plan ends). When another host serves the group by then, the home withdraws the update instead, wherever it was cut off, in its
   rollback too: the compose file and tags name the images from before again, the data archived before the update is back (what was there is moved
@@ -519,7 +545,12 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
   check is made by the dry run too, and changes nothing. **After the home's update is healthy**, the follow request carries the move: the backup
   keeps its file as it was (`~/.hermes-update/<group>/follow-<service>-<compose service>-<time>-compose.yaml`), moves its image the same way (a
   failover event records it), then pulls the new image by its digest as before, never starting a container. The home judges each backup by the new
-  reference: one that does not hold it did not follow, as for any update. A rollback of the home happens before any backup is asked, so it never has
+  reference: one that does not hold it did not follow, as for any update. **A backup that did not follow is asked again.** The home keeps, from
+  before it asks, which backups have not followed which update (in `state.db`), and its next run that applies asks them again first, with the move
+  and under the same rules, until they have (an item of the update task, `asks heracles again to follow: ...`, so it runs though nothing else has
+  an update; one that still does not follow fails the run's item and holds up nothing else). The backup can fetch it too: `--sync-standby` asks the
+  home which moves it missed (`GET /v1/update/moves/<group>`) and makes them as if the home had asked, so a compose file that names any other image
+  is left to a person. A move the home's compose file no longer names (changed by hand since) is forgotten. A rollback of the home happens before any backup is asked, so it never has
   a backup's file to put back.
 - *A moving tag that points at another image now* is judged by versions, not by the tag (the guard): the new image's version is the release of
   the tag's family with its digest (the family's newest tags are asked for theirs, up to 20), and the running image's the same way. The update is
@@ -580,7 +611,10 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   pair's order. An image only one copy runs (MollySocket beside ntfy on Atlas) is updated with its copy, or left as its own plan says. `--json`
   adds `pairs`, each with its copies' plans.
 - *Apply*, from the host that runs it, after that host's own services:
-  1. **Prepare every copy**, receivers first. Each claims the service for the pair (`~/.local/share/hermes/update-pair-<service>.json`: another pair
+  1. **Prepare every copy**, receivers first. **Each copy follows its own plan**: it plans the service again, by its own manifest, compose file and
+     update range, and goes on only when the updates the request names are the ones it plans (the images, their digests, the new tag, the folder,
+     compose file, old image and archived data); a tag that moved since the pair was planned stops it here, before anything stops, and the next run
+     plans again. The plan is kept in the claim, and the update and the rollback below use that one alone. Each claims the service for the pair (`~/.local/share/hermes/update-pair-<service>.json`: another pair
      update is refused until it is released or its time is up), opens its **maintenance window for the pair's whole budget** (each copy's update
      and a rollback of it, plus 10 minutes: one window over every host, ended at the release; an owner's window is left as it is), and a receiver
      **holds the replica's installs** of the service (`~/.local/share/hermes/replicas/<service>/.update-hold`, which every install checks under
@@ -902,19 +936,48 @@ decider is down) run the real code. On each real group's home the daemon looks e
 - *Cloudflare*, only while fenced: the group's DNS target, read with the home's DNS token (docs/flip.md, step 4; the group's pool, before step 5).
   Pointed anywhere but the home means a promotion began.
 
-Cut off from both for `SelfFenceAfter` (2 minutes with the default 3-minute request delay), it stops the group's copies that are running, as the
+In a group with a second backup, a decider that answers is not enough by itself. The later deciders act once the ones before them cannot
+([second-backup.md](second-backup.md), D1), so a home and a first backup at one provider, both without the internet and still seeing each other,
+would leave the home running while the second backup is promoted. The home therefore also asks each decider whether it sees the internet itself
+(`GET /v1/placement?internet=1`, answered as `internet`) and asks the later deciders too. It counts itself cut off when it has no internet and,
+going through the deciders in order, comes to one that does not answer before it comes to one that sees the internet and decides the group. A
+decider that answers sees the home and does not promote; one that also has the internet is seen by those after it, which then leave the group to
+it, unless it says that it does not decide the group (`decides`, [second-backup.md](second-backup.md), D1): the next one then decides, so the home
+goes on to that one. A decider that does not say whether it has the internet (an older build) counts as having none, and one that does not say
+whether it decides counts as deciding, as the later deciders take it. In a group with one backup nothing more is asked and nothing changes.
+
+Cut off for `SelfFenceAfter` (2 minutes with the default 3-minute request delay), it stops the group's copies that are running, as the
 fence finds them (`receive.containers` narrows a live service to its standby containers), records exactly which, and sends a critical notice. The
 notice waits in the outbox until the home is reachable again. It starts those copies again, and only those, when it can tell the group did not
 move:
 
-- **From the decider:** the home is still the owner, has been since before the isolation began, and the marker is not set. Epochs are counted per
-  host, so the home compares the decider's `since` with when its own isolation began.
+- **From the decider:** the home is still the owner, with no change since before the isolation began, and the marker is not set. The clocks of two
+  hosts are never compared: the home remembers the owner and epoch its decider named while it was not cut off (epochs are counted per host, in its
+  state database, so a restart keeps them), and a change of these is a move. Without such a word (a fresh start, another decider), it compares how
+  long the owner has been the owner, by the decider's clock, with how long ago its own isolation began, and within a minute takes it as moved.
 - **Otherwise from Cloudflare:** the group's target still points at the home.
+- **With a second backup:** the decider may not have heard yet of a later one's promotion. Its word that the group is at home counts only once
+  every later decider says that its own marker is not set or, when one is silent, the target still points at the home. A later decider that has the
+  marker is enough to let go.
+
+While the target can be read and points elsewhere, the decider's word that the group is at home is not enough: a promotion points the target
+before it sets its marker, so one may be on its way. A target that cannot be read (its token expired, only DNS blocked) leaves it to the deciders.
+
+A home cut off between its receive and the end of a failback already has the newest data: it starts its copies again although the backup's marker
+still stands, unless a newer promotion took the group.
 
 When the decider says the group moved, it lets go and starts nothing: the fence keeps the copies stopped and the failback's receive starts them.
+The owner is told that they stay stopped, at critical when the group is at home by then (it moved and came back, or may have), since no failback
+comes. So is, after ten minutes, a home that is reachable again and still cannot tell whether the group moved.
 
-The kill switch stops and starts nothing (the isolation is still counted). Its state is kept in `~/.local/share/hermes/selffence-<group>.json`, so
-a restarted daemon still starts what it stopped. Every action is a failover event (kind `self-fence`). `failover_groups.<g>.self_fence` is `off`,
+While it is cut off it keeps looking: a copy that comes up meanwhile (an update in progress that ends, a reboot) is stopped too and remembered with
+the others. To run one by hand, set the kill switch, which stops and starts nothing (the isolation is still counted). A copy that was already
+stopped by hand is neither stopped nor started, and with none running the owner is not told.
+
+Its state is kept in `~/.local/share/hermes/selffence-<group>.json`, written before anything is stopped, so a restarted daemon, or a stop that
+failed half-way, still starts every copy it stopped; so does a group turned to `dry-run` or `off` meanwhile. A start that fails is tried again at
+every look and told once, at critical. After more than a minute without a look (the host was down, Hermes did not run), a home that finds itself
+cut off counts from the last look that saw something: it may have been promoted away meanwhile. Every action is a failover event (kind `self-fence`). `failover_groups.<g>.self_fence` is `off`,
 `dry-run` (the default: it says "would stop", "would start") or `on`; `hermes failover self-fence <group>` on the home shows what it sees and
 would decide.
 

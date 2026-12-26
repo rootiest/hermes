@@ -45,7 +45,7 @@ func standbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB
 	c := &standby.Checker{M: m, Group: group, Self: self, Home: home, Docker: dockeract.New(dockeract.DefaultSocket),
 		Compose: standby.ComposeCLI, FreeBytes: standby.FreeBytes, Crontab: execCrontab{}.Read}
 	if db != nil {
-		c.Refreshed = func(ctx context.Context, service string) (time.Time, time.Duration, bool, error) {
+		c.Refreshed = func(ctx context.Context, service, part string) (time.Time, time.Duration, bool, error) {
 			every := defaultReplicaEvery
 			if s := m.Services[service].Replica; s != nil && s.Schedule != "" {
 				if sc, err := schedule.Parse(s.Schedule); err == nil {
@@ -54,12 +54,12 @@ func standbyChecker(m *manifest.Manifest, group, self, home string, db *state.DB
 					}
 				}
 			}
-			runs, err := db.ReplicaRuns(ctx, service, "", time.Now().Add(-7*24*time.Hour), 200)
+			runs, err := db.ReplicaRuns(ctx, service, part, time.Now().Add(-7*24*time.Hour), 200)
 			if err != nil {
 				return time.Time{}, every, false, err
 			}
 			for _, r := range runs { // newest first: a run that installed the copy (or found it already current)
-				if r.Verdict == "installed" {
+				if r.Verdict == state.VerdictInstalled {
 					return r.Finished, every, true, nil
 				}
 			}

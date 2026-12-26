@@ -86,7 +86,7 @@ longer matches it. The copy is never edited here: changes go to the yk-key repos
 ### What ships: origin/main
 
 By default a deploy ships what is merged, whatever the checkouts hold. `deploy.sh` fetches both repositories, builds Hermes from `origin/main` in a
-temporary worktree (the `deploy/` files it copies come from there too), and takes `manifest/manifest.yaml` from rootiest-infra's `origin/main`
+temporary worktree (the `deploy/` files it copies come from there too, and when its `deploy.sh` is not the checkout's, that one takes over), and takes `manifest/manifest.yaml` from rootiest-infra's `origin/main`
 (`$HERMES_INFRA`, default `../rootiest-infra`). It never switches or changes a checkout, so a branch or uncommitted work is not shipped by
 accident. It prints the two commits it ships, and a note when a checkout differs from them:
 

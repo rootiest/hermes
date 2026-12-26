@@ -822,6 +822,33 @@ check "make deploy: TOKEN=1, SIGN_KEY= and AS_OWNER=1 take the hardware token" \
 check "make deploy: a TOKEN in the environment is not taken for it" test "$(TOKEN=secret asks)" = 1
 check "make deploy: both at once is refused" test "$(make -n deploy APPROVE=1 TOKEN=1 2>&1 | grep -c 'choose one')" = 1
 
+# The deploy.sh of origin/main takes over from the checkout's when they differ. (A manifest-only dry run: it needs no build.)
+W=$D/own; mkdir -p "$W/tmp" "$W/first/deploy"
+og() { git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false -c core.hooksPath=/dev/null -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
+cp deploy/deploy.sh deploy/owner-ssh.sh "$W/first/deploy/"
+og init --bare "$W/origin"; og init "$W/first"; og -C "$W/first" add -A; og -C "$W/first" commit -m one; og -C "$W/first" push "$W/origin" HEAD:main
+og clone -b main "$W/origin" "$W/checkout"
+own() { TMPDIR=$W/tmp HERMES_BIN=$REPO/bin/hermes HERMES_RELEASE_KEY=$D/release.key bash "$W/checkout/deploy/deploy.sh" -M -a -n -m "$D/fleet-a.yaml" -c h2 "$@" 2>&1; }
+left() { echo "$(find "$W/tmp" -mindepth 1 | wc -l) $(git -C "$W/checkout" worktree list | wc -l)"; }
+out=$(own) && r=0 || r=$?
+check "own script: the same one goes on by itself" test "$r $(grep -c 'takes over' <<<"$out") $(grep -c 'dry run, nothing changed' <<<"$out") $(left)" = "0 0 1 0 1"
+# shellcheck disable=SC2016 # the script's text, not ours
+sed -i 's/^REPO=$PWD$/&; echo "NEWER in $REPO"/' "$W/first/deploy/deploy.sh"
+og -C "$W/first" commit -am two; og -C "$W/first" push "$W/origin" HEAD:main
+out=$(own h2 h3) && r=0 || r=$?
+check "own script: a checkout that was not pulled hands over to origin/main's" test "$r $(grep -c "^NEWER in $W/checkout\$" <<<"$out")" = "0 1"
+check "own script: with the same arguments" grep -q 'only to: h2 h3 (canary: h2)' <<<"$out"
+check "own script: to its end, and nothing is left behind" test "$(grep -c 'dry run, nothing changed' <<<"$out") $(left)" = "1 0 1"
+out=$(own -w) && r=0 || r=$?
+check "own script: -w keeps the checkout's" test "$r $(grep -c -e NEWER -e 'takes over' <<<"$out")" = "0 0"
+sed -i 's/HERMES_DEPLOY_SRC/HERMES_OTHER/g' "$W/first/deploy/deploy.sh"
+og -C "$W/first" commit -am three; og -C "$W/first" push "$W/origin" HEAD:main
+out=$(own) && r=0 || r=$?
+check "own script: one from before this is not handed to, and that is said" test "$r $(grep -c 'too old to take over' <<<"$out") $(left)" = "0 1 0 1"
+mkdir -p "$W/precious/src"; touch "$W/precious/file"
+out=$(HERMES_DEPLOY_SRC=$W/precious/src own -w) && r=0 || r=$?
+check "own script: a folder nobody handed over is not taken for one, nor removed" test -f "$W/precious/file" -a -d "$W/precious/src"
+
 # the changelog a Home Assistant OS host shows (deploy/changelog.sh)
 G=$D/changes; mkdir -p "$G/deploy"; cp deploy/changelog.sh "$G/deploy/"
 gg() { git -C "$G" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@" >/dev/null 2>&1; }

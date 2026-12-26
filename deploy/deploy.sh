@@ -28,7 +28,8 @@
 #
 # By default a deploy ships what is merged: it fetches both repositories and builds Hermes from origin/main in a temporary worktree, and takes the
 # manifest from rootiest-infra's origin/main ($HERMES_INFRA, default ../rootiest-infra). The checkouts are never switched or changed, so a branch
-# or uncommitted work in either one is not shipped; deploy.sh says so when they differ from what it ships.
+# or uncommitted work in either one is not shipped; deploy.sh says so when they differ from what it ships. This script is part of it: when origin/main
+# has another deploy.sh than the checkout it was started from, that one takes over, with the same arguments (-w keeps this one).
 #
 # This is the local, break-glass path: it needs the workstation, SSH and the two repositories, nothing else (not CI). Without Gitea the fetch
 # fails and deploy.sh warns and ships the last fetched origin/main; -m and -w ship exactly the file or working tree you point at.
@@ -65,7 +66,9 @@
 # $HERMES_HAOS_ARCH (default arm64) with the add-on's files (deploy/haos); install-haos.sh there has the Supervisor build and run the add-on.
 set -euo pipefail
 unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
-cd -- "$(dirname -- "$0")/.." || exit 1
+HERE=$(cd -- "$(dirname -- "$0")" && pwd) # where this script is: the checkout, or the tree of origin/main when that one took over
+cd -- "${HERMES_DEPLOY_REPO:-$HERE/..}" || exit 1
+ARGS=("$@")
 
 MANIFEST=${HERMES_MANIFEST:-}
 INFRA=${HERMES_INFRA:-../rootiest-infra}
@@ -100,10 +103,16 @@ if [ ${#notify[@]} -gt 0 ] && [ "$APPROVE" != 1 ]; then
 fi
 
 REPO=$PWD
-tmp=$(mktemp -d)
-src=""
+if [ -n "${HERMES_DEPLOY_SRC:-}" ] && [ -f "${HERMES_DEPLOY_SRC%/src}/handed-over" ]; then # by the checkout's deploy.sh, below: its files are this one's now
+  src=$HERMES_DEPLOY_SRC
+  tmp=${src%/src}
+else
+  src=""
+  tmp=$(mktemp -d)
+fi
+unset HERMES_DEPLOY_REPO HERMES_DEPLOY_SRC
 # shellcheck source=deploy/owner-ssh.sh
-. deploy/owner-ssh.sh   # -o: the owner's keys over this deploy's own connections
+. "$HERE/owner-ssh.sh"   # -o: the owner's keys over this deploy's own connections
 if [ "$APPROVE" = 1 ]; then
   AS_OWNER=0 # no SSH at all
 elif owner_ssh_wanted "$AS_OWNER"; then
@@ -122,6 +131,22 @@ fetch() {
     echo "deploy: warning: could not fetch $1 (is Gitea down?); shipping its last fetched origin/main" >&2
 }
 
+# The tree to ship: origin/main in a temporary worktree, unless -w. Its own deploy.sh does the rest: the checkout's may be older (not pulled since the
+# merge) or another branch's, and would build or install what is shipped in another way than it was made for.
+if [ "$LOCAL" = 0 ] && [ -z "$src" ]; then
+  fetch "$REPO"
+  src=$tmp/src
+  git worktree add -q --detach "$src" origin/main
+  if ! cmp -s "$HERE/deploy.sh" "$src/deploy/deploy.sh" || ! cmp -s "$HERE/owner-ssh.sh" "$src/deploy/owner-ssh.sh"; then
+    if grep -q HERMES_DEPLOY_SRC "$src/deploy/deploy.sh"; then
+      echo "deploy: this checkout's deploy.sh is not origin/main's; origin/main's takes over"
+      : >"$tmp/handed-over"
+      HERMES_DEPLOY_REPO=$REPO HERMES_DEPLOY_SRC=$src exec bash "$src/deploy/deploy.sh" "${ARGS[@]+"${ARGS[@]}"}"
+    fi
+    echo "deploy: warning: this checkout's deploy.sh is not origin/main's, which is too old to take over; going on with this one" >&2
+  fi
+fi
+
 # The manifest: rootiest-infra's origin/main, unless -m names a file.
 if [ -z "$MANIFEST" ]; then
   [ -d "$INFRA/.git" ] || { echo "deploy: no rootiest-infra checkout at $INFRA (set \$HERMES_INFRA, or use -m)" >&2; exit 1; }
@@ -139,11 +164,8 @@ else
   echo "deploy: warning: shipping $MANIFEST as it is, not rootiest-infra's main" >&2
 fi
 
-# Hermes: built from origin/main in a temporary worktree, unless -w. Everything after this runs in the tree being shipped (deploy/ files too).
+# Hermes: built from the tree to ship, or from this one with -w. Everything after this runs in the tree being shipped (deploy/ files too).
 if [ "$LOCAL" = 0 ]; then
-  fetch "$REPO"
-  src=$tmp/src
-  git worktree add -q --detach "$src" origin/main
   if [ "$MANIFEST_ONLY" = 1 ]; then
     echo "deploy: deploy scripts from origin/main ($(git -C "$src" log -1 --format='%h %s')); no Hermes is built or shipped"
   else

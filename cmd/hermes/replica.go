@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -95,11 +96,11 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string, docker docker
 			case d.Kind == manifest.KindFiles && d.Volume != "":
 				clash = clash || seenTree[name]
 				seenTree[name] = true
-				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: volumeTreeSource(docker, d, filepath.Join(out, id, "volumes", name))})
+				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: volumeTreeSource(docker, d, filepath.Join(out, id, "volumes", name), pauseRecordPath(out, d.Container))})
 			case d.Kind == manifest.KindFiles && d.Mount != "":
 				clash = clash || seenTree[name]
 				seenTree[name] = true
-				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: mountTreeSource(docker, d, filepath.Join(out, id, "mounts", name))})
+				svc.Trees = append(svc.Trees, replicate.TreeSubject{Name: name, Excludes: d.Exclude, Source: mountTreeSource(docker, d, filepath.Join(out, id, "mounts", name), pauseRecordPath(out, d.Container))})
 			case d.Kind == manifest.KindFiles:
 				clash = clash || seenTree[name]
 				seenTree[name] = true
@@ -124,7 +125,10 @@ func replicaOwnerFor(m *manifest.Manifest, self, home, out string, docker docker
 // startReplicaOwner runs this host's snapshots in the background until ctx ends and returns what the API serves them with (nil when there is nothing to
 // snapshot). A failure to start is logged: the heartbeat pages and the catalog never depend on it.
 func startReplicaOwner(ctx context.Context, m *manifest.Manifest, self, home, dockerSocket string) *replicate.Owner {
-	o, skipped := replicaOwnerFor(m, self, home, filepath.Join(dataDir(), "replica-out"), dockeract.New(dockerSocket))
+	out := filepath.Join(dataDir(), "replica-out")
+	docker := dockeract.New(dockerSocket)
+	resumePausedContainers(ctx, out, docker, log.Printf)
+	o, skipped := replicaOwnerFor(m, self, home, out, docker)
 	for _, s := range skipped {
 		log.Printf("hermes: replica %s", s)
 	}
@@ -429,7 +433,7 @@ var maxPausedArchive int64 = 1 << 30 // (a variable for the tests)
 
 // volumeTreeSource refreshes a scratch copy of a directory inside a Docker named volume, read through the container's archive endpoint, and returns it: the
 // owner describes and serves that copy, never the volume. The copy is replaced as a whole, so a manifest is never made from a half-extracted one.
-func volumeTreeSource(docker dockeract.API, d manifest.Data, scratch string) func(ctx context.Context) (string, error) {
+func volumeTreeSource(docker dockeract.API, d manifest.Data, scratch, recPath string) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		dest, err := docker.MountDest(ctx, d.Container, d.Volume)
 		if err != nil {
@@ -439,19 +443,162 @@ func volumeTreeSource(docker dockeract.API, d manifest.Data, scratch string) fun
 		if d.Path != "" {
 			dir = path.Join(dest, d.Path)
 		}
-		return archiveTree(ctx, docker, d, dir, scratch)
+		return archiveTree(ctx, docker, d, dir, scratch, recPath)
 	}
 }
 
 // mountTreeSource is the same for a folder under the home directory that a container has bind-mounted (Portainer's data), root-only: Data.Mount says where.
-func mountTreeSource(docker dockeract.API, d manifest.Data, scratch string) func(ctx context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) { return archiveTree(ctx, docker, d, d.Mount, scratch) }
+func mountTreeSource(docker dockeract.API, d manifest.Data, scratch, recPath string) func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		return archiveTree(ctx, docker, d, d.Mount, scratch, recPath)
+	}
+}
+
+type pauseRecord struct {
+	Container string    `json:"container"`
+	ID        string    `json:"id"`
+	At        time.Time `json:"at"`
+}
+
+const pauseRecordPrefix = "paused-"
+
+func pauseRecordPath(out, container string) string {
+	if out == "" || container == "" {
+		return ""
+	}
+	return filepath.Join(out, pauseRecordPrefix+filepath.Base(container)+".json")
+}
+
+func writePauseRecord(path string, rec pauseRecord) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".paused-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func readPauseRecord(path string) (pauseRecord, bool) {
+	if path == "" {
+		return pauseRecord{}, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return pauseRecord{}, false
+	}
+	var rec pauseRecord
+	if err := json.Unmarshal(b, &rec); err != nil || rec.ID == "" || rec.Container == "" {
+		return pauseRecord{}, false
+	}
+	return rec, true
+}
+
+// resumePausedContainers unpauses any container whose pause record was left behind when an earlier Hermes was killed before thawing it.
+// A container with a different ID or no matching record is never touched, so a container paused by someone else stays paused.
+func resumePausedContainers(ctx context.Context, out string, docker dockeract.API, logf func(string, ...any)) {
+	if docker == nil || out == "" {
+		return
+	}
+	ents, err := os.ReadDir(out)
+	if err != nil {
+		return
+	}
+	var files []string
+	for _, e := range ents {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), pauseRecordPrefix) && strings.HasSuffix(e.Name(), ".json") {
+			files = append(files, filepath.Join(out, e.Name()))
+		}
+	}
+	if len(files) == 0 {
+		return
+	}
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cs, err := docker.Containers(tctx)
+	if err != nil {
+		if logf != nil {
+			logf("hermes: replica: checking paused containers: %v", err)
+		}
+		return
+	}
+	byName := make(map[string]dockeract.Container, len(cs))
+	for _, c := range cs {
+		byName[c.Name] = c
+	}
+	for _, p := range files {
+		rec, ok := readPauseRecord(p)
+		if !ok {
+			_ = os.Remove(p)
+			continue
+		}
+		c, found := byName[rec.Container]
+		if !found || c.ID != rec.ID || c.State != "paused" {
+			_ = os.Remove(p)
+			continue
+		}
+		if err := docker.UnpauseContainer(tctx, rec.Container); err != nil {
+			if logf != nil {
+				logf("hermes: replica: resuming %s: %v", rec.Container, err)
+			}
+			continue
+		}
+		if logf != nil {
+			logf("hermes: replica: resumed %s (left paused by an earlier run)", rec.Container)
+		}
+		_ = os.Remove(p)
+	}
+}
+
+// recoverFailedPause checks whether Docker paused the container despite PauseContainer returning an error (for instance a timeout):
+// if paused, it thaws it and removes the record; if not paused, it removes the record; if the state cannot be read, it keeps the record.
+func recoverFailedPause(ctx context.Context, docker dockeract.API, name, containerID, recPath string, pauseErr error) error {
+	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer scancel()
+	cs, err := docker.Containers(sctx)
+	if err != nil {
+		return fmt.Errorf("pausing %s: %w", name, pauseErr)
+	}
+	isPaused := false
+	for _, c := range cs {
+		if c.Name == name && (containerID == "" || c.ID == containerID) {
+			isPaused = c.State == "paused"
+		}
+	}
+	if isPaused {
+		tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer tcancel()
+		if uerr := docker.UnpauseContainer(tctx, name); uerr != nil {
+			return fmt.Errorf("pausing %s: %w (thawing it failed: %v)", name, pauseErr, uerr)
+		}
+	}
+	if recPath != "" {
+		_ = os.Remove(recPath)
+	}
+	return fmt.Errorf("pausing %s: %w", name, pauseErr)
 }
 
 // archiveTree extracts dir of d.Container into the scratch folder. With d.Pause the container is held paused only while its archive is copied to a file
 // (never while it is extracted), and thawed on every path out, also when the copy failed or the context ended: a running container is paused, one that
-// is not running has nothing to pause, and one that is already paused is somebody else's, so it is not touched. The kill switch stops the pausing.
-func archiveTree(ctx context.Context, docker dockeract.API, d manifest.Data, dir, scratch string) (string, error) {
+// is not running has nothing to pause, and one that is already paused is touched only if Hermes's own pause record matches its container ID. The kill switch stops the pausing.
+func archiveTree(ctx context.Context, docker dockeract.API, d manifest.Data, dir, scratch, recPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(scratch), 0o700); err != nil {
 		return "", err
 	}
@@ -479,23 +626,39 @@ func archiveTree(ctx context.Context, docker dockeract.API, d manifest.Data, dir
 	if err != nil {
 		return "", err
 	}
-	paused, state := false, ""
+	paused, state, containerID := false, "", ""
 	for _, c := range cs {
 		if c.Name == d.Container {
-			state = c.State
+			state, containerID = c.State, c.ID
 		}
 	}
-	switch state {
-	case "running":
+	if state != "paused" && recPath != "" {
+		_ = os.Remove(recPath)
+	}
+	if state == "paused" {
+		rec, ok := readPauseRecord(recPath)
+		if !ok || containerID == "" || rec.ID != containerID || rec.Container != d.Container {
+			return "", fmt.Errorf("%s is already paused by something else: not touching it", d.Container)
+		}
+		if err := docker.UnpauseContainer(ctx, d.Container); err != nil {
+			return "", fmt.Errorf("thawing %s: %w", d.Container, err)
+		}
+		_ = os.Remove(recPath)
+		state = "running"
+	}
+	if state == "running" {
 		if killSwitchSet() {
 			return "", fmt.Errorf("the kill switch is set: %s is not paused for a copy", d.Container)
 		}
+		if recPath != "" && containerID != "" {
+			if err := writePauseRecord(recPath, pauseRecord{Container: d.Container, ID: containerID, At: time.Now().UTC()}); err != nil {
+				return "", fmt.Errorf("recording pause for %s: %w", d.Container, err)
+			}
+		}
 		if err := docker.PauseContainer(ctx, d.Container); err != nil {
-			return "", fmt.Errorf("pausing %s: %w", d.Container, err)
+			return "", recoverFailedPause(ctx, docker, d.Container, containerID, recPath, err)
 		}
 		paused = true
-	case "paused":
-		return "", fmt.Errorf("%s is already paused by something else: not touching it", d.Container)
 	}
 	thaw := func() error {
 		if !paused {
@@ -506,6 +669,9 @@ func archiveTree(ctx context.Context, docker dockeract.API, d manifest.Data, dir
 		defer cancel()
 		if err := docker.UnpauseContainer(tctx, d.Container); err != nil {
 			return fmt.Errorf("thawing %s: %w", d.Container, err)
+		}
+		if recPath != "" {
+			_ = os.Remove(recPath)
 		}
 		return nil
 	}

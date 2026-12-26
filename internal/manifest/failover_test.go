@@ -465,3 +465,92 @@ func TestASecondBackup(t *testing.T) {
 		}
 	}
 }
+
+// failoverNote is the first Lint note about that field, "" when there is none.
+func failoverNote(m *Manifest, where string) string {
+	for _, n := range m.Lint() {
+		if strings.HasPrefix(n, where+": ") {
+			return n
+		}
+	}
+	return ""
+}
+
+// The host that judges a group has to be one of its backups, where the plans run: left to the rule, it can be a witness that is not, and no one would promote.
+func TestAJudgedGroupNeedsADeciderAmongItsBackups(t *testing.T) {
+	with := func(c string) *Manifest {
+		y := strings.Replace(fleet, "  prometheus: {", "  daedalus: {tailnet: 100.64.0.4, role: worker, public: 203.0.113.4}\n  prometheus: {", 1)
+		y = strings.Replace(y, "failover_groups:\n", "failover_groups:\n  c: {home: daedalus, marker: docker/failover/PROMOTED-C, "+c+"}\n", 1)
+		return parse(t, y+"dns: {targets: [{name: edge3.example.org, group: c}]}\n")
+	}
+	const check = `, check: {url: "https://git.example.org/"}`
+	const where = "failover_groups.c.decider"
+	for name, c := range map[string]struct{ group, fails, note string }{
+		"the witness is no backup":      {"backups: [prometheus]" + check, "heracles, the witness, would judge", ""},
+		"the backup is named":           {"backups: [prometheus], decider: prometheus" + check, "", ""},
+		"the witness is second":         {"backups: [prometheus, heracles]" + check, "", "before the first backup prometheus"},
+		"second, and the first named":   {"backups: [prometheus, heracles], decider: prometheus" + check, "", ""},
+		"second, and named itself":      {"backups: [prometheus, heracles], decider: heracles" + check, "", ""},
+		"the witness is first":          {"backups: [heracles, prometheus]" + check, "", ""},
+		"nobody judges a group with no": {"backups: [prometheus]", "", ""},
+		"a drill group":                 {"drill: true, backups: [prometheus]" + check, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := with(c.group)
+			err := m.Validate()
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if (c.fails == "" && strings.Contains(got, where)) || !strings.Contains(got, c.fails) {
+				t.Errorf("Validate: %v, want %q", err, c.fails)
+			}
+			if c.fails != "" {
+				return
+			}
+			if n := failoverNote(m, where); (n == "") != (c.note == "") || !strings.Contains(n, c.note) {
+				t.Errorf("Lint: %q, want %q", n, c.note)
+			}
+		})
+	}
+}
+
+// Every case in which a promotion would start a service without a current copy of its data is a note, with a way to say that it is meant.
+func TestAGroupServiceWithDataAndNoCopyIsANote(t *testing.T) {
+	const data = ", data: [{path: docker/memos/memos.db, kind: sqlite}]"
+	const on = ", replica: {mode: on, install: true, schedule: every 5m"
+	const field = "services.memos.replica"
+	for name, c := range map[string]struct{ extra, where, note string }{
+		"no data":              {"", field, ""},
+		"data that is not any": {", data: [{kind: none}]", field, ""},
+		"copied":               {data + on + "}", field, ""},
+		"no replica":           {data, field, "start it on heracles without a copy of its data: it has no replica block"},
+		"off":                  {data + ", replica: {mode: off, schedule: every 5m}", field, "installs nothing"},
+		"not installed":        {data + ", replica: {mode: on, schedule: every 5m}", field, "installs nothing"},
+		"copied elsewhere":     {data + on + ", to: [prometheus]}", field, "replica.to does not name heracles"},
+		"from another host":    {data + on + ", from: prometheus, to: [heracles]}", field + ".from", "prometheus is not the home of group a, atlas"},
+		"meant":                {data + ", standby_copy: none", field, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			y := strings.Replace(fleet, "memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: a}",
+				"memos: {compose: docker/memos, home: atlas, fallbacks: [heracles, prometheus], failover: a"+c.extra+"}", 1)
+			m := parse(t, y)
+			if err := m.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			if n := failoverNote(m, c.where); (n == "") != (c.note == "") || !strings.Contains(n, c.note) {
+				t.Errorf("Lint: %q, want %q", n, c.note)
+			}
+		})
+	}
+	for extra, want := range map[string]string{
+		", standby_copy: maybe":             `must be "none" or left out`,
+		data + on + "}, standby_copy: none": "keep one of them",
+		data + on + "}, standby_copy: \"\"": "",
+	} {
+		err := parse(t, strings.Replace(fleet, "fallbacks: [heracles], failover: a}\n  hub", "fallbacks: [heracles], failover: a"+extra+"}\n  hub", 1)).Validate()
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", extra, err, want)
+		}
+	}
+}

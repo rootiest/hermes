@@ -118,6 +118,28 @@ const DefaultCloudflareToken = ".config/hermes/cloudflare-token"
 // NoFailover is Service.Failover for a service deliberately left where it is: never adopted into a group, and no notice about it.
 const NoFailover = "none"
 
+// NoStandbyCopy is Service.StandbyCopy for a service whose data is deliberately not copied to its group's backups: a promotion starts it on what is there.
+const NoStandbyCopy = "none"
+
+// CopyMissing says why Hermes installs no copy of a service's data on that backup of its group, where a promotion would start it on whatever is there; ""
+// when it installs one, the service keeps no data, or its standby_copy says none is meant.
+func (m *Manifest) CopyMissing(id, backup string) string {
+	s := m.Services[id]
+	if s.StandbyCopy == NoStandbyCopy || !slices.ContainsFunc(s.Data, func(d Data) bool { return d.Kind != KindNone }) {
+		return ""
+	}
+	_, to := s.ReplicaHosts()
+	switch {
+	case s.Replica == nil:
+		return "it has no replica block"
+	case !s.Replica.Install: // needs mode: on
+		return "its replica installs nothing (install is not set)"
+	case !slices.Contains(to, backup):
+		return "its replica.to does not name " + backup
+	}
+	return ""
+}
+
 // Membership is how a service belongs to a failover group.
 type Membership struct {
 	Group string // "" when it is in none
@@ -225,6 +247,24 @@ func (m *Manifest) failoverNotes() []string {
 		case mb.Uncovered:
 			notes = append(notes, fmt.Sprintf("services.%s.failover: not set, and it has no copy on %s, so it would not come back if %s failed over; set failover: %s to leave it out",
 				id, m.FailoverGroups[mb.Candidate].Backups[0], m.Services[id].Home, NoFailover))
+		}
+	}
+	for _, name := range sortedKeys(m.FailoverGroups) {
+		g := m.FailoverGroups[name]
+		if d := m.Decider(name); g.Check != nil && !g.Drill && g.Decider == "" && len(g.Backups) > 0 && d != g.Backups[0] {
+			notes = append(notes, fmt.Sprintf("failover_groups.%s.decider: not set, so %s (the witness) judges the group first and promotes its own copy, before the first backup %s; set decider: to the one that is meant",
+				name, d, g.Backups[0]))
+		}
+		for _, id := range m.GroupServices(name) {
+			for _, b := range g.Backups {
+				if why := m.CopyMissing(id, b); why != "" {
+					notes = append(notes, fmt.Sprintf("services.%s.replica: group %s would start it on %s without a copy of its data: %s; set standby_copy: %s if that is meant",
+						id, name, b, why, NoStandbyCopy))
+				}
+			}
+			if from, _ := m.Services[id].ReplicaHosts(); from != "" && from != g.Home {
+				notes = append(notes, fmt.Sprintf("services.%s.replica.from: %s is not the home of group %s, %s: the backups' copies are of another host's data", id, from, name, g.Home))
+			}
 		}
 	}
 	return notes
@@ -394,6 +434,9 @@ func (m *Manifest) validateFailover(add func(string, string, ...any)) {
 		if len(g.Backups) > 1 && g.Marker == "" {
 			// the marker is how a backup says it holds the group, and a host's promoted_marker speaks for the one group it is the first backup of
 			add(where+".marker", "a group with a second backup needs a marker of its own (the same path on every backup): a host's promoted_marker speaks for one group only")
+		}
+		if d := m.Decider(name); g.Decider == "" && g.Check != nil && !g.Drill && d != "" && !slices.Contains(g.Backups, d) {
+			add(where+".decider", "is required: %s, the witness, would judge the group but is not one of its backups %v, where its plans run, so nothing would ever promote it", d, g.Backups)
 		}
 		if g.Decider != "" {
 			switch dh, ok := m.Hosts[g.Decider]; {

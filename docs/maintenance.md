@@ -116,6 +116,8 @@ sudo systemctl reboot
 - **A daemon that restarts on the same boot** (a deploy, `systemctl --user restart hermes`) does nothing: the host was not rebooted.
 - **By hand** it still works as before: `done` closes the window early (and the daemon stops waiting), `on` again extends it and keeps `--until-reboot`, and `on` with no
   window open starts a new one without it. `status` says whether it closes itself and whether the host has rebooted since (`--json`: `until_reboot`).
+- **A host that stops uncleanly** in its window (a reset, a forced reboot) sends no message about it ([heartbeat.md](heartbeat.md#after-an-unclean-stop)), with or without
+  `--until-reboot`. A window that Hermes opens itself to update services does not silence it.
 - The daemon needs the boot id to be readable; `on --until-reboot` on a machine where it is not exits 1 and opens nothing.
 
 ### A rolling reboot

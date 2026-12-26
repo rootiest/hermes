@@ -62,6 +62,8 @@ func runHAOS(ctx context.Context, m *manifest.Manifest, self, home string, o hao
 	if notifier != nil {
 		notifier.ActionsEnabled = false // a press is answered through the API, which this host does not serve
 	}
+	closeAlive := startAliveWatch(ctx, m, self, notifier)
+	defer closeAlive()
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {
 			if notifier == nil {

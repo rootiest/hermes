@@ -463,6 +463,8 @@ type Service struct {
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists
 	Watch              string              `yaml:"watch,omitempty"`                // "ignore": never reported as a problem
+	// StandbyCopy is NoStandbyCopy when a failover group's service is meant to have no installed copy of its Data on the backups (CopyMissing).
+	StandbyCopy string `yaml:"standby_copy,omitempty"`
 	// ComposeDiffers are the keys of the service's compose ("gitea.networks.hooks_net", "gitea.environment.X") a backup's may differ in from the
 	// home's: the backup needs them (docs/rollout/second-backup.md, "Compose drift"). check-standby warns of any other difference.
 	ComposeDiffers []string `yaml:"compose_differs,omitempty"`

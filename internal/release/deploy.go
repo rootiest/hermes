@@ -140,7 +140,7 @@ func (d *Deploy) call(ctx context.Context, timeout time.Duration, method, url st
 		switch {
 		case e.Error != "":
 		case resp.StatusCode == http.StatusNotFound:
-			e.Error = "its Hermes does not take releases this way (older, or its manifest has no release section): deploy it from the workstation once"
+			e.Error = "its Hermes does not take releases this way (older, or its manifest has no release section): deploy it with the hardware token once (make deploy TOKEN=1)"
 		default:
 			e.Error = resp.Status
 		}
@@ -293,7 +293,7 @@ func (d *Deploy) sort(in []staged) (ok []Target, replies map[string]StageReply, 
 			d.say("%s refuses the release: %v", s.t.Name, s.err)
 			refused = true
 		case i == 0:
-			d.say("the canary %s: %v (take another for this deploy: make deploy APPROVE=1 CANARY=<host>)", s.t.Name, s.err)
+			d.say("the canary %s: %v (take another for this deploy: make deploy CANARY=<host>)", s.t.Name, s.err)
 			refused = true
 		default:
 			d.say("%s is left out: %v", s.t.Name, s.err)
@@ -459,7 +459,7 @@ func (d *Deploy) ask(ctx context.Context, targets []Target, replies map[string]S
 		return nil, ErrNothingChanged
 	}
 	if link == "" {
-		d.say("no host serves the approval page; deploy with the hardware token instead (make deploy)")
+		d.say("no host serves the approval page; deploy with the hardware token instead (make deploy TOKEN=1)")
 		return nil, ErrNothingChanged
 	}
 	if got.unknown && !got.any() && len(got.missed) == 0 {

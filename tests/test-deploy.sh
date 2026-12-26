@@ -589,13 +589,13 @@ echo 1 > "$D/hosts/a1/down"
 out=$(deploy) && r=0 || r=$?
 check "deploy: a canary that cannot be reached stops the deploy" test "$r $(grep -c 'the canary h1 could not be reached' <<<"$out")" = "1 1"
 check "deploy: and no other host is touched" test ! -e "$D/hosts/a2" -a ! -e "$D/hosts/a3"
-check "deploy: the canary being the witness, it suggests no host by name" grep -q 'make deploy CANARY=<host>' <<<"$out"
+check "deploy: the canary being the witness, it suggests no host by name" grep -q 'make deploy TOKEN=1 CANARY=<host>' <<<"$out"
 
 rm -rf "$D/hosts"; mkdir -p "$D/hosts/a2"
 echo 1 > "$D/hosts/a2/down"
 out=$(deploy -c h2) && r=0 || r=$?
 check "deploy: -c takes another canary; one that cannot be reached stops the deploy" test "$r $(grep -c 'the canary h2 could not be reached' <<<"$out")" = "1 1"
-check "deploy: and the message suggests the witness as the canary instead" grep -q 'make deploy CANARY=h1' <<<"$out"
+check "deploy: and the message suggests the witness as the canary instead" grep -q 'make deploy TOKEN=1 CANARY=h1' <<<"$out"
 check "deploy: having touched no other host" test ! -e "$D/hosts/a1" -a ! -e "$D/hosts/a3"
 
 rm -rf "$D/hosts"
@@ -794,7 +794,7 @@ check "approve: -N takes others for this deploy" test "$r $(asks_by)" = "0 ntfy,
 out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -N pigeon -n -m "$D/fleet-n.yaml") && r=0 || r=$?
 check "approve: one the manifest does not have is refused, with the ones it has" test "$r $(grep -c 'channels are: email, ntfy (or all)' <<<"$out")" = "1 1"
 out=$(deploy -N email -n) && r=0 || r=$?
-check "approve: -N without -a is a usage error" test "$r $(grep -c 'needs APPROVE=1' <<<"$out")" = "2 1"
+check "approve: -N without -a is a usage error" test "$r $(grep -c 'goes with a deploy approved with a passkey' <<<"$out")" = "2 1"
 cat > "$D/hermes-args" <<EOF
 #!/bin/sh
 [ "\$1 \$2" != "release deploy" ] || { for a in "\$@"; do printf '[%s]' "\$a"; done > "$D/args.log"; exit 0; }
@@ -806,7 +806,13 @@ check "approve: without -N nothing is passed on about channels" test "$(grep -c 
 HERMES_BIN=$D/hermes-args deploy -a -M -n -N "email app" -m "$D/fleet-n.yaml" >/dev/null || true
 check "approve: and with it the names go on as given" grep -qF '[--notify][email app]' "$D/args.log"
 check "approve: make deploy passes NOTIFY= on, and only when it is given" \
-  test "$(make -n deploy APPROVE=1 NOTIFY="email app" | grep -c -- '-a -N "email app"') $(make -n deploy APPROVE=1 NOTIFY= | grep -c -- '-N')" = "1 0"
+  test "$(make -n deploy NOTIFY="email app" | grep -c -- '-a -N "email app"') $(make -n deploy NOTIFY= | grep -c -- '-N')" = "1 0"
+asks() { make -n deploy "$@" 2>/dev/null | grep -c -- 'deploy.sh .*-a' || true; }
+check "make deploy: a passkey is the default, and APPROVE=1 says the same" test "$(asks) $(asks APPROVE=1) $(asks MANIFEST_ONLY=1 HOSTS=h1)" = "1 1 1"
+check "make deploy: TOKEN=1, SIGN_KEY= and AS_OWNER=1 take the hardware token" \
+  test "$(asks TOKEN=1) $(asks SIGN_KEY=/k) $(asks AS_OWNER=1) $(make -n deploy SIGN_KEY=/k | grep -c -- '-k /k')" = "0 0 0 1"
+check "make deploy: a TOKEN in the environment is not taken for it" test "$(TOKEN=secret asks)" = 1
+check "make deploy: both at once is refused" test "$(make -n deploy APPROVE=1 TOKEN=1 2>&1 | grep -c 'choose one')" = 1
 
 # Stopped, it takes the release back from the hosts: a signal to deploy.sh alone reaches `hermes release deploy`, and a closed terminal ends that as Ctrl-C does.
 mkdir -p "$D/hang"

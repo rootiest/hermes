@@ -10,14 +10,15 @@
 #                 when missing; never shipped).
 #   -m MANIFEST   ship this manifest file as it is (default: $HERMES_MANIFEST, else manifest/manifest.yaml of rootiest-infra's origin/main)
 #   -w            build Hermes from this working tree (default: from origin/main, whatever is checked out here)
-#   -a            ask for approval with a passkey, from a phone (make deploy APPROVE=1, docs/passkey-deploys.md): no hardware token here and no SSH.
+#   -a            ask for approval with a passkey, from a phone (docs/passkey-deploys.md): no hardware token here and no SSH.
+#                 `make deploy` gives this, unless it is told TOKEN=1 (or SIGN_KEY= or AS_OWNER=1).
 #                 The release goes to the hosts over Hermes's API, signed with this workstation's release key, and they install it once the owner
 #                 has approved it on the page. It is tried once: a host that does not answer needs another deploy.
-#   -N LIST       with -a: ask, and say how it ended, on these channels of the manifest's release.channels (make deploy APPROVE=1 NOTIFY="email app"),
+#   -N LIST       with -a: ask, and say how it ended, on these channels of the manifest's release.channels (make deploy NOTIFY="email app"),
 #                 instead of its release.notify. Commas or spaces separate the names; all is every channel.
 #   -k KEY        the SSH key (a FIDO2 key: one touch) that signs the manifest for this deploy (default: $HERMES_SIGN_KEY, else found: below).
 #                 A host that pins owner keys installs only a manifest one of them signed.
-#   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy CANARY=...)
+#   -c HOST       the canary for this deploy, in place of the first host: it goes first and the rest keep their order (make deploy TOKEN=1 CANARY=...)
 #   -o            log in with the owner's keys (the hardware token and the post-quantum key) over one connection per host that this deploy
 #                 opens and closes: one touch per host, and no connection outlives the deploy (make deploy AS_OWNER=1). An agent session
 #                 (ROOTIEST_AGENT set) does this without -o, unless $HERMES_DEPLOY_USER is set: the hosts refuse its own keys for rootiest.
@@ -89,12 +90,12 @@ while getopts "Mm:waN:k:c:onh" opt; do
     o) AS_OWNER=1 ;;
     n) DRY=1 ;;
     h) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
-    *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
 if [ ${#notify[@]} -gt 0 ] && [ "$APPROVE" != 1 ]; then
-  echo "deploy: NOTIFY= (-N) names where the owner is asked to approve, so it needs APPROVE=1 (-a)" >&2
+  echo "deploy: NOTIFY= (-N) names where the owner is asked to approve, so it goes with a deploy approved with a passkey (-a): leave out TOKEN=1, SIGN_KEY= and AS_OWNER=1" >&2
   exit 2
 fi
 
@@ -398,7 +399,7 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
         refused+=("$h")
         ;;
       "check none"*)
-        echo "   $h: no Hermes is installed there, so it has nothing to take the manifest up: deploy Hermes there (make deploy HOSTS=$h)" >&2
+        echo "   $h: no Hermes is installed there, so it has nothing to take the manifest up: deploy Hermes there (make deploy TOKEN=1 HOSTS=$h)" >&2
         refused+=("$h")
         ;;
       *) echo "   $h: could not be asked (unreachable?); it checks the manifest when it installs it" >&2 ;;
@@ -406,13 +407,13 @@ if [ "$MANIFEST_ONLY" = 1 ]; then
   done
   if [ ${#refused[@]} -gt 0 ]; then
     echo "deploy: ${refused[*]} would not take this manifest with the Hermes they run; nothing was signed or changed." \
-      "Deploy Hermes with it instead (make deploy, without MANIFEST_ONLY)" >&2
+      "Deploy Hermes with it instead (make deploy TOKEN=1, without MANIFEST_ONLY)" >&2
     exit 1
   fi
   if [ ${#older[@]} -gt 0 ] && [ -n "$RELEASE_KEY" ]; then
     if [ "$pins_release" = 1 ]; then
       echo "deploy: ${want[0]} pins a release key, and the Hermes on ${older[*]} cannot read its signature; nothing was signed or changed." \
-        "Deploy Hermes there first (make deploy, without MANIFEST_ONLY)" >&2
+        "Deploy Hermes there first (make deploy TOKEN=1, without MANIFEST_ONLY)" >&2
       exit 1
     fi
     echo "deploy: signing the manifest alone, without the release key: the Hermes on ${older[*]} cannot read a release's signature"
@@ -554,7 +555,7 @@ witness=""   # the other canary to suggest: the manifest's witness, when this de
 for h in "${want[@]:1}"; do
   [ "$(printf '%s\n' "$table" | awk -F'\t' -v h="$h" '$1 == h { print $4 }')" = witness ] && { witness=$h; break; }
 done
-other="make deploy CANARY=${witness:-<host>}"
+other="make deploy TOKEN=1 CANARY=${witness:-<host>}"
 for _ in 1 2 3; do
   echo "== $canary (canary)"
   if unlisted "$canary"; then echo "   warning: $canary is not listed in the manifest's deploy_order"; fi

@@ -62,7 +62,7 @@ The add-on has no access to Docker or the Supervisor API, and asks for none.
 
 ## Deploying
 
-`make deploy` takes a `haos` host with the others. For such a host it:
+`make deploy TOKEN=1` takes a `haos` host with the others. For such a host it:
 
 - builds a second binary for `$HERMES_HAOS_ARCH` (default `arm64`)
 - logs in as `$HERMES_HAOS_USER` (default `root`): the SSH add-on, where `/addons`, `/addon_configs` and the `ha` CLI are
@@ -83,8 +83,8 @@ The add-on has no access to Docker or the Supervisor API, and asks for none.
 If any of that fails, it puts back the add-on folder, the manifest pair and the version the Supervisor ran. A manifest-only deploy (`-M`) changes
 only the manifest pair and restarts the add-on. It does nothing when the add-on already runs that manifest.
 
-A deploy approved with a passkey (`make deploy APPROVE=1`, [passkey-deploys.md](passkey-deploys.md)) skips a `haos` host and says so: the add-on serves no
-API to send a release to, and cannot replace itself. Deploy it from the workstation, with the hardware token.
+A deploy approved with a passkey (`make deploy`, [passkey-deploys.md](passkey-deploys.md)) skips a `haos` host and says so: the add-on serves no
+API to send a release to, and cannot replace itself. Deploy it with the hardware token: `make deploy TOKEN=1 HOSTS=talos`.
 
 `make pin` pins owner keys in the add-on's home the same way, restarting the add-on through the Supervisor.
 
@@ -95,4 +95,4 @@ Once per host, before its first deploy:
 1. Install the **Advanced SSH & Web Terminal** add-on, which gives `root` a shell with `/addons`, `/addon_configs` and the `ha` CLI. Authorize the
    workstation's key there, and add an SSH alias for the host (`ssh: [talos]` in the manifest).
 2. Give the host its broker user and secrets as on any host: `notify-secrets.yaml` goes in `/addon_configs/local_hermes/.config/hermes/`.
-3. Add the host to the manifest (`role: standalone`, `platform: haos`, `heartbeat_port`) and deploy. Then run `make pin HOSTS=<host>`.
+3. Add the host to the manifest (`role: standalone`, `platform: haos`, `heartbeat_port`) and deploy (`make deploy TOKEN=1`). Then run `make pin HOSTS=<host>`.

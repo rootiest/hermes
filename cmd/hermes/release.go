@@ -41,7 +41,7 @@ const releaseUsage = `usage:
   hermes release sign --key SSHKEY [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--out FILE] MANIFEST
         sign a release at the workstation, with the owner's SSH key (a hardware token asks for a touch) and the release key; no --binary: the manifest only
   hermes release deploy --manifest FILE [--release-key FILE] [--version V --binary OS/ARCH=FILE ...] [--repo DIR] [--source TEXT ...] [--notify LIST] HOST ...
-        send a release to the hosts, ask the owner to approve it with a passkey, and install it, the first host alone first (make deploy APPROVE=1).
+        send a release to the hosts, ask the owner to approve it with a passkey, and install it, the first host alone first (make deploy).
         --notify asks on these channels of the manifest (release.channels) instead of its usual ones, and says there how it ended: email,app or all
   hermes release unpack --host NAME STAGE
         write the installer inside this binary into a stage (a host runs this on a release that was approved)
@@ -370,7 +370,7 @@ func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout
 		return nil, nil, err
 	}
 	if m.Release == nil {
-		return nil, nil, errors.New("the manifest has no release section, so no host takes a release this way (docs/passkey-deploys.md)")
+		return nil, nil, errors.New("the manifest has no release section, so no host takes a release this way: use the hardware token (make deploy TOKEN=1, docs/passkey-deploys.md)")
 	}
 	bins, err := binaries(binList)
 	if err != nil {
@@ -396,7 +396,7 @@ func newDeploy(manifestPath, relKey, ver string, binList, hosts []string, stdout
 		case !ok:
 			return nil, nil, fmt.Errorf("%s is not a host in the manifest", h)
 		case !host.ServesAPI():
-			d.Skipped = append(d.Skipped, h+": a Home Assistant OS host needs a deploy from the workstation (docs/haos.md)")
+			d.Skipped = append(d.Skipped, h+": a Home Assistant OS host needs a deploy with the hardware token (make deploy TOKEN=1 HOSTS="+h+", docs/haos.md)")
 			fmt.Fprintf(stdout, "deploy: %s\n", d.Skipped[len(d.Skipped)-1])
 		default:
 			d.Targets = append(d.Targets, target(h))

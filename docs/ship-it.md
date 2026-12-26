@@ -63,7 +63,7 @@ name; anything left out uses that step's defaults.
 ## deploy-it
 Deploying installs the merged Hermes on every host with `make deploy` (`docs/deploy.md` is the
 reference). Always ask before deploying: it restarts Hermes on every host, and it needs the
-owner at the workstation to touch the signing key.
+owner to approve it with a passkey, on a phone or in any browser.
 
 **Nothing to deploy** when the merge changed only `docs/`, `tests/`, `ci/`, `.github/` or
 Markdown files. Files under `deploy/` that are not part of the Hermes install (`restic/`,
@@ -75,7 +75,12 @@ their docs. When one changed, say so and ask before doing anything with it.
    and never touches either checkout, so the branch you are on does not matter. Don't use
    `LOCAL=1` or `MANIFEST=` unless the user asks for them.
 2. **Plan:** `make deploy DRY=1`. Show the two commits it would ship and the host order.
-3. **Deploy:** `make deploy`: it finds the signing key itself (the inserted YubiKey, else the
+3. **Deploy:** `make deploy` sends the release to the hosts and asks the owner. The request reaches
+   their phone within seconds and lasts 10 minutes, so ask first, and give them the digest it
+   prints to compare. The canary goes first; each host is tried once, and one that was left out or
+   failed needs a new deploy. A Home Assistant OS host is skipped: say so.
+   **With the hardware token**, when the user asks for it or the passkey way is not available:
+   `make deploy TOKEN=1`. It finds the signing key itself (the inserted YubiKey, else the
    first pinned key file that signs; [deploy.md](deploy.md)). Add `SIGN_KEY=<key>` only for a key
    the user names, and expect `HERMES_SIGN_KEY`, when set, to win. Tell the user to touch the
    key when it asks: it signs once, before any host changes. Run it in the background and follow
@@ -83,10 +88,10 @@ their docs. When one changed, say so and ask before doing anything with it.
    (up to 15 minutes) until every host has the release. To stop early, interrupt it; running the
    same command again is safe and finishes the rest. When the user runs it themselves (the key
    may want a PIN), give it as one line chained with `&&`, which fish, zsh and bash all accept:
-   `cd ~/projects/hermes && make deploy`.
+   `cd ~/projects/hermes && make deploy TOKEN=1`.
 4. **Verify:** each host prints `install: <version> is running` and
    `install: manifest <hash> is in place`, all with the same version and hash. Report hosts by
-   nickname.
+   nickname. (A passkey deploy prints the same lines, from each host's install log.)
    After a full deploy (not `MANIFEST_ONLY`) it also prints
    `deploy: this workstation's hermes (~/.local/bin/hermes): <old> -> <version>`; check that
    `hermes version` here now reports the version the hosts run.

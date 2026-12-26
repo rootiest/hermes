@@ -343,9 +343,9 @@ Layout: `cmd/hermes/` (the subcommands, standard `flag`, no CLI framework), `int
 
 **Deploy.** Hermes runs as a systemd **user** service with lingering enabled once per host, so nothing after the first install needs sudo.
 Releases live in `~/.local/share/hermes/` (a `current` symlink swapped atomically, and `previous`), the manifest in `~/.config/hermes/`.
-`make deploy` builds, checks the manifest, has the owner sign it (one touch of a FIDO2 key) and installs host by host in the manifest's
+`make deploy` builds, checks the manifest, has the owner approve it (a passkey from any browser, or one touch of a FIDO2 key at the workstation) and installs host by host in the manifest's
 `deploy_order`, canary first: each host verifies the checksum and the signature, restarts, waits for its health check to report the new version
-and rolls back by itself on failure. It ships `origin/main` of both repositories unless told otherwise, works with Gitea down, and is never needed
+and rolls back by itself on failure. It ships `origin/main` of both repositories unless told otherwise, works with Gitea down (with `TOKEN=1` it needs only the workstation and SSH), and is never needed
 for failover. The manifest is pushed with the binary, so a host never needs Gitea or the network to know its own configuration. There is no
 self-update and no deploy from CI ([deploy.md](deploy.md)).
 

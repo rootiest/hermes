@@ -1,8 +1,8 @@
 # Approving a deploy with a passkey
 
-`make deploy APPROVE=1` runs on the workstation with nobody there. It sends the release to the hosts, asks the owner (on the manifest's usual channels, or
+`make deploy` runs on the workstation with nobody there. It sends the release to the hosts, asks the owner (on the manifest's usual channels, or
 [wherever the deploy says](#where-the-owner-is-asked-and-told)), and the hosts install it once a passkey has approved exactly that release (hermes #369).
-It uses no SSH and no hardware token at the workstation. The deploy signed with the hardware token ([deploy.md](deploy.md)) stays as it is and needs none
+It uses no SSH and no hardware token at the workstation. The deploy signed with the hardware token (`make deploy TOKEN=1`, [deploy.md](deploy.md)) needs none
 of this: not the page, the notification or RootiestID.
 
 ## Two signatures
@@ -54,7 +54,7 @@ The installed manifest's `.sig` is the statement with both signatures, and the d
 
 ## A deploy, step by step
 
-1. `make deploy APPROVE=1` builds and checks as usual, then sends the release to every host at once. A host that refuses it (nothing pinned, an older
+1. `make deploy` builds and checks as usual, then sends the release to every host at once. A host that refuses it (nothing pinned, an older
    Hermes, a manifest it cannot read) ends the deploy before anybody is asked. So does a canary that does not answer. Another host that does not answer is
    left out, and the page says so.
 2. The owner gets a notification with a link, on each of the deploy's [channels](#where-the-owner-is-asked-and-told). The page shows where the release
@@ -68,11 +68,11 @@ The installed manifest's `.sig` is the statement with both signatures, and the d
    too.
 
 A deploy that is rejected, expires or is interrupted (Ctrl-C, a closed terminal, a signal to `make`) before the canary starts leaves every host as it was. An approval is tried once: a host that was
-left out or failed needs a new deploy. `DRY=1`, `HOSTS=`, `CANARY=`, `MANIFEST_ONLY=1`, `MANIFEST=` and `LOCAL=1` work as they do without `APPROVE=1`, and
+left out or failed needs a new deploy. `DRY=1`, `HOSTS=`, `CANARY=`, `MANIFEST_ONLY=1`, `MANIFEST=` and `LOCAL=1` work as they do with `TOKEN=1`, and
 the page says so when what ships is not `origin/main`.
 
-A Home Assistant OS host (Talos) is skipped, with a note: its add-on serves no API and cannot replace itself. Deploy it from the workstation
-([haos.md](haos.md)).
+A Home Assistant OS host (Talos) is skipped, with a note: its add-on serves no API and cannot replace itself. Deploy it with the hardware token:
+`make deploy TOKEN=1 HOSTS=talos` ([haos.md](haos.md)).
 
 ## Where the owner is asked, and told
 
@@ -80,13 +80,13 @@ The manifest names the channels a deploy can use (`release.channels`, [manifest.
 and the ones it uses when it is told nothing (`release.notify`). `NOTIFY=` picks others for one deploy:
 
 ```sh
-make deploy APPROVE=1                        # release.notify, such as the status app
-make deploy APPROVE=1 NOTIFY=ntfy            # this one only
-make deploy APPROVE=1 NOTIFY="email app"     # these (commas work too)
-make deploy APPROVE=1 NOTIFY=all             # every channel of the manifest
+make deploy                        # release.notify, such as the status app
+make deploy NOTIFY=ntfy            # this one only
+make deploy NOTIFY="email app"     # these (commas work too)
+make deploy NOTIFY=all             # every channel of the manifest
 ```
 
-A name the manifest does not have is refused before anything is sent, and `NOTIFY=` without `APPROVE=1` is a mistake the deploy stops at. `DRY=1` prints
+A name the manifest does not have is refused before anything is sent, and `NOTIFY=` with `TOKEN=1` is a mistake the deploy stops at. `DRY=1` prints
 the channels it would use.
 
 - The page's host sends on every channel at once, each by its own route. One that takes it is enough. The other page host is asked only for the channels
@@ -139,7 +139,7 @@ Every host must run a Hermes that knows these keys **before** they are pinned: a
 2. Add the `release` section to the manifest ([manifest.md](manifest.md#release)), and give the page its name: a DNS record and a reverse proxy route to
    port 8422 of the hosts in `release.hosts`, over HTTPS, behind a login. The proxy must pass the `Host` header on unchanged. Name the channels there too
    (`release.channels` and `release.notify`), or leave them out to be told by severity.
-3. Deploy once with the hardware token. From then on that deploy signs the whole release with both the token and the release key, with the same touches.
+3. Deploy once with the hardware token (`make deploy TOKEN=1`). From then on that deploy signs the whole release with both the token and the release key, with the same touches.
 4. Open `https://<release.site>/passkey` in Chrome (Firefox cannot make an ML-DSA-87 passkey yet, though it approves with one), make the passkey, and save
    the line it shows as `~/.config/hermes/passkey-phone.pub` on the workstation.
 5. Pin all of them. The list is the whole set:
@@ -148,7 +148,7 @@ Every host must run a Hermes that knows these keys **before** they are pinned: a
    make pin OWNER_KEYS="~/.ssh/id_ed25519_sk_<token>.pub ~/.ssh/id_ed25519_sk_<backup>.pub ~/.config/hermes/release.key.pub ~/.config/hermes/passkey-phone.pub"
    ```
 
-6. Try it: `make deploy APPROVE=1` and **reject** it, then approve one. An approval that works proves that the pinned passkey is the one on your key.
+6. Try it: `make deploy` and **reject** it, then approve one. An approval that works proves that the pinned passkey is the one on your key.
 
 `owner.keys` holds up to seven owner keys, SSH keys and passkeys together, of which at least one is an SSH key, and up to two release keys. A passkey needs a
 release key beside it. `hermes release keys` lists what a host pins.
@@ -180,8 +180,8 @@ hardware token, in this order:
 
 1. Take the `release` section out of the manifest and deploy it, with the Hermes in use.
 2. `make pin` with the SSH keys alone.
-3. `make deploy MANIFEST_ONLY=1 HERMES_RELEASE_KEY=/nonexistent`: the hosts then hold a manifest signed alone, as before, which the older Hermes can read.
-4. Deploy the older Hermes from a checkout of it: `make deploy LOCAL=1`.
+3. `make deploy TOKEN=1 MANIFEST_ONLY=1 HERMES_RELEASE_KEY=/nonexistent`: the hosts then hold a manifest signed alone, as before, which the older Hermes can read.
+4. Deploy the older Hermes from a checkout of it: `make deploy TOKEN=1 LOCAL=1`, or `make deploy LOCAL=1` in a checkout from before `TOKEN=1`.
 
 Moving the `current` link back by hand ([deploy.md](deploy.md#operating-it)) does not work across this: the older Hermes would not start.
 

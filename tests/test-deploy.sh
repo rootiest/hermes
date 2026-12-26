@@ -589,13 +589,13 @@ echo 1 > "$D/hosts/a1/down"
 out=$(deploy) && r=0 || r=$?
 check "deploy: a canary that cannot be reached stops the deploy" test "$r $(grep -c 'the canary h1 could not be reached' <<<"$out")" = "1 1"
 check "deploy: and no other host is touched" test ! -e "$D/hosts/a2" -a ! -e "$D/hosts/a3"
-check "deploy: the canary being the witness, it suggests no host by name" grep -q 'make deploy CANARY=<host>' <<<"$out"
+check "deploy: the canary being the witness, it suggests no host by name" grep -q 'make deploy TOKEN=1 CANARY=<host>' <<<"$out"
 
 rm -rf "$D/hosts"; mkdir -p "$D/hosts/a2"
 echo 1 > "$D/hosts/a2/down"
 out=$(deploy -c h2) && r=0 || r=$?
 check "deploy: -c takes another canary; one that cannot be reached stops the deploy" test "$r $(grep -c 'the canary h2 could not be reached' <<<"$out")" = "1 1"
-check "deploy: and the message suggests the witness as the canary instead" grep -q 'make deploy CANARY=h1' <<<"$out"
+check "deploy: and the message suggests the witness as the canary instead" grep -q 'make deploy TOKEN=1 CANARY=h1' <<<"$out"
 check "deploy: having touched no other host" test ! -e "$D/hosts/a1" -a ! -e "$D/hosts/a3"
 
 rm -rf "$D/hosts"
@@ -794,7 +794,7 @@ check "approve: -N takes others for this deploy" test "$r $(asks_by)" = "0 ntfy,
 out=$(HERMES_RELEASE_KEY=$D/release.key deploy -a -N pigeon -n -m "$D/fleet-n.yaml") && r=0 || r=$?
 check "approve: one the manifest does not have is refused, with the ones it has" test "$r $(grep -c 'channels are: email, ntfy (or all)' <<<"$out")" = "1 1"
 out=$(deploy -N email -n) && r=0 || r=$?
-check "approve: -N without -a is a usage error" test "$r $(grep -c 'needs APPROVE=1' <<<"$out")" = "2 1"
+check "approve: -N without -a is a usage error" test "$r $(grep -c 'goes with a deploy approved with a passkey' <<<"$out")" = "2 1"
 cat > "$D/hermes-args" <<EOF
 #!/bin/sh
 [ "\$1 \$2" != "release deploy" ] || { for a in "\$@"; do printf '[%s]' "\$a"; done > "$D/args.log"; exit 0; }
@@ -806,7 +806,13 @@ check "approve: without -N nothing is passed on about channels" test "$(grep -c 
 HERMES_BIN=$D/hermes-args deploy -a -M -n -N "email app" -m "$D/fleet-n.yaml" >/dev/null || true
 check "approve: and with it the names go on as given" grep -qF '[--notify][email app]' "$D/args.log"
 check "approve: make deploy passes NOTIFY= on, and only when it is given" \
-  test "$(make -n deploy APPROVE=1 NOTIFY="email app" | grep -c -- '-a -N "email app"') $(make -n deploy APPROVE=1 NOTIFY= | grep -c -- '-N')" = "1 0"
+  test "$(make -n deploy NOTIFY="email app" | grep -c -- '-a -N "email app"') $(make -n deploy NOTIFY= | grep -c -- '-N')" = "1 0"
+asks() { make -n deploy "$@" 2>/dev/null | grep -c -- 'deploy.sh .*-a' || true; }
+check "make deploy: a passkey is the default, and APPROVE=1 says the same" test "$(asks) $(asks APPROVE=1) $(asks MANIFEST_ONLY=1 HOSTS=h1)" = "1 1 1"
+check "make deploy: TOKEN=1, SIGN_KEY= and AS_OWNER=1 take the hardware token" \
+  test "$(asks TOKEN=1) $(asks SIGN_KEY=/k) $(asks AS_OWNER=1) $(make -n deploy SIGN_KEY=/k | grep -c -- '-k /k')" = "0 0 0 1"
+check "make deploy: a TOKEN in the environment is not taken for it" test "$(TOKEN=secret asks)" = 1
+check "make deploy: both at once is refused" test "$(make -n deploy APPROVE=1 TOKEN=1 2>&1 | grep -c 'choose one')" = 1
 
 # Stopped, it takes the release back from the hosts: a signal to deploy.sh alone reaches `hermes release deploy`, and a closed terminal ends that as Ctrl-C does.
 mkdir -p "$D/hang"
@@ -817,13 +823,20 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 )
 
 func main() {
 	f, _ := os.OpenFile(os.Args[1], os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	panic(http.ListenAndServe("127.0.0.77:8421", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // any free port: another run of this test may be going on
+	if err != nil {
+		panic(err)
+	}
+	_ = os.WriteFile(os.Args[1]+".addr.new", []byte(ln.Addr().String()), 0o600)
+	_ = os.Rename(os.Args[1]+".addr.new", os.Args[1]+".addr")
+	panic(http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(f, r.Method)
 		if r.Method == http.MethodPost {
 			_, _ = io.Copy(io.Discard, r.Body)
@@ -835,22 +848,26 @@ EOF
 go build -o "$D/hang/hang" "$D/hang/main.go"
 "$D/hang/hang" "$D/hang/log" 2>/dev/null &
 hang=$!
+trap 'kill "$hang" 2>/dev/null || true; rm -rf "$T"' EXIT # a run that is cut off leaves no server behind
+for _ in $(seq 100); do [ -s "$D/hang/log.addr" ] && break; sleep 0.1; done
+proxy=http://$(cat "$D/hang/log.addr")
 printf 'version: 1\nhosts:\n  h1: {tailnet: 100.64.0.77, role: witness, ssh: [a1]}\ndevices:\n  desk: {tailnet: 100.64.0.9}\nservices: {}\n%s\n' \
   'release: {site: hermes.example.org, hosts: [h1], from: [desk]}' > "$D/fleet-h.yaml"
 # a tailnet address is not on this machine: the requests to it reach the server above as their proxy
 asked() { for _ in $(seq 300); do grep -q "$1" "$D/hang/log" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
-HTTP_PROXY=http://127.0.0.77:8421 HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
+HTTP_PROXY=$proxy HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
 pid=$!
 asked POST && kill -TERM "$pid"
 wait "$pid" && r=0 || r=$?
 check "approve: stopped by a signal, it takes the release back and fails" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
 : > "$D/hang/log"
-HTTP_PROXY=http://127.0.0.77:8421 bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
+HTTP_PROXY=$proxy bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
 pid=$!
 asked POST && kill -HUP "$pid"
 wait "$pid" && r=0 || r=$?
 check "approve: so does a closed terminal" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
 kill "$hang" 2>/dev/null || true
+trap 'rm -rf "$T"' EXIT
 
 # Without $HERMES_YK_KEY, the pinned yk-key asks gpg for the inserted card and looks it up in its database.
 mkdir -p "$D/gpgbin"

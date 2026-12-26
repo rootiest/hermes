@@ -19,17 +19,28 @@ A Home Assistant OS host (`platform: haos`, Talos) runs Hermes as an add-on inst
 From a checkout of `hermes` with `rootiest-infra` next to it (any branch: what ships is `origin/main`, see below):
 
 ```sh
-make deploy                       # every host in the manifest, in deploy_order, canary first, until every host has it
+make deploy                       # every host in the manifest, in deploy_order, canary first; the owner approves it from a phone with a passkey
 make deploy HOSTS="prometheus"    # just those hosts, in the order named (the first one named is the canary)
 make deploy CANARY=heracles       # that host as the canary for this deploy (the rest keep their order): when the usual canary is down
 make deploy DRY=1                 # build, check the manifest, print the plan, change nothing
 make deploy MANIFEST=/path/to/manifest.yaml   # ship this file as it is instead of rootiest-infra's origin/main
 make deploy LOCAL=1               # build Hermes from this working tree instead of origin/main
-make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # sign with this key (one touch); or set $HERMES_SIGN_KEY; or leave both out: it finds the key
 make deploy MANIFEST_ONLY=1       # only the manifest, to the Hermes each host already runs: no build, no new release (below)
-make deploy APPROVE=1             # nobody at the workstation: the owner approves it from a phone with a passkey (passkey-deploys.md)
-make deploy APPROVE=1 NOTIFY="email app"   # ask, and say how it ended, on these channels of the manifest instead of its usual ones (all: every one)
+make deploy NOTIFY="email app"    # ask, and say how it ended, on these channels of the manifest instead of its usual ones (all: every one)
+make deploy TOKEN=1               # with the hardware token at the workstation, over SSH, until every host has it
+make deploy SIGN_KEY=~/.ssh/id_ed25519_sk_<token>   # the same, signed with this key (one touch); without it, $HERMES_SIGN_KEY or a key it finds
 ```
+
+**Two ways to approve.** `make deploy` asks for a passkey, on a phone or anywhere else with a browser: nobody has to be at the workstation, and no SSH is
+used. [passkey-deploys.md](passkey-deploys.md) describes it. `TOKEN=1` signs with the hardware token at the workstation and installs over SSH, which is
+what the rest of this page describes. `SIGN_KEY=` and `AS_OWNER=1` belong to that way and choose it by themselves. It is needed:
+
+- before and after pinning other owner keys ([passkey-deploys.md](passkey-deploys.md#runbooks))
+- for a first install, and for a Home Assistant OS host ([haos.md](haos.md))
+- when the approval page, the login in front of it or the passkey is not available
+
+`APPROVE=1` still works and says the default out loud. `deploy/deploy.sh`, run by itself, uses the hardware token unless it is given `-a`. A passkey
+deploy tries each host once; the rounds described below are the hardware token's.
 
 **Order.** A full deploy takes the hosts in the manifest's `deploy_order`, and the first one is the canary. Hosts the list leaves out come after the
 listed ones, by name, and the deploy still installs them, with a warning in the plan and above each one's install, so that the list can be kept
@@ -40,7 +51,7 @@ Every host is reached as `rootiest` (`$HERMES_DEPLOY_USER`), whatever `~/.ssh/co
 `restic/install.sh` do the same.
 
 From an agent session (`ROOTIEST_AGENT` set), `~/.ssh/config` offers only the agent's keys, and the hosts do not take them for `rootiest`.
-So a deploy started there runs its ssh and scp without that flag, and they log in with the owner's keys: the hardware token and
+So a `TOKEN=1` deploy started there runs its ssh and scp without that flag, and they log in with the owner's keys: the hardware token and
 the post-quantum key. Each host gets one connection of the deploy's own, in a private directory under `$XDG_RUNTIME_DIR`, closed when the deploy
 ends. The token asks for one touch to sign and one per host, each announced in the output (`touch the key if it asks`), and no connection is
 left open for anything else to use. One that sits unused for ten minutes closes by itself, so a deploy that is killed leaves none behind for
@@ -104,7 +115,7 @@ status in the stage, and `deploy.sh` follows it there.
 install cannot be started, or that **refuses** the release (rolled back after a failed check, or its manifest refused) stops the deploy: a refusal
 is a bad build or manifest, and an unreachable canary has not tested anything. A slow install is followed for up to three rounds of polling (about
 fifteen minutes) and never started twice; one still running after that stops the deploy too, and running the same command again follows it. The
-message names another canary for this deploy, `make deploy CANARY=<host>`: the manifest's witness (Heracles), unless it is the canary or not
+message names another canary for this deploy, `make deploy TOKEN=1 CANARY=<host>`: the manifest's witness (Heracles), unless it is the canary or not
 among the hosts being deployed. Iolaus being down does not then block a deploy, and a release only reaches Heracles first when you say so.
 
 **After the canary, the deploy keeps going until every host has the release.** A host it cannot reach, whose install does not finish within
@@ -132,7 +143,7 @@ Most manifest changes are a line of config (an icon target, a job, a note) for a
    host with no Hermes installed, stops the deploy with nothing signed or changed and names the host: deploy Hermes with that manifest instead
    (`make deploy`). A host it cannot reach is checked again by its own installer when it is reached. `DRY=1` asks every host too, and leaves nothing
    behind.
-3. It signs once (one touch) and goes host by host, canary first, with the same rounds, retries and refusal rules as a full deploy. Each host gets
+3. It signs once (one touch; with a passkey, the owner approves it) and goes host by host, canary first, with the same rounds, retries and refusal rules as a full deploy. Each host gets
    only the manifest, its signature, `install-on-host.sh` and `run-install.sh`; its installer runs with `MANIFEST_ONLY=1`: it checks the manifest with the
    running release and the owner's signature exactly as a full install does, installs the pair (the old one kept as `.bak`), restarts Hermes and waits
    for `/healthz` to report the same version **and the new manifest**, then for the heartbeat pages. If any of that fails, the `.bak` pair goes back

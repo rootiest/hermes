@@ -63,7 +63,8 @@ With the switch on, a key is rotated as always ([Runbooks](#runbooks)): every ho
 
 ## The signed manifest
 
-- **Signing.** `make deploy` signs the manifest once per deploy, with `SIGN_KEY=~/.ssh/id_ed25519_sk_<token>`, `$HERMES_SIGN_KEY`, or else a key it
+- **Signing.** `make deploy` has the owner approve the whole release with a passkey ([passkey-deploys.md](passkey-deploys.md)).
+  `make deploy TOKEN=1` signs once per deploy at the workstation instead, with `SIGN_KEY=~/.ssh/id_ed25519_sk_<token>`, `$HERMES_SIGN_KEY`, or else a key it
   finds among the ones the canary pins ([deploy.md](deploy.md)). It uses `hermes manifest sign`, which runs `ssh-keygen -Y sign -n hermes-manifest`: a FIDO2 key asks for one touch and its private key never leaves the token. The signature file is
   `manifest.yaml.sig` beside the manifest on each host:
 

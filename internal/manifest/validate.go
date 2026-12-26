@@ -361,6 +361,13 @@ func (m *Manifest) Validate() error {
 			validateData(fmt.Sprintf("%s.data[%d]", where, i), d, add)
 		}
 		m.validateReplica(where, s, add)
+		switch {
+		case s.StandbyCopy == "":
+		case s.StandbyCopy != NoStandbyCopy:
+			add(where+".standby_copy", "must be %q or left out, got %q", NoStandbyCopy, s.StandbyCopy)
+		case s.Replica != nil && s.Replica.Install:
+			add(where+".standby_copy", "is %q, but its replica installs a copy: keep one of them", NoStandbyCopy)
+		}
 		if s.Replica != nil && s.Replica.InstalledStamp != "" {
 			byPull[s.Replica.InstalledStamp] = append(byPull[s.Replica.InstalledStamp], id)
 		}

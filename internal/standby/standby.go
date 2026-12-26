@@ -406,14 +406,15 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 	}
 }
 
-// checkData is the standby copy of each service Hermes installs: refreshed lately.
+// checkData is the standby copy of each service that keeps data: installed on this host by Hermes, and refreshed lately.
 func (c *Checker) checkData(ctx context.Context, add func(string, string, Status, string, ...any)) {
-	if c.Refreshed == nil {
-		return
-	}
 	for _, id := range c.M.GroupServices(c.Group) {
+		if why := c.M.CopyMissing(id, c.Self); why != "" {
+			add(id, "data", Fail, "Hermes installs no copy of its data on %s: %s. A promotion would start it on whatever is there", c.Self, why)
+			continue
+		}
 		svc := c.M.Services[id]
-		if svc.Replica == nil || !svc.Replica.Install {
+		if c.Refreshed == nil || svc.Replica == nil || !svc.Replica.Install {
 			continue
 		}
 		at, every, ok, err := c.Refreshed(ctx, id)

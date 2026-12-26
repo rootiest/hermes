@@ -505,3 +505,37 @@ func TestThePruneCheckMatchesADigestPinnedRepository(t *testing.T) {
 		t.Errorf("a pinned CI image the prune task would remove: %v", got)
 	}
 }
+
+// A service that keeps data and gets no copy of it on this backup would start on whatever is there: not ready, unless the manifest says it is meant.
+func TestAServiceWithDataAndNoCopyHereIsNotReady(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit func(s *manifest.Service)
+		want Status // "" when nothing is said
+	}{
+		"no replica":        {func(s *manifest.Service) { s.Replica = nil }, Fail},
+		"nothing installed": {func(s *manifest.Service) { s.Replica.Install = false }, Fail},
+		"copied elsewhere":  {func(s *manifest.Service) { s.Replica.To = []string{"prometheus"} }, Fail},
+		"meant":             {func(s *manifest.Service) { s.Replica, s.StandbyCopy = nil, manifest.NoStandbyCopy }, ""},
+		"no data":           {func(s *manifest.Service) { s.Replica, s.Data = nil, nil }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c2 := readyHost(t)
+			s := c2.M.Services["gitea"]
+			c.edit(&s)
+			c2.M.Services["gitea"] = s
+			for _, known := range []bool{true, false} { // with the replica records, and without a state database
+				if !known {
+					c2.Refreshed = nil
+				}
+				rep, err := c2.Run(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := find(rep, "gitea", "data")
+				if (r == nil) != (c.want == "") || r != nil && r.Status != c.want {
+					t.Errorf("records %v: %+v, want %q", known, r, c.want)
+				}
+			}
+		})
+	}
+}

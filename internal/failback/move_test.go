@@ -27,6 +27,7 @@ failover_groups:
   c:
     home: atlas
     backups: [prometheus]
+    decider: prometheus
     marker: docker/failover/PROMOTED-C
     check: {url: "https://git.example.dev/"}
     receive: {}

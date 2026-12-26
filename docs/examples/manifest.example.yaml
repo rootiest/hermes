@@ -56,7 +56,8 @@ services:
     health: {http: "http://{host}:3675/api/healthz"}
     data:
       - {path: docker/git/data/gitea/gitea.db, kind: sqlite}
-      - {path: docker/git/data, kind: files, exclude: [gitea/queues, gitea/indexers, gitea/sessions, gitea/log]}
+      - {path: docker/git/data, kind: files, exclude: ["gitea/gitea.db*", gitea/queues, gitea/indexers, gitea/sessions, gitea/log]}
+    replica: {mode: on, install: true, schedule: "every 5m"}   # Hermes keeps a copy of data on every fallback: what a promotion starts
     edge:
       hostnames: [git.example.com]
       flip: {caddy: git, shim: git}

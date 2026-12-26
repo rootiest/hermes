@@ -5,6 +5,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -52,23 +55,38 @@ const liveGrace = 10 * time.Minute
 
 // startLive runs the live decider of each real group this host decides and is the first backup of. A group is judged only once `hermes failover
 // takeover` has taken it over from its bash watcher (the takeover file); until then the runner does nothing and the shadow keeps recording.
-func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine, lender *replicate.Lender) func() {
+func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *notify.Engine, lender *replicate.Lender, health *daemonHealth) func() {
 	groups := liveGroups(m, self)
 	if len(groups) == 0 {
 		return func() {}
 	}
+	reportStopped := func(err error) {
+		for _, name := range groups {
+			health.Set("live:"+name, "failover "+name, "not deciding", err, 0)
+		}
+	}
 	if e == nil || lender == nil {
 		log.Printf("live: this host decides %v but has no notifications or no lending window: it cannot take them over", groups)
+		var missing []string
+		if e == nil {
+			missing = append(missing, "no notifications")
+		}
+		if lender == nil {
+			missing = append(missing, "no lending window")
+		}
+		reportStopped(errors.New(strings.Join(missing, " and ")))
 		return func() {}
 	}
 	k := loadHostKey(m, self, defaultHostKey())
 	if k == nil {
 		log.Printf("live: this host decides %v but has no host key to ask the home to receive: it cannot take them over", groups)
+		reportStopped(errors.New("no host key to ask the home to receive"))
 		return func() {}
 	}
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		log.Printf("live: %v; it cannot take groups over", err)
+		reportStopped(err)
 		return func() {}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -84,6 +102,9 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 		}
 		l := &failover.Live{Group: name, Config: policyConfig(m, name, self), Observe: probes.Observe,
 			File: failover.TakeoverPath(dataDir(), name), DB: db, Logf: log.Printf,
+			Health: func(err error) {
+				health.Set("live:"+name, "failover "+name, "cannot be judged", err, liveErrorDelay(err))
+			},
 			Do:        groupActions(m, name, self, home, e, lender, db, k, liveSeverity),
 			Marker:    func() bool { _, err := os.Stat(marker); return err == nil },
 			Lock:      func() (func(), error) { return lockFile(liveRunLock(name), 0) },
@@ -99,4 +120,16 @@ func startLive(ctx context.Context, m *manifest.Manifest, self, home string, e *
 		go func() { defer running.Done(); l.Run(ctx) }()
 	}
 	return sync.OnceFunc(func() { cancel(); running.Wait(); db.Close() })
+}
+
+func liveErrorDelay(err error) time.Duration {
+	if err == nil {
+		return 0
+	}
+	var syn *json.SyntaxError
+	var pe *fs.PathError
+	if errors.As(err, &syn) || errors.As(err, &pe) {
+		return 0
+	}
+	return networkProblemDelay
 }

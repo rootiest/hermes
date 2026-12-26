@@ -27,27 +27,31 @@ func hostNotifies(m *manifest.Manifest, self string) bool {
 
 // startNotify starts this host's notification engine: it takes what POST /v1/notify is given, drains the outbox of messages no notifier took, and says in
 // /problems when messages have waited too long or were lost. It returns the engine (nil when the host has nothing to notify with, or its secrets cannot be
-// read: that is logged, and the daemon carries on), the lines for /problems and what stops it.
+// read: that is logged and reported on /problems, and the daemon carries on), the lines for /problems and what stops it.
 func startNotify(ctx context.Context, m *manifest.Manifest, self, home string) (*notify.Engine, func(context.Context) []string, func()) {
 	none := func() {}
 	if !hostNotifies(m, self) {
 		return nil, nil, none
 	}
+	off := func(err error) func(context.Context) []string {
+		line := "notifications daemon off: " + cleanProblemText(err.Error())
+		return func(context.Context) []string { return []string{line} }
+	}
 	secrets, err := loadHostSecrets("", m.Hosts[self], home)
 	if err != nil {
 		log.Printf("hermes: notifications are off on %s: %v", self, err)
-		return nil, nil, none
+		return nil, off(err), none
 	}
 	db, err := state.Open(defaultStatePath())
 	if err != nil {
 		log.Printf("hermes: notifications are off on %s: %v", self, err)
-		return nil, nil, none
+		return nil, off(err), none
 	}
 	e, err := notify.New(notify.Config{Manifest: m, Self: self, Home: home, Secrets: secrets, Store: db})
 	if err != nil {
 		log.Printf("hermes: notifications are off on %s: %v", self, err)
 		db.Close()
-		return nil, nil, none
+		return nil, off(err), none
 	}
 	useHostKey(e, m, self)
 	useMaintenance(e)
@@ -104,6 +108,10 @@ func reloadNotify(e *notify.Engine, m *manifest.Manifest, self, home string) (st
 
 // watchReload calls reload for each signal on hup (SIGHUP, which `systemctl --user reload hermes` sends) until ctx ends, and logs what came of it.
 func watchReload(ctx context.Context, hup <-chan os.Signal, reload func() (string, error)) {
+	watchReloadWithHealth(ctx, hup, reload, nil)
+}
+
+func watchReloadWithHealth(ctx context.Context, hup <-chan os.Signal, reload func() (string, error), health *daemonHealth) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -115,8 +123,10 @@ func watchReload(ctx context.Context, hup <-chan os.Signal, reload func() (strin
 			}
 			if what, err := reload(); err != nil {
 				log.Printf("hermes: reload: kept the credentials it had: %v", err)
+				health.Set("notify-reload", "notifications reload", "failed", err, 0)
 			} else {
 				log.Printf("hermes: reload: %s", what)
+				health.Set("notify-reload", "", "", nil, 0)
 			}
 		}
 	}

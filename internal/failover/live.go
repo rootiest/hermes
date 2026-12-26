@@ -167,6 +167,8 @@ type Live struct {
 	AskOnly func(ctx context.Context, st State) string
 	Now     func() time.Time
 	Logf    func(string, ...any)
+	// Health, when set, is called after each run with its error (nil when healthy again).
+	Health func(error)
 	// Grace is how long Run lets a run in progress go on once its context has ended (Hermes stops), so that a plan can finish; one that does not is
 	// left as a crash leaves it. 0: not at all.
 	Grace time.Duration
@@ -456,6 +458,9 @@ func (l *Live) Run(ctx context.Context) {
 	failing := ""
 	for {
 		err := l.runSafely(run)
+		if l.Health != nil {
+			l.Health(err)
+		}
 		switch {
 		case err != nil && err.Error() != failing:
 			failing = err.Error()

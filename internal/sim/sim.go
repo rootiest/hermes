@@ -430,7 +430,7 @@ func (w *World) selfFence() {
 		w.selfFenceSt.IsolatedSince = time.Time{}
 		return
 	}
-	f := selffence.Facts{Now: w.Now, Internet: home.Internet}
+	f := selffence.Facts{Now: w.Now, Internet: home.Internet, Received: w.Marker && w.plans.receivedEpoch == w.Epoch}
 	for i, d := range w.deciders {
 		answers := w.tailnet(w.c.Home, d.host)
 		online, own := w.Hosts[d.host].Internet, false
@@ -463,6 +463,13 @@ func (w *World) selfFence() {
 			home.Copies[s].Running = false
 		}
 		w.logf("self-fence: %s stops its copies: %s", w.c.Home, why)
+	case selffence.Keep:
+		for _, s := range w.c.Services {
+			if home.Copies[s].Running {
+				home.Copies[s].Running = false
+				w.logf("self-fence: %s stops its copy of %s again: %s", w.c.Home, s, why)
+			}
+		}
 	case selffence.Start:
 		for _, s := range w.c.Services {
 			home.Copies[s].Running = true

@@ -330,3 +330,66 @@ func countNotes(w *World, s string) int {
 	}
 	return n
 }
+
+func TestAHomeThatRebootsCutOffStopsAtOnce(t *testing.T) {
+	// atlas goes down, the backup is promoted, and atlas returns without the internet and without its decider: Docker starts its copies, the owner's
+	// device reaches them, and the time it was off counts as cut off
+	w := groupA(func(c *Config) { c.TailnetClient = true; c.Owner = Always(failover.Allow, 0) })
+	w.Run(60, at(5, crash("atlas")), at(20, split), at(20, restore("atlas")))
+	clean(t, w)
+	traced(t, w, w.Promotions == 1 && hasLine(w, "020 self-fence"), "stopped as it returns")
+}
+
+func TestACopyStartedWhileTheHomeIsCutOffIsStoppedAgain(t *testing.T) {
+	w := groupA(func(c *Config) { c.TailnetClient = true; c.Owner = Always(failover.Allow, 0) })
+	w.Run(60, at(5, split), at(20, func(w *World) { w.Hosts["atlas"].Copies["gitea"].Running = true }))
+	clean(t, w)
+}
+
+// The home has taken its data back and serves, the decider dies before it ends the failback, and the home is cut off meanwhile.
+func TestAHomeCutOffAtTheEndOfItsFailbackServesAgain(t *testing.T) {
+	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+	w.Run(18, at(5, crash("atlas")), at(15, restore("atlas")))
+	w.CrashIn = 5 // after the home's receive, before the checks at home
+	w.Run(80, at(25, split), at(40, func(w *World) { w.Hosts["atlas"].Internet = true; w.Heal("atlas", "heracles") }), at(45, restore("heracles")))
+	clean(t, w)
+	traced(t, w, hasLine(w, "self-fence: atlas stops"), "it stopped")
+	traced(t, w, w.Serving("gitea") == "atlas" && w.Failbacks == 1, "and serves again, the failback ended")
+}
+
+// What an outage of the home's whole network costs, with an owner who does not answer.
+func TestAnOutageOfTheHomesNetwork(t *testing.T) {
+	cut := func(w *World) { split(w); w.Cut("atlas", Client) }
+	back := func(w *World) { w.Hosts["atlas"].Internet = true; w.Heal("atlas", "heracles"); w.Heal("atlas", Client) }
+	for minutes, stops := range map[int]bool{1: false, 3: true, 30: true} {
+		w := groupA(func(c *Config) { c.TailnetClient = true })
+		w.Run(60, at(5, cut), at(5+minutes, back))
+		clean(t, w)
+		traced(t, w, hasLine(w, "007 self-fence: atlas stops") == stops, "stopped after 2 minutes, not before")
+		traced(t, w, hasLine(w, "self-fence: atlas is back") == stops, "started as the network returns")
+		traced(t, w, w.Promotions == 0 && w.Serving("gitea") == "atlas", "never moved, and atlas serves")
+		w.Close()
+	}
+}
+
+// The home and its only backup lose the internet together (one provider's outage): no one else decides, so nothing can move.
+func TestAnOutageOfTheProviderOfBoth(t *testing.T) {
+	both := func(on bool) func(*World) {
+		return func(w *World) { w.Hosts["atlas"].Internet, w.Hosts["heracles"].Internet = on, on }
+	}
+	w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, 0) })
+	w.Run(60, at(5, both(false)), at(35, both(true)))
+	clean(t, w)
+	traced(t, w, !hasLine(w, "self-fence") && w.Promotions == 0, "they see each other: the copies run on")
+	w = groupA(func(c *Config) { c.Owner = Always(failover.Allow, 0) })
+	w.Run(60, at(5, both(false)), at(5, split), at(35, both(true)), at(35, func(w *World) { w.Heal("atlas", "heracles") }))
+	clean(t, w)
+	traced(t, w, hasLine(w, "007 self-fence") && hasLine(w, "035 self-fence: atlas is back") && w.Promotions == 0, "they do not: stopped, and started when the network returns")
+}
+
+func TestDNSAloneFailingStopsNothing(t *testing.T) {
+	w := groupA(nil)
+	w.Run(60, at(5, func(w *World) { w.DNSDown = true }))
+	clean(t, w)
+	traced(t, w, !hasLine(w, "self-fence") && w.Promotions == 0, "the home sees the internet by address, and its decider")
+}

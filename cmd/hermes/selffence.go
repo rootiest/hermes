@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
+	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -41,6 +43,8 @@ var selfFenceEvery = 15 * time.Second
 type selfFenceRecord struct {
 	State   selffence.State `json:"state"`
 	Stopped []fence.Copy    `json:"stopped,omitempty"`
+	// Told says the owner was told that copies were stopped.
+	Told bool `json:"told,omitempty"`
 }
 
 func selfFencePath(group string) string { return filepath.Join(dataDir(), "selffence-"+group+".json") }
@@ -79,24 +83,51 @@ type selfFencer struct {
 	copies      func(ctx context.Context) ([]fence.Copy, error)
 	stop, start func(ctx context.Context, copies []fence.Copy) error
 	killed      func() bool
+	received    func(ctx context.Context) bool // selffence.Facts.Received; nil: no
 	record      func(ctx context.Context, detail string)
 	notify      func(title, body string, critical bool)
 	logf        func(string, ...any)
 	lastWhy     string
+	lastFail    string           // the start that failed last: each is recorded once, and the first told
+	unsaved     *selfFenceRecord // the record, while its file cannot be written
+}
+
+// load is the record: what could not be written last, else the file.
+func (s *selfFencer) load() (selfFenceRecord, error) {
+	if s.unsaved != nil {
+		return *s.unsaved, nil
+	}
+	return readSelfFence(s.file)
+}
+
+func (s *selfFencer) save(rec selfFenceRecord) error {
+	if err := writeSelfFence(s.file, rec); err != nil {
+		s.unsaved = &rec
+		return fmt.Errorf("writing %s: %w", s.file, err)
+	}
+	s.unsaved = nil
+	return nil
 }
 
 // check is one look: the facts, the decision, and in mode on what it says to do. It returns the decision's reason.
 func (s *selfFencer) check(ctx context.Context) (string, error) {
-	rec, err := readSelfFence(s.file)
+	rec, err := s.load()
 	if err != nil {
 		return "", fmt.Errorf("reading %s: %w", s.file, err)
 	}
 	f := s.look(ctx, rec.State.Fenced)
+	if err := ctx.Err(); err != nil {
+		return "", err // the daemon is stopping: a look it cut short says nothing of the network
+	}
 	f.Killed = s.killed()
+	f.Received = s.received != nil && s.received(ctx)
 	next, act, why := selffence.Decide(rec.State, f, s.home, s.after)
 	dry := s.mode != selffence.ModeOn
 	switch act {
-	case selffence.Stop:
+	case selffence.Stop, selffence.Keep:
+		if dry && act == selffence.Keep {
+			break
+		}
 		copies, err := s.copies(ctx)
 		if err != nil {
 			return "", fmt.Errorf("looking for the copies running here: %w", err)
@@ -107,36 +138,56 @@ func (s *selfFencer) check(ctx context.Context) (string, error) {
 			rec.Stopped = nil
 			break
 		}
+		if len(copies) == 0 && act == selffence.Keep && (rec.Told || len(rec.Stopped) == 0) {
+			break
+		}
+		// written before anything is stopped, so that a stop that fails half-way, or a daemon that ends in it, leaves no copy forgotten; what still
+		// runs is stopped at the next look
+		rec.State, rec.Stopped = next, addCopies(rec.Stopped, copies)
+		if err := s.save(rec); err != nil {
+			s.logf("self-fence: group %s: %v", s.group, err) // kept in memory: two writers are worse than copies a person has to start
+		}
 		if len(copies) > 0 {
 			if err := s.stop(ctx, copies); err != nil {
 				s.say(ctx, fmt.Sprintf("stopping %s failed (tried again at the next look): %v", list, err))
-				return why, nil // the state is not saved: still cut off, the next look decides to stop again
+				return why, nil
 			}
 		}
-		rec.Stopped = copies
 		s.say(ctx, fmt.Sprintf("stopped %s: %s", orNothing(list), why))
+		if len(rec.Stopped) == 0 || rec.Told {
+			break
+		}
+		rec.Told, list = true, copyList(rec.Stopped)
 		s.notify(fmt.Sprintf("%s stopped its copies of group %s: it is cut off", s.home, s.group),
 			fmt.Sprintf("%s is cut off from what decides the group, so a backup may be promoted soon (%s): it stopped %s so that nothing writes to two copies. They start again by themselves once it can tell the group did not move.", s.home, why, orNothing(list)), true)
 	case selffence.Start:
 		list := copyList(rec.Stopped)
-		if dry {
-			s.say(ctx, fmt.Sprintf("would start %s again (dry run): %s", orNothing(list), why))
-			rec.Stopped = nil
+		if dry && len(rec.Stopped) == 0 { // what it stopped while it was on, it starts whatever its mode is now
+			s.say(ctx, fmt.Sprintf("would start what it would have stopped again (dry run): %s", why))
 			break
 		}
 		if len(rec.Stopped) > 0 {
 			if err := s.start(ctx, rec.Stopped); err != nil {
-				s.say(ctx, fmt.Sprintf("starting %s again failed (tried again at the next look): %v", list, err))
+				if fail := fmt.Sprintf("starting %s again failed (tried again at every look): %v", list, err); fail != s.lastFail {
+					if s.lastFail == "" {
+						s.notify(fmt.Sprintf("%s could not start its copies of group %s again", s.home, s.group), fail, true)
+					}
+					s.lastFail = fail
+					s.say(ctx, fail)
+				}
 				return why, nil
 			}
 		}
+		s.lastFail = ""
 		s.say(ctx, fmt.Sprintf("started %s again: %s", orNothing(list), why))
-		s.notify(fmt.Sprintf("%s started its copies of group %s again", s.home, s.group),
-			fmt.Sprintf("%s is reachable again and the group did not move: %s run again.", s.home, orNothing(list)), false)
-		rec.Stopped = nil
+		if len(rec.Stopped) > 0 {
+			s.notify(fmt.Sprintf("%s started its copies of group %s again", s.home, s.group),
+				fmt.Sprintf("%s is reachable again and the group did not move: %s run again.", s.home, list), false)
+		}
+		rec.Stopped, rec.Told = nil, false
 	case selffence.Release:
 		s.say(ctx, fmt.Sprintf("let go of %s: %s", orNothing(copyList(rec.Stopped)), why))
-		rec.Stopped = nil
+		rec.Stopped, rec.Told = nil, false
 	default:
 		if why != s.lastWhy && s.logf != nil && (rec.State.Fenced || !next.IsolatedSince.IsZero()) {
 			s.logf("self-fence: group %s: %s", s.group, why)
@@ -144,10 +195,7 @@ func (s *selfFencer) check(ctx context.Context) (string, error) {
 	}
 	s.lastWhy = why
 	rec.State = next
-	if err := writeSelfFence(s.file, rec); err != nil {
-		return why, fmt.Errorf("writing %s: %w", s.file, err)
-	}
-	return why, nil
+	return why, s.save(rec)
 }
 
 func (s *selfFencer) say(ctx context.Context, detail string) {
@@ -175,6 +223,17 @@ func (s *selfFencer) Run(ctx context.Context) {
 		case <-time.After(selfFenceEvery):
 		}
 	}
+}
+
+// addCopies is had with the copies of more that it lacks.
+func addCopies(had, more []fence.Copy) []fence.Copy {
+	out := slices.Clone(had)
+	for _, c := range more {
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func copyList(copies []fence.Copy) string {
@@ -387,6 +446,7 @@ func selfFencerFor(m *manifest.Manifest, group, self, home string, db *state.DB,
 		},
 		logf: log.Printf}
 	if db != nil {
+		s.received = func(ctx context.Context) bool { return receivedBack(ctx, db, group, g.Home) }
 		s.record = func(ctx context.Context, detail string) {
 			if err := db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "self-fence", Detail: detail}); err != nil {
 				log.Printf("self-fence: group %s: recording an event: %v", group, err)
@@ -394,6 +454,35 @@ func selfFencerFor(m *manifest.Manifest, group, self, home string, db *state.DB,
 		}
 	}
 	return s
+}
+
+// receivedBack says whether this home's receive of the group's present promotion is done, the failback not having ended yet (selffence.Facts.Received).
+func receivedBack(ctx context.Context, db *state.DB, group, home string) bool {
+	places, err := db.Placements(ctx)
+	p := places[group]
+	if err != nil || p.Owner == "" || p.Owner == home {
+		return false
+	}
+	plans, err := db.Plans(ctx, group, 20)
+	if err != nil {
+		return false
+	}
+	for _, pl := range plans {
+		if pl.Kind == failback.KindReceive && pl.Status == state.PlanDone && !pl.Created.Before(p.Since) {
+			return true
+		}
+	}
+	return false
+}
+
+// selfFenceMode is the mode the self-fence runs in: a group turned off while its copies are stopped still has them to start, which a dry run does.
+func selfFenceMode(mode, file string) string {
+	if mode == selffence.ModeOff {
+		if rec, err := readSelfFence(file); err != nil || len(rec.Stopped) > 0 {
+			return selffence.ModeDryRun
+		}
+	}
+	return mode
 }
 
 // startSelfFence runs the self-fence of each real group whose home is this host (docs/rollout/failover.md, "The self-fence"); `self_fence: off` leaves a group
@@ -421,11 +510,15 @@ func startSelfFence(ctx context.Context, m *manifest.Manifest, self, home string
 		}
 	}
 	for _, name := range groups {
-		if m.FailoverGroups[name].SelfFence == selffence.ModeOff {
+		mode := selfFenceMode(m.FailoverGroups[name].SelfFence, selfFencePath(name))
+		if mode == selffence.ModeOff {
 			log.Printf("self-fence: group %s: off in the manifest", name)
 			continue
 		}
 		s := selfFencerFor(m, name, self, home, db, docker, send)
+		if m.FailoverGroups[name].SelfFence == selffence.ModeOff {
+			s.mode = mode
+		}
 		log.Printf("self-fence: group %s: %s; looking every %s (stops its copies after %s cut off from the internet and %s)", name, s.mode, selfFenceEvery, s.after, strings.Join(m.Deciders(name), ", "))
 		go s.Run(ctx)
 	}
@@ -493,7 +586,7 @@ func failoverSelfFence(args []string, stdout, stderr io.Writer) int {
 	if rec.State.Fenced {
 		fmt.Fprintf(stdout, "  fenced since a cut that began %s UTC; stopped: %s\n", rec.State.From.UTC().Format("2006-01-02 15:04:05"), orNothing(copyList(rec.Stopped)))
 	}
-	if act == selffence.None {
+	if act == selffence.None || act == selffence.Keep {
 		fmt.Fprintf(stdout, "decision: nothing (%s)\n", why)
 	} else {
 		fmt.Fprintf(stdout, "decision: %s (%s)\n", act, why)

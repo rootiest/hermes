@@ -22,7 +22,7 @@ func cutOff(t *testing.T, st State, until float64) (State, []Action) {
 	for m := 0.0; m <= until; m += 0.25 {
 		var a Action
 		st, a, _ = Decide(st, Facts{Now: at(m)}, "atlas", after)
-		if a != None {
+		if a != None && a != Keep {
 			acts = append(acts, a)
 		}
 	}
@@ -109,6 +109,19 @@ func TestTheKillSwitchStopsAndStartsNothing(t *testing.T) {
 	}
 }
 
+// A promotion points the group's target before it sets its marker: the decider's word from just before the marker is not enough.
+func TestATargetThatMovedIsAPromotionUnderWay(t *testing.T) {
+	fenced, _ := cutOff(t, State{}, 3)
+	f := Facts{Now: at(6), Internet: true, Decider: true, Placement: &Placement{Owner: "atlas", Since: t0.Add(-time.Hour)}, PoolPinned: pinned(true)}
+	if _, a, why := Decide(fenced, f, "atlas", after); a != None {
+		t.Errorf("it waits: %s (%s)", a, why)
+	}
+	f.Now, f.PoolPinned = at(6.25), nil
+	if _, a, _ := Decide(fenced, f, "atlas", after); a != Start {
+		t.Errorf("a target that cannot be read (its token expired) leaves it to the decider: %s", a)
+	}
+}
+
 func yesNo(b bool) *bool { return &b }
 
 func TestADeciderCutOffTooIsNoSightOfTheWorldWhenALaterOneMayAct(t *testing.T) {
@@ -166,6 +179,47 @@ func TestTheDecidersWordNeedsEachLaterOnesToo(t *testing.T) {
 		c.f.Now = at(6)
 		if st, a, why := Decide(fenced, c.f, "atlas", after); a != c.want || st.Fenced != (c.want == None) {
 			t.Errorf("%s: %s (%s), want %s", name, a, why, c.want)
+		}
+	}
+}
+
+func TestTimeWithoutALookCountsAsCutOff(t *testing.T) {
+	for name, c := range map[string]struct {
+		gap  float64
+		want Action
+	}{
+		"a restart of the daemon": {0.75, None},
+		"a host that was down":    {5, Stop},
+	} {
+		st, _, _ := Decide(State{}, Facts{Now: at(0), Internet: true}, "atlas", after)
+		if _, a, _ := Decide(st, Facts{Now: at(c.gap)}, "atlas", after); a != c.want {
+			t.Errorf("%s: %q, want %q", name, a, c.want)
+		}
+		if _, a, _ := Decide(st, Facts{Now: at(c.gap), Internet: true}, "atlas", after); a != None {
+			t.Errorf("%s, back online: %q", name, a)
+		}
+	}
+}
+
+func TestAHomeThatHadItsDataBackIsHeldOnlyByANewerPromotion(t *testing.T) {
+	st := State{}
+	for m := 0.0; m <= 3; m += 0.25 {
+		st, _, _ = Decide(st, Facts{Now: at(m), Received: true}, "atlas", after)
+	}
+	for name, c := range map[string]struct {
+		f    Facts
+		want Action
+	}{
+		"the promotion it came back from": {Facts{Placement: &Placement{Owner: "heracles", Since: t0.Add(-time.Hour), Marker: true}, PoolPinned: pinned(true)}, Start},
+		"the later backup's":              {Facts{Placement: &Placement{Owner: "iolaus", Since: t0.Add(-time.Hour)}, Later: []Later{{Host: "iolaus", Answers: true, Holds: yesNo(true)}}}, Start},
+		"the failback ended meanwhile":    {Facts{Placement: &Placement{Owner: "atlas", Since: at(2)}}, Start},
+		"a newer promotion":               {Facts{Placement: &Placement{Owner: "heracles", Since: at(5), Marker: true}}, Release},
+		"a newer one just marked":         {Facts{Placement: &Placement{Owner: "atlas", Since: at(2), Marker: true}}, Release},
+		"a newer one of the later backup": {Facts{Placement: &Placement{Owner: "atlas", Since: at(2)}, Later: []Later{{Host: "iolaus", Answers: true, Holds: yesNo(true)}}}, Release},
+	} {
+		c.f.Now, c.f.Internet, c.f.Decider = at(9), true, true
+		if _, a, why := Decide(st, c.f, "atlas", after); a != c.want {
+			t.Errorf("%s: %q (%s), want %q", name, a, why, c.want)
 		}
 	}
 }

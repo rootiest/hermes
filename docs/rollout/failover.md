@@ -936,10 +936,22 @@ move:
   every later decider says that its own marker is not set or, when one is silent, the target still points at the home. A later decider that has the
   marker is enough to let go.
 
+While the target can be read and points elsewhere, the decider's word that the group is at home is not enough: a promotion points the target
+before it sets its marker, so one may be on its way. A target that cannot be read (its token expired, only DNS blocked) leaves it to the deciders.
+
+A home cut off between its receive and the end of a failback already has the newest data: it starts its copies again although the backup's marker
+still stands, unless a newer promotion took the group.
+
 When the decider says the group moved, it lets go and starts nothing: the fence keeps the copies stopped and the failback's receive starts them.
 
-The kill switch stops and starts nothing (the isolation is still counted). Its state is kept in `~/.local/share/hermes/selffence-<group>.json`, so
-a restarted daemon still starts what it stopped. Every action is a failover event (kind `self-fence`). `failover_groups.<g>.self_fence` is `off`,
+While it is cut off it keeps looking: a copy that comes up meanwhile (an update in progress that ends, a reboot) is stopped too and remembered with
+the others. To run one by hand, set the kill switch, which stops and starts nothing (the isolation is still counted). A copy that was already
+stopped by hand is neither stopped nor started, and with none running the owner is not told.
+
+Its state is kept in `~/.local/share/hermes/selffence-<group>.json`, written before anything is stopped, so a restarted daemon, or a stop that
+failed half-way, still starts every copy it stopped; so does a group turned to `dry-run` or `off` meanwhile. A start that fails is tried again at
+every look and told once, at critical. After more than a minute without a look (the host was down, Hermes did not run), a home that finds itself
+cut off counts from the last look that saw something: it may have been promoted away meanwhile. Every action is a failover event (kind `self-fence`). `failover_groups.<g>.self_fence` is `off`,
 `dry-run` (the default: it says "would stop", "would start") or `on`; `hermes failover self-fence <group>` on the home shows what it sees and
 would decide.
 

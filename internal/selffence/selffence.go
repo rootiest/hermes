@@ -46,6 +46,9 @@ type Facts struct {
 	Later []Later
 	// PoolPinned is the home's Cloudflare pool as Cloudflare says it is now: true pinned (disabled), false not; nil when it could not be asked.
 	PoolPinned *bool
+	// Received says the home has the data back from the group's promotion (its receive is done) while the failback has not ended: its copies are the
+	// newest, and no backup starts its own again.
+	Received bool
 	// Killed is the kill switch: nothing is stopped or started while it is set (the look still counts the isolation).
 	Killed bool
 }
@@ -97,7 +100,15 @@ type State struct {
 	// owner since before then says the group never moved.
 	Fenced bool      `json:"fenced,omitempty"`
 	From   time.Time `json:"from,omitzero"`
+	// Received is Facts.Received as it was when the copies were stopped.
+	Received bool `json:"received,omitempty"`
+	// Seen is when the home last saw the internet or its decider.
+	Seen time.Time `json:"seen,omitzero"`
 }
+
+// maxGap is how long after the last look that saw something a cut off home counts from its own first look. After a longer pause (the host was down, the
+// daemon did not run) nobody knows when the cut began, and the group may have been promoted meanwhile: it counts from that last look.
+const maxGap = time.Minute
 
 // Action is what one look does.
 type Action string
@@ -105,6 +116,7 @@ type Action string
 const (
 	None    Action = ""
 	Stop    Action = "stop"    // stop the group's copies here
+	Keep    Action = "keep"    // still cut off: stop any copy that runs again (an update that ended, a reboot), and remember it with the others
 	Start   Action = "start"   // start again what the self-fence stopped
 	Release Action = "release" // the group moved: forget the self-fence and start nothing (the fence and the failback have the copies)
 )
@@ -113,7 +125,7 @@ const (
 func Decide(st State, f Facts, home string, after time.Duration) (State, Action, string) {
 	isolated, alone := f.cutOff()
 	if !isolated {
-		st.IsolatedSince = time.Time{}
+		st.IsolatedSince, st.Seen = time.Time{}, f.Now
 		if !st.Fenced {
 			return st, None, "the home sees the internet or its decider"
 		}
@@ -122,48 +134,60 @@ func Decide(st State, f Facts, home string, after time.Duration) (State, Action,
 			if f.Killed {
 				return st, None, "the group has not moved, but the kill switch is set: the copies stay stopped"
 			}
-			st.Fenced, st.From = false, time.Time{}
+			st.Fenced, st.From, st.Received = false, time.Time{}, false
 			return st, Start, "the group has not moved"
 		case known && moved:
-			st.Fenced, st.From = false, time.Time{}
+			st.Fenced, st.From, st.Received = false, time.Time{}, false
 			return st, Release, "the group moved while the home was cut off: the fence and the failback have its copies"
 		}
 		return st, None, "cut off no longer, but it cannot yet tell whether the group moved (a decider is out of reach and Cloudflare could not be asked, or the pool is pinned)"
 	}
 	if st.IsolatedSince.IsZero() {
 		st.IsolatedSince = f.Now
+		if !st.Seen.IsZero() && f.Now.Sub(st.Seen) > maxGap {
+			st.IsolatedSince = st.Seen
+		}
 	}
 	cut := f.Now.Sub(st.IsolatedSince)
 	switch {
+	case st.Fenced && f.Killed:
+		return st, None, "still cut off, but the kill switch is set: nothing more is stopped"
 	case st.Fenced:
-		return st, None, "still cut off: the copies stay stopped"
+		return st, Keep, "still cut off: the copies stay stopped"
 	case cut < after:
 		return st, None, fmt.Sprintf("cut off for %s (it stops its copies at %s): %s", cut, after, alone)
 	case f.Killed:
 		return st, None, fmt.Sprintf("cut off for %s, but the kill switch is set: nothing is stopped", cut)
 	}
-	st.Fenced, st.From = true, st.IsolatedSince
+	st.Fenced, st.From, st.Received = true, st.IsolatedSince, f.Received
 	return st, Stop, fmt.Sprintf("cut off for %s: %s", cut, alone)
 }
 
 // unmoved says whether the group moved (moved), when it can be told (known): from the decider's placement when it answered with one, else from
 // Cloudflare. A pinned pool says nothing for sure (a promotion pins first, but may not have gone on): it waits for the decider. The decider may not have
 // heard yet of a later one's promotion, so its word that the group is at home counts only with each later one's own, or Cloudflare's for one that is silent.
+// A home that had the data back when it was cut off (st.Received) is not kept stopped by the promotion it came back from, only by a newer one.
 func unmoved(st State, f Facts, home string) (moved, known bool) {
+	p := f.Placement
+	back := st.Received && p != nil && p.Owner != home && !p.Since.After(st.From)
 	silent := false
 	for _, l := range f.Later {
-		if yes(l.Holds) {
+		if yes(l.Holds) && !(back && l.Host == p.Owner) {
 			return true, true
 		}
 		silent = silent || l.Holds == nil
 	}
-	notPinned := f.Internet && f.PoolPinned != nil && !*f.PoolPinned
-	if f.Decider && f.Placement != nil {
-		p := f.Placement
-		if p.Owner != home || p.Marker || p.Since.After(st.From) {
-			return true, true
-		}
-		return false, !silent || notPinned
+	pinned := f.PoolPinned != nil && *f.PoolPinned
+	notPinned := f.Internet && f.PoolPinned != nil && !pinned
+	switch {
+	case !f.Decider || p == nil:
+		return false, notPinned
+	case back:
+		return false, true
+	case p.Owner != home || p.Marker || (p.Since.After(st.From) && !st.Received):
+		return true, true
+	case pinned: // a promotion points the target before it sets its marker: this one may be on its way
+		return false, false
 	}
-	return false, notPinned
+	return false, !silent || notPinned
 }

@@ -212,3 +212,166 @@ func TestThePlacementSaysWhetherTheHostSeesTheInternetOnlyWhenAsked(t *testing.T
 		t.Errorf("it looks only when asked: %d looks", looks)
 	}
 }
+
+// A copy that comes up while the home is cut off (an update in progress that ends, a reboot that starts what Docker keeps running) is stopped again, and
+// started with the rest once the home is back.
+func TestACopyThatComesUpWhileCutOffIsStoppedToo(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	memos := r.running[1]
+	r.running = r.running[:1] // an update has memos stopped
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	r.running = []fence.Copy{memos}
+	r.run(t, 15*time.Second)
+	if len(r.running) != 0 || len(r.notified) != 1 {
+		t.Fatalf("stopped too, the owner told once: %v %v", r.running, r.notified)
+	}
+	r.s.killed = func() bool { return true }
+	r.running = []fence.Copy{memos}
+	r.run(t, 30*time.Second)
+	if len(r.running) != 1 {
+		t.Error("with the kill switch set a person starts what they want")
+	}
+	r.running, r.cut, r.s.killed = nil, false, func() bool { return false }
+	r.run(t, 15*time.Second)
+	if len(r.running) != 2 {
+		t.Errorf("both run again: %v", r.running)
+	}
+}
+
+func TestAStopThatFailsHalfWayLosesNoCopy(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.cut = true
+	r.s.stop = func(context.Context, []fence.Copy) error { // the first stops, the second does not
+		r.running = r.running[len(r.running)-1:]
+		return errors.New("memos does not stop")
+	}
+	r.run(t, 3*time.Minute)
+	r.s.stop = func(context.Context, []fence.Copy) error { r.running = nil; return nil }
+	r.run(t, 15*time.Second)
+	if len(r.running) != 0 || len(r.notified) != 1 {
+		t.Fatalf("the next look stops the rest: %v %v", r.running, r.notified)
+	}
+	r.cut = false
+	r.run(t, 15*time.Second)
+	if len(r.running) != 2 {
+		t.Errorf("both run again, not only the last one stopped: %v", r.running)
+	}
+}
+
+func TestAStopCutShortIsStartedAgain(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.cut = true
+	r.s.stop = func(context.Context, []fence.Copy) error {
+		r.running = r.running[1:]
+		return errors.New("memos does not stop")
+	}
+	r.run(t, 2*time.Minute+15*time.Second) // one look that stops
+	started := []fence.Copy{}
+	r.s.start = func(_ context.Context, cs []fence.Copy) error { started = cs; return nil }
+	r.cut = false
+	r.run(t, 15*time.Second)
+	if len(started) != 2 {
+		t.Errorf("the home is back before every copy was stopped: all are started: %v", started)
+	}
+}
+
+func TestALookCutShortByAStoppingDaemonSaysNothing(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.run(t, 30*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r.cut = true // every question of a cancelled look fails
+	r.s.check(ctx)
+	if rec, _ := readSelfFence(r.s.file); !rec.State.IsolatedSince.IsZero() {
+		t.Errorf("the home is not cut off, its daemon is stopping: %+v", rec)
+	}
+}
+
+// Turned to dry-run or off while its copies are stopped, it still starts what it stopped, and stops nothing more.
+func TestWhatWasStoppedIsStartedWhateverTheModeIsNow(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	if got := selfFenceMode(selffence.ModeOff, r.s.file); got != selffence.ModeDryRun {
+		t.Errorf("off with copies stopped: %q", got)
+	}
+	r.s.mode = selffence.ModeDryRun
+	r.cut = false
+	r.run(t, 15*time.Second)
+	if len(r.running) != 2 {
+		t.Errorf("they run again: %v", r.running)
+	}
+	if got := selfFenceMode(selffence.ModeOff, r.s.file); got != selffence.ModeOff {
+		t.Errorf("off with nothing stopped: %q", got)
+	}
+}
+
+func TestAStartThatKeepsFailingIsToldOnce(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.cut = true
+	r.run(t, 3*time.Minute)
+	start := r.s.start
+	r.s.start = func(context.Context, []fence.Copy) error { return errors.New("no such image") }
+	r.cut, r.notified, r.events = false, nil, nil
+	r.run(t, 2*time.Minute)
+	if len(r.notified) != 1 || len(r.events) != 1 || !strings.Contains(r.notified[0], "could not start") {
+		t.Errorf("told once: %v %v", r.notified, r.events)
+	}
+	r.s.start = start
+	r.run(t, 15*time.Second)
+	if len(r.running) != 2 {
+		t.Errorf("and tried until it works: %v", r.running)
+	}
+}
+
+func TestWithNoCopyRunningTheOwnerIsNotTold(t *testing.T) {
+	r := newSelfFenceRig(t, selffence.ModeOn)
+	r.running, r.cut = nil, true
+	r.run(t, 3*time.Minute)
+	r.cut = false
+	r.run(t, 30*time.Second)
+	if len(r.notified) != 0 || len(r.running) != 0 {
+		t.Errorf("copies someone had stopped before stay stopped, and nothing is said: %v %v", r.running, r.notified)
+	}
+}
+
+func TestTheHomeHasItsDataBackOnlyOnceThisPromotionsReceiveIsDone(t *testing.T) {
+	ctx := context.Background()
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	t0 := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
+	plan := func(id, status string, at time.Time) {
+		if err := db.CreatePlan(ctx, state.Plan{ID: id, Group: "a", Kind: "receive", Created: at}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdatePlan(ctx, id, 0, status, "", at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	place := func(owner string, at time.Time) {
+		if err := db.SetPlacement(ctx, state.Placement{Group: "a", Owner: owner, Epoch: 2, Since: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan("old", state.PlanDone, t0.Add(-time.Hour))
+	place("heracles", t0)
+	if receivedBack(ctx, db, "a", "atlas") {
+		t.Error("an earlier promotion's receive")
+	}
+	plan("failed", state.PlanFailed, t0.Add(time.Minute))
+	if receivedBack(ctx, db, "a", "atlas") {
+		t.Error("a receive that failed")
+	}
+	plan("done", state.PlanDone, t0.Add(2*time.Minute))
+	if !receivedBack(ctx, db, "a", "atlas") {
+		t.Error("this promotion's receive is done")
+	}
+	place("atlas", t0.Add(3*time.Minute))
+	if receivedBack(ctx, db, "a", "atlas") {
+		t.Error("the group is at home: nothing to tell")
+	}
+}

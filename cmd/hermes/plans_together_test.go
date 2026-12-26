@@ -557,13 +557,18 @@ func TestAStoppingHermesWaitsForBothKindsOfPlan(t *testing.T) {
 			<-promoting
 			stop()
 			until := time.Now().Add(grace)
+			waited := false
 			go func() {
-				endPlans(until, &gate, func() {}, func(until time.Time) {
+				endPlans(until, &gate, func() {
+					if gate.enter(false) {
+						t.Error("no part of a pair's update begins while the others are waited for")
+					}
+				}, func(until time.Time) {
 					select {
 					case <-resumed:
 					case <-time.After(time.Until(until)):
 					}
-				}, func() { <-decided })
+				}, func() { <-decided; waited = true })
 				close(left)
 			}()
 			if inTime {
@@ -589,6 +594,9 @@ func TestAStoppingHermesWaitsForBothKindsOfPlan(t *testing.T) {
 			}
 			if gate.enter(true) {
 				t.Error("nothing begins any more")
+			}
+			if !waited {
+				t.Error("the promotion is not waited for")
 			}
 			bg := context.Background()
 			recs, _ := db.Plans(bg, "a", 1)

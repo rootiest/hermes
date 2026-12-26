@@ -237,3 +237,72 @@ func TestAFailedStopOrStartWhileTakingACopyBack(t *testing.T) {
 		t.Errorf("the start: %v %+v after %s", err, res, got)
 	}
 }
+
+// A host that rebooted in the middle of an update has the project running again when the update is carried on. Wherever it was cut off, it is
+// stopped before its data is archived (project.Run fails the test otherwise), and ends running the new version, judged healthy as it runs then;
+// when that one is not healthy, the old version is back on its data.
+func TestAnUpdateCarriedOnAfterARebootStopsTheProjectFirst(t *testing.T) {
+	ctx := context.Background()
+	names := func() []string { _, u, _, _ := newProject(t); return u.PlanFor("update-notes-1", appItem).Names() }()
+	for at := range names {
+		for _, healthy := range []bool{true, false} {
+			p, u, r, page := newProject(t)
+			p.healthy = healthy
+			plan := u.PlanFor("update-notes-1", appItem)
+			for _, s := range plan.Steps[:at] {
+				if err := s.Do(ctx); err != nil && !strings.HasPrefix(s.Name, "wait ") {
+					t.Fatal(err)
+				}
+			}
+			if err := r.DB.CreatePlan(ctx, state.Plan{ID: plan.ID, Group: plan.Group, Kind: plan.Kind, Steps: plan.Names(), Created: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.DB.UpdatePlan(ctx, plan.ID, at, state.PlanRunning, "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if p.running["app"] == "" {
+				p.running = map[string]string{"app": "sha256:old", "db": "sha256:db"} // Docker started the containers it had
+			}
+			res, err := r.Run(ctx, plan)
+			want, runs := state.PlanDone, newRuns
+			if !healthy {
+				want, runs = state.PlanUndone, oldRuns
+			}
+			if err != nil || res.Status != want || p.runs() != runs || isUp(page) {
+				t.Errorf("cut off at %q, healthy %v: %v %+v: %s after %v, page up %v", names[at], healthy, err, res, p.runs(), p.log, isUp(page))
+			}
+		}
+	}
+}
+
+// An update cut off between two health waits judges every container again: the one found healthy before was started again since.
+func TestAnUpdateCarriedOnJudgesEveryContainerAgain(t *testing.T) {
+	ctx := context.Background()
+	p, u, r, _ := newProject(t)
+	it := appItem
+	it.Wait = []string{"db"}
+	health := u.Steps.Health
+	u.Steps.Health = func(ctx context.Context, c string) (string, error) {
+		if c == "db" {
+			return "healthy", nil
+		}
+		return health(ctx, c)
+	}
+	plan := u.PlanFor("update-notes-1", it)
+	last := len(plan.Steps) - 1
+	for _, s := range plan.Steps[:last] {
+		if err := s.Do(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.DB.CreatePlan(ctx, state.Plan{ID: plan.ID, Group: plan.Group, Kind: plan.Kind, Steps: plan.Names(), Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DB.UpdatePlan(ctx, plan.ID, last, state.PlanRunning, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p.healthy = false // the new version does not get healthy a second time
+	if res, err := r.Run(ctx, plan); err != nil || res.Status != state.PlanUndone || p.runs() != oldRuns || !NewVersionFailed(res.Step) {
+		t.Errorf("%v %+v: %s after %v", err, res, p.runs(), p.log)
+	}
+}

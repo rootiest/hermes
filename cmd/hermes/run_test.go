@@ -23,6 +23,7 @@ hosts:
 
 func TestRunDaemonServesAndStops(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
 	mf := filepath.Join(dir, "m.yaml")
 	if err := os.WriteFile(mf, []byte(daemonManifest), 0o600); err != nil {
 		t.Fatal(err)

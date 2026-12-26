@@ -105,7 +105,7 @@ func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (execut
 		err = fmt.Errorf("the plan ended %s: %w", res.Status, res.Err)
 	}
 	if err != nil {
-		return failedPlan(plan.Kind, res, err)
+		return planFailure(plan.Kind, res, err)
 	}
 	if len(res.Degraded) > 0 { // done and promoted, but some services did not start
 		return &failover.DegradedPromotion{Failed: failureSteps(res.Degraded)}
@@ -113,9 +113,9 @@ func (p groupPlans) run(ctx context.Context, build func(failback.Backup) (execut
 	return nil
 }
 
-// failedPlan says what a failed plan means to the policy: Hermes stopped, or, of a failback, the home has the data, something here is not as it was, or
+// planFailure says what a failed plan means to the policy: Hermes stopped, or, of a failback, the home has the data, something here is not as it was, or
 // all is. An error with none of these ran nothing.
-func failedPlan(kind string, res executor.Result, err error) error {
+func planFailure(kind string, res executor.Result, err error) error {
 	switch {
 	case errors.Is(err, executor.ErrStopped):
 		return fmt.Errorf("%w (%w)", failover.ErrStopped, err)

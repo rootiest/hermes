@@ -35,6 +35,17 @@ type updateReport struct {
 	Plans    []update.HomePlan `json:"plans"`
 	Outcomes []updateOutcome   `json:"outcomes,omitempty"`
 	Notes    []string          `json:"notes,omitempty"`
+	// Interrupted are the updates a dry run found cut off: an applying run carries them on before it plans.
+	Interrupted []interruptedUpdate `json:"interrupted,omitempty"`
+}
+
+func (r *updateReport) interrupted(u interruptedUpdate) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Interrupted = append(r.Interrupted, u)
 }
 
 func (r *updateReport) plan(p update.HomePlan) {

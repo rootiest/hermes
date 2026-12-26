@@ -370,16 +370,32 @@ home:
 - *The rollback* is the plan's undo, when any step before the commit fails (a pull, or a new version that is not healthy in 5 minutes): stop the
   new version, point the tag at the old image again, stop the whole project, **restore the archived data** (only the paths archived, so with `update.archive` only those; what is there
   is moved aside to `<path>.hermes-undone-<plan>`, kept for a person), start the old version and take the page down. Restoring the data is what makes a rollback possible after a migration (the
-  Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run stops at
-  the first rollback or failure, and a standby that did not follow stops it too.
+  Pocket ID failure of 2026-10-22). What the new version wrote during its health window is lost; it is in the moved-aside copy. The run goes
+  on with the services after one that was rolled back and runs as before (its exit code is 1 all the same); it stops at a new
+  failure that needs a person, and at a standby that did not follow.
+- *A version that was rolled back is not tried again by itself.* When the new version did not start or did not get healthy, the registry digests
+  the update took are kept in `state.db`, and the plan holds the service (`REJECTED`, with the day and the reason) until the registry offers
+  another image, whether for the same tag or a newer one. The images of one project count together: one that is new makes it another update.
+  Naming the service (`hermes update <service>`, `--service`) tries it again. An update that failed for another reason (a pull, a stop, the
+  archive) is tried again by the next run.
 - *A start or a stop that fails halfway.* A `docker compose up` that fails can leave part of the project running (the database, not the app), and
   a container that runs keeps its data folder when the restore moves it aside. So the project is stopped right before the restore, whatever
   failed, and nothing is restored when that stop fails: the update then ends failed and needs a person, the maintenance page still up. A `docker
   compose stop` that fails can leave part of the project down: the project is started again, the data untouched. Taking back a copy of a live pair
   does the same when its stop fails. An update that has begun runs to its end, forward or back: nothing cancels it between its steps.
+- *A crash in the middle of a rollback* finishes the rollback when the plan is carried on, and never starts the rejected version again: the plan's
+  record says that its undo has begun ("One rule for a plan that is cut short", below). The restore it may have interrupted runs again: what the
+  new version wrote stays in `<path>.hermes-undone-<plan>`, and only the copy the first restore made is replaced.
 - *Back as it was.* After a rollback the project is judged as the new version was: every health check, then each of its containers running, the
   updated ones on the image from before. Only then does the update say that the old version runs again (`rolled back`). When one of them does not,
   the service is reported as failed, with what is not as it was, and needs a person.
+- *An update that failed and was not undone* holds its service, or its whole group: nothing of it is updated, the rest of the host is, and
+  `/problems` has a line for it. Once a person has put it right, `hermes update resolve <service> | <group>`, on that host, shows the plan (the
+  step, the error, its archive, a maintenance page that is still up) and changes nothing; with `--yes` it records the plan as undone, with an
+  event, and the service is updated again. The version that failed stays held, as above. It refuses a plan that is carried on by itself (but for one
+  whose undo was cut off, which may keep failing: `/problems` names the command, and it then ends the tries), and one that is not an update's: `hermes failover resolve` ends those, and refuses an update's in turn. `hermes failover plans` lists both kinds.
+  An interrupted update whose steps are planned otherwise by then (another Hermes, another manifest) cannot be carried on: it ends as failed, and
+  waits for a person in the same way.
 - *Healthy* is the container's Docker healthcheck (Gitea, Pocket ID, Tinyauth, Vaultwarden, Opengist), else the service's `health.http`: a
   public URL, fetched at the home's public address through Caddy (as a failback's verify is), that must answer 200 (Memos `notes.rootiest.com/healthz`,
   Kutt `rootiest.link/api/v2/health`, Portainer the Caddy health route `/.well-known/rootiest-health`). A service with neither is `NOHEALTH` and
@@ -389,9 +405,25 @@ home:
   service that offers nothing better.
 - *It refuses* under the kill switch, while the group is promoted (the home's copies are stopped), while a plan of the group runs on the home (a
   receive), or after one failed. An update a crash interrupted is carried on first, as it was planned (`~/.local/share/hermes/update-<group>.json`
-  holds it until its plan ends). When another host serves the group by then, the next `hermes update` on the home ends it instead, starting nothing: the compose
-  file and tags name the images from before again, the maintenance page is down, the data is left for the failback to replace, and the plan is recorded
-  as undone, so that it does not hold up the failback. Every outcome is a failover event (`update`).
+  holds it until its plan ends). When another host serves the group by then, the home withdraws the update instead, wherever it was cut off, in its
+  rollback too: the compose file and tags name the images from before again, the data archived before the update is back (what was there is moved
+  aside, as in a rollback), the maintenance page is down, nothing is started, and the plan is recorded as undone. Until then the home refuses a
+  failback, and a request to start its services: a failback replaces the data, but after a promotion that is itself undone the home's
+  services start on what is there. A withdrawal that fails is tried again, until it succeeds or a person releases the group (`hermes update
+  resolve`). Every outcome is a failover event (`update`).
+- *One update run at a time on a host.* An applying run (this command, `hermes update`, the scheduled task) holds a lock from its first check to
+  its end (`~/.local/share/hermes/update.lock`); a second one is refused meanwhile ("another update runs on this host"). A dry run takes none, and
+  neither does a promotion, a failback or a receive: they never wait for an update. What keeps the two out of one group is that a group has one
+  running plan. An
+  interrupted update is carried on only under the lock, so a plan that another process is running is never taken for one a crash left behind.
+- *An interrupted update* (a crash, a reboot, a session that dropped) is carried on by the next run that applies, before it plans anything: every one
+  on the host, also when one of them does not end well. The scheduled run counts it as an item of its plan, so it is carried on when nothing else
+  has an update. Hermes also looks a minute after it starts, and every minute until nothing is left to wait for: Docker must answer, a helper
+  container that a crash left at work must have ended, no update may run here, the kill switch must be off, and for a group each backup must have said since the start that it does not serve it, or the one that serves
+  it that it does (the update is then withdrawn). Until then
+  `/problems` has a line for it, and a dry run names it (`interrupted: ...`). The project may run again by then (Docker starts its containers with
+  the host), maybe on data that is about to be archived: so a plan carried on stops it again first, and when it had been started, starts it and
+  waits for every health check again before the commit.
 - *Not needed:* telling the decider. It asks to promote only when all three checks fail, one of them `tailscale ping` to the home, and recreating
   a service never takes the host off the tailnet.
 
@@ -416,8 +448,8 @@ the scheduled run is #278):
   `update-<service>-<time>` keyed `service:<id>` (one update of a service at a time;
   `hermes failover events -g service:<id>` has its events, and `hermes failover status` lists no group for it). The archive is
   `~/.hermes-update/services/<plan>.tgz`; an interrupted update is carried on first, as planned (`~/.local/share/hermes/update-service-<id>.json`
-  holds it until its plan ends). The window is sized to each service, as above, without the standby's pull. The run stops at the first rollback,
-  failure or refusal (the kill switch, a plan of the service running, or its last one failed and needs a person).
+  holds it until its plan ends). The window is sized to each service, as above, without the standby's pull. The run goes
+  on after a rollback and past a service that is held (its last plan failed and needs a person), and stops at a new failure and at the kill switch.
 - *Runners* (a `gitea/runner` or `gitea/act_runner` image) are updated only when no CI job runs on the host: a running `GITEA-ACTIONS-*`
   container (each job's, as the runner names them) makes the runner `BUSY`, and the plan looks again right before it stops the runner, so a job
   that started since the plan stops the update before anything is stopped (it is undone, the runner untouched). Any job on the host holds every
@@ -519,7 +551,8 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
 **The scheduled update (#278, 2026-11-23).** The host's `update` task (`maintenance.update`, [tasks.md](../tasks.md#update)) runs
 `hermes update --dry-run all` as its plan and `hermes update all` as its apply, on its schedule (a night slot), with `mode: off | dry-run | on` and the kill
 switch. It applies the in-range updates one service at a time, with every rule of the command (runners idle, live pairs together on their
-lead, backups that must follow, the window, the rollback), and stops at the first service that does not end well. After each scheduled run it sends **one digest**:
+lead, backups that must follow, the window, the rollback), goes on after a service that was rolled back, and stops at a new failure that needs a
+person. After each scheduled run it sends **one digest**:
 updated, rolled back, failed, and, said once each until they change, would update (a dry run), held by a check, and newer versions outside the
 range with their release notes. Nothing new, no message. The `update-available` finding comes from the task's last run. The task runs in the
 daemon, one at a time with the host's other tasks, and shares its state database.
@@ -563,7 +596,9 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   4. **On a copy that does not commit**: when it rolled itself back (or refused before it started), every copy already updated is **taken back**,
      newest first: plan `rollback-<service>-<time>` stops it, restores the archive its update took, puts the compose file back (or the tag on
      the old image), starts the old version and waits until it is healthy. The stop is its point of no return (undoing a rollback would start
-     the new version again), so a rollback that fails after it needs a person, and the service's failed plan holds it there. When the copy's end
+     the new version again), so a rollback that fails after it needs a person, and the service's failed plan holds it there (`hermes update resolve`).
+     One that a restart cuts off is carried on by that host as an update is (`~/.local/share/hermes/rollback-service-<id>.json` holds it until
+     its plan ends): the copy is stopped again before its data is restored. When the copy's end
      is **not known** (its host stopped answering, or its own rollback failed), the copies before it are left on the new version: a receiver
      ahead of its source is safe whatever the source ends on, a person must look at that copy first, and the claims, the hold and the windows
      stay until their time is up. They stay too when the copy rolled itself back but is not back as it was: the copies before it are taken back,
@@ -576,13 +611,16 @@ Heracles, check both). `hermes update <service>` on any host that runs a copy, a
   (deploy runs it from the workstation, with a key that needs a touch) and no host has a login on another. Each copy also runs its part as
   itself, on its own Docker, with its own state database, kill switch, maintenance window and pending file, so an update of a copy is the
   update any service gets there, events and crash recovery included, and a host that refuses (its kill switch, a plan of the service running or
-  failed there) says so. A host whose Hermes predates it answers 404: "deploy it first". The copy of the host that runs the update is asked in
+  failed there) says so. A copy prepares, updates and rolls back under its host's update lock ("Updating the home"): while an update runs there
+  already it waits, up to 10 minutes, and then refuses. A Hermes that is stopping ends the part it is doing first (up to 15 minutes) and begins no
+  other, except to take a copy back. A host whose Hermes predates it answers 404: "deploy it first". The copy of the host that runs the update is asked in
   the same process.
 - *Reported once.* The scheduled run plans and applies a pair only on its lead, as one item per image with its order (`ntfy: v2.37.2 -> v2.38.2
   (pair: atlas, then heracles)`) and one outcome. On the other copies' hosts the copy is `PAIR` ("its copies are updated together from heracles"),
   which the digest does not count as held: ntfy is no longer `PAIRED` every night. `hermes update <service>` named on any host of the pair runs
-  it from there. Each step is a failover event of `service:<id>` on the host it happened on, and the pair's end one on the host that ran it.
-- *A run that dies* leaves each copy as any interrupted update does: its own plan is carried on by that host's next `hermes update`, as planned.
+  it from there. A pair whose new version a copy could not run is `REJECTED` on the host that ran the update, as any service is. Each step is a
+  failover event of `service:<id>` on the host it happened on, and the pair's end one on the host that ran it.
+- *A run that dies* leaves each copy as any interrupted update does: its own plan is carried on by that host, as planned.
   The claims and the hold end by themselves at the budget's end, and the next plan of the pair sees where each copy is (a copy behind the others
   catches up, copies on two images are `PAIRED`). To end a claim and a hold early, once every copy runs one version, remove
   `~/.local/share/hermes/update-pair-<service>.json` and `~/.local/share/hermes/replicas/<service>/.update-hold` on each host, and the window
@@ -701,7 +739,8 @@ read-only, and it is how the `agents` user, which cannot read the owner's home, 
   start here again); a receive that failed after the home began to serve ends this plan without undoing it (`executor.NoReturn`); a home that
   stops answering after it has answered once may be serving, so the same; a home that never answered is taken not to have the request, and this
   plan is undone. A home whose Hermes restarted during its receive says `interrupted` (its record says running and nothing runs it): the backup
-  sends the same request again, and the receive goes on from the step it was on. The stop and start of a drill and a move are carried on the same way.
+  sends the same request again, and the receive goes on from the step it was on,
+  once no helper container of that step is at work any more. The stop and start of a drill and a move are carried on the same way.
 - The manifest says what the scripts hard-coded: `failover_groups.<g>.promote: {stop}` and `failback: {readable, verify: [{url, status}]}`.
 
 **The shadow runs on the plans (E4b, built 2026-10-19).** When the shadow decider's policy promotes or fails back it builds the real plan from the
@@ -710,6 +749,21 @@ step 5`); a plan that cannot be built fails the shadow's promotion as it would f
 bash watcher made and Hermes could not have carried out. The shadow also builds both plans when it starts and logs them, so a manifest they cannot
 be built from shows at the deploy. The plans run on the group's first backup, which is the decider of both groups; a decider that is not would
 have to ask the backup to run them, which is not built.
+
+**One rule for a plan that is cut short** (2026-12-25), for updates, the rollbacks of a pair's copies, promotions, failbacks, moves, receives and the
+stop and start of a drill alike (`internal/executor`):
+
+- *Hermes stopping undoes nothing.* A plan in progress has its time to end (an update 15 minutes, a promotion or a failback 10, at the same time:
+  `endPlans`, `liveGrace`; a receive none). What does not end by then is left as a crash leaves it: its record says `running` and how many steps are done.
+- *An undo that has begun is finished.* It does not stop when Hermes does. Before each step it undoes, the running plan's record is written: its error is
+  `undoing: {"step": ..., "err": ...}` (the step that failed, and why), and its count is of the steps still wholly done, which the one being
+  undone is not. So a plan a crash cut short in its undo is undone from that step on when it is carried on, and does not go forward again.
+- *One exception:* a step that still stands and must be kept (`Step.Keep`: a promotion's copy that ran here and may hold writes no other copy has; a
+  failback the home may have begun to receive). Then nothing more is undone: that step is done again, and the plan goes forward from it.
+- *Who carries it on:* the decider a promotion or a failback, the same request of the backup a receive, Hermes after its start or the next `hermes
+  update` an update or a pair's rollback, `hermes failover move` a move. A plan whose steps are planned otherwise by then is a person's.
+
+A record an older Hermes left has no such mark: a plan it was undoing when it died says only how far it had come, and goes forward from there, as it did.
 
 **The simulator on the real plans (E4c, built 2026-10-19).** The simulator's promotion and failback are no longer models: they are the real plans
 (E4a) run by the real executor on a state database of the decider's, and the home's receive is the real receive plan (E3c) run by the home's own.
@@ -725,8 +779,8 @@ home's receive: the invariants hold every minute and the group ends where it sho
   undo nothing.
 - *Only forward past the point of no return* (`executor.Runner.Continue`, which the decider uses for every decision): a plan a crash left running
   is resumed; a plan that failed past its point of no return is carried on from the step that failed, never started again (a failback started
-  afresh after the home had served moved stale data over it: writes lost). A plan that failed short of it because an undo failed has its undo finished
-  first, from the step it stopped at, and then a new plan starts (2026-12-25; it used to stop every new plan of its kind). Two things are never
+  afresh after the home had served moved stale data over it: writes lost). A plan that failed short of it because an undo failed, or that a crash cut
+  short in its undo, has its undo finished first, from the step it stopped at, and then a new plan starts (2026-12-25; it used to stop every new plan of its kind). Two things are never
   undone by a later run: a copy that runs on the backup, or has run there since the promotion began (`Step.Keep`: it may hold writes no other copy
   has), whose promotion is carried on instead; and a failback the home may have begun to receive. What is left to a person (`ErrNeedsPerson`) is a
   promotion another backup's superseded and a plan whose steps a deploy changed: `hermes failover plans` lists the plans, and `hermes failover
@@ -735,8 +789,7 @@ home's receive: the invariants hold every minute and the group ends where it sho
 - *Redo on resume:* the lending window lives in the backup's memory, so a plan resumed after a restart opens it again (`Step.Redo`). A promotion sets
   its marker again the same way, so that no copy starts without it.
 - *Hermes stopping is not a failure* (2026-12-25): a plan whose context is cancelled undoes nothing and stays `running` for the next start, and the
-  decider says nothing about it. An undo that has begun is finished first. Before it undoes a step it records that step as not done any more, so a plan
-  that goes on after an undo was cut short, or failed, does that step again (a copy may be half stopped). The replica installs nothing over a copy of
+  decider says nothing about it. An undo that has begun is finished first ("One rule for a plan that is cut short", above). The replica installs nothing over a copy of
   the group that runs on its backup, marker or not.
 - *The fence* (docs/rollout/failover.md's continuous boot guard, `internal/fence`) leaves a home alone once its receive of the current promotion's
   data has begun (`ReceiveHolds`): the backup's marker is still there until the failback clears it, and fencing then would stop the copies that
@@ -746,10 +799,11 @@ home's receive: the invariants hold every minute and the group ends where it sho
 back to a state that does not know of it. The plan's own record does, and every run reads it before it judges the home (`failback.Unsettled`,
 `failover.Obs.Left`, `internal/failover/left.go`):
 
-- *Short of the first copy's start* (or an undo that failed): while the home is down the decision carries it on, as before. Once any check sees the
+- *Short of the first copy's start* (or an undo that failed or was cut short): while the home is down the decision carries it on, as before. Once any check sees the
   home, it is undone instead (`Runner.Abandon`): the target points home, the marker goes. The home's fence may have stopped the home's copies while
   the marker stood, and a fence starts nothing, so the decider asks the home to start them two and a half minutes later, when that fence cannot act
-  on the marker any more (the request a drill ends with; asked again every minute, and told after the third failure). An undo that fails is told and
+  on the marker any more (the request a drill ends with; asked again every minute, and told after the third failure). So it does after a promotion
+  that failed and undid itself, since the home may have come back meanwhile. An undo that fails is told and
   tried again with the promotion's backoff.
 - *A copy runs on the backup, or ran since the promotion began, or the point of no return is past:* the promotion is finished, whatever the home does,
   since that copy may hold writes no other has. The group is then promoted, the home's fence stops the home's copies, and a failback is offered.
@@ -769,7 +823,8 @@ The same for a failback, of a group that is promoted (2026-12-25):
 - *The home goes away in that state:* the owner is told, every hour, that nothing serves and that the newest data is on the home. Nothing is started
   on the backup: its copies are from before the move. The failback is finished as soon as the home answers.
 - *Short of that,* when the undo failed, or Hermes died in it and the home is gone again: the backup's copies are started again, tried with the same
-  backoff. With the home there and the owner's decision standing, the failback is carried on.
+  backoff. With the home there and the owner's decision standing, the failback is carried on; one that was being undone is undone to its end, and a new
+  one starts.
 - *Done:* the group is at home; a second failback would put the backup's older data over it. For the same reason none is asked for while the group's
   target points at another host than this backup (another one has served it since): the owner is told. Once the target points home and neither the marker
   nor a running copy is left on the backup, the group counts as moved home.

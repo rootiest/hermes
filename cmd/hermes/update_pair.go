@@ -59,9 +59,15 @@ type pairApplied struct {
 	Output string `json:"output,omitempty"`
 	// NotBack: its update was rolled back (PlanUndone), but the copy is not back as it was (Error says what is not) and needs a person.
 	NotBack bool `json:"not_back,omitempty"`
+	// Rejected: it was rolled back because the new version did not start or did not get healthy, not because of the host.
+	Rejected bool `json:"rejected,omitempty"`
 }
 
 const pairRefused = "refused"
+
+// pairLockWait lets a copy's host finish the update it is in the middle of (its own scheduled run, which may overlap the lead's) before it does
+// its part; the coordinator's request waits an hour.
+const pairLockWait = 10 * time.Minute
 
 // pairClaim is what a copy keeps while a pair update holds its service (~/.local/share/hermes/update-pair-<service>.json): another pair update
 // is refused until it is released or its time is up, so that a coordinator that died leaves nothing held for ever.
@@ -89,6 +95,10 @@ type pairAgent struct {
 	snapshot func(ctx context.Context, src, dst string) error
 	inspect  func(ctx context.Context, from string) (id string, digests []string, err error)
 	now      func() time.Time
+	// lockWait is how long a phase that changes the copy waits for an update that runs on this host already.
+	lockWait time.Duration
+	// gate has a stopping Hermes wait for the phase in progress.
+	gate phaseGate
 }
 
 // realPairAgent is the agent over the real Docker, compose, registry and state database. db, when not nil, is the one to use (the command
@@ -112,8 +122,9 @@ func realPairAgent(m *manifest.Manifest, self, home string, db *state.DB) *pairA
 			_, err := replicate.SnapshotSQLite(ctx, src, dst, time.Minute)
 			return err
 		},
-		inspect: inspectImage,
-		now:     time.Now}
+		inspect:  inspectImage,
+		now:      time.Now,
+		lockWait: pairLockWait}
 }
 
 // pairPlanner is a copy's plan of a paired service: the planner of the services outside the groups without the pair check (the pair's own judge
@@ -168,6 +179,17 @@ func (a *pairAgent) Pair(ctx context.Context, caller string, req api.PairRequest
 	}
 	var out any
 	var err error
+	if req.Phase == api.PairPrepare || req.Phase == api.PairApply || req.Phase == api.PairRollback {
+		held, release, err := a.begin(ctx, req.Phase == api.PairRollback)
+		if err != nil {
+			if req.Phase == api.PairPrepare {
+				return nil, fmt.Errorf("not now: %w", err)
+			}
+			return json.Marshal(pairApplied{Status: pairRefused, Error: "not now: " + err.Error()})
+		}
+		defer release()
+		ctx = held
+	}
 	switch req.Phase {
 	case api.PairPlan:
 		out, err = a.planner(req.Service).Plan(ctx, []string{req.Service})
@@ -186,6 +208,30 @@ func (a *pairAgent) Pair(ctx context.Context, caller string, req api.PairRequest
 		return nil, err
 	}
 	return json.Marshal(out)
+}
+
+var errStopping = errors.New("hermes is stopping here")
+
+// begin readies a phase that changes the copy: it takes this host's update lock, waiting for an update that runs here already, and has a stopping
+// Hermes wait for the phase. While Hermes stops none begins but a rollback (back), without which a copy would stay on a version the pair gave up.
+func (a *pairAgent) begin(ctx context.Context, back bool) (context.Context, func(), error) {
+	if !a.gate.enter(back) {
+		return ctx, nil, errStopping
+	}
+	deadline := time.Now().Add(a.lockWait)
+	for {
+		held, release, err := holdUpdates(ctx, filepath.Join(a.data, updateLockName), min(a.lockWait, time.Second))
+		if err == nil {
+			return held, func() { release(); a.gate.leave() }, nil
+		}
+		if !back && a.gate.isStopping() {
+			err = errStopping
+		}
+		if !errors.Is(err, errUpdateBusy) || !time.Now().Before(deadline) {
+			a.gate.leave()
+			return ctx, nil, err
+		}
+	}
 }
 
 func (a *pairAgent) claimPath(service string) string {
@@ -447,6 +493,9 @@ func (a *pairAgent) apply(ctx context.Context, req api.PairRequest) (pairApplied
 		ans.Status, ans.Error = pairRefused, strings.TrimSpace(out.String())
 	default:
 		ans.Status, ans.Error = rec.Status, rec.Error
+		if rej := rejectionOf(ctx, db, req.Service); rec.Status == state.PlanUndone && rej != nil && rej.Plan == id {
+			ans.Rejected = true
+		}
 		if n := len(rep.Outcomes); rec.Status == state.PlanUndone && n > 0 && rep.Outcomes[n-1].Result == updFailed {
 			ans.NotBack, ans.Error = true, rep.Outcomes[n-1].Detail
 		}
@@ -479,20 +528,16 @@ func (a *pairAgent) rollback(ctx context.Context, req api.PairRequest) (pairAppl
 	} else if rec == nil || rec.Status != state.PlanDone {
 		return pairApplied{}, fmt.Errorf("the update %s did not commit here: there is nothing to take back", upd)
 	}
-	// as applyOne: once started it runs to its end
-	res, err := (&executor.Runner{DB: db, KillSwitch: a.killed}).Run(context.WithoutCancel(ctx), a.updater.RollbackPlanFor(id, upd, items))
+	p := pendingOf(id, items)
+	p.Of = upd
+	record := func(detail string) { a.record(ctx, db, req.Service, detail+" (pair update "+req.Pair+")") }
+	res, err := takeBack(ctx, a.updater, &executor.Runner{DB: db, KillSwitch: a.killed}, record, filepath.Join(a.data, rollbackPendingPrefix+req.Service+".json"), p)
 	if err != nil {
 		return pairApplied{Plan: id, Status: pairRefused, Error: err.Error()}, nil
 	}
 	ans := pairApplied{Plan: id, Status: res.Status}
 	if res.Err != nil {
 		ans.Error = res.Err.Error()
-	}
-	if res.Status == state.PlanDone {
-		a.record(ctx, db, req.Service, fmt.Sprintf("taken back from the update %s, which committed here, because a copy after it failed (pair update %s): "+
-			"it runs %s again on its data from before", upd, req.Pair, update.Short(items[0].OldID)))
-	} else {
-		a.record(ctx, db, req.Service, fmt.Sprintf("the rollback %s of the update %s failed and needs a person (pair update %s): %s", id, upd, req.Pair, ans.Error))
 	}
 	return ans, nil
 }
@@ -519,6 +564,8 @@ type pairRun struct {
 	budget func(update.PairPlan) time.Duration
 	record func(service, detail string)
 	now    func() time.Time
+	// reject remembers the images of a pair's update that a copy's new version failed (rejection).
+	reject func(service string, r rejection)
 }
 
 // realPairRun is the coordinator over the real hosts: this host's copy through agent, the others through the signed POST /v1/update/pair.
@@ -532,7 +579,8 @@ func realPairRun(m *manifest.Manifest, self string, agent *pairAgent, db *state.
 		},
 		record: func(service, detail string) {
 			_ = db.RecordFailoverEvent(context.Background(), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
-		}}
+		},
+		reject: func(service string, r rejection) { saveRejection(context.Background(), db, service, r) }}
 }
 
 // askPair is the signed POST /v1/update/pair to another copy's host; it answers when the phase is done.
@@ -672,6 +720,9 @@ func (r *pairRun) apply(ctx context.Context, p update.PairPlan, stdout, stderr i
 			updated = append(updated, c.Host)
 			fmt.Fprintf(stdout, "%s (%s): updated and healthy (plan %s)\n", c.Host, c.Role, ap.Plan)
 			continue
+		}
+		if err == nil && ap.Rejected && r.reject != nil {
+			r.reject(p.Service, rejection{From: digestsOf(pairUpdates(p)), Plan: id, Why: "on " + c.Host + ": " + ap.Error, At: r.now().UTC()})
 		}
 		known := err == nil && (ap.Status == state.PlanUndone || ap.Status == pairRefused)
 		why := ""
@@ -865,6 +916,11 @@ func (l *localUpdate) withPairs(ctx context.Context, plan update.HomePlan, named
 			continue
 		}
 		pp := l.pairs.plan(ctx, svc)
+		if pp.Action == update.HomeUpdate && !named {
+			if why, held := rejectionOf(ctx, l.db, svc).holds(pairUpdates(pp)); held {
+				pp.Hold(update.HomeRejected, why)
+			}
+		}
 		if len(pp.Items) == 0 {
 			// refused without asking the copies: the lines are this copy's, with the pair's reason
 			for _, it := range plan.Items {

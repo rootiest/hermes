@@ -152,6 +152,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	go w.Run(ctx)
 	tasksStatus, tasksProblems, tasksNotices, closeTasks := startTasks(ctx, m, self, o.docker, w.Latest)
 	defer closeTasks()
+	closeResume := startUpdateResume(ctx, m, self, home) // an update a crash or a reboot cut off is carried on
+	defer func() { closeResume(time.Now().Add(updateGrace)) }()
 	notifier, notifyProblems, closeNotify := startNotify(ctx, m, self, home)
 	defer closeNotify()
 	if notifier != nil {
@@ -263,8 +265,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}
+	pairs := realPairAgent(m, self, home, nil)
 	if pairHost(m, self) {
-		srv.Pair = realPairAgent(m, self, home, nil) // the other copies of a live pair ask for their part of its update (hermes #310)
+		srv.Pair = pairs // the other copies of a live pair ask for their part of its update (hermes #310)
 	}
 	if act != nil { // nor a nil *actor
 		srv.Act = act
@@ -318,11 +321,13 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 				return nil
 			}}
 		var owners func() map[string]string // the recorded owner of each failover group, for /problems
+		var updates func(context.Context) []string
 		if pdb, err := state.Open(defaultStatePath()); err != nil {
 			log.Printf("hermes: /maintenance lists no plans: %v", err)
 		} else {
 			planned.DB = pdb
 			defer pdb.Close()
+			updates = updateProblems(m, self, pdb)
 			owners = func() map[string]string {
 				out := map[string]string{}
 				ps, err := pdb.Placements(context.Background())
@@ -336,7 +341,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, updates, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
 		hostProblems = pages.Problems
 		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -353,10 +358,10 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		return err
 	case <-ctx.Done():
 		// the tasks first, while the API, the notifier and the heartbeat pages still serve: an update in progress finishes its service (it may take
-		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366). So does a promotion or a failback: the
-		// home of a failback fetches its data from this API (liveGrace)
-		closeTasks()
-		closeLive()
+		// minutes, inside the unit's TimeoutStopSec), and its run is recorded and reported (hermes #366). So does one it carries on after its start,
+		// the part of a pair's update that another host asked for, and a promotion or a failback: the home of a failback fetches its data from this
+		// API (liveGrace).
+		endPlans(time.Now().Add(updateGrace), &pairs.gate, closeTasks, closeResume, closeLive)
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(sctx)

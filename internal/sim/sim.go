@@ -142,6 +142,9 @@ type World struct {
 	CrashIn, FailIn, HomeFailIn int
 	// FailUndo fails that many undos of the decider's plans, the next ones.
 	FailUndo int
+	// CrashUndo crashes the decider in the CrashUndo-th undo of its plans, before it has done anything or, with UndoDone, once it is done and not recorded.
+	CrashUndo int
+	UndoDone  bool
 	// StopIn stops the decider's Hermes (a deploy: its plans' context is cancelled) as the StopIn-th step begins; it is back the next minute.
 	StopIn   int
 	stopPlan context.CancelFunc // stops the decider's plan in progress

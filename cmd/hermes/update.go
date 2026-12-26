@@ -39,11 +39,14 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, updateLocalUsage)
 		fmt.Fprintln(stderr, strings.Replace(updateUsage, "usage: ", "       ", 1))
 		fmt.Fprintln(stderr, strings.Replace(updateArchivesUsage, "usage: ", "       ", 1))
+		fmt.Fprintln(stderr, strings.Replace(updateResolveUsage, "usage: ", "       ", 1))
 		return 2
 	case args[0] == "services":
 		return updateServices(args[1:], stdout, stderr)
 	case args[0] == "archives":
 		return updateArchives(args[1:], stdout, stderr)
+	case args[0] == "resolve":
+		return updateResolve(args[1:], stdout, stderr)
 	}
 	return updateLocal(args, stdout, stderr)
 }

@@ -12,7 +12,11 @@
 // starts at the first step not recorded as done. That step may have run partly before the crash, so every step must be safe to run again.
 //
 // A plan whose context is cancelled (Hermes stops) is left as a crash leaves it: nothing is undone and its record stays running, for a resume to
-// finish. An undo is the exception: once begun it is carried to its end, and recorded step by step, so that a resume knows what still stands.
+// finish. An undo is the exception: once begun it is carried to its end. The record says that it has begun, why, and what still stands, so a resume
+// finishes an undo that a crash cut short and never turns it round into going forward, but for one case: a step that still stands and must be kept
+// (Step.Keep) is done again, and the plan goes forward from it. This is the same for every kind of plan. What differs is who resumes it: the
+// decider a promotion or a failback, the backup's next request a receive, Hermes after its start (or the next hermes update) an update or the rollback of
+// a pair's copy.
 package executor
 
 import (
@@ -47,8 +51,8 @@ type Step struct {
 	// start must not keep the services behind it down (found 2026-10-22: kutt failed and vaultwarden stayed down 14 minutes). Before the point of
 	// no return it changes nothing: a failure undoes the plan as for any step. A NoReturn error is never optional.
 	Optional bool
-	// Redo marks a step whose effect does not survive a restart of the host that runs the plan (the lending window lives in memory): a resumed
-	// plan runs it again before it goes on. It must be safe to run twice, as every step is.
+	// Redo marks a step whose effect may not survive what interrupted the plan (the lending window lives in memory, a stopped container starts
+	// again with the host): a resumed plan that has steps left runs it again before it goes on. It must be safe to run twice, as every step is.
 	Redo bool
 	// Keep says why the step must not be undone by a later run than the one that did it ("" when it may be): what it began may hold data no other copy
 	// has by then. since is when the plan began. It is asked of the steps that would be undone, the one a crash interrupted among them; on an error
@@ -136,7 +140,7 @@ var (
 	ErrNeedsPerson = errors.New("the last plan has not ended well: a person has to look (hermes failover plans, hermes failover resolve)")
 	ErrKillSwitch  = errors.New("the kill switch is on (tasks.off): no plan runs")
 	ErrBusy        = errors.New("another plan of this group is running")
-	ErrChanged     = errors.New("the plan to resume has other steps than the recorded one (hermes failover plans, hermes failover resolve)")
+	ErrChanged     = errors.New("the plan to resume has other steps than the recorded one")
 	// ErrStopped is the error of a plan that was left running because its context was cancelled; it is resumed as after a crash.
 	ErrStopped = errors.New("stopped before the plan's end, which is carried on at the next start")
 )
@@ -165,6 +169,7 @@ type Result struct {
 	ID     string
 	Status string // state.PlanDone, PlanUndone or PlanFailed; PlanRunning when it was stopped (ErrStopped) or a step could not be recorded
 	Err    error  // the step's error (and an undo's, if one failed)
+	Step   string // the step that failed, of a plan that was undone or whose undo failed in this run
 	// Degraded are the optional steps that failed in a plan that is otherwise done: the plan ended, and Repair runs these again.
 	Degraded []Failure
 	// Repaired are the steps a Repair ran again that succeeded.
@@ -202,12 +207,53 @@ func DecodeDegraded(errText string) []Failure {
 	return f
 }
 
+// undoingPrefix starts the error text of a running plan whose undo has begun, kept in the plan's own record as degradedPrefix is. The record's Done
+// then counts the steps before the one being undone (Runner.undo).
+const undoingPrefix = "undoing: "
+
+func encodeUndoing(f Failure) string {
+	b, _ := json.Marshal(f)
+	return undoingPrefix + string(b)
+}
+
+// DecodeUndoing is the failure a running plan is being undone for, from its record's error text (nil while it goes forward).
+func DecodeUndoing(errText string) *Failure {
+	rest, ok := strings.CutPrefix(errText, undoingPrefix)
+	if !ok {
+		return nil
+	}
+	var f Failure
+	if json.Unmarshal([]byte(rest), &f) != nil {
+		return nil
+	}
+	return &f
+}
+
+// ErrorText is a plan record's error text for a person to read.
+func ErrorText(errText string) string {
+	if f := DecodeUndoing(errText); f != nil {
+		return "being undone: " + f.Err
+	}
+	return errText
+}
+
+// mayRun says why nothing is run or undone now: the kill switch is on, or Hermes is stopping.
+func (r *Runner) mayRun(ctx context.Context) error {
+	switch {
+	case r.KillSwitch != nil && r.KillSwitch():
+		return ErrKillSwitch
+	case ctx.Err() != nil:
+		return fmt.Errorf("%w: %w", ErrStopped, ctx.Err())
+	}
+	return nil
+}
+
 // Run runs a new plan (ID "") or resumes a running one (its recorded ID) to the end. It returns an error without running anything when the
 // kill switch is on, when another plan of the group is running, or when the plan to resume does not match its record; otherwise the Result says
 // how it ended.
 func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
-	if r.KillSwitch != nil && r.KillSwitch() {
-		return Result{}, ErrKillSwitch
+	if err := r.mayRun(ctx); err != nil {
+		return Result{}, err
 	}
 	running, err := r.DB.RunningPlan(ctx, p.Group)
 	if err != nil {
@@ -264,6 +310,23 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 		return Result{}, fmt.Errorf("%w: recorded %s %v, given %s %v", ErrChanged, running.Kind, running.Steps, p.Kind, p.Names())
 	default:
 		start = running.Done
+		if f := DecodeUndoing(running.Error); f != nil {
+			stand := standing(*running)
+			why, err := keep(ctx, p, stand, running.Created)
+			switch {
+			case err != nil && ctx.Err() != nil:
+				return r.stopped(p, err), nil
+			case err != nil: // what cannot be told is no leave to go either way
+				return Result{ID: p.ID, Status: state.PlanRunning, Err: err}, nil
+			case why == "":
+				r.logf("plan %s: carrying on its undo, %d steps left", p.ID, stand)
+				return r.undone(context.WithValue(ctx, planKey{}, p.ID), p, start, stand, f.Step, errors.New(f.Err))
+			}
+			r.logf("plan %s: its undo is not carried on: %s", p.ID, why)
+			if err := r.DB.UpdatePlan(ctx, p.ID, start, state.PlanRunning, "", r.now()); err != nil {
+				return Result{}, err
+			}
+		}
 		r.logf("plan %s: resuming at step %d of %d (%s)", p.ID, start+1, len(p.Steps), stepName(p, start))
 	}
 	committed := false
@@ -277,7 +340,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 	ctx = context.WithValue(ctx, planKey{}, p.ID)
 	kept := context.WithoutCancel(ctx) // for the records, which must say what was done even while Hermes stops
 	for i, s := range p.Steps[:start] {
-		if !s.Redo {
+		if !s.Redo || start == len(p.Steps) {
 			continue
 		}
 		if err := s.Do(ctx); err != nil {
@@ -289,7 +352,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			if committed {
 				return r.end(ctx, p, start, state.PlanFailed, fmt.Errorf("%w; %w", err, ErrPastNoReturn))
 			}
-			return r.undoneUnlessKept(ctx, p, start, start, start+1, running, err)
+			return r.undoneUnlessKept(ctx, p, start, start, start+1, running, s.Name, err)
 		}
 		r.logf("plan %s: redid step %d: %s", p.ID, i+1, s.Name)
 	}
@@ -326,7 +389,7 @@ func (r *Runner) Run(ctx context.Context, p Plan) (Result, error) {
 			if s.UndoFailed {
 				from++
 			}
-			return r.undoneUnlessKept(ctx, p, i, from, min(start+1, from), running, err)
+			return r.undoneUnlessKept(ctx, p, i, from, min(start+1, from), running, s.Name, err)
 		}
 		committed = committed || s.Commit
 		if err := r.DB.UpdatePlan(kept, p.ID, i+1, state.PlanRunning, encodeDegraded(failures), r.now()); err != nil {
@@ -385,8 +448,8 @@ func (r *Runner) last(ctx context.Context, p Plan) (*state.Plan, error) {
 // failedUndo finds the undos that failed in the error of a plan that ended failed (undo).
 var failedUndo = regexp.MustCompile(`undoing step (\d+) \(`)
 
-// standing is how many of the recorded plan's steps may still stand: those done and, of one a crash left running, the step it was on; of one whose
-// undo failed, up to the step that could not be undone.
+// standing is how many of the recorded plan's steps may still stand: those done and, of one a crash left running, the step it was on, doing it or
+// undoing it; of one whose undo failed, up to the step that could not be undone (a record of an older Hermes counts the steps done before the undo).
 func standing(rec state.Plan) int {
 	n := rec.Done
 	if rec.Status == state.PlanRunning {
@@ -457,8 +520,8 @@ func (r *Runner) left(ctx context.Context, p Plan, rec state.Plan) (Left, string
 // for it is gone. force undoes it also when a step says it must be kept (a person's word that what it holds may go), never past the point of no
 // return.
 func (r *Runner) Abandon(ctx context.Context, p Plan, why string, force bool) (Result, error) {
-	if r.KillSwitch != nil && r.KillSwitch() {
-		return Result{}, ErrKillSwitch
+	if err := r.mayRun(ctx); err != nil {
+		return Result{}, err
 	}
 	rec, err := r.last(ctx, p)
 	if err != nil {
@@ -485,36 +548,86 @@ func (r *Runner) Abandon(ctx context.Context, p Plan, why string, force bool) (R
 	return r.undoLeft(ctx, p, *rec, errors.New(why))
 }
 
-// undoLeft undoes what stands of a recorded plan, now, and ends it.
+// Withdraw undoes what stands of the recorded plan p.ID, for a caller whose plan ends without its reason to exist (an update of a group that another host
+// serves by now): p has the recorded plan's steps, and its undos may do less than those the plan was run with. An undo that fails is not a person's
+// here: the plan stays running, being undone, and the caller asks again.
+func (r *Runner) Withdraw(ctx context.Context, p Plan, why string) (Result, error) {
+	if err := r.mayRun(ctx); err != nil {
+		return Result{}, err
+	}
+	rec, err := r.DB.GetPlan(ctx, p.ID)
+	switch {
+	case err != nil:
+		return Result{}, err
+	case rec == nil:
+		return Result{}, fmt.Errorf("no plan %s is recorded", p.ID)
+	case rec.Kind != p.Kind || !slices.Equal(rec.Steps, p.Names()):
+		return Result{}, fmt.Errorf("%w: recorded %s %v, given %s %v", ErrChanged, rec.Kind, rec.Steps, p.Kind, p.Names())
+	}
+	switch left, kept, err := r.left(ctx, p, *rec); {
+	case err != nil:
+		return Result{}, err
+	case left == LeftNothing:
+		return Result{}, fmt.Errorf("plan %s ended %s: there is nothing to undo", rec.ID, rec.Status)
+	case left == LeftBegun:
+		return Result{}, fmt.Errorf("plan %s is not undone: %s", rec.ID, kept)
+	}
+	r.logf("plan %s: withdrawing it: %s", rec.ID, why)
+	res, err := r.undoLeft(ctx, p, *rec, errors.New(why))
+	if err != nil || res.Status != state.PlanFailed {
+		return res, err
+	}
+	kept := context.WithoutCancel(ctx)
+	if rec, err = r.DB.GetPlan(kept, p.ID); err == nil && rec != nil {
+		err = r.DB.UpdatePlan(kept, p.ID, rec.Done, state.PlanRunning, encodeUndoing(Failure{Step: res.Step, Err: firstLine(rec.Error)}), r.now())
+	}
+	res.Status, res.Err = state.PlanRunning, errors.Join(res.Err, err)
+	return res, nil
+}
+
+// undoLeft undoes what stands of a recorded plan, now, and ends it: because of why, or of what its undo had begun for. Not while another plan of the
+// group runs, which may be at work on what the undo would change (ErrBusy).
 func (r *Runner) undoLeft(ctx context.Context, p Plan, rec state.Plan, why error) (Result, error) {
+	if running, err := r.DB.RunningPlan(ctx, p.Group); err != nil {
+		return Result{}, err
+	} else if running != nil && running.ID != rec.ID {
+		return Result{}, fmt.Errorf("%w: %s (%s)", ErrBusy, running.ID, running.Kind)
+	}
 	p.ID = rec.ID
-	return r.undone(context.WithValue(ctx, planKey{}, rec.ID), p, rec.Done, standing(rec), why)
+	step := ""
+	if f := DecodeUndoing(rec.Error); f != nil {
+		step, why = f.Step, errors.New(f.Err)
+	}
+	return r.undone(context.WithValue(ctx, planKey{}, rec.ID), p, rec.Done, standing(rec), step, why)
 }
 
 // Continue is how the decider carries out a decision of the policy (docs/rollout/failover.md, E4c): a plan of the group a crash left running is resumed; when
 // the group's last plan of this kind failed past its point of no return, or what it began may hold data no other copy has, it is carried on from
 // the step that failed, never started again (the simulator showed a failback started afresh after the home served moves stale data over it); when
-// that plan failed short of it (an undo failed), its undo is finished first; otherwise the plan is new. ErrNeedsPerson: see there. p is built
-// afresh each time; its ID is ignored.
+// that plan failed short of it (an undo failed), or its undo was cut short, the undo is finished first, and a new plan starts then; otherwise the
+// plan is new. ErrNeedsPerson: see there. p is built afresh each time; its ID is ignored.
 func (r *Runner) Continue(ctx context.Context, p Plan) (Result, error) {
+	if err := r.mayRun(ctx); err != nil {
+		return Result{}, err
+	}
 	p.ID, p.Named = "", false
-	running, err := r.DB.RunningPlan(ctx, p.Group)
+	last, err := r.DB.RunningPlan(ctx, p.Group)
 	if err != nil {
 		return Result{}, err
 	}
-	if running != nil {
-		p.ID = running.ID
-		return r.Run(ctx, p)
-	}
-	last, err := r.last(ctx, p)
-	if err != nil {
+	if last != nil {
+		if last.Kind != p.Kind || DecodeUndoing(last.Error) == nil {
+			p.ID = last.ID
+			res, err := r.Run(ctx, p)
+			if errors.Is(err, ErrChanged) {
+				err = fmt.Errorf("%w: %w", ErrNeedsPerson, err)
+			}
+			return res, err
+		}
+	} else if last, err = r.last(ctx, p); err != nil {
 		return Result{}, err
-	}
-	if last == nil || last.Status != state.PlanFailed {
+	} else if last == nil || last.Status != state.PlanFailed {
 		return r.Run(ctx, p)
-	}
-	if r.KillSwitch != nil && r.KillSwitch() {
-		return Result{}, ErrKillSwitch
 	}
 	left, why, err := r.left(ctx, p, *last)
 	if err != nil {
@@ -528,13 +641,13 @@ func (r *Runner) Continue(ctx context.Context, p Plan) (Result, error) {
 		return r.Run(ctx, p)
 	}
 	done := last.Done
-	if !strings.HasSuffix(last.Error, pastNoReturn) {
+	if last.Status == state.PlanFailed && !strings.HasSuffix(last.Error, pastNoReturn) {
 		done = min(done, max(standing(*last)-1, 0)) // the step whose undo failed may be half undone (some containers stopped): it is done again
 	}
 	if err := r.DB.UpdatePlan(ctx, last.ID, done, state.PlanRunning, "", r.now()); err != nil {
 		return Result{}, err
 	}
-	r.logf("plan %s: failed; carrying it on from step %d (%s)", last.ID, done+1, why)
+	r.logf("plan %s: %s; carrying it on from step %d (%s)", last.ID, last.Status, done+1, why)
 	p.ID = last.ID
 	return r.Run(ctx, p)
 }
@@ -614,9 +727,9 @@ func (r *Runner) stopped(p Plan, err error) Result {
 	return Result{ID: p.ID, Status: state.PlanRunning, Err: fmt.Errorf("%w: %w", ErrStopped, err)}
 }
 
-// undoneUnlessKept is undone for a run of the plan: when it is a resumed one (rec), and one of the first earlier steps, which an earlier run did or may
-// have begun, must be kept, nothing is undone and the plan stays running, to be carried on again.
-func (r *Runner) undoneUnlessKept(ctx context.Context, p Plan, done, stand, earlier int, rec *state.Plan, why error) (Result, error) {
+// undoneUnlessKept is undone for a run of the plan whose step failed with why: when it is a resumed one (rec), and one of the first earlier steps, which an
+// earlier run did or may have begun, must be kept, nothing is undone and the plan stays running, to be carried on again.
+func (r *Runner) undoneUnlessKept(ctx context.Context, p Plan, done, stand, earlier int, rec *state.Plan, step string, why error) (Result, error) {
 	if rec != nil {
 		kept, err := keep(ctx, p, min(earlier, len(p.Steps)), rec.Created)
 		if err != nil {
@@ -627,31 +740,39 @@ func (r *Runner) undoneUnlessKept(ctx context.Context, p Plan, done, stand, earl
 			return Result{ID: p.ID, Status: state.PlanRunning, Err: fmt.Errorf("%w; %s", why, kept)}, nil
 		}
 	}
-	return r.undone(ctx, p, done, stand, why)
+	return r.undone(ctx, p, done, stand, step, why)
 }
 
-// undone undoes the first stand steps, of which done were completed, because of why, and ends the plan: undone, or failed when an undo fails. Such a
-// record counts the steps still wholly done, which the one whose undo failed is not, and its error names that one (standing).
-func (r *Runner) undone(ctx context.Context, p Plan, done, stand int, why error) (Result, error) {
-	if left, err := r.undo(ctx, p, stand, why); err != nil {
-		return r.end(ctx, p, min(done, left-1), state.PlanFailed, errors.Join(why, err))
+// undone undoes the first stand steps, of which done were completed, because step failed with why ("" when no step did: the plan is given up), and
+// ends the plan: undone, or failed when an undo fails. Such a record counts the steps still wholly done, which the one whose undo failed is not,
+// and its error names that one (standing).
+func (r *Runner) undone(ctx context.Context, p Plan, done, stand int, step string, why error) (Result, error) {
+	status, err := state.PlanUndone, why
+	if left, uerr := r.undo(ctx, p, stand, step, why); uerr != nil {
+		done, status, err = min(done, left-1), state.PlanFailed, errors.Join(why, uerr)
+	} else {
+		done = 0
 	}
-	return r.end(ctx, p, 0, state.PlanUndone, why)
+	res, rerr := r.end(ctx, p, done, status, err)
+	res.Step = step
+	return res, rerr
 }
 
-// undo undoes the steps before failed, newest first. The failed step is not undone unless it says so (Step.UndoFailed): any other step that fails
+// undo undoes the plan's first n steps, newest first. The step that failed is not among them unless it says so (Step.UndoFailed): any other step that fails
 // must leave nothing half done that its own undo would have to put back (it is the next step's job to be safe to run again, not the failed one's
-// to be undone). It returns how many of the plan's steps still stand, the one whose undo failed among them. Before each undo that step is recorded as
-// not done any more, so that a plan a crash cuts short here does it again when it goes on, and is undone from it when it does not. It goes on while
-// Hermes stops: half an undo is neither one state nor the other.
-func (r *Runner) undo(ctx context.Context, p Plan, failed int, why error) (int, error) {
+// to be undone). It returns how many of the plan's steps still stand, the one whose undo failed among them.
+//
+// Before each undo the record says that the plan is being undone and why (DecodeUndoing), and counts the steps that are still wholly done, which the
+// one being undone is not. A resume so knows that this undo has to run again, and those before it have not run. It goes on while Hermes stops: half
+// an undo is neither one state nor the other. A record that cannot be written does not stop it either: what is served matters more.
+func (r *Runner) undo(ctx context.Context, p Plan, n int, step string, why error) (int, error) {
 	ctx = context.WithoutCancel(ctx)
-	for i := failed - 1; i >= 0; i-- {
+	for i := n - 1; i >= 0; i-- {
 		s := p.Steps[i]
 		if s.Undo == nil {
 			continue
 		}
-		if err := r.DB.UpdatePlan(ctx, p.ID, i, state.PlanRunning, "being undone: "+why.Error(), r.now()); err != nil {
+		if err := r.DB.UpdatePlan(ctx, p.ID, i, state.PlanRunning, encodeUndoing(Failure{Step: step, Err: why.Error()}), r.now()); err != nil {
 			r.logf("plan %s: recording that step %d is being undone: %v", p.ID, i+1, err)
 		}
 		if err := s.Undo(ctx); err != nil {

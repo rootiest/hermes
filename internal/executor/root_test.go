@@ -141,9 +141,9 @@ func TestRestoreDataPutsTheArchiveBack(t *testing.T) {
 			t.Errorf("%s is from the new version: it is not left in the restored data", f)
 		}
 	}
-	// the second run moved the first restore aside, so the aside copy is the restored data; a person still has the archive
-	if read("docker/pocket-id/data.hermes-undone-20261023T0500/pocket-id.db") != "schema 1" {
-		t.Error("the data in the way is kept aside, not deleted")
+	// the second run replaces what the first restored; what the new version wrote is still aside
+	if read("docker/pocket-id/data.hermes-undone-20261023T0500/pocket-id.db") != "schema 2" || read("docker/pocket-id/data.hermes-undone-20261023T0500/new.txt") != "new" {
+		t.Error("the new version's data is kept aside, not deleted")
 	}
 	if m := lr.mounts[len(lr.mounts)-1]; m[0].ReadOnly || !m[1].ReadOnly {
 		t.Errorf("the home is written, the archive only read: %+v", m)
@@ -194,5 +194,46 @@ func TestDockerRootForReal(t *testing.T) {
 	}
 	if got := strings.Join(tarNames(t, archive), ","); got != "docker/x/a.db" {
 		t.Errorf("%s", got)
+	}
+}
+
+// A helper container goes on when the command that started it dies. One whose step is cut short is killed, so that a plan carried on does not run the step
+// again beside it.
+func TestAHelperContainerEndsWithItsStep(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log")
+	fake := "#!/bin/sh\necho \"$1 $3 $4\" >> " + shQuote(log) + "\n" +
+		"if [ \"$1\" = kill ]; then echo \"$2\" > " + shQuote(filepath.Join(dir, "killed")) + "; exit 0; fi\n" +
+		"while [ ! -e " + shQuote(filepath.Join(dir, "killed")) + " ]; do sleep 0.02; done\nexit 137\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	ended := make(chan error, 1)
+	go func() { ended <- DockerRoot{}.Run(ctx, []Mount{{Host: dir, Container: "/h"}}, "tar") }()
+	var name string
+	for i := 0; i < 500 && name == ""; i++ {
+		time.Sleep(10 * time.Millisecond)
+		b, _ := os.ReadFile(log)
+		if f := strings.Fields(string(b)); len(f) == 3 {
+			name = f[2]
+		}
+	}
+	if !strings.HasPrefix(name, HelperPrefix) {
+		t.Fatalf("started as %q", name)
+	}
+	stop()
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Error("a step that was cut short is not done")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("it does not end")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "killed")); strings.TrimSpace(string(b)) != name {
+		t.Errorf("killed %q, not %q", b, name)
 	}
 }

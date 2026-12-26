@@ -169,12 +169,13 @@ A manifest-only deploy **restarts** each daemon; `SIGHUP` (`systemctl --user rel
   restart on a host that already runs the manifest.
 - **A restart waits for a scheduled update in progress.** A daemon stopped while its update task is applying finishes the service it is on before it
   exits (up to 15 minutes; the unit's `TimeoutStopSec` is 20 minutes), so `systemctl --user restart hermes`, and the deploy with it, can take that long
-  on that host. The services after it are taken by the next run (hermes #366; [tasks.md](tasks.md), "Stopping").
-
+  on that host. The services after it are taken by the next run (hermes #366; [tasks.md](tasks.md), "Stopping"). It waits the same way for an update
+  it carries on after its start, and for its part of a live pair's update that another host asked for.
 - **It waits for a promotion or a failback in progress too**, up to 10 minutes, during which its API still serves (the home of a failback fetches its
-  data from it). A plan that takes longer is left as a crash leaves it: nothing is undone, its record stays `running`, and the next start carries it
-  on from the step it was on. The unit's `KillMode=mixed` sends the stop to Hermes alone, so the `docker compose` command it waits for is not ended
-  with it.
+  data from it). Both waits run from the moment of the stop. An update, a promotion or a failback that takes longer is left as a crash leaves it: nothing
+  is undone, its record stays `running`, and the next start carries it on from the step it was on, or finishes its undo when that had begun
+  ([rollout/failover.md](rollout/failover.md), "One rule for a plan that is cut short"). The unit's `KillMode=mixed` sends the stop to Hermes alone,
+  so the `docker` commands it waits for run to their end.
 
 Worth revisiting if a restart ever becomes disruptive in itself (a long start, or state that a restart loses); `/healthz`'s `manifest` field is what a
 reload would report through as well.

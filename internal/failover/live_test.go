@@ -667,6 +667,28 @@ func TestAPromotionCutShortIsUndoneOnceTheHomeAnswersAndTheHomeStartsAgain(t *te
 	}
 }
 
+// The home came back while a promotion ran, and its fence stopped its copies under the marker. The promotion then failed and undid itself: nothing serves until
+// the home is asked to start them.
+func TestTheHomeStartsAgainAfterAPromotionThatFailed(t *testing.T) {
+	r, _, _, _ := leftRig(t, LeftNothing)
+	started := 0
+	r.l.Do.Unquiesce = func(context.Context, string) error { started++; return nil }
+	*r.obs = Obs{HTTP: Down, Tailscale: Down, Pool: PoolUnhealthy}
+	r.minutes(t, 5)
+	r.w.promoteErr = errors.New("pocket-id is not healthy")
+	a := r.w.asks[0]
+	r.w.answers[a.ID] = []Answer{{ID: a.ID, Verb: Allow, At: *r.now}}
+	r.minutes(t, 10)
+	if started != 0 {
+		t.Errorf("not while the home is down and the promotion is tried again: %d", started)
+	}
+	*r.obs = Obs{HTTP: Up, Tailscale: Up, Pool: PoolHealthy}
+	r.minutes(t, 10)
+	if started != 1 {
+		t.Errorf("once, when it is back: %d", started)
+	}
+}
+
 func TestAnUndoThatFailsIsTriedAgainAndTold(t *testing.T) {
 	r, _, undone, fail := leftRig(t, LeftShort)
 	*fail = errors.New("Cloudflare unreachable")

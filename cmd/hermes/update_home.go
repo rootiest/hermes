@@ -39,6 +39,25 @@ type pendingUpdate struct {
 	Item update.HomeItem `json:"item"`
 	// Items are every image of the project the plan updates (update.Batches), Item among them; a file written before hermes #284 has Item alone.
 	Items []update.HomeItem `json:"items,omitempty"`
+	// Of is the update that ID, the rollback of a live pair's copy, takes back ("" for an update).
+	Of string `json:"of,omitempty"`
+}
+
+// what names the plan for a person.
+func (p pendingUpdate) what() string {
+	if p.Of != "" {
+		return "rollback"
+	}
+	return "update"
+}
+
+// save writes the pending file, before the plan starts.
+func (p pendingUpdate) save(path string) error {
+	b, _ := json.Marshal(p)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, b, 0o600)
 }
 
 // pendingOf is the pending update of a batch of one project's images.
@@ -65,11 +84,11 @@ func updateHome(m *manifest.Manifest, group, self, statePath string, only []stri
 		return 1
 	}
 	defer db.Close()
-	return updateHomeDB(context.Background(), m, group, self, db, only, apply, asJSON, stdout, stderr)
+	return exitOf(updateHomeDB(context.Background(), m, group, self, db, only, apply, asJSON, stdout, stderr))
 }
 
 // updateHomeDB is the home's update on an open state database (`hermes update all`'s, and the update task's in the daemon: no second handle on
-// the file). ctx may carry the report the run fills (withReport).
+// the file). ctx may carry the report the run fills (withReport). Its code is codeGoOn when a run of every service may go on with the others.
 func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string, db *state.DB, only []string, apply, asJSON bool, stdout, stderr io.Writer) int {
 	g := m.FailoverGroups[group]
 	switch {
@@ -81,20 +100,27 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		return 1
 	}
 	home, _ := os.UserHomeDir()
-	u := homeUpdater(m, group, self, home)
-	runner := &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }}
-	record := func(detail string) {
-		_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
-	}
+	h := newHomeRun(ctx, m, group, self, db)
+	u, runner, record := h.updater, h.runner, h.record
+	code := 0
 	if apply {
+		held, release, ok := holdOrSay(ctx, "group "+group, stderr)
+		if !ok {
+			return 1
+		}
+		defer release()
+		ctx = held
 		// an update a crash interrupted is carried on first, as it was planned
-		if code := resumeUpdate(ctx, m, group, self, u, runner, record, stdout, stderr); code != 0 {
+		if code = h.resume(ctx, stdout, stderr); code == 1 || (len(only) > 0 && code != 0) { // a version just rolled back is not tried again at once
 			return code
 		}
 		if problems := homeProblems(ctx, group, self, db); len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
 				reportOf(ctx).note(fmt.Sprintf("group %s: not now: %s", group, p))
+			}
+			if len(problems) == 1 && failedPlan(ctx, db, group) != nil {
+				return codeGoOn // it waits for a person: what is not of the group does not
 			}
 			return 1
 		}
@@ -103,6 +129,9 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
+	}
+	if len(only) == 0 {
+		holdRejected(ctx, db, &plan)
 	}
 	reportOf(ctx).plan(plan)
 	if asJSON && !apply {
@@ -113,6 +142,14 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	}
 	printHomePlan(stdout, plan)
 	if !apply {
+		var ours []interruptedUpdate
+		found, _ := interruptedUpdates(ctx, db, []string{group})
+		for _, u := range found {
+			if u.Group == group {
+				ours = append(ours, u)
+			}
+		}
+		sayInterrupted(ctx, ours, stdout)
 		if n := plan.Count(update.HomeUpdate); n > 0 {
 			fmt.Fprintf(stdout, "Nothing was changed: `hermes update services --home --apply %s` updates %d, one at a time.\n", group, n)
 		} else {
@@ -122,7 +159,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 	}
 	if plan.Count(update.HomeUpdate) == 0 {
 		fmt.Fprintln(stdout, "Nothing to update.")
-		return 0
+		return code
 	}
 	win := &updateWindow{path: defaultMaintenancePath(), reason: "updating group " + group + "'s services"}
 	defer win.close()
@@ -132,17 +169,46 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 		}
 		win.cover(u.BudgetAll(items, len(g.Backups) > 0))
 		id := "update-" + group + "-" + items[0].Service + "-" + time.Now().UTC().Format("20060102T150405")
-		if code := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); code != 0 {
-			return code
+		switch c := runUpdate1(ctx, m, group, self, u, runner, record, pendingOf(id, items), stdout, stderr); c {
+		case 0:
+		case codeGoOn:
+			code = c
+		default:
+			return c
 		}
+	}
+	if code != 0 {
+		return code
 	}
 	fmt.Fprintf(stdout, "group %s: every update is done and %s follow.\n", group, strings.Join(g.Backups, " and "))
 	return 0
 }
 
+// homeRun is what the updates of a group on its home are made with.
+type homeRun struct {
+	m           *manifest.Manifest
+	group, self string
+	updater     update.Updater
+	runner      *executor.Runner
+	record      func(string)
+}
+
+func newHomeRun(ctx context.Context, m *manifest.Manifest, group, self string, db *state.DB) homeRun {
+	home, _ := os.UserHomeDir()
+	return homeRun{m: m, group: group, self: self, updater: homeUpdater(m, group, self, home),
+		runner: &executor.Runner{DB: db, KillSwitch: func() bool { _, err := os.Stat(defaultKillSwitch()); return err == nil }},
+		record: func(detail string) {
+			_ = db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update", Detail: detail})
+		}}
+}
+
+func (h homeRun) resume(ctx context.Context, stdout, stderr io.Writer) int {
+	return resumeUpdate(ctx, h.m, h.group, h.self, h.updater, h.runner, h.record, stdout, stderr)
+}
+
 // resumeUpdate carries on an update that was interrupted (its record says running), or forgets one that ended. While another host serves the
-// group it ends the update instead (update.Updater.Withdraw): carried on, it would start the home's copies beside the ones that serve, and left
-// running, its plan would hold up the failback.
+// group it ends the update instead (update.Updater.WithdrawPlan), wherever it was cut off, in its rollback too: carried on, it would start the home's
+// copies beside the ones that serve, and left running, its plan would hold up the failback.
 func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), stdout, stderr io.Writer) int {
 	b, err := os.ReadFile(pendingPath(group))
 	if errors.Is(err, os.ErrNotExist) {
@@ -164,38 +230,67 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 		_ = os.Remove(pendingPath(group)) // its plan never started: it is planned afresh, after the checks
 		return 0
 	}
+	if rec.Status == state.PlanFailed {
+		// a plan of the group since then (a failback) began on what a person made of it, or replaced it: this one is history, not to be undone over it
+		if last, err := runner.DB.Plans(ctx, group, 1); err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		} else if len(last) > 0 && last[0].ID != p.ID {
+			_ = os.Remove(pendingPath(group))
+			return 0
+		}
+	}
 	owner, err := servedElsewhere(ctx, group, self, runner.DB)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "hermes: who serves group %s: %v\n", group, err)
 		return 1
-	case owner != "" && rec.Status == state.PlanRunning:
+	case owner != "" && (rec.Status == state.PlanFailed || (rec.Status == state.PlanRunning && rec.Done < len(rec.Steps))):
 		if runner.KillSwitch != nil && runner.KillSwitch() {
 			return 0 // nothing changes under it: the checks after this say so
 		}
 		why := fmt.Sprintf("it was interrupted, and %s serves group %s now", owner, group)
-		err := u.Withdraw(ctx, p.ID, p.all())
-		if err == nil {
-			err = runner.DB.UpdatePlan(ctx, p.ID, 0, state.PlanUndone, why, time.Now().UTC())
+		res, err := runner.Withdraw(ctx, u.WithdrawPlan(*rec, p.all()), why)
+		switch {
+		case errors.Is(err, executor.ErrChanged):
+			err = endChanged(ctx, runner.DB, pendingPath(group), p, *rec, record, err)
+		case err == nil && res.Status != state.PlanUndone:
+			err = res.Err
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: ending the update of %s (%s): %v\n", labels(p.all()), why, err)
 			return 1
 		}
+		rejectVersion(ctx, runner.DB, p.ID, p.all(), res, time.Now()) // when it was the new version that failed
 		_ = os.Remove(pendingPath(group))
-		record(fmt.Sprintf("the update of %s was ended without starting anything here: %s", labels(p.all()), why))
+		kept := ""
+		if moved := u.MovedAside(p.ID, p.all()); len(moved) > 0 {
+			kept = "; its data is the data from before the update, and what was there is in " + strings.Join(moved, ", ")
+		}
+		record(fmt.Sprintf("the update of %s was ended without starting anything here: %s%s", labels(p.all()), why, kept))
 		fmt.Fprintf(stdout, "ended the update of %s without starting anything here: %s (plan %s)\n", labels(p.all()), why, p.ID)
+		for _, it := range p.all() {
+			reportOf(ctx).outcome(group, it, updRefused, "ended without starting anything here: "+why)
+		}
 		return 0
-	case owner != "":
+	case owner != "" && rec.Status != state.PlanRunning:
 		return 0 // it ended; what is left of it waits until the group is home again
+	} // one that committed is only recorded as done
+	if stopBefore(ctx, "the interrupted update of "+labels(p.all())+" (group "+group+")", stderr) {
+		return 1
 	}
 	fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
 	return runUpdate1(ctx, m, group, self, u, runner, record, p, stdout, stderr)
 }
 
-// runUpdate1 updates the images of one service's project and, when they are healthy, has the standby follow each. A non-zero code stops the run.
+// runUpdate1 updates the images of one service's project and, when they are healthy, has the standby follow each. A non-zero code stops the run,
+// but for codeGoOn: it was rolled back, and runs as before.
 func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u update.Updater, runner *executor.Runner, record func(string), p pendingUpdate, stdout, stderr io.Writer) int {
-	if !applyOne(ctx, u, runner, record, pendingPath(group), p, stdout, stderr) {
+	switch applyOne(ctx, u, runner, record, pendingPath(group), p, stdout, stderr) {
+	case updApplied:
+	case updRolledBack:
+		return codeGoOn
+	default:
 		return 1
 	}
 	code := 0
@@ -225,19 +320,14 @@ func follow1(ctx context.Context, m *manifest.Manifest, group, self string, it u
 }
 
 // applyOne runs the update of one service's images as it was planned (p, kept in pending until its plan ends, so that a crash carries it on) and
-// says how it ended: true when the new versions are healthy (the commit), false after a rollback, a failure or a refusal, each said on stderr.
+// says how it ended: updApplied when the new versions are healthy (the commit), else, each said on stderr, updRolledBack, updFailed or updRefused.
 // Once started it runs to its end, whatever ctx says: cut off in the middle, its rollback would be cut off too and leave the service down.
-func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) bool {
+func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) string {
 	ctx = context.WithoutCancel(ctx)
 	items := p.all()
-	b, _ := json.Marshal(p)
-	if err := os.MkdirAll(filepath.Dir(pending), 0o700); err != nil {
+	if err := p.save(pending); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return false
-	}
-	if err := os.WriteFile(pending, b, 0o600); err != nil {
-		fmt.Fprintf(stderr, "hermes: %v\n", err)
-		return false
+		return updRefused
 	}
 	var paths []string
 	for _, it := range items {
@@ -265,23 +355,32 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 	}
 	res, err := runner.Run(ctx, u.PlanForAll(p.ID, items))
 	if err != nil {
-		refused := false
-		if rec, _ := runner.DB.GetPlan(ctx, p.ID); rec == nil {
+		end := updFailed
+		rec, _ := runner.DB.GetPlan(ctx, p.ID)
+		switch {
+		case rec == nil:
 			_ = os.Remove(pending) // refused before it started (the kill switch, a receive running): nothing to carry on
-			refused = true
+			end = updRefused
+		case errors.Is(err, executor.ErrChanged):
+			err = endChanged(ctx, runner.DB, pending, p, *rec, record, err)
 		}
 		for _, it := range items {
-			if refused {
-				reportOf(ctx).outcome(u.Group, it, updRefused, err.Error())
-			} else {
-				reportOf(ctx).outcome(u.Group, it, updFailed, err.Error())
-			}
+			reportOf(ctx).outcome(u.Group, it, end, err.Error())
 		}
 		fmt.Fprintf(stderr, "hermes: %s: %v\n", labels(items), err)
-		return false
+		return end
+	}
+	if res.Status == state.PlanRunning {
+		// its steps could not be recorded: what was done is not known to the record, so it stays pending, to be carried on from there
+		for _, it := range items {
+			reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("cut off (plan %s): %v", p.ID, res.Err))
+		}
+		fmt.Fprintf(stderr, "hermes: the update of %s was cut off (%v): the next hermes update carries it on (plan %s)\n", labels(items), res.Err, p.ID)
+		return updFailed
 	}
 	var down error
 	if res.Status == state.PlanUndone {
+		rejectVersion(ctx, runner.DB, p.ID, items, res, time.Now()) // before the check, which may take minutes: a crash in it must not lose it
 		// started again is not yet serving again; the update stays pending meanwhile, so that a crash during the check leaves it to be told
 		down = u.BackAsBefore(ctx, items)
 	}
@@ -299,7 +398,7 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 			reportOf(ctx).outcome(u.Group, it, updApplied, "")
 		}
 		pruneArchives(ctx, u, runner, p.ID, items, stdout, stderr)
-		return true
+		return updApplied
 	case state.PlanUndone:
 		for _, it := range items {
 			if down != nil {
@@ -329,14 +428,66 @@ func applyOne(ctx context.Context, u update.Updater, runner *executor.Runner, re
 				fmt.Fprintf(stderr, "hermes: %s names %s again\n", it.File, it.Written)
 			}
 		}
+		if down == nil {
+			return updRolledBack
+		}
 	default:
+		rejectVersion(ctx, runner.DB, p.ID, items, res, time.Now()) // released by a person, it is not tried again by itself either
 		for _, it := range items {
 			record(fmt.Sprintf("the update of %s to %s failed and needs a person: %v", itemLabel(it), it.From, res.Err))
 			reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("failed and not undone (plan %s): %v", p.ID, res.Err))
 		}
-		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s)\n", labels(items), res.Err, items[0].Service, p.ID)
+		fmt.Fprintf(stderr, "hermes: the update of %s failed and was not undone (%v): look at %s (plan %s), then `hermes update resolve %s`\n",
+			labels(items), res.Err, items[0].Service, p.ID, items[0].Service)
 	}
-	return false
+	return updFailed
+}
+
+// endChanged ends an interrupted plan whose steps this Hermes, or its manifest, plans otherwise: no run can carry it on, so it is recorded as failed
+// and holds its service until a person releases it (hermes update resolve). It returns why.
+func endChanged(ctx context.Context, db *state.DB, pending string, p pendingUpdate, rec state.Plan, record func(string), err error) error {
+	way := "carried on"
+	if executor.DecodeUndoing(rec.Error) != nil {
+		way = "undone further"
+	}
+	err = fmt.Errorf("it cannot be %s from step %d of %d and needs a person: %w", way, rec.Done+1, len(rec.Steps), err)
+	if uerr := db.UpdatePlan(ctx, p.ID, rec.Done, state.PlanFailed, err.Error(), time.Now().UTC()); uerr == nil {
+		_ = os.Remove(pending)
+	}
+	record(fmt.Sprintf("the %s of %s failed: %v", p.what(), labels(p.all()), err))
+	return err
+}
+
+// takeBack takes a live pair's copy back from its update p.Of, as it was planned (p, kept in pending until its plan ends, so that a restart carries it
+// on as it does an update). Once started it runs to its end, as applyOne's does. An error means that no plan ran.
+func takeBack(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate) (executor.Result, error) {
+	ctx = context.WithoutCancel(ctx)
+	if err := p.save(pending); err != nil {
+		return executor.Result{}, err
+	}
+	items := p.all()
+	res, err := runner.Run(ctx, u.RollbackPlanFor(p.ID, p.Of, items))
+	if err != nil {
+		switch rec, rerr := runner.DB.GetPlan(ctx, p.ID); {
+		case rerr != nil:
+		case rec == nil:
+			_ = os.Remove(pending) // refused before it started: nothing to carry on
+		case errors.Is(err, executor.ErrChanged):
+			err = endChanged(ctx, runner.DB, pending, p, *rec, record, err)
+		}
+		return res, err
+	}
+	switch res.Status {
+	case state.PlanRunning: // it could not be recorded: it stays pending
+		return res, nil
+	case state.PlanDone:
+		record(fmt.Sprintf("taken back from the update %s, which committed here, because a copy after it failed: it runs %s again on its data from before",
+			p.Of, update.Short(items[0].OldID)))
+	default:
+		record(fmt.Sprintf("the rollback %s of the update %s failed and needs a person: %v", p.ID, p.Of, res.Err))
+	}
+	_ = os.Remove(pending)
+	return res, nil
 }
 
 // pruneArchives removes the files from before of the service's older updates once this one committed, keeping the newest update.ArchivesKept: a
@@ -583,8 +734,8 @@ func homeProblems(ctx context.Context, group, self string, db *state.DB) []strin
 	} else if run != nil {
 		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
 	}
-	if plans, err := db.Plans(ctx, group, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
-		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
+	if f := failedPlan(ctx, db, group); f != nil {
+		p = append(p, needsPerson(f))
 	}
 	return p
 }
@@ -856,7 +1007,8 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	for _, c := range []struct{ action, what string }{{update.HomeLocked, "held"}, {update.HomeBuilt, "built here"}, {update.HomeStopped, "stopped"},
 		{update.HomeNoHealth, "without a health check"}, {update.HomeNoBackup, "without a backup"}, {update.HomeBusy, "busy runners"},
 		{update.HomePaired, "paired"}, {update.HomeOutside, "outside their range"}, {update.HomeManual, "updated by hand"},
-		{update.HomeNoFollow, "held by a backup"}, {update.HomePair, "updated with their pair from another host"}, {update.HomeUnknown, "unknown"}} {
+		{update.HomeNoFollow, "held by a backup"}, {update.HomeRejected, "rejected here"},
+		{update.HomePair, "updated with their pair from another host"}, {update.HomeUnknown, "unknown"}} {
 		if n := p.Count(c.action); n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}

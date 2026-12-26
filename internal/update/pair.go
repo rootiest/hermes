@@ -197,6 +197,12 @@ func JudgePair(p *PairPlan) {
 	p.items("", "")
 }
 
+// Hold holds the pair's update, every line of it, with why.
+func (p *PairPlan) Hold(action, detail string) {
+	p.Action, p.Detail, p.Items = action, detail, nil
+	p.items(action, detail)
+}
+
 func (p PairPlan) orderText() string { return strings.Join(p.Order, ", then ") }
 
 // items makes the pair's lines: one per image (compose service) across the copies, the first copy's that updates it, else the first's. A pair
@@ -305,6 +311,7 @@ func (u Updater) RollbackPlanFor(id, updateID string, items []HomeItem) executor
 	}
 	stop := s.Stop(first.Dir, project...)
 	stop.UndoFailed, stop.Commit = true, true
+	stop.Redo = true // as in planForAll: carried on after a reboot, the copy may run again on the data that is being restored
 	steps = append(steps, stop)
 	if len(paths) > 0 {
 		steps = append(steps, s.RestoreData(paths, archive, stamp))
@@ -321,12 +328,15 @@ func (u Updater) RollbackPlanFor(id, updateID string, items []HomeItem) executor
 		}
 	}
 	start := s.Start(first.Dir, project...)
-	start.Undo = nil
+	start.Undo, start.Redo = nil, true
 	steps = append(steps, start)
 	if u.Pages != "" {
 		page := filepath.Join(u.Pages, first.Service)
 		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
-	steps = append(steps, u.healthWaits(items)...)
+	for _, w := range u.healthWaits(items) {
+		w.Redo = true
+		steps = append(steps, w)
+	}
 	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update-rollback", Steps: steps}
 }

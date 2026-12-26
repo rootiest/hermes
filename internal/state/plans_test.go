@@ -66,3 +66,28 @@ func TestUpgradeFrom10AddsPlans(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// Only the last plan of a group or service holds it, and only an update's counts here.
+func TestStuckUpdatesAreTheLastPlansThatNeedSomething(t *testing.T) {
+	d, _ := open(t)
+	for i, p := range []Plan{
+		{ID: "u1", Group: "service:notes", Kind: "update", Status: PlanFailed},
+		{ID: "u2", Group: "service:notes", Kind: "update", Status: PlanDone},
+		{ID: "u3", Group: "service:chat", Kind: "update", Status: PlanUndone},
+		{ID: "u4", Group: "service:chat", Kind: "update", Status: PlanFailed},
+		{ID: "u5", Group: "service:push", Kind: "update-rollback", Status: PlanRunning},
+		{ID: "u6", Group: "a", Kind: "failback", Status: PlanFailed},
+	} {
+		p.Steps, p.Created = []string{"x"}, ts(int64(100+i))
+		if err := d.CreatePlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpdatePlan(ctx, p.ID, 0, p.Status, "", ts(int64(100+i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := d.StuckUpdates(ctx)
+	if err != nil || len(got) != 2 || got[0].ID != "u5" || got[1].ID != "u4" {
+		t.Errorf("%+v %v", got, err)
+	}
+}

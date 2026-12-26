@@ -261,7 +261,7 @@ func TestAnInterruptedUpdateOfAPromotedGroupIsEnded(t *testing.T) {
 	db, u, c, _, p = setup(t)
 	db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "atlas", Epoch: 3, Since: time.Now()})
 	resume(db, u)
-	if rec, _ := db.GetPlan(ctx, p.ID); rec.Status != state.PlanDone || strings.Join(c.log, ";") != "up gitea gitea,cache" {
+	if rec, _ := db.GetPlan(ctx, p.ID); rec.Status != state.PlanDone || strings.Join(c.log, ";") != "stop gitea gitea,cache;up gitea gitea,cache" {
 		t.Errorf("carried on from its start: %+v after %v", rec, c.log)
 	}
 }

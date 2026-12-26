@@ -81,6 +81,76 @@ func TestACrashAtEveryStepOfThePromotion(t *testing.T) {
 	})
 }
 
+// everyUndo runs scenario with a failure at every step and a crash in every undo that follows it, by turns before it did anything and once it was done.
+func everyUndo(t *testing.T, what string, scenario func(fail, undo int, done bool) *World) {
+	t.Helper()
+	ran := 0
+	for fail := 1; ; fail++ {
+		failed := false
+		for undo := 1; ; undo++ {
+			done := (fail+undo)%2 == 0
+			w := scenario(fail, undo, done)
+			failed = w.FailIn == 0
+			if !failed || w.CrashUndo > 0 {
+				w.Close()
+				break
+			}
+			ran++
+			t.Run(fmt.Sprintf("%s: step %d fails, a crash in undo %d, done %v", what, fail, undo, done), func(t *testing.T) { check(t, w) })
+			w.Close()
+		}
+		if !failed {
+			break
+		}
+	}
+	if ran < 3 {
+		t.Errorf("%s: %d crashes only", what, ran)
+	}
+}
+
+// The decider dies while it undoes a promotion that failed. Back while the home is still down, it finishes the undo and promotes afresh, or goes on with
+// the promotion when a copy has run; back after the home, the group is the home's again. One host serves, and nothing is lost.
+func TestACrashInEveryUndoOfThePromotion(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		traced(t, w, w.Promotions == 1 && w.Serving("gitea") == "heracles" && w.Serving("vaultwarden") == "heracles" && w.Moved() && w.Marker, "promoted")
+	}
+	everyUndo(t, "promotion", func(fail, undo int, done bool) *World {
+		return promoted(func(w *World) { w.FailIn, w.CrashUndo, w.UndoDone = fail, undo, done }, at(20, restore("heracles")))
+	})
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		for _, s := range services {
+			traced(t, w, w.Serving(s) == "atlas" && w.Hosts["atlas"].Copies[s].Version == w.Latest(s) && !w.Hosts["heracles"].Copies[s].Running, s+" is served from home")
+		}
+		traced(t, w, !w.Moved() && !w.Marker && w.Promotions == w.Failbacks, "the target and the marker are the home's")
+	}
+	everyUndo(t, "the home back first", func(fail, undo int, done bool) *World {
+		w := groupA(func(c *Config) { c.Owner = Always(failover.Allow, time.Minute) })
+		w.FailIn, w.CrashUndo, w.UndoDone = fail, undo, done
+		w.Run(14, at(5, crash("atlas")))
+		fails, undos := w.FailIn, w.CrashUndo
+		w.FailIn, w.CrashUndo = 0, 0
+		w.Run(90, at(15, restore("atlas")), at(20, restore("heracles")))
+		w.FailIn, w.CrashUndo = fails, undos
+		return w
+	})
+}
+
+// The same for a failback: its undo starts the copies on the backup again, and a new failback then moves the group home.
+func TestACrashInEveryUndoOfTheFailback(t *testing.T) {
+	check = func(t *testing.T, w *World) {
+		clean(t, w)
+		traced(t, w, hasLine(w, "CRASH: "), "the decider died")
+		atHomeWithEverything(t, w)
+	}
+	everyUndo(t, "failback", func(fail, undo int, done bool) *World {
+		return failedBack(func(w *World) { w.FailIn, w.CrashUndo, w.UndoDone = fail, undo, done }, at(40, restore("heracles")))
+	})
+}
+
 // Hermes stopped by a deploy in the middle of a step, and back at once: the plan goes on where it was, the marker is there whenever a copy runs,
 // and no one is told of a failure.
 func TestAStopAtEveryStepOfAPlan(t *testing.T) {

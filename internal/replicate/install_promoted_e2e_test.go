@@ -28,8 +28,9 @@ func TestAPromotionStopsADatabaseInstallUnderWay(t *testing.T) {
 	in.Promoted = promoted.Load
 	w.newGeneration("S2", `INSERT INTO users VALUES (3,'c')`)
 	w.transit = func(_ http.Header, b []byte) []byte {
-		if promoted.CompareAndSwap(false, true) {
+		if !promoted.Load() {
 			exec(t, w.standby, `INSERT INTO users VALUES (10,'written here'),(11,'x'),(12,'y')`)
+			promoted.Store(true) // last: the fetch is given up soon after it, whatever still goes on here
 			time.Sleep(300 * time.Millisecond)
 		}
 		return b
@@ -94,9 +95,10 @@ func TestAPromotionStopsATreeInstallUnderWay(t *testing.T) {
 		w.put(w.old, f, "old", time.Hour)
 	}
 	w.onFile = func(rel string) {
-		if rel == "b.txt" && promoted.CompareAndSwap(false, true) {
+		if rel == "b.txt" && !promoted.Load() {
 			w.put(w.old, "b.txt", "written here", 0)
 			w.put(w.old, "c.txt", "written here", 0)
+			promoted.Store(true)
 			time.Sleep(300 * time.Millisecond)
 		}
 	}

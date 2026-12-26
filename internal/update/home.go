@@ -19,6 +19,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/imagever"
 	"git.rootiest.dev/rootiest/hermes/internal/standby"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // What the home's plan says about one service (docs/rollout/failover.md, "Updating the home").
@@ -36,6 +37,7 @@ const (
 	HomeOutside  = "outside"  // its moving tag points at a version outside the range now (a major, a pre-release): reported, not applied
 	HomeManual   = "manual"   // update: none: it is updated by hand, so an update it could take is reported, not applied
 	HomeNoFollow = "nofollow" // a backup's compose file could not follow the move of its tag: the home does not move alone
+	HomeRejected = "rejected" // the new version did not work here: held until the registry has another one, or the service is named
 	HomePair     = "pair"     // a copy of a live pair that another host updates with every copy together (hermes #310): reported there, not here
 )
 
@@ -723,6 +725,24 @@ func Batches(items []HomeItem) [][]HomeItem {
 // of one project are released together (Immich's server and machine learning), and the second image's update could not roll back alone onto
 // data the first one's version may have migrated.
 func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
+	return u.planForAll(id, items, false)
+}
+
+// WithdrawPlan is the same plan for executor.Runner.Withdraw, for a home whose group another host serves by now: its undo names the images from before
+// in the compose files and tags again, puts the data from before back when the update had archived it (the new version may have run on it, or a
+// rollback may have been cut off in the restore) and takes the maintenance page down, but starts nothing. A failback then replaces the data; a promotion that is
+// itself undone has the home's services started on it as it is.
+//
+// rec is the plan's record: an update that was cut off before its data was archived has nothing to put back.
+func (u Updater) WithdrawPlan(rec state.Plan, items []HomeItem) executor.Plan {
+	p := u.planForAll(rec.ID, items, true)
+	if rec.Status == state.PlanRunning && executor.DecodeUndoing(rec.Error) == nil && rec.Done < len(p.Steps) && strings.HasPrefix(p.Steps[rec.Done].Name, "back up ") {
+		p.Steps[rec.Done].Undo = nil // the new version had not started, and the archive may not be there
+	}
+	return p
+}
+
+func (u Updater) planForAll(id string, items []HomeItem, withdraw bool) executor.Plan {
 	s := u.Steps
 	first := items[0]
 	archive := u.Archive(id)
@@ -760,6 +780,12 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 	}
 	stop := s.Stop(first.Dir, project...) // its undo starts the old version, on the restored data
 	stop.UndoFailed = true                // a stop that failed halfway leaves part of the project down
+	if withdraw {
+		stop.Undo = nil
+	}
+	// a plan carried on after a reboot finds what it stopped running again, maybe on data it is about to archive or move: it is stopped again, and
+	// with it the start and the health waits already passed are made again, so that the commit judges what runs then
+	stop.Redo = true
 	steps = append(steps, stop)
 	if len(paths) > 0 {
 		backup, restore := s.BackupData(paths, archive), s.RestoreData(paths, archive, stamp)
@@ -795,38 +821,29 @@ func (u Updater) PlanForAll(id string, items []HomeItem) executor.Plan {
 				Undo: func(ctx context.Context) error { return u.Tag(ctx, it.OldID, as) }})
 		}
 	}
-	steps = append(steps, s.Start(first.Dir, project...))
+	start := s.Start(first.Dir, project...)
+	start.Redo = true
+	if withdraw {
+		start.Undo = nil // what runs is stopped before the data is restored; with no data to restore it is the fence's
+	}
+	steps = append(steps, start)
 	if u.Pages != "" {
 		// down before the health wait: a health.http goes through Caddy, which would answer with the page
 		page := filepath.Join(u.Pages, first.Service)
 		steps = append(steps, executor.Step{Name: "take down " + first.Service + "'s maintenance page", Do: func(context.Context) error { return removePage(page) }})
 	}
-	steps = append(steps, u.healthWaits(items)...)
+	for _, w := range u.healthWaits(items) {
+		w.Redo = true
+		steps = append(steps, w)
+	}
 	steps[len(steps)-1].Commit = true
 	return executor.Plan{ID: id, Named: true, Group: u.PlanGroup(first.Service), Kind: "update", Steps: steps}
 }
 
-// Withdraw takes an interrupted update of a project back without starting, stopping or restoring anything, for a home whose group another host
-// serves meanwhile: the compose files and tags name the images from before again and the maintenance page is down. The data stays as it is: a
-// failback replaces it with the serving host's. Safe to run twice.
-func (u Updater) Withdraw(ctx context.Context, planID string, items []HomeItem) error {
-	for _, it := range items {
-		as := tagAs(it.Ref)
-		switch {
-		case it.To != "":
-			if err := RestoreCompose(it.File, u.ComposeBackup(planID, it.File)); err != nil {
-				return err
-			}
-		case as != "":
-			if err := u.Tag(ctx, it.OldID, as); err != nil {
-				return err
-			}
-		}
-	}
-	if u.Pages == "" {
-		return nil
-	}
-	return removePage(filepath.Join(u.Pages, items[0].Service))
+// NewVersionFailed says whether an update that was rolled back at step (its plan's step that failed) was the new version's fault: it did not start,
+// or did not get healthy. A pull, a stop or an archive that failed says nothing about the version.
+func NewVersionFailed(step string) bool {
+	return strings.HasPrefix(step, "start ") || strings.HasPrefix(step, "wait for ")
 }
 
 // healthWaits are the waits for the health of every image of one project, and of the containers started with them, each once.

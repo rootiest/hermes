@@ -144,10 +144,18 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 	t.planR, t.applyR = rep, nil
 	var p tasks.Plan
 	held, newer := 0, 0
+	resumed := map[string]bool{}
+	for _, u := range rep.Interrupted { // carried on first, so they are items even when nothing else has an update
+		for _, it := range u.Pending.all() {
+			resumed[itemLabel(it)] = true
+			p.Items = append(p.Items, tasks.Item{Kind: "update", ID: itemLabel(it), Reason: "carries on the interrupted " + u.Pending.what() + ": " + updateWhat(u.Group, it)})
+		}
+	}
 	for _, hp := range rep.Plans {
 		for _, it := range hp.Items {
 			newer += len(it.Newer)
 			switch {
+			case it.Action == update.HomeUpdate && resumed[itemLabel(it)]:
 			case it.Action == update.HomeUpdate:
 				p.Items = append(p.Items, tasks.Item{Kind: "update", ID: itemLabel(it), Reason: updateWhat(hp.Group, it)})
 			case it.Candidate != "" && it.InRange && it.Action != update.HomeCurrent && it.Action != update.HomePair:

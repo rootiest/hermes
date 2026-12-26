@@ -29,6 +29,21 @@ const updateLocalUsage = `usage: hermes update [--dry-run] [--json] [--manifest 
 // localPendingPrefix starts the file that holds the update of a service outside the groups while its plan runs (beside update-<group>.json).
 const localPendingPrefix = "update-service-"
 
+// rollbackPendingPrefix starts the file that holds the rollback of a live pair's copy while its plan runs. An older Hermes does not know it, and must not
+// take it for an update.
+const rollbackPendingPrefix = "rollback-service-"
+
+// localPendings are the pending files of the services outside the groups.
+func localPendings() []string {
+	var out []string
+	for _, prefix := range []string{localPendingPrefix, rollbackPendingPrefix} {
+		files, _ := filepath.Glob(filepath.Join(dataDir(), prefix+"*.json"))
+		out = append(out, files...)
+	}
+	sort.Strings(out)
+	return out
+}
+
 func localPendingPath(service string) string {
 	return filepath.Join(dataDir(), localPendingPrefix+service+".json")
 }
@@ -45,6 +60,8 @@ type localUpdate struct {
 	maintPath string
 	// home runs the update of a failover group's services this host is the home of (updateHome): their standby follows them.
 	homeRun func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int
+	// homeResume carries on such a group's interrupted update and does nothing else.
+	homeResume func(ctx context.Context, group string, stdout, stderr io.Writer) int
 	// pairs coordinates the update of a live pair's copies (hermes #310); nil: a pair stays PAIRED, as before.
 	pairs *pairRun
 }
@@ -92,6 +109,9 @@ func realLocalUpdate(m *manifest.Manifest, self, home string, db *state.DB) *loc
 		},
 		homeRun: func(ctx context.Context, group string, only []string, apply bool, stdout, stderr io.Writer) int {
 			return updateHomeDB(ctx, m, group, self, db, only, apply, false, stdout, stderr)
+		},
+		homeResume: func(ctx context.Context, group string, stdout, stderr io.Writer) int {
+			return newHomeRun(ctx, m, group, self, db).resume(ctx, stdout, stderr)
 		}}
 }
 
@@ -104,6 +124,14 @@ type allPlans struct {
 }
 
 func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool, stdout, stderr io.Writer) int {
+	if apply {
+		held, release, ok := holdOrSay(ctx, l.self, stderr)
+		if !ok {
+			return 1
+		}
+		defer release()
+		ctx = held
+	}
 	sc := update.ScopeOf(l.m, l.self)
 	ids := sc.Local
 	var groups []string
@@ -116,7 +144,7 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 			fmt.Fprintf(stderr, "hermes: the manifest has no service %q\n", target)
 			return 1
 		case g != "":
-			return l.homeRun(ctx, g, []string{target}, apply, stdout, stderr)
+			return exitOf(l.homeRun(ctx, g, []string{target}, apply, stdout, stderr))
 		case sc.Elsewhere[target] != "":
 			fmt.Fprintf(stderr, "hermes: %s is not updated on %s: %s\n", target, l.self, sc.Elsewhere[target])
 			return 1
@@ -134,6 +162,7 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 				fmt.Fprintf(stderr, "hermes: group %s: %v\n", g, err)
 				return 1
 			}
+			holdRejected(ctx, l.db, &p)
 			out.Groups = append(out.Groups, p)
 		}
 		var only []string
@@ -145,6 +174,9 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
 			return 1
 		}
+		if target == "all" {
+			holdRejected(ctx, l.db, &p)
+		}
 		out.Local, out.Pairs = l.withPairs(ctx, p, target != "all")
 		if target == "all" {
 			out.Elsewhere = sc.Elsewhere
@@ -154,14 +186,21 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 		_ = enc.Encode(out)
 		return 0
 	}
-	// the groups first, each through its home's update (its standby follows); the run stops at the first that does not end well
+	// the groups first, each through its home's update (its standby follows); the run goes on after a service that was rolled back and runs as
+	// before, and stops at one that needs a person
+	end := 0
 	for _, g := range groups {
 		if code := l.homeRun(ctx, g, nil, apply, stdout, stderr); code != 0 {
-			return code
+			if code != codeGoOn {
+				return code
+			}
+			end = 1
 		}
 		fmt.Fprintln(stdout)
 	}
-	code := l.local(ctx, ids, target != "all", apply, stdout, stderr)
+	if code := l.local(ctx, ids, target != "all", apply, stdout, stderr); code != 0 {
+		end = exitOf(code)
+	}
 	if target == "all" && len(sc.Elsewhere) > 0 {
 		fmt.Fprintf(stdout, "\nnot updated here:\n")
 		var names []string
@@ -173,18 +212,14 @@ func (l *localUpdate) run(ctx context.Context, target string, apply, asJSON bool
 			fmt.Fprintf(stdout, "  %s: %s\n", id, sc.Elsewhere[id])
 		}
 	}
-	return code
+	return end
 }
 
 // local plans the services outside the groups and, with apply, updates each UPDATE item in turn. named means the service was named: a service
-// version_lock holds is then updated within its tag, as `--service` does for a group's.
+// version_lock holds is then updated within its tag, as `--service` does for a group's, and one whose version was rolled back tries it again. Its
+// code is codeGoOn when a service was rolled back and the run went on.
 func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool, stdout, stderr io.Writer) int {
-	runner := &executor.Runner{DB: l.db, KillSwitch: l.killed}
-	record := func(service string) func(string) {
-		return func(detail string) {
-			_ = l.db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
-		}
-	}
+	code := 0
 	if apply {
 		if l.killed() {
 			fmt.Fprintln(stderr, "hermes: not now: the kill switch is set")
@@ -192,9 +227,12 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			return 1
 		}
 		// an update a crash interrupted is carried on first, as it was planned
-		if code := l.resume(ctx, runner, record, stdout, stderr); code != 0 {
+		if code = l.resume(ctx, stdout, stderr); code == 1 || (named && code != 0) { // a version just rolled back is not tried again at once
 			return code
 		}
+	} else {
+		found, _ := interruptedUpdates(ctx, l.db, nil)
+		sayInterrupted(ctx, found, stdout)
 	}
 	var only []string
 	if named {
@@ -204,6 +242,9 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
+	}
+	if !named {
+		holdRejected(ctx, l.db, &plan)
 	}
 	plan, pairs := l.withPairs(ctx, plan, named)
 	reportOf(ctx).plan(plan)
@@ -233,7 +274,7 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 	}
 	if n == 0 && np == 0 {
 		fmt.Fprintln(stdout, "Nothing to update.")
-		return 0
+		return code
 	}
 	win := &updateWindow{path: l.maintPath, reason: "updating " + l.self + "'s services"}
 	defer win.close()
@@ -249,12 +290,17 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 			for _, it := range items {
 				reportOf(ctx).outcome("", it, updRefused, strings.Join(problems, "; "))
 			}
-			return 1
+			code = codeGoOn // it waits for a person: the services after it do not
+			continue
 		}
 		win.cover(l.updater.BudgetAll(items, false))
 		// one plan per project, named after the service (as a group's are) so that its archives are pruned together however many images move
 		id := "update-" + svc + "-" + time.Now().UTC().Format("20060102T150405")
-		if !applyOne(ctx, l.updater, runner, record(svc), localPendingPath(svc), pendingOf(id, items), stdout, stderr) {
+		switch applyOne(ctx, l.updater, l.runner(), l.record(ctx, svc), localPendingPath(svc), pendingOf(id, items), stdout, stderr) {
+		case updApplied:
+		case updRolledBack:
+			code = codeGoOn // it runs as before: the services after it have nothing to do with it
+		default:
 			return 1
 		}
 	}
@@ -277,9 +323,16 @@ func (l *localUpdate) local(ctx context.Context, ids []string, named, apply bool
 		for _, it := range pp.Items {
 			reportOf(ctx).outcome("", it, result, detail)
 		}
-		if result != updApplied {
+		switch result {
+		case updApplied:
+		case updFailed:
 			return 1
+		default:
+			code = codeGoOn
 		}
+	}
+	if code != 0 {
+		return code
 	}
 	fmt.Fprintf(stdout, "%s: every update is done.\n", l.self)
 	return 0
@@ -299,18 +352,17 @@ func localProblems(ctx context.Context, db *state.DB, service string) []string {
 	} else if run != nil {
 		p = append(p, "plan "+run.ID+" ("+run.Kind+") is running here")
 	}
-	if plans, err := db.Plans(ctx, key, 1); err == nil && len(plans) > 0 && plans[0].Status == state.PlanFailed {
-		p = append(p, "plan "+plans[0].ID+" ("+plans[0].Kind+") failed and needs a person")
+	if f := failedPlan(ctx, db, key); f != nil {
+		p = append(p, needsPerson(f))
 	}
 	return p
 }
 
 // resume carries on every update of a service outside the groups that a crash interrupted (its record says running), and forgets the ones that
 // never started.
-func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, record func(string) func(string), stdout, stderr io.Writer) int {
-	files, _ := filepath.Glob(filepath.Join(dataDir(), localPendingPrefix+"*.json"))
-	sort.Strings(files)
-	for _, f := range files {
+func (l *localUpdate) resume(ctx context.Context, stdout, stderr io.Writer) int {
+	runner, code := l.runner(), 0
+	for _, f := range localPendings() {
 		b, err := os.ReadFile(f)
 		var p pendingUpdate
 		if err == nil {
@@ -318,7 +370,8 @@ func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, recor
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "hermes: %s cannot be read (%v): look at it, and remove it once nothing is half-updated\n", f, err)
-			return 1
+			code = 1
+			continue
 		}
 		rec, err := runner.DB.GetPlan(ctx, p.ID)
 		switch {
@@ -329,12 +382,58 @@ func (l *localUpdate) resume(ctx context.Context, runner *executor.Runner, recor
 			_ = os.Remove(f) // its plan never started: it is planned afresh
 			continue
 		}
-		fmt.Fprintf(stdout, "carrying on the update of %s that was interrupted (plan %s)\n", labels(p.all()), p.ID)
-		if !applyOne(ctx, l.updater, runner, record(p.Item.Service), f, p, stdout, stderr) {
+		if stopBefore(ctx, "the interrupted "+p.what()+" of "+labels(p.all()), stderr) {
 			return 1
 		}
+		fmt.Fprintf(stdout, "carrying on the %s of %s that was interrupted (plan %s)\n", p.what(), labels(p.all()), p.ID)
+		// the others are still carried on, however this one ends: a service one of them stopped is down until then
+		apply := applyOne
+		if p.Of != "" {
+			apply = resumeTakeBack
+		}
+		switch apply(ctx, l.updater, runner, l.record(ctx, p.Item.Service), f, p, stdout, stderr) {
+		case updApplied:
+		case updRolledBack:
+			if code == 0 {
+				code = codeGoOn
+			}
+		default:
+			code = 1
+		}
 	}
-	return 0
+	return code
+}
+
+// resumeTakeBack carries on the rollback of a pair's copy that was cut off, and says how it ended as applyOne does: updRolledBack when the copy runs its
+// version from before.
+func resumeTakeBack(ctx context.Context, u update.Updater, runner *executor.Runner, record func(string), pending string, p pendingUpdate, stdout, stderr io.Writer) string {
+	res, err := takeBack(ctx, u, runner, record, pending, p)
+	if err == nil && res.Status == state.PlanDone {
+		fmt.Fprintf(stdout, "%s is taken back to its version from before (plan %s)\n", labels(p.all()), p.ID)
+		for _, it := range p.all() {
+			reportOf(ctx).outcome(u.Group, it, updRolledBack, "taken back, since another copy of its pair could not be updated (plan "+p.ID+")")
+		}
+		return updRolledBack
+	}
+	if err == nil {
+		err = res.Err
+	}
+	fmt.Fprintf(stderr, "hermes: taking %s back failed (plan %s): %v\n", labels(p.all()), p.ID, err)
+	for _, it := range p.all() {
+		reportOf(ctx).outcome(u.Group, it, updFailed, fmt.Sprintf("its rollback did not end (plan %s): %v", p.ID, err))
+	}
+	return updFailed
+}
+
+func (l *localUpdate) runner() *executor.Runner {
+	return &executor.Runner{DB: l.db, KillSwitch: l.killed}
+}
+
+// record writes what happened to a service outside the groups as its event.
+func (l *localUpdate) record(ctx context.Context, service string) func(string) {
+	return func(detail string) {
+		_ = l.db.RecordFailoverEvent(context.WithoutCancel(ctx), state.FailoverEvent{Group: update.LocalGroup(service), At: time.Now().UTC(), Kind: "update", Detail: detail})
+	}
 }
 
 // localPlanner is the plan of the services outside the groups over the real compose, Docker and registry: the home's planner without a group,

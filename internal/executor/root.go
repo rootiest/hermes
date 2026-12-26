@@ -33,8 +33,15 @@ type Root interface {
 	Run(ctx context.Context, mounts []Mount, script string) error
 }
 
-// DockerRoot is `docker run --rm` of the helper image, named job-hermes-* (the catalog takes job-* containers for passing ones).
+// HelperPrefix starts the name of every helper container (the catalog takes job-* containers for passing ones).
+const HelperPrefix = "job-hermes-"
+
+// DockerRoot is `docker run --rm` of the helper image. Docker lets a container go on when the command that started it dies, so one whose context ends is
+// killed: a plan carried on would run its step again beside it. One that a crash of Hermes left goes on, and is waited for by its name (HelperPrefix).
 type DockerRoot struct{ Image string }
+
+// killWait is how long a helper container that is no longer wanted has to end.
+const killWait = 10 * time.Second
 
 // Run runs script with sh -c.
 func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) error {
@@ -44,7 +51,8 @@ func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) erro
 	}
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
-	args := []string{"run", "--rm", "--name", "job-hermes-" + hex.EncodeToString(b), "--network", "none"}
+	name := HelperPrefix + hex.EncodeToString(b)
+	args := []string{"run", "--rm", "--name", name, "--network", "none"}
 	for _, m := range mounts {
 		v := m.Host + ":" + m.Container
 		if m.ReadOnly {
@@ -54,6 +62,15 @@ func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) erro
 	}
 	args = append(args, image, "sh", "-c", script)
 	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Cancel = func() error {
+		kctx, cancel := context.WithTimeout(context.Background(), killWait)
+		defer cancel()
+		if exec.CommandContext(kctx, "docker", "kill", name).Run() == nil {
+			return nil // and the command ends with it
+		}
+		return cmd.Process.Kill()
+	}
+	cmd.WaitDelay = killWait
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
@@ -64,8 +81,8 @@ func (d DockerRoot) Run(ctx context.Context, mounts []Mount, script string) erro
 
 // RestoreData puts back what BackupData archived: each path that is there now (and a database's -wal and -shm) is moved aside to
 // <path>.hermes-undone-<stamp>, kept for a person to look at, and the archive is unpacked in its place, owners and modes as they were. It is the undo
-// of an update whose new version may have migrated the data forward (docs/rollout/failover.md, "Updating the home"). Safe to run twice: a second run moves the
-// restored copy aside and unpacks the same archive again.
+// of an update whose new version may have migrated the data forward (docs/rollout/failover.md, "Updating the home"). Safe to run twice: what a run
+// moved aside stays there, and a second one replaces the copy the first had (perhaps halfway) restored.
 func (s *Steps) RestoreData(paths []string, archive, stamp string) Step {
 	return Step{Name: "restore " + strings.Join(paths, ", ") + " from " + archive, Do: func(ctx context.Context) error {
 		if len(paths) == 0 {
@@ -82,7 +99,7 @@ func (s *Steps) RestoreData(paths []string, archive, stamp string) Step {
 			return fmt.Errorf("the archive to restore: %w", err)
 		}
 		script := "set -e; cd /h; test -s /b/" + shQuote(path.Base(archive)) + "; for p in " + strings.Join(list, " ") +
-			`; do if [ -e "$p" ]; then rm -rf "$p.hermes-undone-` + stamp + `"; mv "$p" "$p.hermes-undone-` + stamp + `"; fi; done; ` +
+			`; do u="$p.hermes-undone-` + stamp + `"; if [ -e "$u" ]; then rm -rf "$p"; elif [ -e "$p" ]; then mv "$p" "$u"; fi; done; ` +
 			"tar xzpf /b/" + shQuote(path.Base(archive))
 		return s.Root.Run(ctx, []Mount{{Host: s.Home, Container: "/h"}, {Host: path.Dir(archive), Container: "/b", ReadOnly: true}}, script)
 	}}

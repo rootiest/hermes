@@ -916,7 +916,15 @@ decider is down) run the real code. On each real group's home the daemon looks e
 - *Cloudflare*, only while fenced: the group's DNS target, read with the home's DNS token (docs/flip.md, step 4; the group's pool, before step 5).
   Pointed anywhere but the home means a promotion began.
 
-Cut off from both for `SelfFenceAfter` (2 minutes with the default 3-minute request delay), it stops the group's copies that are running, as the
+In a group with a second backup, a decider that answers is not enough by itself. The later deciders act once the ones before them cannot
+([second-backup.md](second-backup.md), D1), so a home and a first backup at one provider, both without the internet and still seeing each other,
+would leave the home running while the second backup is promoted. The home therefore also asks each decider whether it sees the internet itself
+(`GET /v1/placement?internet=1`, answered as `internet`) and asks the later deciders too. It counts itself cut off when it has no internet and,
+going through the deciders in order, comes to one that does not answer before it comes to one that sees the internet. A decider that answers sees
+the home and does not promote; one that also has the internet is seen by those after it, which then leave the group to it. A decider that does not
+say (an older build) counts as having no internet. In a group with one backup nothing more is asked and nothing changes.
+
+Cut off for `SelfFenceAfter` (2 minutes with the default 3-minute request delay), it stops the group's copies that are running, as the
 fence finds them (`receive.containers` narrows a live service to its standby containers), records exactly which, and sends a critical notice. The
 notice waits in the outbox until the home is reachable again. It starts those copies again, and only those, when it can tell the group did not
 move:
@@ -924,6 +932,9 @@ move:
 - **From the decider:** the home is still the owner, has been since before the isolation began, and the marker is not set. Epochs are counted per
   host, so the home compares the decider's `since` with when its own isolation began.
 - **Otherwise from Cloudflare:** the group's target still points at the home.
+- **With a second backup:** the decider may not have heard yet of a later one's promotion. Its word that the group is at home counts only once
+  every later decider says that its own marker is not set or, when one is silent, the target still points at the home. A later decider that has the
+  marker is enough to let go.
 
 When the decider says the group moved, it lets go and starts nothing: the fence keeps the copies stopped and the failback's receive starts them.
 

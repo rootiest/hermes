@@ -6,14 +6,21 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
+	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/placement"
 	"git.rootiest.dev/rootiest/hermes/internal/selffence"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // selfFenceRig is a self-fence over a fake world: a clock, whether the home is cut off, what the decider says, and the copies running.
@@ -147,5 +154,61 @@ func TestTheDecidersMarkerIsReadByGroup(t *testing.T) {
 	old := placement.View{Host: "heracles", Marker: &placement.Marker{Present: true}}
 	if !deciderMarker(old, "a") {
 		t.Error("a build from before group markers: its one marker")
+	}
+}
+
+// A home asks the deciders of a group with two backups whether they see the internet; a build from before the question answers without a word about it.
+func TestTheDecidersAreAskedWhetherTheySeeTheInternet(t *testing.T) {
+	old := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		online := ""
+		if r.URL.Query().Get("internet") == "1" && !old {
+			online = `"internet": false, `
+		}
+		fmt.Fprintf(w, `{"host": "heracles", %s"markers": [{"group": "a", "present": true}, {"group": "c", "present": false}], "groups": [{"name": "c", "owner": "daedalus"}]}`, online)
+	}))
+	defer srv.Close()
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}}}
+	h := manifest.Host{Tailnet: "100.64.0.2"}
+	l := askLater(context.Background(), c, h, "heracles", "c")
+	if !l.Answers || l.Online == nil || *l.Online || l.Holds == nil || *l.Holds {
+		t.Errorf("it answers, does not see the internet and does not hold group c: %+v", l)
+	}
+	if v, err := askView(context.Background(), c, h, false); err != nil || v.Internet != nil {
+		t.Errorf("a group with one backup asks nothing more than before: %+v %v", v, err)
+	}
+	old = true
+	if l = askLater(context.Background(), c, h, "heracles", "c"); !l.Answers || l.Online != nil || l.Holds == nil {
+		t.Errorf("an older build answers and does not say: %+v", l)
+	}
+	if l = askLater(context.Background(), c, h, "heracles", "x"); l.Holds != nil {
+		t.Errorf("no word on a group is not known, not no: %+v", l)
+	}
+	srv.Close()
+	if l = askLater(context.Background(), c, h, "heracles", "c"); l.Answers {
+		t.Errorf("silent: %+v", l)
+	}
+}
+
+func TestThePlacementSaysWhetherTheHostSeesTheInternetOnlyWhenAsked(t *testing.T) {
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	looks := 0
+	s := &api.Server{Self: "heracles", Auth: phone{}, Placement: placementStatus(&placement.Keeper{Self: "heracles", Manifest: &manifest.Manifest{}, DB: db},
+		func(context.Context) bool { looks++; return true })}
+	for path, want := range map[string]bool{"/v1/placement": false, "/v1/placement?internet=1": true} {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"internet": true`) != want {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	if looks != 1 {
+		t.Errorf("it looks only when asked: %d looks", looks)
 	}
 }

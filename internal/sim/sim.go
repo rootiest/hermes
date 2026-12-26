@@ -430,14 +430,24 @@ func (w *World) selfFence() {
 		w.selfFenceSt.IsolatedSince = time.Time{}
 		return
 	}
-	sees := w.tailnet(w.c.Home, w.c.Decider)
-	f := selffence.Facts{Now: w.Now, Internet: home.Internet, Decider: sees}
-	if sees {
-		owner := w.c.Home
-		if w.Marker {
-			owner = w.owner
+	f := selffence.Facts{Now: w.Now, Internet: home.Internet}
+	for i, d := range w.deciders {
+		answers := w.tailnet(w.c.Home, d.host)
+		online, own := w.Hosts[d.host].Internet, false
+		if answers {
+			own, _ = w.markerOn(d)
 		}
-		f.Placement = &selffence.Placement{Owner: owner, Since: w.ownerSince, Marker: w.Marker}
+		switch {
+		case i == 0 && answers:
+			f.Decider, f.Placement = true, w.placementOf(d, own)
+			if len(w.deciders) > 1 {
+				f.DeciderOnline = &online
+			}
+		case i > 0 && answers:
+			f.Later = append(f.Later, selffence.Later{Host: d.host, Answers: true, Online: &online, Holds: &own})
+		case i > 0:
+			f.Later = append(f.Later, selffence.Later{Host: d.host})
+		}
 	}
 	if home.Internet && !w.DNSDown {
 		// with no pool, the group's target says whether a promotion began (docs/flip.md, step 4): pointed away from the home, it did
@@ -445,13 +455,14 @@ func (w *World) selfFence() {
 		f.PoolPinned = &moved
 	}
 	var act selffence.Action
-	w.selfFenceSt, act, _ = selffence.Decide(w.selfFenceSt, f, w.c.Home, failover.SelfFenceAfter(w.c.Policy))
+	var why string
+	w.selfFenceSt, act, why = selffence.Decide(w.selfFenceSt, f, w.c.Home, failover.SelfFenceAfter(w.c.Policy))
 	switch act {
 	case selffence.Stop:
 		for _, s := range w.c.Services {
 			home.Copies[s].Running = false
 		}
-		w.logf("self-fence: %s has seen neither the internet nor its decider for %s: it stops its copies", w.c.Home, w.Now.Sub(w.selfFenceSt.From))
+		w.logf("self-fence: %s stops its copies: %s", w.c.Home, why)
 	case selffence.Start:
 		for _, s := range w.c.Services {
 			home.Copies[s].Running = true
@@ -460,6 +471,18 @@ func (w *World) selfFence() {
 	case selffence.Release:
 		w.logf("self-fence: %s is back and the group moved: its copies are the fence's and the failback's", w.c.Home)
 	}
+}
+
+// placementOf is what d answers the home about the group: the owner as its last run heard it (not what the world knows), and its own marker.
+func (w *World) placementOf(d *decider, own bool) *selffence.Placement {
+	p := &selffence.Placement{Owner: w.c.Home, Since: w.c.Start, Marker: own}
+	if owner := w.heardOwner(d); owner != "" {
+		p.Owner = owner
+	}
+	if p.Owner == w.owner || w.owner == "" && p.Owner == w.c.Home {
+		p.Since = w.ownerSince
+	}
+	return p
 }
 
 // Moved says whether the group's target points away from the home.

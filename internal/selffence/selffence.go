@@ -10,6 +10,11 @@
 // pinned: pinning is a promotion's first step). When its decider says the group moved, it lets go: the fence keeps the copies stopped and the
 // failback's receive starts them. It never starts anything it did not stop.
 //
+// A group with a second backup has deciders after the first (docs/rollout/second-backup.md), which may act once the ones before them cannot. So a decider
+// the home sees keeps it running only while no later one could act without the home knowing: that decider sees the internet itself (the later ones then
+// see it, and leave the group to it), or every later one answers the home too (and so sees it up). A home and a first backup cut off together, still
+// seeing each other, are cut off (Facts.cutOff), and what that backup says of the group is not enough to start again (unmoved).
+//
 // Decide is the whole policy, a pure function, used by the daemon and by the simulator (internal/sim), so what the simulator proves is what runs.
 package selffence
 
@@ -34,6 +39,11 @@ type Facts struct {
 	Decider bool
 	// Placement is what the decider said about the group, when it answered with it (over the tailnet).
 	Placement *Placement
+	// DeciderOnline is whether the decider says it sees the internet itself; nil when it did not say (it is not asked in a group with one backup, and a
+	// build from before the question does not answer it), which counts as no.
+	DeciderOnline *bool
+	// Later are the group's deciders after the first, in order, as the home sees them now; empty for a group with one backup.
+	Later []Later
 	// PoolPinned is the home's Cloudflare pool as Cloudflare says it is now: true pinned (disabled), false not; nil when it could not be asked.
 	PoolPinned *bool
 	// Killed is the kill switch: nothing is stopped or started while it is set (the look still counts the isolation).
@@ -46,6 +56,38 @@ type Placement struct {
 	Since  time.Time // since when Owner has been the owner
 	Marker bool      // the decider's promoted marker for the group is set
 }
+
+// Later is one of the group's deciders after the first.
+type Later struct {
+	Host    string
+	Answers bool  // its Hermes answers the home over the tailnet: it sees the home, and does not promote
+	Online  *bool // whether it says it sees the internet itself; nil when it did not say
+	Holds   *bool // whether it says it has the group's promoted marker; nil when it did not say
+}
+
+// cutOff says whether the group may be promoted without the home knowing, and why. The deciders act in order, each only while every one before it cannot
+// (failover.Tier): one that answers the home does not act itself, and with the internet it is seen by the ones after it, so none of them does.
+func (f Facts) cutOff() (cut bool, why string) {
+	switch {
+	case f.Internet:
+		return false, ""
+	case !f.Decider:
+		return true, "it has seen neither the internet nor its decider"
+	case yes(f.DeciderOnline):
+		return false, ""
+	}
+	for _, l := range f.Later {
+		if !l.Answers {
+			return true, fmt.Sprintf("it has not seen the internet, its decider does not see it either, and %s, which may then decide, does not answer", l.Host)
+		}
+		if yes(l.Online) {
+			return false, ""
+		}
+	}
+	return false, ""
+}
+
+func yes(b *bool) bool { return b != nil && *b }
 
 // State is what the self-fence keeps between looks (and across a restart of the daemon).
 type State struct {
@@ -69,7 +111,8 @@ const (
 
 // Decide is one look: the state after it, what to do, and why. after is SelfFenceAfter (failover.SelfFenceAfter of the group's policy).
 func Decide(st State, f Facts, home string, after time.Duration) (State, Action, string) {
-	if f.Internet || f.Decider {
+	isolated, alone := f.cutOff()
+	if !isolated {
 		st.IsolatedSince = time.Time{}
 		if !st.Fenced {
 			return st, None, "the home sees the internet or its decider"
@@ -85,7 +128,7 @@ func Decide(st State, f Facts, home string, after time.Duration) (State, Action,
 			st.Fenced, st.From = false, time.Time{}
 			return st, Release, "the group moved while the home was cut off: the fence and the failback have its copies"
 		}
-		return st, None, "cut off no longer, but it cannot yet tell whether the group moved (the decider is out of reach and Cloudflare could not be asked, or the pool is pinned)"
+		return st, None, "cut off no longer, but it cannot yet tell whether the group moved (a decider is out of reach and Cloudflare could not be asked, or the pool is pinned)"
 	}
 	if st.IsolatedSince.IsZero() {
 		st.IsolatedSince = f.Now
@@ -95,23 +138,32 @@ func Decide(st State, f Facts, home string, after time.Duration) (State, Action,
 	case st.Fenced:
 		return st, None, "still cut off: the copies stay stopped"
 	case cut < after:
-		return st, None, fmt.Sprintf("cut off from the internet and its decider for %s (it stops its copies at %s)", cut, after)
+		return st, None, fmt.Sprintf("cut off for %s (it stops its copies at %s): %s", cut, after, alone)
 	case f.Killed:
 		return st, None, fmt.Sprintf("cut off for %s, but the kill switch is set: nothing is stopped", cut)
 	}
 	st.Fenced, st.From = true, st.IsolatedSince
-	return st, Stop, fmt.Sprintf("it has seen neither the internet nor its decider for %s", cut)
+	return st, Stop, fmt.Sprintf("cut off for %s: %s", cut, alone)
 }
 
 // unmoved says whether the group moved (moved), when it can be told (known): from the decider's placement when it answered with one, else from
-// Cloudflare. A pinned pool says nothing for sure (a promotion pins first, but may not have gone on): it waits for the decider.
+// Cloudflare. A pinned pool says nothing for sure (a promotion pins first, but may not have gone on): it waits for the decider. The decider may not have
+// heard yet of a later one's promotion, so its word that the group is at home counts only with each later one's own, or Cloudflare's for one that is silent.
 func unmoved(st State, f Facts, home string) (moved, known bool) {
+	silent := false
+	for _, l := range f.Later {
+		if yes(l.Holds) {
+			return true, true
+		}
+		silent = silent || l.Holds == nil
+	}
+	notPinned := f.Internet && f.PoolPinned != nil && !*f.PoolPinned
 	if f.Decider && f.Placement != nil {
 		p := f.Placement
-		return p.Owner != home || p.Marker || p.Since.After(st.From), true
+		if p.Owner != home || p.Marker || p.Since.After(st.From) {
+			return true, true
+		}
+		return false, !silent || notPinned
 	}
-	if f.Internet && f.PoolPinned != nil && !*f.PoolPinned {
-		return false, true
-	}
-	return false, false
+	return false, notPinned
 }

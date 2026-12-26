@@ -339,3 +339,62 @@ func TestAFirstBackupBackAfterTheGroupWentHomeMovesNothing(t *testing.T) {
 	w.Run(300, at(290, crash("prometheus")))
 	traced(t, w, countLines(w, "notify: Gitea needs a look") == n && w.Promotions == 3 && w.Serving("gitea") == "heracles", "and is done with it")
 }
+
+// One provider's network gone with the home and its first backup on it (docs/rollout/failover.md, "The self-fence"): both are cut off from the internet,
+// from atlas and from every witness, and still see each other. Atlas may promote; the owner's device still reaches the home.
+func providerCut(w *World) {
+	for _, h := range []string{"prometheus", "heracles"} {
+		w.Hosts[h].Internet = false
+		w.Cut(h, "atlas")
+		w.Cut(h, "hestia")
+	}
+}
+
+func providerBack(w *World) {
+	for _, h := range []string{"prometheus", "heracles"} {
+		w.Hosts[h].Internet = true
+		w.Heal(h, "atlas")
+		w.Heal(h, "hestia")
+	}
+}
+
+func providerGroup(c *Config) {
+	c.TailnetClient, c.Witnesses = true, []string{"hestia"}
+	c.Owner = Always(failover.Allow, 0)
+}
+
+func TestTheHomeCutOffWithItsDeciderStopsBeforeALaterBackupServes(t *testing.T) {
+	w := groupC(providerGroup)
+	w.Run(120, at(5, providerCut), at(60, providerBack))
+	clean(t, w)
+	traced(t, w, hasLine(w, "007 self-fence") && hasLine(w, "009 start gitea on atlas"), "the home stops at 7, atlas starts at 9")
+	traced(t, w, !hasLine(w, "it starts its copies"), "back at 60 with a decider that has not heard of the promotion yet, the home starts nothing")
+	home(t, w)
+}
+
+func TestTheHomeCutOffWithItsDeciderRunsAgainWhenNothingMoved(t *testing.T) {
+	w := groupC(func(c *Config) { providerGroup(c); c.Owner = Always(failover.Reject, time.Minute) })
+	w.Run(60, at(5, providerCut), at(30, providerBack))
+	clean(t, w)
+	traced(t, w, hasLine(w, "007 self-fence") && hasLine(w, "030 self-fence: prometheus is back"), "stopped at 7, started at 30")
+	traced(t, w, w.Promotions == 0 && w.Serving("gitea") == "prometheus", "rejected: it never moved")
+}
+
+func TestTheHomeKeepsRunningWhenNoLaterBackupCouldPromote(t *testing.T) {
+	noInternet := func(w *World) { w.Hosts["prometheus"].Internet, w.Hosts["heracles"].Internet = false, false }
+	for name, s := range map[string]struct {
+		later []string
+		cut   func(*World)
+	}{
+		"atlas still reaches the home":                   {[]string{"atlas"}, func(w *World) { providerCut(w); w.Heal("prometheus", "atlas") }},
+		"the first decider has the internet":             {[]string{"atlas"}, func(w *World) { w.Hosts["prometheus"].Internet = false; w.Cut("prometheus", "atlas") }},
+		"no backup after the first, both cut off":        {nil, noInternet},
+		"a later one with the internet reaches the home": {[]string{"iolaus", "atlas"}, func(w *World) { noInternet(w); w.Cut("prometheus", "atlas") }},
+	} {
+		w := groupC(func(c *Config) { providerGroup(c); c.Later = s.later })
+		w.Run(60, at(5, s.cut))
+		clean(t, w)
+		traced(t, w, !hasLine(w, "self-fence") && w.Promotions == 0 && w.Hosts["prometheus"].Copies["gitea"].Running, name+": the home's copies run on")
+		w.Close()
+	}
+}

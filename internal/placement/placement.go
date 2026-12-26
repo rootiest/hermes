@@ -91,6 +91,9 @@ type View struct {
 	Markers   []GroupMarker `json:"markers,omitempty"` // the marker of every group it is a backup of, by group
 	Groups    []Group       `json:"groups"`
 	Uncovered []Uncovered   `json:"uncovered"`
+	// Internet is whether this host sees the internet itself, looked at as it is asked, and only when it is (`?internet=1`): a home's self-fence asks
+	// the deciders of a group with two backups (docs/rollout/failover.md, "The self-fence").
+	Internet *bool `json:"internet,omitempty"`
 }
 
 // WordKey is where the word of a group's backup is kept (state.GroupMarker.Key): the first backup's under the group, as a build from before second

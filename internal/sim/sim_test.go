@@ -109,7 +109,7 @@ func TestPartitionThenHealIsFenced(t *testing.T) {
 	w.Run(80, at(5, isolate), at(60, heal))
 	clean(t, w)
 	traced(t, w, w.Promotions == 1, "promoted while atlas was cut off")
-	traced(t, w, hasLine(w, "007 self-fence: atlas has seen neither the internet nor its decider for 2m0s"), "atlas stops its own copies before the promotion")
+	traced(t, w, hasLine(w, "007 self-fence: atlas stops its copies: cut off for 2m0s: it has seen neither the internet nor its decider"), "atlas stops its own copies before the promotion")
 	traced(t, w, !hasLine(w, "starts its copies"), "and at the heal it sees the group moved: it stays stopped")
 	traced(t, w, !w.Hosts["atlas"].Copies["gitea"].Running && w.Serving("gitea") == "heracles", "until failback")
 }

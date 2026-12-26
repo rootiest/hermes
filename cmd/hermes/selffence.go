@@ -116,7 +116,7 @@ func (s *selfFencer) check(ctx context.Context) (string, error) {
 		rec.Stopped = copies
 		s.say(ctx, fmt.Sprintf("stopped %s: %s", orNothing(list), why))
 		s.notify(fmt.Sprintf("%s stopped its copies of group %s: it is cut off", s.home, s.group),
-			fmt.Sprintf("%s has seen neither the internet nor its decider for %s, so the backup may be promoted soon: it stopped %s so that nothing writes to two copies. They start again by themselves once it can tell the group did not move.", s.home, s.after, orNothing(list)), true)
+			fmt.Sprintf("%s is cut off from what decides the group, so a backup may be promoted soon (%s): it stopped %s so that nothing writes to two copies. They start again by themselves once it can tell the group did not move.", s.home, why, orNothing(list)), true)
 	case selffence.Start:
 		list := copyList(rec.Stopped)
 		if dry {
@@ -209,16 +209,26 @@ func selfFenceLook(m *manifest.Manifest, group, home string) func(ctx context.Co
 			dns = executor.CloudflareDNS{Token: edgeTokenFile(m, home), TTL: m.DNS.TargetTTL()}
 		}
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
+	var later []string
+	if ds := m.Deciders(group); len(ds) > 1 {
+		later = ds[1:]
+	}
+	client := &http.Client{Timeout: 5 * time.Second} // longer than a decider's own look at the internet takes (anyAnswers)
 	return func(ctx context.Context, needPool bool) selffence.Facts {
-		f := selffence.Facts{Now: time.Now().UTC()}
+		f := selffence.Facts{Now: time.Now().UTC(), Later: make([]selffence.Later, len(later))}
 		var wg sync.WaitGroup
+		for i, h := range later {
+			wg.Add(1)
+			go func() { defer wg.Done(); f.Later[i] = askLater(ctx, client, m.Hosts[h], h, group) }()
+		}
 		wg.Add(2)
 		go func() { defer wg.Done(); f.Internet = anyAnswers(ctx, internetTargets) }()
 		go func() {
 			defer wg.Done()
-			if p, err := askPlacement(ctx, client, m.Hosts[decider], group); err == nil {
-				f.Decider, f.Placement = true, p
+			if v, err := askView(ctx, client, m.Hosts[decider], len(later) > 0); err == nil {
+				// it answers, whether or not it knows the group's owner yet
+				f.Decider, f.DeciderOnline = true, v.Internet
+				f.Placement, _ = groupPlacement(v, group)
 			} else if pub := m.Hosts[decider].Public; pub != "" {
 				f.Decider = anyAnswers(ctx, []string{net.JoinHostPort(pub, "443")})
 			}
@@ -265,24 +275,47 @@ func anyAnswers(ctx context.Context, addrs []string) bool {
 	return false
 }
 
-// askPlacement is the decider's view of the group (its GET /v1/placement over the tailnet).
-func askPlacement(ctx context.Context, c *http.Client, decider manifest.Host, group string) (*selffence.Placement, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peerBase(decider)+"/v1/placement", nil)
+// askView is a decider's GET /v1/placement over the tailnet; internet asks it too whether it sees the internet itself (a build from before the question
+// answers without a word about it).
+func askView(ctx context.Context, c *http.Client, decider manifest.Host, internet bool) (placement.View, error) {
+	var v placement.View
+	url := peerBase(decider) + "/v1/placement"
+	if internet {
+		url += "?internet=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return v, err
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return v, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("answered %s", resp.Status)
+		return v, fmt.Errorf("answered %s", resp.Status)
 	}
-	var v placement.View
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v); err != nil {
-		return nil, err
+	return v, json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&v)
+}
+
+// askLater is what one of the group's deciders after the first says: whether it sees the internet, and its own promoted marker for the group.
+func askLater(ctx context.Context, c *http.Client, h manifest.Host, name, group string) selffence.Later {
+	l := selffence.Later{Host: name}
+	v, err := askView(ctx, c, h, true)
+	if err != nil {
+		return l
 	}
+	l.Answers, l.Online = true, v.Internet
+	for _, gm := range v.Markers {
+		if gm.Group == group {
+			l.Holds = &gm.Present
+		}
+	}
+	return l
+}
+
+// groupPlacement is the decider's view of the group in its answer.
+func groupPlacement(v placement.View, group string) (*selffence.Placement, error) {
 	for _, g := range v.Groups {
 		if g.Name == group {
 			if g.Owner == "" {
@@ -304,6 +337,14 @@ func deciderMarker(v placement.View, group string) bool {
 		}
 	}
 	return len(v.Markers) == 0 && v.Marker != nil && v.Marker.Present
+}
+
+// said is a host's yes or no, or that it did not say.
+func said(b *bool) string {
+	if b == nil {
+		return "not said"
+	}
+	return fmt.Sprint(*b)
 }
 
 // selfFenceStart is `docker compose up -d` of the copies the self-fence stopped, one compose directory at a time.
@@ -385,7 +426,7 @@ func startSelfFence(ctx context.Context, m *manifest.Manifest, self, home string
 			continue
 		}
 		s := selfFencerFor(m, name, self, home, db, docker, send)
-		log.Printf("self-fence: group %s: %s; looking every %s (stops its copies after %s cut off from the internet and %s)", name, s.mode, selfFenceEvery, s.after, m.Decider(name))
+		log.Printf("self-fence: group %s: %s; looking every %s (stops its copies after %s cut off from the internet and %s)", name, s.mode, selfFenceEvery, s.after, strings.Join(m.Deciders(name), ", "))
 		go s.Run(ctx)
 	}
 	return func() { db.Close() }
@@ -436,6 +477,16 @@ func failoverSelfFence(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, " (owner %s since %s UTC, marker set: %v)", f.Placement.Owner, f.Placement.Since.UTC().Format("2006-01-02 15:04"), f.Placement.Marker)
 	}
 	fmt.Fprintln(stdout)
+	if len(f.Later) > 0 {
+		fmt.Fprintf(stdout, "  its decider sees the internet: %s\n", said(f.DeciderOnline))
+	}
+	for _, l := range f.Later {
+		if !l.Answers {
+			fmt.Fprintf(stdout, "  %s, a later decider, does not answer\n", l.Host)
+			continue
+		}
+		fmt.Fprintf(stdout, "  %s, a later decider, answers; it sees the internet: %s; its marker is set: %s\n", l.Host, said(l.Online), said(l.Holds))
+	}
 	if f.PoolPinned != nil {
 		fmt.Fprintf(stdout, "  the home's pool is pinned: %v\n", *f.PoolPinned)
 	}

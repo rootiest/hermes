@@ -42,7 +42,19 @@ func startPlacement(ctx context.Context, m *manifest.Manifest, self, home string
 	}
 	k := &placement.Keeper{Self: self, Manifest: m, Home: home, DB: db, Peer: httpPeer(m, &http.Client{Timeout: 5 * time.Second}), Logf: log.Printf}
 	go k.Run(ctx, placementInterval)
-	return func(ctx context.Context) (any, error) { return k.View(ctx) }, func() { db.Close() }
+	return placementStatus(k, func(ctx context.Context) bool { return anyAnswers(ctx, internetTargets) }), func() { db.Close() }
+}
+
+// placementStatus answers GET /v1/placement: the placement, and, when the caller asks for it, whether this host sees the internet.
+func placementStatus(k *placement.Keeper, internet func(context.Context) bool) func(context.Context) (any, error) {
+	return func(ctx context.Context) (any, error) {
+		v, err := k.View(ctx)
+		if err == nil && api.InternetAsked(ctx) {
+			online := internet(ctx)
+			v.Internet = &online
+		}
+		return v, err
+	}
 }
 
 // httpPeer asks a host's API for its placement and reads from the answer the marker of the group asked about, and its time. A host that answers

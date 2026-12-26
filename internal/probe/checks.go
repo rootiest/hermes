@@ -44,11 +44,18 @@ func HAOSEnv() Env {
 	return e
 }
 
+// dockerCheckTimeout bounds a single docker CLI call in DefaultEnv so a hung container or daemon cannot freeze /checks.
+var dockerCheckTimeout = 15 * time.Second
+
 // DefaultEnv uses the docker CLI and net/http.
 func DefaultEnv() Env {
 	return Env{
 		Docker: func(ctx context.Context, args ...string) (string, error) {
-			out, err := exec.CommandContext(ctx, "docker", args...).Output()
+			ctx, cancel := context.WithTimeout(ctx, dockerCheckTimeout)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "docker", args...)
+			cmd.WaitDelay = 2 * time.Second
+			out, err := cmd.Output()
 			return string(out), err
 		},
 		Get: func(ctx context.Context, url string) ([]byte, int, time.Duration, error) {
@@ -243,14 +250,14 @@ func checkMQTT(ctx context.Context, s CheckSpec) string {
 	return fmt.Sprintf("%s up %dms answers MQTT", s.ID, ms(time.Since(start)))
 }
 
-// ChecksCache runs the checks now and every interval, so a request never waits on Docker or a component.
+// ChecksCache runs the checks in the background now and every interval, so neither startup nor a request waits on Docker or a component.
 type ChecksCache struct {
 	mu    sync.RWMutex
 	lines []string
 	at    time.Time
 }
 
-// NewChecksCache starts the checks; they stop when ctx ends. With no specs it never runs anything.
+// NewChecksCache starts the checks in the background; they stop when ctx ends. With no specs it never runs anything.
 func NewChecksCache(ctx context.Context, specs []CheckSpec, env Env, interval time.Duration) *ChecksCache {
 	c := &ChecksCache{}
 	if len(specs) == 0 {
@@ -262,8 +269,8 @@ func NewChecksCache(ctx context.Context, specs []CheckSpec, env Env, interval ti
 		c.lines, c.at = lines, time.Now()
 		c.mu.Unlock()
 	}
-	run()
 	go func() {
+		run()
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {

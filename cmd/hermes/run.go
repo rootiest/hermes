@@ -177,6 +177,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		sendRoute := digestSender(notifier, self)
 		taskRouteSend.Store(&sendRoute)
 	}
+	closeAlive := startAliveWatch(ctx, m, self, notifier) // a host that came back from an unclean stop says so
+	defer closeAlive()
 	go (&state.Watchdog{Path: defaultStatePath(), Every: stateWatchEvery, Logf: log.Printf, OnLost: func(files []string) {
 		onStateLost(files, self, func(title, body string) {
 			if notifier == nil {

@@ -19,7 +19,7 @@ the source and regenerate.
 - [deploy.md](deploy.md): deploying and rolling back with `make deploy`, and the one command each host needs.
 - [passkey-deploys.md](passkey-deploys.md): `make deploy APPROVE=1`, a deploy approved from a phone with a passkey: the two signatures, where the owner is asked and told (`NOTIFY=`), what a host checks, what it protects against, setting it up and revoking a key.
 - [ship-it.md](ship-it.md): the rules for pull requests, merging and deploying, step by step.
-- [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, and `hermes probe`.
+- [heartbeat.md](heartbeat.md): the heartbeat pages Hermes serves, what `/problems` reports, the message after an unclean stop, and `hermes probe`.
 - [netprobe.md](netprobe.md): the connectivity probe: each host's public IP, latency to a few anchors, boot time and a speed test now and then, at `/net.json` and over MQTT with a presence topic the broker marks offline.
 - [haos.md](haos.md): Hermes as a Home Assistant OS add-on (Talos), what runs there and what the manifest refuses on such a host.
 - [tasks.md](tasks.md): the maintenance tasks on each host: state, schedules, modes and how to stop them.

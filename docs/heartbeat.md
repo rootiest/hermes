@@ -46,6 +46,28 @@ standby copies of group B or of a drill group on the same host (2026-10-23: `Con
 
 A host in a [maintenance window](maintenance.md) reports its problems here exactly as before: this page says what is wrong, not whether anyone minds.
 
+### After an unclean stop
+
+A host that loses power, crashes or is reset can be back before anyone calls it down. Hermes tells the owner itself, one `warn` message about a minute after its
+first start on the new boot: the last known time alive (at most a minute before the stop) and when the host started again.
+
+While it runs, Hermes writes this boot's id (`/proc/sys/kernel/random/boot_id`) and the time to `~/.local/share/hermes/alive.json` every minute, and removes the
+file as soon as it is asked to stop. A shutdown asks it too, so:
+
+| At its start Hermes finds | It means | Message |
+|---|---|---|
+| no file | a clean reboot, a Hermes that was stopped or restarted, a first install | none |
+| the file, from this boot | Hermes was killed, the host kept running | none |
+| the file, from another boot | the host stopped without shutting down | one, unless the last known time alive is in the host's [maintenance window](maintenance.md) (the log says so) |
+
+- **A message not sent yet** (Hermes or the host stops again within the first minute) is sent after the next start, with the same last known time alive.
+- **A clock that is behind** the last known time alive (a Raspberry Pi learns the time from the network) is waited for, up to 10 minutes more. After that the message
+  leaves out when the host started.
+- **A disk that takes no writes** cannot remember that the message was sent, so it waits until the disk does. If such a host is rebooted cleanly, the file stays
+  behind and the reboot counts as unclean.
+- **Not noticed:** a stop while Hermes was not running, or was already stopping.
+- Hermes's folder restored from a backup can hold an old file, which gives one such message.
+
 ### What `/maintenance` reports
 
 One line each, times in epoch seconds, sorted by kind. Everything it reads ends by itself, a source it cannot read is left out, and the page is empty when nothing is planned

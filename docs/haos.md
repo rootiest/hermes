@@ -11,6 +11,7 @@ Hermes runs there as a Home Assistant add-on instead. The manifest marks such a 
 | Vitals | yes, from `/proc` and `/sys` as on every host |
 | Checks | `otbr`, `mqtt` and `matter`. `z2m` needs Docker. A `matter` check skips the container test, and counts the nodes through the Matter server's WebSocket API (`/ws`, `get_nodes`) on the target's port, so its line is the one a Docker host writes: `ct-matter up 4ms 1 node` |
 | Notifications | yes, without buttons, since a press is answered through the API |
+| The message after an unclean stop ([heartbeat.md](heartbeat.md#after-an-unclean-stop)) | yes |
 | Connectivity probe | yes, when `netprobe` lists the host |
 | `/healthz` | yes, beside the heartbeat pages: what a deploy reads to confirm the version and manifest |
 | API on `:8421` | no (below) |

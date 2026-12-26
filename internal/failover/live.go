@@ -504,7 +504,17 @@ func (e *liveEffects) Ask(a Ask) error {
 
 func (e *liveEffects) Answers(id string) []Answer { return e.l.Do.Answers(id) }
 
-func (e *liveEffects) Promote() error { return e.act(KindPromote, e.l.Do.Promote) }
+// Promote promotes the group. One that fails and is undone leaves what an undone promotion does (Abandon): a home that came back while its marker stood
+// may have stopped its copies.
+func (e *liveEffects) Promote() error {
+	err := e.act(KindPromote, e.l.Do.Promote)
+	if l := e.l; err != nil && !errors.Is(err, ErrStopped) && l.QuiescedFile != "" && l.Do.Unquiesce != nil {
+		if werr := StartHomeLater(l.QuiescedFile, l.now()); werr != nil {
+			return errors.Join(err, werr)
+		}
+	}
+	return err
+}
 
 func (e *liveEffects) Failback() error { return e.act(KindFailback, e.l.Do.Failback) }
 

@@ -42,6 +42,7 @@ type Deploy struct {
 	Skipped  []string // hosts it does not go to, and why, for the page
 	Couriers []string // of the targets, the ones asked to pass the release on
 	Carry    Carry    // to these hosts, which serve no API; none when nothing is passed on
+	Whole    bool     // the targets are every host that serves the API, so a courier passes the release on as soon as they have it
 	Source   []string
 	Notify   []string // the channels the owner is asked on, by name (NOTIFY=); none for the page's usual ones
 	// Commits and Changes describe the release against what the hosts run, for the page.
@@ -637,6 +638,7 @@ wait:
 		d.say("%s: %v", t.Name, err)
 		if i == 0 {
 			d.tell(false, "It ended at the canary "+t.Name+": "+err.Error()+". No other host was touched.")
+			d.toldCouriers()
 			return fmt.Errorf("the deploy ended at the canary %s, and no other host was touched", t.Name)
 		}
 		if errors.Is(err, errGoesOn) {
@@ -670,10 +672,31 @@ wait:
 	}
 	if len(missing)+len(goesOn) > 0 {
 		d.tell(false, text)
+		d.toldCouriers()
 		return ErrIncomplete
+	}
+	if len(d.Carry.Hosts) > 0 && d.Whole {
+		d.say("the owner is told when %s has it too, or when that fails", strings.Join(d.Carry.Hosts, ", "))
+		return nil
 	}
 	d.tell(true, text)
 	return nil
+}
+
+// toldCouriers lets the couriers know that the owner has heard that this deploy did not finish, so that they do not report the wait for it as well.
+func (d *Deploy) toldCouriers() {
+	if len(d.Carry.Hosts) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, t := range d.Targets {
+		if slices.Contains(d.Couriers, t.Name) {
+			wg.Go(func() { _ = d.callJSON(ctx, http.MethodPost, d.stageURL(t)+"/told", nil, nil) })
+		}
+	}
+	wg.Wait()
 }
 
 // install starts a host's install and follows it. The host's Hermes restarts on the way, so no answer means nothing until the time is up.

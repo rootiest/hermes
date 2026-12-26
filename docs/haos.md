@@ -96,8 +96,9 @@ send a release to, and cannot replace itself. The hosts in the manifest's `relea
 4. On the host, `hermes release receive` checks it with the owner keys pinned **there**: both signatures (ML-DSA-87), that the release names this host,
    that the manifest and the binary are the signed ones, and that it is newer than what runs and than the last one taken. Then the usual installer runs, with
    its health check and rollback.
-5. The courier tells the owner, on the channels of `release.notify`. A host that cannot be reached is tried every minute, and the owner hears of it once,
-   a day after the approval. A release that was refused or rolled back is not tried again: it needs a new deploy.
+5. The courier tells the owner that the deploy is done, on every host: a deploy to the whole fleet sends no message of its own when it went well.
+   A release that was refused or rolled back here is reported at once and not tried again: it needs a new deploy. A host that cannot be reached is tried
+   every minute. The owner hears of that once, an hour after the approval, and again when it has worked.
 
 A manifest-only deploy takes the same way. A newer release replaces one that still waits, and a deploy with the hardware token ends the wait.
 

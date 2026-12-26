@@ -63,7 +63,13 @@ The installed manifest's `.sig` is the statement with both signatures, and the d
    works in Chrome and in Firefox; only [making a passkey](#setting-it-up) needs Chrome.
 4. The hosts install it one after another, the canary first and alone. If the canary fails, no other host is touched. Another host that fails does not
    stop the rest. One whose install was started but not seen to end is reported as still installing.
-5. A second notification says how it ended, on the channels the request went out on, also when a host refuses the approval. If a notifier is down it is
+5. A second notification says how it ended, once for the whole deploy, on the channels the request went out on:
+   - **Done** comes when every host has the release. With a Home Assistant OS host in the deploy that is when a courier has passed it on, a few minutes
+     after the deploy itself ends; the deploy says so in its output.
+   - **Did not finish** comes at once, whatever failed: a host that refuses the approval, the canary, another host, or the Home Assistant OS host at the
+     end. A courier does not report it a second time that it waits for a deploy that failed.
+
+   If a notifier is down it is
    kept and sent later, like any other message ([notify.md](notify.md)). The request itself is sent at once or not at all, and the deploy prints the link
    too.
 
@@ -73,7 +79,8 @@ the page says so when what ships is not `origin/main`.
 
 A Home Assistant OS host (Talos) serves no API and cannot replace itself. It gets the same release a little later from another host, a **courier**
 (`release.couriers`), once every other host runs it, and checks both signatures itself
-([haos.md](haos.md#passed-on-by-a-courier)). The deploy names it on the page and at its end, but does not wait for it. Without a courier it is skipped, with a note:
+([haos.md](haos.md#passed-on-by-a-courier)). The deploy names it on the page and at its end, but does not wait for it: the courier sends the notification that all is done. A deploy to only some of the servers (`HOSTS=`)
+reports its own end, because the Home Assistant OS host waits for the others. Without a courier it is skipped, with a note:
 `make deploy TOKEN=1 HOSTS=talos` deploys it.
 
 ## Where the owner is asked, and told

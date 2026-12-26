@@ -115,6 +115,9 @@ func (h *Host) Routes(mux *http.ServeMux, allow func(http.HandlerFunc) http.Hand
 		}
 		answer(w, st, err)
 	}))
+	mux.HandleFunc("POST /v1/release/stage/{id}/told", allow(func(w http.ResponseWriter, r *http.Request) {
+		answer(w, map[string]bool{"ok": true}, h.Told(r.PathValue("id")))
+	}))
 	mux.HandleFunc("GET /v1/release/stage/{id}", allow(func(w http.ResponseWriter, r *http.Request) {
 		st, err := h.Status(r.PathValue("id"))
 		answer(w, st, err)
@@ -493,7 +496,19 @@ func (h *Host) Status(id string) (Status, error) {
 	return h.statusOf(dir), nil
 }
 
-// Withdraw forgets a release that is not being installed.
+// Told notes that the owner has heard that this release's deploy did not finish: a courier then does not report that it waits.
+func (h *Host) Told(id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, dir := range h.keptAs(id) {
+		if err := os.WriteFile(filepath.Join(dir, fileTold), nil, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Withdraw forgets a release that is not being installed, for the hosts it was to be passed on to as well.
 func (h *Host) Withdraw(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -503,6 +518,9 @@ func (h *Host) Withdraw(id string) error {
 	}
 	if exists(filepath.Join(dir, fileStarted)) {
 		return refuse(http.StatusConflict, "the install was started")
+	}
+	for _, k := range h.keptAs(id) {
+		os.RemoveAll(k)
 	}
 	return os.RemoveAll(dir)
 }

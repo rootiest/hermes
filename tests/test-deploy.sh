@@ -817,13 +817,20 @@ package main
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 )
 
 func main() {
 	f, _ := os.OpenFile(os.Args[1], os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	panic(http.ListenAndServe("127.0.0.77:8421", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // any free port: another run of this test may be going on
+	if err != nil {
+		panic(err)
+	}
+	_ = os.WriteFile(os.Args[1]+".addr.new", []byte(ln.Addr().String()), 0o600)
+	_ = os.Rename(os.Args[1]+".addr.new", os.Args[1]+".addr")
+	panic(http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(f, r.Method)
 		if r.Method == http.MethodPost {
 			_, _ = io.Copy(io.Discard, r.Body)
@@ -835,22 +842,26 @@ EOF
 go build -o "$D/hang/hang" "$D/hang/main.go"
 "$D/hang/hang" "$D/hang/log" 2>/dev/null &
 hang=$!
+trap 'kill "$hang" 2>/dev/null || true; rm -rf "$T"' EXIT # a run that is cut off leaves no server behind
+for _ in $(seq 100); do [ -s "$D/hang/log.addr" ] && break; sleep 0.1; done
+proxy=http://$(cat "$D/hang/log.addr")
 printf 'version: 1\nhosts:\n  h1: {tailnet: 100.64.0.77, role: witness, ssh: [a1]}\ndevices:\n  desk: {tailnet: 100.64.0.9}\nservices: {}\n%s\n' \
   'release: {site: hermes.example.org, hosts: [h1], from: [desk]}' > "$D/fleet-h.yaml"
 # a tailnet address is not on this machine: the requests to it reach the server above as their proxy
 asked() { for _ in $(seq 300); do grep -q "$1" "$D/hang/log" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
-HTTP_PROXY=http://127.0.0.77:8421 HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
+HTTP_PROXY=$proxy HERMES_RELEASE_KEY=$D/release.key bash deploy/deploy.sh -w -a -m "$D/fleet-h.yaml" >"$D/hang/out" 2>&1 &
 pid=$!
 asked POST && kill -TERM "$pid"
 wait "$pid" && r=0 || r=$?
 check "approve: stopped by a signal, it takes the release back and fails" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
 : > "$D/hang/log"
-HTTP_PROXY=http://127.0.0.77:8421 bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
+HTTP_PROXY=$proxy bin/hermes release deploy --release-key "$D/release.key" --manifest "$D/fleet-h.yaml" h1 >"$D/hang/out" 2>&1 &
 pid=$!
 asked POST && kill -HUP "$pid"
 wait "$pid" && r=0 || r=$?
 check "approve: so does a closed terminal" test "$r $(grep -c DELETE "$D/hang/log")" = "1 1"
 kill "$hang" 2>/dev/null || true
+trap 'rm -rf "$T"' EXIT
 
 # Without $HERMES_YK_KEY, the pinned yk-key asks gpg for the inserted card and looks it up in its database.
 mkdir -p "$D/gpgbin"

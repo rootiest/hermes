@@ -328,7 +328,7 @@ func TestAHostSaysWhichGroupsItDecides(t *testing.T) {
 		}
 	}
 	want("not taken over")
-	if got := lines("heracles", time.Minute); !strings.Contains(got, "failover group c is not taken over") || !strings.Contains(got, "hermes failover takeover c") {
+	if got := lines("heracles", time.Minute); !strings.Contains(got, "failover c is not taken over") || !strings.Contains(got, "hermes failover takeover c") {
 		t.Errorf("the first decider says so: %q", got)
 	}
 	if got := lines("atlas", time.Hour) + lines("hestia", time.Hour); got != "" {

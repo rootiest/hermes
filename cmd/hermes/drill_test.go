@@ -138,6 +138,28 @@ func TestDrillModeIsTurnedOnAndOffOnTheDecider(t *testing.T) {
 	if code, _, _ := drillCmd(t, "--manifest", mp, "--host", "heracles", "end", "d"); code != 0 {
 		t.Error("ending twice is fine")
 	}
+	db, err := state.Open(defaultStatePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs, err := db.FailoverEvents(context.Background(), "d", time.Time{}, 0)
+	db.Close()
+	if err != nil || len(evs) != 1 || evs[0].Kind != "drill" || !strings.HasPrefix(evs[0].Detail, "drill mode ended") {
+		t.Fatalf("drill end must record one drill ended event, not twice: %+v %v", evs, err)
+	}
+	// an expired drill file removed by `drill end` records no event either
+	if err := failover.WriteDrill(file, failover.DrillMode{Home: failover.DrillDown, Until: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := drillCmd(t, "--manifest", mp, "--host", "heracles", "end", "d"); code != 0 {
+		t.Fatal(code)
+	}
+	db, _ = state.Open(defaultStatePath())
+	evs, _ = db.FailoverEvents(context.Background(), "d", time.Time{}, 0)
+	db.Close()
+	if len(evs) != 1 {
+		t.Fatalf("ending an expired drill must not add a second event: %+v", evs)
+	}
 	for name, args := range map[string][]string{
 		"a real group":    {"--host", "heracles", "start", "a"},
 		"not the decider": {"--host", "atlas", "start", "d"},

@@ -332,6 +332,20 @@ func failoverDrill(args []string, stdout, stderr io.Writer) int {
 		if err = os.Remove(file); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
+		if err == nil && on {
+			if db, dberr := state.Open(defaultStatePath()); dberr != nil {
+				fmt.Fprintf(stderr, "hermes: recording drill end: %v\n", dberr)
+			} else {
+				detail := "drill mode ended: the real checks judge the group again"
+				if g.Drill {
+					detail = "drill mode ended: nothing is judged until the next drill"
+				}
+				if rerr := db.RecordFailoverEvent(context.Background(), state.FailoverEvent{Group: group, At: now, Kind: "drill", Detail: detail}); rerr != nil {
+					fmt.Fprintf(stderr, "hermes: recording drill end: %v\n", rerr)
+				}
+				_ = db.Close()
+			}
+		}
 		if err == nil && !g.Drill {
 			fmt.Fprintf(stdout, "drill mode off for group %s: its real checks judge it again. If nothing was promoted, the live decider has %s start its services again within a minute; if it is promoted, it asks to fail it back (`hermes failover events -g %s`).\n", group, g.Home, group)
 		} else if err == nil {

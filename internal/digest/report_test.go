@@ -55,6 +55,8 @@ func TestWhatMakesAWeekUnclean(t *testing.T) {
 			Notifications: []Note{{Created: at, Severity: "critical", Title: "DRILL: group a failover request", Status: "delivered"}}}, "all clean", "**Drills**\n- atlas: group a failover request"},
 		"a move after the drill ended": {History{Failover: []state.FailoverEvent{drill("drill", "drill mode: the checks see the home as down (until 15:04 UTC)"),
 			drill("drill", "drill mode expired: the real checks judge the group again"), drill("promote", "the promote plan is done")}}, "1 issue", ""},
+		"a move after drill end": {History{Failover: []state.FailoverEvent{drill("drill", "drill mode: the checks see the home as down (until 15:04 UTC)"),
+			drill("drill", "drill mode ended: the real checks judge the group again"), drill("promote", "the promote plan is done")}}, "1 issue", ""},
 	} {
 		rep := render(c.h)
 		if !strings.EqualFold(rep.Summary, c.title) || rep.Clean != (c.title == "all clean") || (rep.PushTitle == "") != rep.Clean {

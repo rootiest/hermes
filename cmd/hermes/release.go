@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -34,6 +35,9 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/trust"
 )
 
+// changelog is deploy/changelog.sh's text in base64, set at build time like version; empty in a plain go build.
+var changelog string
+
 const releaseUsage = `usage:
   hermes release keygen [--release-key FILE] [--comment NAME]
         make this workstation's release key (never replaces one) and FILE.pub, which the hosts pin
@@ -47,6 +51,8 @@ const releaseUsage = `usage:
         --notify asks on these channels of the manifest (release.channels) instead of its usual ones, and says there how it ended: email,app or all
   hermes release unpack --host NAME STAGE
         write the installer inside this binary into a stage (a host runs this on a release that was approved)
+  hermes release changelog
+        what changed up to this version, as Markdown: a Home Assistant OS host shows it with the update (docs/haos.md)
   hermes release courier-key [--host NAME]
         on a host of release.couriers: make the key it passes releases on with, and print the line that lets it in on a Home Assistant OS host (docs/haos.md)
   hermes release receive --host NAME
@@ -243,6 +249,16 @@ func runRelease(args []string, stdout, stderr io.Writer) int {
 		if err := release.Unpack(fs.Arg(0), *host); err != nil {
 			return fail(err)
 		}
+		return 0
+	case "changelog":
+		if !parse(0, 0) {
+			return 2
+		}
+		text, err := base64.StdEncoding.DecodeString(changelog)
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Fprint(stdout, string(text))
 		return 0
 	case "receive":
 		host := fs.String("host", "", "this host's name in the manifest")

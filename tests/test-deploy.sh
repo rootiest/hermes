@@ -822,6 +822,19 @@ check "make deploy: TOKEN=1, SIGN_KEY= and AS_OWNER=1 take the hardware token" \
 check "make deploy: a TOKEN in the environment is not taken for it" test "$(TOKEN=secret asks)" = 1
 check "make deploy: both at once is refused" test "$(make -n deploy APPROVE=1 TOKEN=1 2>&1 | grep -c 'choose one')" = 1
 
+# the changelog a Home Assistant OS host shows (deploy/changelog.sh)
+G=$D/changes; mkdir -p "$G/deploy"; cp deploy/changelog.sh "$G/deploy/"
+gg() { git -C "$G" -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@" >/dev/null 2>&1; }
+check "changelog: outside a git checkout there is none" test -z "$(GIT_CEILING_DIRECTORIES=$T "$G/deploy/changelog.sh")"
+gg init -b main; gg commit --allow-empty -m "chore: start"
+gg checkout -b feat/x; gg commit --allow-empty -m "wip"; gg checkout main
+gg merge --no-ff feat/x -m "Merge pull request 'feat: it's | new' (#7) from feat/x into main"
+out=$("$G/deploy/changelog.sh")
+check "changelog: a merge is a section headed by its version alone, with the pull request's title" \
+  test "$(head -3 <<<"$out")" = "$(printf "## %s\n\n- feat: it's | new (#7), %s" "$(git -C "$G" describe --always)" "$(git -C "$G" log -1 --date=short --format=%ad)")"
+check "changelog: and the commits inside it are left out" test "$(grep -c '^## ' <<<"$out") $(grep -c wip <<<"$out")" = "2 0"
+check "changelog: make build puts it in the binary" test "$(bin/hermes release changelog)" = "$(deploy/changelog.sh)"
+
 # Stopped, it takes the release back from the hosts: a signal to deploy.sh alone reaches `hermes release deploy`, and a closed terminal ends that as Ctrl-C does.
 mkdir -p "$D/hang"
 cat > "$D/hang/main.go" <<'EOF'

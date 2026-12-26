@@ -28,12 +28,22 @@ PREV_ADDON=$ROOT/addon.prev
 KEEP=${KEEP_RELEASES:-3}
 HA=${HA:-ha}
 CURL=${CURL:-curl}
+HA_ENTITY=${HA_ENTITY:-update.hermes_update} # the add-on's update in Home Assistant
 WAIT=${HEALTH_WAIT:-300} # a first build on a Raspberry Pi pulls its base image
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 # installed_version: the add-on's installed version, empty when it is not installed
 installed_version() { "$HA" apps info "$SLUG" --raw-json 2>/dev/null | jq -r '.data.version // empty' 2>/dev/null || true; }
+# refresh_ha: have Home Assistant look at the add-on's version again. It looks every 15 minutes by itself, and until then offers an update that is done.
+# Only a convenience: whatever becomes of it, the install stands. (The token goes in on stdin, so that it is on no command line.)
+refresh_ha() {
+  [ -n "${SUPERVISOR_TOKEN:-}" ] || return 0
+  printf 'header = "Authorization: Bearer %s"\n' "$SUPERVISOR_TOKEN" |
+    "$CURL" -fsS --max-time 30 -K - -H 'Content-Type: application/json' -d "{\"entity_id\": \"$HA_ENTITY\"}" \
+      http://supervisor/core/api/services/homeassistant/update_entity >/dev/null 2>&1 ||
+    say "install: Home Assistant was not told, and may offer the update for up to 15 minutes more"
+}
 addon_state() { "$HA" apps info "$SLUG" --raw-json 2>/dev/null | jq -r '.data.state // empty' 2>/dev/null || true; }
 
 # ---- verify before touching anything ------------------------------------------------------------------------------------------
@@ -120,6 +130,9 @@ if [ "$MANIFEST_ONLY" != 1 ]; then
   rm -rf "$new" && mkdir -p "$new"
   cp -f "$STAGE/hermes" "$STAGE/Dockerfile" "$new/"
   sed -e "s/@VERSION@/$VERSION/" -e "s/@PORT@/$HEARTBEAT_PORT/" "$STAGE/config.yaml" >"$new/config.yaml"
+  # what Home Assistant shows with the update; from the binary, so it is signed with it
+  "$STAGE/hermes" release changelog >"$new/CHANGELOG.md" 2>/dev/null || true
+  [ -s "$new/CHANGELOG.md" ] || rm -f "$new/CHANGELOG.md"
   if ! { [ -d "$ADDON" ] && diff -rq "$new" "$ADDON" >/dev/null 2>&1; }; then
     addon_changed=1
     rm -rf "$PREV_ADDON"
@@ -178,6 +191,7 @@ rollback() {
     return
   fi
   supervise || say "install: the Supervisor did not take the previous add-on back either: look at ha apps logs $SLUG"
+  [ "$addon_changed" = 0 ] || refresh_ha
   say "install: back on hermes $had_version, manifest ${prev_sum:-none}"
 }
 
@@ -201,6 +215,7 @@ if ! healthy; then
   rollback
   exit 1
 fi
+[ "$addon_changed" = 0 ] || refresh_ha
 rm -rf "$PREV_ADDON"
 # keep the newest releases, and always the one in use
 cur=$(basename -- "$(readlink "$ROOT/current" 2>/dev/null || true)")

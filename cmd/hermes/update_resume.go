@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 // interruptedUpdate is an update whose pending file is still there while no update runs: a crash, a reboot or a dropped session cut it off.
 type interruptedUpdate struct {
 	Group   string // its failover group ("" outside the groups)
+	File    string // its pending file
 	Pending pendingUpdate
 	Plan    *state.Plan
 }
@@ -95,7 +97,7 @@ func interruptedUpdates(ctx context.Context, db *state.DB, groups []string) (fou
 		case err != nil:
 			unread = append(unread, fmt.Sprintf("%s cannot be read (%s)", f, strings.Join(strings.Fields(err.Error()), " ")))
 		case rec != nil:
-			found = append(found, interruptedUpdate{Group: paths[f], Pending: p, Plan: rec})
+			found = append(found, interruptedUpdate{Group: paths[f], File: f, Pending: p, Plan: rec})
 		}
 	}
 	return found, unread
@@ -117,7 +119,11 @@ func updateProblems(m *manifest.Manifest, self string, db *state.DB) func(contex
 		var out []string
 		found, unread := interruptedUpdates(ctx, db, groups)
 		for _, u := range found {
-			out = append(out, fmt.Sprintf("the %s of %s was cut off %s: the next hermes update carries it on (plan %s)", u.Pending.what(), labels(u.Pending.all()), u.at(), u.Plan.ID))
+			line := fmt.Sprintf("the %s of %s was cut off %s: the next hermes update carries it on (plan %s)", u.Pending.what(), labels(u.Pending.all()), u.at(), u.Plan.ID)
+			if u.Plan.Status == state.PlanRunning && executor.DecodeUndoing(u.Plan.Error) != nil { // a withdrawal that fails is tried again without end
+				line += "; `hermes update resolve " + cmp.Or(u.Group, u.Pending.Item.Service) + "` if that keeps failing"
+			}
+			out = append(out, line)
 		}
 		for _, f := range unread {
 			out = append(out, "an update that was cut off: "+f)
@@ -143,8 +149,8 @@ func (l *localUpdate) carryOn(ctx context.Context, ready func(group string) bool
 }
 
 // updateResumer carries on, once Hermes has started, the updates a crash or a reboot cut off: a service stopped for its update must not stay down
-// until the next scheduled run. It waits for Docker, for an update another process runs here, for the kill switch to be lifted, and before it
-// touches a failover group for each of its backups to say that it does not serve it.
+// until the next scheduled run. It waits for Docker and for what the update had left at work there, for an update another process runs here, for the kill
+// switch to be lifted, and before it touches a failover group for each of its backups to say that it does not serve it.
 type updateResumer struct {
 	l       *localUpdate
 	docker  func(context.Context) error
@@ -205,8 +211,9 @@ func (r *updateResumer) look(ctx context.Context) bool {
 	return well && !waits // one that ended, however it did, has no pending file at the next look
 }
 
-// heard says whether every backup of the group has said since Hermes started whether it serves the group: what was recorded before a crash may
-// be older than a promotion. One that says it does is enough: the update is then only withdrawn, which a failback waits for.
+// heard says whether what this host has recorded of who serves the group is what its backups have said since Hermes started: what was recorded before a
+// crash may be older than a promotion. That another host serves it needs that host's own word alone: the update is then only withdrawn, which a failback
+// waits for. That none does needs every backup's. The placement is recorded after the words, so one that disagrees with them is waited for.
 func (r *updateResumer) heard(ctx context.Context, group string) bool {
 	words, err := r.l.db.GroupMarkers(ctx)
 	if err != nil {
@@ -219,12 +226,11 @@ func (r *updateResumer) heard(ctx context.Context, group string) bool {
 	if owner, err := servedElsewhere(ctx, group, r.l.self, r.l.db); err != nil {
 		return false
 	} else if owner != "" {
-		if w, ok := fresh(owner); ok && w.Present {
-			return true
-		}
+		w, ok := fresh(owner)
+		return ok && w.Present
 	}
 	for _, b := range r.l.m.FailoverGroups[group].Backups {
-		if _, ok := fresh(b); !ok {
+		if w, ok := fresh(b); !ok || w.Present {
 			return false
 		}
 	}
@@ -242,9 +248,8 @@ func startUpdateResume(ctx context.Context, m *manifest.Manifest, self, home str
 		log.Printf("update: %v; an interrupted update waits for the next hermes update", err)
 		return func(time.Time) {}
 	}
-	d := dockeract.New(dockeract.DefaultSocket)
-	r := &updateResumer{l: realLocalUpdate(m, self, home, db), started: time.Now(), logf: log.Printf,
-		docker: func(ctx context.Context) error { _, err := d.Containers(ctx); return err }}
+	now := time.Now()
+	r := &updateResumer{l: realLocalUpdate(m, self, home, db), started: now, logf: log.Printf, docker: earlierHelper(dockeract.New(dockeract.DefaultSocket), now)}
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); defer db.Close(); r.run(rctx) }()

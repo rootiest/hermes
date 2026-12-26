@@ -585,8 +585,14 @@ func (r *Runner) Withdraw(ctx context.Context, p Plan, why string) (Result, erro
 	return res, nil
 }
 
-// undoLeft undoes what stands of a recorded plan, now, and ends it: because of why, or of what its undo had begun for.
+// undoLeft undoes what stands of a recorded plan, now, and ends it: because of why, or of what its undo had begun for. Not while another plan of the
+// group runs, which may be at work on what the undo would change (ErrBusy).
 func (r *Runner) undoLeft(ctx context.Context, p Plan, rec state.Plan, why error) (Result, error) {
+	if running, err := r.DB.RunningPlan(ctx, p.Group); err != nil {
+		return Result{}, err
+	} else if running != nil && running.ID != rec.ID {
+		return Result{}, fmt.Errorf("%w: %s (%s)", ErrBusy, running.ID, running.Kind)
+	}
 	p.ID = rec.ID
 	step := ""
 	if f := DecodeUndoing(rec.Error); f != nil {

@@ -230,6 +230,16 @@ func resumeUpdate(ctx context.Context, m *manifest.Manifest, group, self string,
 		_ = os.Remove(pendingPath(group)) // its plan never started: it is planned afresh, after the checks
 		return 0
 	}
+	if rec.Status == state.PlanFailed {
+		// a plan of the group since then (a failback) began on what a person made of it, or replaced it: this one is history, not to be undone over it
+		if last, err := runner.DB.Plans(ctx, group, 1); err != nil {
+			fmt.Fprintf(stderr, "hermes: %v\n", err)
+			return 1
+		} else if len(last) > 0 && last[0].ID != p.ID {
+			_ = os.Remove(pendingPath(group))
+			return 0
+		}
+	}
 	owner, err := servedElsewhere(ctx, group, self, runner.DB)
 	switch {
 	case err != nil:

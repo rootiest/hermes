@@ -1081,3 +1081,25 @@ func TestWithdrawRefusesWhatHasEnded(t *testing.T) {
 		t.Errorf("the step it was on may be half done: %+v %v %v", res, err, w.did)
 	}
 }
+
+// Nothing of a plan is undone while another plan of its group runs: that one may be bringing the data the undo would replace.
+func TestNothingIsUndoneBesideARunningPlan(t *testing.T) {
+	ctx := context.Background()
+	r, db := runner(t)
+	w := &world{}
+	p := Plan{ID: "u", Group: "a", Kind: "update", Steps: []Step{w.step("stop", true), w.step("start", true)}}
+	db.CreatePlan(ctx, state.Plan{ID: "u", Group: "a", Kind: "update", Steps: p.Names(), Created: time.Unix(1, 0)})
+	db.UpdatePlan(ctx, "u", 1, state.PlanFailed, "undoing step 1 (stop): no", time.Unix(2, 0))
+	db.CreatePlan(ctx, state.Plan{ID: "r", Group: "a", Kind: "receive", Steps: []string{"install"}, Created: time.Unix(3, 0)})
+	for what, do := range map[string]func() (Result, error){
+		"withdraw": func() (Result, error) { return r.Withdraw(ctx, p, "why") },
+		"abandon":  func() (Result, error) { return r.Abandon(ctx, p, "why", true) },
+	} {
+		if _, err := do(); !errors.Is(err, ErrBusy) || len(w.did) != 0 {
+			t.Errorf("%s: %v %v", what, err, w.did)
+		}
+	}
+	if rec, _ := db.GetPlan(ctx, "u"); rec.Status != state.PlanFailed {
+		t.Errorf("%+v", rec)
+	}
+}

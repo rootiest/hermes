@@ -280,6 +280,86 @@ func TestTheHomeWithdrawsAnUpdateOnTheWordOfTheBackupThatServes(t *testing.T) {
 	}
 }
 
+// A word of a backup is recorded before the placement it changes. Between the two nothing is carried on or withdrawn: the group would be taken to be where it is not.
+func TestAnUpdateWaitsForThePlacementToAgreeWithTheBackups(t *testing.T) {
+	l, _, _ := newLocalUpdate(t)
+	ctx := context.Background()
+	g := l.m.FailoverGroups["a"]
+	g.Backups = []string{"heracles", "hestia"}
+	l.m.FailoverGroups["a"] = g
+	r := &updateResumer{l: l, started: time.Now().Add(-time.Minute)}
+	epoch := int64(0)
+	for _, c := range []struct {
+		owner            string
+		heracles, hestia bool
+		want             bool
+	}{
+		{"atlas", false, false, true},
+		{"atlas", true, false, false},     // heracles has just been promoted
+		{"atlas", false, true, false},     // so has hestia
+		{"heracles", true, false, true},   // and is recorded
+		{"heracles", false, false, false}, // the group has just come home
+		{"heracles", false, true, false},  // hestia took it over
+	} {
+		epoch++
+		l.db.SetPlacement(ctx, state.Placement{Group: "a", Owner: c.owner, Epoch: epoch, Since: time.Now()})
+		l.db.SetGroupMarker(ctx, state.GroupMarker{Group: "a", Present: c.heracles, Seen: time.Now()})
+		l.db.SetGroupMarker(ctx, state.GroupMarker{Group: "a", Host: "hestia", Present: c.hestia, Seen: time.Now()})
+		if got := r.heard(ctx, "a"); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
+// An update that failed, and whose pending file a crash left, is history once another plan of the group has run: it is not undone over what that one brought.
+func TestAFailedUpdateIsNotUndoneOverALaterPlan(t *testing.T) {
+	ctx := context.Background()
+	for _, later := range []bool{false, true} {
+		w := newCutOff(t, "", "back up ")
+		rec, _ := w.db.GetPlan(ctx, w.p.ID)
+		w.db.UpdatePlan(ctx, w.p.ID, rec.Done, state.PlanFailed, "wait: no\nundoing step 5 (back up): no", time.Now())
+		w.db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "heracles", Epoch: 2, Since: time.Now()})
+		if later {
+			w.db.CreatePlan(ctx, state.Plan{ID: "a-receive-f-1", Group: "a", Kind: failback.KindReceive, Steps: []string{"install"}, Created: rec.Created.Add(time.Minute)})
+		}
+		code, text := w.resume()
+		if restored := strings.Contains(strings.Join(w.c.log, ","), "restore"); code != 0 || restored == later || isFile(pendingPath("a")) {
+			t.Errorf("a later plan %v: %d %s, did %v", later, code, text, w.c.log)
+		}
+	}
+}
+
+// A withdrawal that can never end (its archive is gone) holds up the group's failback: /problems says how a person ends it, and the failback can go on then.
+func TestAPersonReleasesAWithdrawalThatKeepsFailing(t *testing.T) {
+	ctx := context.Background()
+	w := newCutOff(t, "", "back up ")
+	w.db.SetPlacement(ctx, state.Placement{Group: "a", Owner: "heracles", Epoch: 2, Since: time.Now()})
+	w.c.during = func(string) error { return errors.New("no archive") }
+	if code, text := w.resume(); code != 1 {
+		t.Fatalf("%d %s", code, text)
+	}
+	if got := updateProblems(w.m, "atlas", w.db)(ctx); len(got) != 1 || !strings.Contains(got[0], "`hermes update resolve a`") {
+		t.Errorf("%q", got)
+	}
+	resolve := func(yes bool) (int, string) {
+		var out, errb bytes.Buffer
+		code := resolveUpdate(ctx, w.m, "atlas", w.db, "a", yes, &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	if code, text := resolve(false); code != 0 || !strings.Contains(text, "again by itself") || !isFile(pendingPath("a")) {
+		t.Errorf("shown only: %d %s", code, text)
+	}
+	if code, text := resolve(true); code != 0 || isFile(pendingPath("a")) {
+		t.Errorf("%d %s", code, text)
+	}
+	if run, _ := w.db.RunningPlan(ctx, "a"); run != nil {
+		t.Errorf("it still holds the group: %+v", run)
+	}
+	if got := updateProblems(w.m, "atlas", w.db)(ctx); len(got) != 0 {
+		t.Errorf("%q", got)
+	}
+}
+
 // The update lock is the updates' own: a promotion or a receive neither takes it nor waits for it. An update of the group itself finds that plan running
 // and starts nothing, and the two kinds never run in one group at once.
 func TestAFailoverPlanDoesNotWaitForTheUpdateLock(t *testing.T) {

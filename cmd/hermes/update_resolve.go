@@ -85,7 +85,12 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 		fmt.Fprintf(stderr, "hermes: what holds %s is not an update: plan %s, a %s that is %s (%s)\n", target, p.ID, p.Kind, p.Status, failoverHint(p))
 		return 1
 	}
-	if p.Status == state.PlanRunning && pendingFor(ctx, db, group, p.ID) {
+	pending := ""
+	if p.Status == state.PlanRunning {
+		pending = pendingFor(ctx, db, group, p.ID)
+	}
+	undoing := executor.DecodeUndoing(p.Error) != nil
+	if pending != "" && !undoing {
 		fmt.Fprintf(stderr, "hermes: the %s of %s (plan %s) was cut off, and the next `hermes update` carries it on: there is nothing to release yet\n", planNoun(p), target, p.ID)
 		return 1
 	}
@@ -96,6 +101,9 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 	fmt.Fprintln(stdout)
 	if p.Error != "" {
 		fmt.Fprintf(stdout, "  %s\n", strings.Join(strings.Fields(executor.ErrorText(p.Error)), " "))
+	}
+	if pending != "" {
+		fmt.Fprintln(stdout, "  Hermes tries to finish its undo again by itself: release it only when that keeps failing")
 	}
 	home, _ := os.UserHomeDir()
 	u := update.Updater{Group: group, HomeDir: home}
@@ -126,6 +134,9 @@ func resolveUpdate(ctx context.Context, m *manifest.Manifest, self string, db *s
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
 	}
+	if pending != "" {
+		_ = os.Remove(pending)
+	}
 	_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: key, At: now, Kind: "update", Detail: fmt.Sprintf("the %s plan %s was %s", p.Kind, p.ID, why)})
 	fmt.Fprintf(stdout, "%s is released: the next hermes update takes it again (a version that did not work here only when the registry offers another, or by `hermes update <service>`)\n", target)
 	return 0
@@ -154,8 +165,8 @@ func isFile(path string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// pendingFor says whether a pending file carries the plan on.
-func pendingFor(ctx context.Context, db *state.DB, group, planID string) bool {
+// pendingFor is the pending file that carries the plan on ("" for none).
+func pendingFor(ctx context.Context, db *state.DB, group, planID string) string {
 	var groups []string
 	if group != "" {
 		groups = []string{group}
@@ -163,10 +174,10 @@ func pendingFor(ctx context.Context, db *state.DB, group, planID string) bool {
 	found, _ := interruptedUpdates(ctx, db, groups)
 	for _, u := range found {
 		if u.Plan.ID == planID {
-			return true
+			return u.File
 		}
 	}
-	return false
+	return ""
 }
 
 // failedPlan is the last plan of a group or service ("service:<id>") when it failed: nothing of it is updated until a person has looked.
@@ -211,7 +222,7 @@ func heldProblems(ctx context.Context, m *manifest.Manifest, db *state.DB) []str
 			if strings.HasPrefix(group, update.LocalPrefix) {
 				group = ""
 			}
-			if pendingFor(ctx, db, group, p.ID) {
+			if pendingFor(ctx, db, group, p.ID) != "" {
 				continue // carried on by itself
 			}
 			what = "was cut off"

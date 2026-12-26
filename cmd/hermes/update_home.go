@@ -124,6 +124,10 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 			}
 			return 1
 		}
+		// a backup that did not follow an earlier update is asked again, before the plan asks it whether it could follow the next move
+		if c := refollow(ctx, m, group, self, db, only, record, stdout, stderr); c != 0 {
+			code = c
+		}
 	}
 	plan, err := groupPlan(ctx, m, group, self, home, only)
 	if err != nil {
@@ -150,6 +154,7 @@ func updateHomeDB(ctx context.Context, m *manifest.Manifest, group, self string,
 			}
 		}
 		sayInterrupted(ctx, ours, stdout)
+		sayUnfollowed(ctx, db, group, stdout)
 		if n := plan.Count(update.HomeUpdate); n > 0 {
 			fmt.Fprintf(stdout, "Nothing was changed: `hermes update services --home --apply %s` updates %d, one at a time.\n", group, n)
 		} else {
@@ -293,27 +298,43 @@ func runUpdate1(ctx context.Context, m *manifest.Manifest, group, self string, u
 	default:
 		return 1
 	}
+	backups := m.FailoverGroups[group].Backups
+	for _, it := range p.all() { // before any is asked: a crash meanwhile must not lose that they have to follow
+		if err := noteUnfollowed(ctx, runner.DB, group, it, backups); err != nil {
+			fmt.Fprintf(stderr, "hermes: %s: a backup that does not follow now is not asked again: %v\n", itemLabel(it), err)
+		}
+	}
 	code := 0
 	for _, it := range p.all() {
-		if c := follow1(ctx, m, group, self, it, record, stdout, stderr); c != 0 {
+		if c := follow1(ctx, m, group, self, it, backups, runner.DB, record, stdout, stderr); c != 0 {
 			code = c // every image is still followed: a backup left behind on one would promote it old
 		}
 	}
 	return code
 }
 
-// follow1 has the group's backups follow the update of one image.
-func follow1(ctx context.Context, m *manifest.Manifest, group, self string, it update.HomeItem, record func(string), stdout, stderr io.Writer) int {
+// follow1 has these backups of the group follow the update of one image, and keeps which of them did not (noteUnfollowed).
+func follow1(ctx context.Context, m *manifest.Manifest, group, self string, it update.HomeItem, backups []string, db *state.DB, record func(string), stdout, stderr io.Writer) int {
 	img, err := updatedImage(ctx, it)
 	if err != nil {
 		// the backups then follow the home's catalog alone, which may still list the old image: the check of each answer below says so
 		fmt.Fprintf(stderr, "hermes: %s: the image it runs now could not be read (%v): the backups follow what %s's catalog lists\n", it.Service, err, self)
 	}
 	ask := func(ctx context.Context, backup string, img *api.SyncImage) (update.Plan, bool, error) {
-		return askBackupToSync(ctx, m, self, backup, group, img, moveOf(it))
+		return askBackup(ctx, m, self, backup, group, img, moveOf(it))
 	}
-	code := followUpdate(ctx, m.FailoverGroups[group].Backups, group, self, it, img, ask, record, stdout, stderr)
-	if code != 0 {
+	var behind []string
+	for _, b := range backups {
+		if followUpdate(ctx, []string{b}, group, self, it, img, ask, record, stdout, stderr) != 0 {
+			behind = append(behind, b)
+		}
+	}
+	if err := noteUnfollowed(ctx, db, group, it, behind); err != nil {
+		fmt.Fprintf(stderr, "hermes: %s: %v\n", itemLabel(it), err)
+	}
+	code := 0
+	if len(behind) > 0 {
+		code = 1
 		reportOf(ctx).notFollowed(it.Service, "updated on "+self+", but a backup did not follow: `hermes update services --sync-standby "+group+"` there")
 	}
 	return code

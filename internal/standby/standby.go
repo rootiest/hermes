@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -264,6 +265,7 @@ func (c *Checker) Run(ctx context.Context) (Report, error) {
 		}
 		c.checkImage(label, cfg, n, s, local, home, used, add)
 	})
+	c.checkTags(used, home, add)
 	for _, id := range order {
 		c.checkDrift(ctx, id, visited[id], names[id], add)
 	}
@@ -404,6 +406,37 @@ func (c *Checker) checkImage(label string, cfg Compose, name string, s ComposeSe
 	if homeID, ok := home[ref]; ok && present && homeID != "" && id != homeID {
 		add(label, "skew", Warn, "%s is another image here (%s) than on the home (%s): a promotion would run another build, and a newer version may migrate the data forward so the home cannot read it back (`hermes update services --sync-standby %s` pulls the home's; an image each host built itself always differs: ship one image to both)", ref, short(id), short(homeID), c.Group)
 	}
+}
+
+// checkTags is the skew checkImage cannot see: the home runs a service's image under another tag than the compose file here names (a move of the
+// tag this host did not follow), so there is no image of one reference to compare.
+func (c *Checker) checkTags(used, home map[string]string, add func(string, string, Status, string, ...any)) {
+	named := map[string]bool{}
+	for ref := range used {
+		named[ref] = true
+	}
+	for _, ref := range slices.Sorted(maps.Keys(used)) {
+		if _, ok := home[ref]; ok {
+			continue
+		}
+		if other := OtherTags(ref, slices.Collect(maps.Keys(home)), named); len(other) > 0 {
+			add(used[ref], "skew", Warn, "the compose file here names %s, but the home runs %s: a promotion would start another version on the home's data (`hermes update services --sync-standby %s` makes a move of the tag that this host missed; a tag changed by hand is changed here by hand too)",
+				ref, strings.Join(other, " or "), c.Group)
+		}
+	}
+}
+
+// OtherTags are the references of ref's repository the home runs that nothing here names (named), sorted: what the home runs instead of ref, when it
+// does not run ref itself.
+func OtherTags(ref string, home []string, named map[string]bool) []string {
+	var out []string
+	for _, h := range home {
+		if h != ref && !named[h] && imageref.Name(h) == imageref.Name(ref) {
+			out = append(out, h)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // checkData is each part of the standby copy of each service that keeps data: installed on this host by Hermes, and refreshed lately.

@@ -214,14 +214,14 @@ func TestAFollowDoesNotDependOnAStaleCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Items) != 1 || p.Items[0].Action != Unknown {
-		t.Fatalf("by the stale catalog alone the new image is unknown: %+v", p.Items)
+	if len(p.Items) != 1 || p.Items[0].Action != Differs {
+		t.Fatalf("by the stale catalog alone the home runs another tag: %+v", p.Items)
 	}
-	if why := p.NotFollowed(newRef); !strings.Contains(why, "UNKNOWN") {
-		t.Errorf("an unknown for the updated image is not a follow: %q", why)
+	if why := p.NotFollowed(newRef); !strings.Contains(why, "DIFFERS") {
+		t.Errorf("another tag for the updated image is not a follow: %q", why)
 	}
-	if sum := p.Summary(); !strings.Contains(sum, "1 unknown") {
-		t.Errorf("the summary hides the unknown: %q", sum)
+	if sum := p.Summary(); !strings.Contains(sum, "1 on another tag") {
+		t.Errorf("the summary hides the other tag: %q", sum)
 	}
 
 	s.HomeImages = WithUpdated(s.HomeImages, newRef, HomeImage{ID: "sha256:memos-new", Digests: []string{"neosmemo/memos@sha256:087e"}})
@@ -286,5 +286,26 @@ func TestNotFollowedNamesWhatTheBackupLacks(t *testing.T) {
 	}
 	if sum := p.Summary(); sum != "0 synced, 1 already matched, 1 to ship, 1 failed" {
 		t.Errorf("summary: %q", sum)
+	}
+}
+
+// A home that runs an image under another tag than this host's compose file names is said so, and is not "nothing to match"; an image it does not
+// run at all still is.
+func TestAnotherTagOnTheHomeDiffers(t *testing.T) {
+	home := map[string]HomeImage{"gitea/gitea:28.3.2": {ID: "sha256:g2"}, "postgres:17": {ID: "sha256:p17"}}
+	f := &fake{local: map[string]string{}, registry: map[string]string{}}
+	p, err := f.syncer([]standby.Use{{Label: "gitea", Ref: "gitea/gitea:28.3.0"}, {Label: "db", Ref: "postgres:17"}, {Label: "old-db", Ref: "postgres:16"},
+		{Label: "kutt", Ref: "kutt/kutt:3"}}, home).Plan(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it := p.Items[0]; it.Action != Differs || !strings.Contains(it.Detail, "gitea/gitea:28.3.2") {
+		t.Errorf("%+v", it)
+	}
+	if p.Items[2].Action != Unknown || p.Items[3].Action != Unknown { // the home's postgres:17 is the other service's
+		t.Errorf("%+v", p.Items)
+	}
+	if !strings.Contains(p.Summary(), "1 on another tag than "+p.Home) {
+		t.Error(p.Summary())
 	}
 }

@@ -229,9 +229,9 @@ func FollowMove(dir, compose, from, to, backup string, check bool) (file string,
 	}
 	_, toTag, toDigest := imageref.Split(to)
 	switch {
-	case sameImage(image, to):
+	case SameImage(image, to):
 		return file, false, nil
-	case !sameImage(image, from):
+	case !SameImage(image, from):
 		return file, false, fmt.Errorf("%s names %s for %s, not %s as the home's compose file did before the move: move it by hand", file, image, compose, from)
 	case toTag == "":
 		return file, false, fmt.Errorf("the home's new image %s names no tag", to)
@@ -253,9 +253,9 @@ func FollowMove(dir, compose, from, to, backup string, check bool) (file string,
 	return file, true, nil
 }
 
-// sameImage says whether two images as compose files write them name the same one: repository (docker.io/ and library/ aside), tag (latest when
+// SameImage says whether two images as compose files write them name the same one: repository (docker.io/ and library/ aside), tag (latest when
 // none) and digest pin.
-func sameImage(a, b string) bool {
+func SameImage(a, b string) bool {
 	ra, ta, da := imageref.Split(a)
 	rb, tb, db := imageref.Split(b)
 	if ta == "" {

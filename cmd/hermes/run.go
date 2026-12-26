@@ -33,6 +33,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/probe"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
+	"git.rootiest.dev/rootiest/hermes/internal/update"
 )
 
 type runOptions struct {
@@ -265,6 +266,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv.ComposeHashes = composeHashes(m, self, home) // what the backups compare their compose with (docs/rollout/second-backup.md, "Compose drift")
 	srv.Holds = holdKeeper{m: m, self: self}         // the other deciders of a group this host decides read and set its hold (docs/rollout/second-backup.md)
+	if len(update.ScopeOf(m, self).Groups) > 0 {
+		srv.Moves = movesOf(m, self, func() (*state.DB, error) { return state.Open(defaultStatePath()) }) // what a backup asks when it syncs by hand
+	}
 	if backupOfAny(m, self) {
 		srv.Sync = daemonSyncer{m: m, self: self, home: home}
 	}

@@ -249,7 +249,7 @@ group's first backup (where the plans run), asks it on a quiet day. It is strict
 | `compose` | the directory is not there, or `docker compose config` cannot read it (a missing `env_file`, a bad variable, an unreadable include) | |
 | `network` | a network the services declare `external: true` (as `docker compose config --format json` resolves it) does not exist; the project's own networks are created by `compose up` and are not asked for | |
 | `image` / `build` | a built service has neither its image nor a Dockerfile in its build context here | an image is not here and would be **pulled** while the group is down, or a built image is not here but could be **built** (slow, and another build) |
-| `skew` | | an image is another one than on the home (its `/v1/services`): a newer version may migrate the data forward so the home cannot read it back (#139); an image each host builds itself always differs, so ship one image to both |
+| `skew` | | an image is another one than on the home (its `/v1/services`): a newer version may migrate the data forward so the home cannot read it back (#139); an image each host builds itself always differs, so ship one image to both; or the home runs the image under another tag than the compose file here names (a move of the tag this host missed) |
 | `home` | | the home could not be asked which images it runs (its Hermes restarting in a deploy, or down): skew is not judged. Said, not guessed, and not skew: it refuses a takeover but tells no one |
 | `data` | each part (database or file tree) of the standby copy Hermes installs was last refreshed longer ago than the `replica-standby-stale` allowance (`max(20 min, 3 intervals + 5 min)`), or never; or the service has `data` and Hermes installs no copy of it here, unless it says `standby_copy: none` ([manifest.md](../manifest.md#failover-groups)) | |
 | `disk` | free space under Docker's data directory is below the disk guard's `low` (5 GiB without one) | |
@@ -286,13 +286,15 @@ first backup:
 
 - *Without a flag* it prints, for each image a promotion would start here (the same walk as `check-standby`), the home's image ID, this host's, and
   what a sync would do: `MATCH`, `PULL` (the home's registry digest pulls exactly its image), `SHIP` (compose builds it, or the home's image has no
-  digest: no registry has it, ship it with `docker save | docker load`, as rootiest-hub `deploy/ship.sh` and `ship-kutt-image.sh` do) or `UNKNOWN`
-  (the home runs no container of it). It changes nothing. `--json` prints the plan.
-- *With `--sync-standby`* it pulls each `PULL` image by its digest (`docker pull repository@sha256:...`), tags it as the compose file names it
+  digest: no registry has it, ship it with `docker save | docker load`, as rootiest-hub `deploy/ship.sh` and `ship-kutt-image.sh` do), `DIFFERS`
+  (the home runs the image under another tag than the compose file here names) or `UNKNOWN`
+  (the home runs no container of it). It names the moves of a tag this host missed (below). It changes nothing. `--json` prints the plan.
+- *With `--sync-standby`* it first makes the moves of a compose tag this host missed ("A group's backups follow a move", below), then pulls each `PULL` image by its digest (`docker pull repository@sha256:...`), tags it as the compose file names it
   (`repository:tag` when the compose file pins `repository:tag@sha256:...`: Docker does not tag with a digest, and compose finds a pinned image by
   its digest alone), lists the images again and checks each is now the home's (another ID after the pull: `FAILED`, "another platform?"). It
   **never stops, starts or recreates a container**: the standby's copies are stopped, the old image stays with them, and the next promotion's
-  `compose up` starts the new one. Each pulled image is a failover event (`update`, `hermes failover events -g <group>`). Exit 1 when one failed.
+  `compose up` starts the new one. Each pulled image is a failover event (`update`, `hermes failover events -g <group>`). Exit 1 when one failed,
+  or still `DIFFERS`: that tag was not moved by an update Hermes has on record, and a person must change it.
 - *It refuses* (and pulls nothing) under the kill switch, in drill mode, and unless the group is idle (not promoted, no request open, no plan
   running or failed, no marker): a promoted standby's images are the group's live ones.
 
@@ -519,7 +521,12 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
   check is made by the dry run too, and changes nothing. **After the home's update is healthy**, the follow request carries the move: the backup
   keeps its file as it was (`~/.hermes-update/<group>/follow-<service>-<compose service>-<time>-compose.yaml`), moves its image the same way (a
   failover event records it), then pulls the new image by its digest as before, never starting a container. The home judges each backup by the new
-  reference: one that does not hold it did not follow, as for any update. A rollback of the home happens before any backup is asked, so it never has
+  reference: one that does not hold it did not follow, as for any update. **A backup that did not follow is asked again.** The home keeps, from
+  before it asks, which backups have not followed which update (in `state.db`), and its next run that applies asks them again first, with the move
+  and under the same rules, until they have (an item of the update task, `asks heracles again to follow: ...`, so it runs though nothing else has
+  an update; one that still does not follow fails the run's item and holds up nothing else). The backup can fetch it too: `--sync-standby` asks the
+  home which moves it missed (`GET /v1/update/moves/<group>`) and makes them as if the home had asked, so a compose file that names any other image
+  is left to a person. A move the home's compose file no longer names (changed by hand since) is forgotten. A rollback of the home happens before any backup is asked, so it never has
   a backup's file to put back.
 - *A moving tag that points at another image now* is judged by versions, not by the tag (the guard): the new image's version is the release of
   the tag's family with its digest (the family's newest tags are asked for theirs, up to 20), and the running image's the same way. The update is

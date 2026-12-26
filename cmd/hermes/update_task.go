@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -149,6 +150,14 @@ func (t *updateTask) Plan(ctx context.Context) (tasks.Plan, error) {
 		for _, it := range u.Pending.all() {
 			resumed[itemLabel(it)] = true
 			p.Items = append(p.Items, tasks.Item{Kind: "update", ID: itemLabel(it), Reason: "carries on the interrupted " + u.Pending.what() + ": " + updateWhat(u.Group, it)})
+		}
+	}
+	for _, g := range slices.Sorted(maps.Keys(rep.Unfollowed)) { // asked again first, so they are items too
+		for _, u := range rep.Unfollowed[g] {
+			if id := itemLabel(u.Item); !resumed[id] {
+				resumed[id] = true
+				p.Items = append(p.Items, tasks.Item{Kind: "update", ID: id, Reason: "asks " + strings.Join(u.Backups, " and ") + " again to follow: " + updateWhat(g, u.Item)})
+			}
 		}
 	}
 	for _, hp := range rep.Plans {

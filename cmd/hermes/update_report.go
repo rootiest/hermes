@@ -37,6 +37,20 @@ type updateReport struct {
 	Notes    []string          `json:"notes,omitempty"`
 	// Interrupted are the updates a dry run found cut off: an applying run carries them on before it plans.
 	Interrupted []interruptedUpdate `json:"interrupted,omitempty"`
+	// Unfollowed are the updates, by group, a dry run found a backup has not followed: an applying run asks it again before it plans.
+	Unfollowed map[string][]unfollowed `json:"unfollowed,omitempty"`
+}
+
+func (r *updateReport) unfollowed(group string, u unfollowed) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Unfollowed == nil {
+		r.Unfollowed = map[string][]unfollowed{}
+	}
+	r.Unfollowed[group] = append(r.Unfollowed[group], u)
 }
 
 func (r *updateReport) interrupted(u interruptedUpdate) {

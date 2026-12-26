@@ -14,6 +14,8 @@ package update
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"git.rootiest.dev/rootiest/hermes/internal/imageref"
@@ -26,6 +28,7 @@ const (
 	Pull    = "pull"    // it does not, and the home's registry digest pulls exactly it
 	Ship    = "ship"    // it does not, and compose builds it, or the home's image has no digest: no registry has it, ship it
 	Unknown = "unknown" // the home runs no container of it: there is nothing to match
+	Differs = "differs" // the home runs its image under another tag than this host's compose file names: a promotion would start another version
 	Synced  = "synced"  // pulled, tagged and verified
 	Failed  = "failed"  // the pull, the tag or the check after them did not work
 )
@@ -68,7 +71,7 @@ func (p Plan) Count(action string) int {
 }
 
 // Actions lists every action an item of a plan can have, in the order a summary prints them.
-var Actions = []string{Synced, Match, Pull, Ship, Unknown, Failed}
+var Actions = []string{Synced, Match, Pull, Ship, Unknown, Differs, Failed}
 
 // Summary counts the items of every action, Unknown and Ship included: "1 synced, 6 already matched, 1 unknown". An action no item has is left out
 // (synced and already matched are always said).
@@ -85,6 +88,8 @@ func (p Plan) Summary() string {
 			parts = append(parts, fmt.Sprintf("%d to pull", n))
 		case n > 0 && a == Ship:
 			parts = append(parts, fmt.Sprintf("%d to ship", n))
+		case n > 0 && a == Differs:
+			parts = append(parts, fmt.Sprintf("%d on another tag than %s", n, p.Home))
 		case n > 0:
 			parts = append(parts, fmt.Sprintf("%d %s", n, a))
 		}
@@ -168,11 +173,21 @@ func (s *Syncer) Plan(ctx context.Context) (Plan, error) {
 	if err != nil {
 		return p, fmt.Errorf("listing this host's images: %w", err)
 	}
+	named := map[string]bool{}
+	for _, u := range uses {
+		named[u.Ref] = true
+	}
 	for _, u := range uses {
 		it := Item{Service: u.Label, Ref: u.Ref, LocalID: local[u.Ref]}
 		h, ok := home[u.Ref]
 		it.HomeID = h.ID
+		other := ""
+		if !ok {
+			other = strings.Join(standby.OtherTags(u.Ref, slices.Collect(maps.Keys(home)), named), " or ")
+		}
 		switch from := digestFor(u.Ref, h.Digests); {
+		case other != "":
+			it.Action, it.Detail = Differs, fmt.Sprintf("%s runs %s: the compose file here names another tag", s.Home, other)
 		case !ok || h.ID == "":
 			it.Action, it.Detail = Unknown, fmt.Sprintf("%s runs no container of it: nothing to match", s.Home)
 		case h.ID == it.LocalID:

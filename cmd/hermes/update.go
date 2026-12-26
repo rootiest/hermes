@@ -100,9 +100,16 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	defer db.Close()
 	ctx := context.Background()
 	var plan update.Plan
+	said := stdout
+	if *asJSON {
+		said = stderr
+	}
 	if *sync {
-		var problems []string
-		plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db, nil, nil)
+		problems := syncProblems(ctx, m, group, home, db)
+		if len(problems) == 0 {
+			followMissed(ctx, m, group, self, home, db, true, said, stderr) // the pulls below then fetch the images the files name now
+			plan, problems, err = syncStandbyNow(ctx, m, group, self, home, db, nil, nil)
+		}
 		if len(problems) > 0 {
 			for _, p := range problems {
 				fmt.Fprintf(stderr, "hermes: group %s: not now: %s\n", group, p)
@@ -110,6 +117,7 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	} else {
+		followMissed(ctx, m, group, self, home, db, false, said, stderr)
 		plan, err = standbySyncer(m, group, self, home).Plan(ctx)
 	}
 	if err != nil {
@@ -123,7 +131,7 @@ func updateServices(args []string, stdout, stderr io.Writer) int {
 	} else {
 		printUpdatePlan(stdout, plan, *sync)
 	}
-	if plan.Count(update.Failed) > 0 {
+	if plan.Count(update.Failed) > 0 || (*sync && plan.Count(update.Differs) > 0) {
 		return 1
 	}
 	return 0
@@ -139,13 +147,8 @@ func syncStandbyNow(ctx context.Context, m *manifest.Manifest, group, self, home
 		return update.Plan{}, problems, nil
 	}
 	if move != nil {
-		file, moved, err := followMove(m, group, self, home, *move, false, time.Now())
-		if err != nil {
+		if err := makeMove(ctx, m, group, self, home, db, *move, io.Discard); err != nil {
 			return update.Plan{}, nil, err
-		}
-		if moved {
-			_ = db.RecordFailoverEvent(ctx, state.FailoverEvent{Group: group, At: time.Now().UTC(), Kind: "update",
-				Detail: fmt.Sprintf("%s now names %s for %s, as its home's does (was %s)", file, move.To, move.Compose, move.From)})
 		}
 	}
 	s := standbySyncer(m, group, self, home)
@@ -321,7 +324,11 @@ func printUpdatePlan(w io.Writer, p update.Plan, synced bool) {
 	} else {
 		fmt.Fprintf(w, ", %d to pull", p.Count(update.Pull))
 	}
-	fmt.Fprintf(w, ", %d to ship, %d not run by %s.", p.Count(update.Ship), p.Count(update.Unknown), p.Home)
+	fmt.Fprintf(w, ", %d to ship, %d not run by %s", p.Count(update.Ship), p.Count(update.Unknown), p.Home)
+	if n := p.Count(update.Differs); n > 0 {
+		fmt.Fprintf(w, ", %d on another tag there (change the tag here by hand)", n)
+	}
+	fmt.Fprint(w, ".")
 	switch {
 	case synced:
 		fmt.Fprintln(w, " No container was touched: the next promotion starts the new images.")

@@ -60,6 +60,8 @@ type Server struct {
 	// Sync pulls a group's images here as its home runs them, when the home asks after an update (docs/rollout/failover.md, "Updating the home"); nil: this host
 	// is no group's first backup.
 	Sync StandbySyncer
+	// Moves answers GET /v1/update/moves/{group}, on a group's home, for its backups; nil: this host is no group's home.
+	Moves MovesReader
 	// Pair does this host's part of a live pair's update, for the host that runs it (docs/rollout/failover.md, "Updating a live pair"); nil: this host runs no
 	// copy of a pair.
 	Pair PairAgent
@@ -130,6 +132,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/failover/hold/{group}", s.holdGet)
 	mux.HandleFunc("POST /v1/failover/hold", s.holdPost)
 	mux.HandleFunc("POST /v1/update/sync", s.syncPost)
+	mux.HandleFunc("GET /v1/update/moves/{group}", s.movesGet)
 	mux.HandleFunc("POST /v1/update/pair", s.pairPost)
 	mux.HandleFunc("POST /v1/act", s.actPost)
 	mux.HandleFunc("GET /v1/act/confirm", s.actConfirm)

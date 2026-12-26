@@ -119,7 +119,7 @@ func TestAnOlderBackupIsAskedAgainAndAnUnknownFailsTheRun(t *testing.T) {
 	if len(asked) != 2 || asked[0] != "refused" || asked[1] != "group a" {
 		t.Errorf("asked again without the image: %v", asked)
 	}
-	for _, want := range []string{"does not hold its new image", "UNKNOWN " + memosNew, "1 unknown", "hermes update services --sync-standby a"} {
+	for _, want := range []string{"does not hold its new image", "DIFFERS " + memosNew, "1 on another tag than atlas", "hermes update services --sync-standby a"} {
 		if !strings.Contains(errb.String(), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
 		}

@@ -97,3 +97,34 @@ func TestTheSyncRequestIsSignedByTheHome(t *testing.T) {
 		t.Errorf("a host that is no group's backup: %d", rec.Code)
 	}
 }
+
+func TestABackupReadsTheMovesItMissed(t *testing.T) {
+	s, _ := signedServer(t, nil)
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/update/moves/a", nil))
+		return rec
+	}
+	if rec := get(); rec.Code != http.StatusNotFound {
+		t.Errorf("no group's home: %d", rec.Code)
+	}
+	var err error
+	s.Moves = func(_ context.Context, caller, group string) ([]SyncMove, error) {
+		if caller != "alpha" || group != "a" {
+			t.Errorf("%s %s", caller, group)
+		}
+		return []SyncMove{{Service: "gitea", Compose: "gitea", From: "gitea/gitea:28.3.0", To: "gitea/gitea:28.3.2"}}, err
+	}
+	var a MovesAnswer
+	if rec := get(); rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &a) != nil || a.Host != "alpha" || a.Group != "a" || len(a.Moves) != 1 || a.Moves[0].To != "gitea/gitea:28.3.2" {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if err = ErrNotAllowed; get().Code != http.StatusForbidden {
+		t.Error("a host that is no backup of the group")
+	}
+	err = nil
+	s.Auth = device("alpha")
+	if rec := get(); rec.Code != http.StatusForbidden {
+		t.Errorf("a device: %d", rec.Code)
+	}
+}

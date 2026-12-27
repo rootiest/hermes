@@ -120,6 +120,13 @@ writes, and tells a change to read-only as one `critical` message through an eng
 start when they cannot be read any more. What no notifier takes goes to the other hosts as usual (relay), and is tried again every minute until
 somebody has it. The line on `/problems` ([heartbeat.md](heartbeat.md)) needs no disk either, so the status page, on another host, says it too.
 
+### When a disk has new errors
+
+btrfs and ext4 count the errors they meet, on the disk itself. The daemon reads those counts from `/sys/fs` every ten minutes, and when one has grown it sends
+one `warn` message with what grew, the same way (tried again until somebody has it), and shows `disk errors on ...` on `/problems` for a day. The counts
+of the first start are taken as known; they are kept in `disk-errors.json` beside `state.db`. On btrfs only a read or a scrub finds damage, so no message
+does not mean there is none.
+
 ### The endpoint
 
 `POST /v1/notify` takes the message above and answers with a receipt (the status and each attempt). It is the **only** write endpoint before M4. It can be called by a **host** only (the existing identity check, fails closed; the owner's devices are refused for now, they have no need), is limited to 60 posts a minute per host, and cannot change any state on the host beyond the notification log, which is why it is allowed ahead of the M4 actions. Binding the API to the tailnet address and the whois check are unchanged. [api.md](api.md) and [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md) rule 9 are amended when this is built to say "read-only except `/v1/notify`".

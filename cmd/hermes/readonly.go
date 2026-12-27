@@ -102,15 +102,15 @@ func startReadOnlyWatch(ctx context.Context, m *manifest.Manifest, self, home st
 		}
 		return probe.ReadOnly(path)
 	}
-	w := &readOnlyWatch{host: nicknameOf(m, self), paths: []string{"/", data}, readOnly: readOnly, send: disklessSender(m, self, home), now: time.Now}
+	w := &readOnlyWatch{host: nicknameOf(m, self), paths: []string{"/", data}, readOnly: readOnly, send: disklessSender(m, self, home, manifest.SeverityCritical), now: time.Now}
 	go w.run(ctx)
 	return w.Problems
 }
 
-// disklessSender sends critical messages with an engine of its own that has no state database: nothing is logged, deduplicated or queued here, so the
+// disklessSender sends messages of one severity with an engine of its own that has no state database: nothing is logged, deduplicated or queued here, so the
 // caller tries again what is not taken. Its secrets are read now, while the disk is well, and again for each message when they can be. nil when this host
 // has nothing to notify with.
-func disklessSender(m *manifest.Manifest, self, home string) func(ctx context.Context, title, body string) error {
+func disklessSender(m *manifest.Manifest, self, home string, severity string) func(ctx context.Context, title, body string) error {
 	if !hostNotifies(m, self) {
 		return nil
 	}
@@ -134,7 +134,7 @@ func disklessSender(m *manifest.Manifest, self, home string) func(ctx context.Co
 				return err
 			}
 		}
-		rc, err := e.Send(ctx, notify.Message{Source: self + "/disk", Severity: string(manifest.SeverityCritical), Title: title, Body: body})
+		rc, err := e.Send(ctx, notify.Message{Source: self + "/disk", Severity: severity, Title: title, Body: body})
 		switch {
 		case err != nil:
 			return err

@@ -66,7 +66,7 @@ func TestTheReadOnlyMessageNeedsNoDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send := disklessSender(m, "h1", r.home)
+	send := disklessSender(m, "h1", r.home, manifest.SeverityCritical)
 	if err := os.WriteFile(filepath.Join(r.home, ".local"), nil, 0o600); err != nil { // where the state folder would be made
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestTheReadOnlyMessageNeedsNoDisk(t *testing.T) {
 	if err := send(t.Context(), "t", "b"); err == nil {
 		t.Error("not taken is an error, so that it is tried again")
 	}
-	if disklessSender(&manifest.Manifest{Hosts: map[string]manifest.Host{"h1": {}}}, "h1", r.home) != nil {
+	if disklessSender(&manifest.Manifest{Hosts: map[string]manifest.Host{"h1": {}}}, "h1", r.home, manifest.SeverityCritical) != nil {
 		t.Error("a host with nothing to notify with")
 	}
 }

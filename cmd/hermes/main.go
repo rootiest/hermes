@@ -86,22 +86,21 @@ Usage: hermes <command>
 
 Commands:
   version                    print the version
-  manifest check <file>      validate a manifest (exit 1 and list every problem if it is not valid)
-  manifest hosts <file>      list the hosts in deploy order (name, SSH alias, tailnet address, role, ...) for scripts
+  manifest check|hosts|sign|verify <file>   validate, list hosts in deploy order, sign, or verify a manifest
   run [flags]                serve this host's catalog and the fleet view on the tailnet (the daemon)
-  probe show                 the heartbeat pages Hermes would serve (docs/heartbeat.md)
+  probe show|net             the heartbeat pages Hermes would serve (docs/heartbeat.md), or the connectivity probe
   icons check <checkout>     check that every icon the manifest declares exists in a rootiest-icons checkout
-  icons status|refresh       what is deployed on this host against upstream; fetch upstream now
-  replicate snapshot|digest|compare   a checked copy of a SQLite database, what it holds, and whether two match (docs/rollout/replication.md)
+  icons status|refresh|mark|deploy   deployed icons against upstream, fetch upstream, mark record targets, or deploy
+  replicate snapshot|digest|compare|manifest|trees|report|sync   SQLite/tree snapshots, comparisons, readiness report, and sync (docs/rollout/replication.md)
   tasks list | plan | run | history | show   the maintenance tasks on this host (docs/tasks.md)
   issues [fixed|ignore|broken ID...]   the issues the weekly digest shows, and their tags (docs/digest.md)
   job run <name> -- <command>   run a cron job and record that it ran (docs/tasks.md); job list shows what has been seen
-  failover status|events     the shadow decider: what it sees and would do, in dry-run (docs/rollout/failover.md, M4c)
+  failover status|events|check|takeover|move|hold|release|drill|...   the failover groups: what is decided and why, moving or holding one; 'failover -h' lists all (docs/rollout/failover.md)
   placement [--json]         who serves each failover group, as this host last heard it (docs/rollout/failover.md)
   backup job                 what this host's restic job adds and leaves unreported, from the placement (docs/rollout/backups-and-icon-deploys.md, M5d)
   keys init|show             this host's identity key: make it, or print its public half for the manifest (docs/security.md)
   release keygen|keys|sign|deploy   a deploy's signatures: the release key, the pinned keys, signing, and approval with a passkey (docs/passkey-deploys.md)
-  dns plan                   the public names' DNS records against the manifest's dns section, read-only (docs/flip.md)
+  dns plan|live|apply        plan DNS records, inspect live targets, or apply DNS changes (docs/flip.md)
   update services <group>    whether the standby holds its home's images; --sync-standby pulls them; --home [--apply] updates the home (docs/rollout/failover.md)
   update [--dry-run] all|<service>   update every service on this host within its tag, one at a time, rolled back on failure (docs/rollout/failover.md)
   update archives [--verify]   what updates keep in ~/.hermes-update to roll back with; --verify reads each archive through (docs/rollout/failover.md)

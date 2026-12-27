@@ -213,8 +213,8 @@ func startShadow(ctx context.Context, m *manifest.Manifest, self, home string) f
 }
 
 const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>   the three checks of a group's home now (read-only; --second-opinion asks the witnesses)
-       hermes failover status [--json]        each group this host decides: the shadow's state while its bash watcher decides, the live decider's once taken over
-       hermes failover events [-g group] [-n N] [--since 24h]   what it saw and would have done, oldest first
+       hermes failover status [--json]        each group this host decides: the live decider's state, or the shadow's while not taken over
+       hermes failover events [-g group] [-n N] [--since 24h]   what the decider saw and decided, oldest first
        hermes failover report [-g group] [--since 168h] [--bash-log file]   its decisions against the bash watcher's rev.log (exit 1 if they disagree)
        hermes failover check-standby [--json] <group>   whether this backup can start the group's services: compose files, external networks, images and
                                        build contexts, version skew against the home, standby data, disk, prune (read-only; exit 1 on a failure)
@@ -242,9 +242,9 @@ const failoverUsage = `Usage: hermes failover check [--second-opinion] <group>  
        hermes failover hold <group> <why...>  a person is in charge of the group (on any of its deciders, which tells the others): nothing is
                                        promoted or failed back until hermes failover release <group>; the hold file takes the disabled
                                        pool's place (docs/flip.md, step 4; docs/rollout/second-backup.md, "A hold on every decider")
+       hermes failover release <group>        end a hold on the group (on any of its deciders, which tells the others)
 
-The shadow decider (docs/rollout/failover.md, M4c) runs the real checks and the policy in dry-run next to the bash watchers. It sends, pins, starts and stops
-nothing.
+Taken-over groups are decided and moved by Hermes (docs/rollout/failover.md); groups not taken over run the shadow decider in dry-run only.
 `
 
 func runFailover(args []string, stdout, stderr io.Writer) int {

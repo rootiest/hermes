@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/notify"
+	"git.rootiest.dev/rootiest/hermes/internal/placement"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
@@ -360,5 +363,162 @@ func TestAHostSaysWhichGroupsItDecides(t *testing.T) {
 	}
 	if got := lines("heracles", time.Hour); !strings.HasPrefix(got, "failover c ") || !strings.Contains(got, "cannot be read") {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestLiveTierProbesJudgesAnsweringRefusedAndTimedOutConnections(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", binDir)
+	tsFlag := filepath.Join(t.TempDir(), "ts-fail")
+	tsScript := `#!/bin/sh
+if [ -f "` + tsFlag + `" ]; then
+  exit 1
+fi
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(binDir, "tailscale"), []byte(tsScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	m, _ := tierRig(t)
+	// Clear DNS so liveTierProbes.Internet uses anyAnswers(internetTargets) and Home returns false.
+	m.DNS = nil
+
+	now := time.Now().UTC()
+	var block bool
+	reachable := true
+	unblock := make(chan struct{})
+	defer close(unblock)
+
+	handler := func(host string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if block {
+				select {
+				case <-r.Context().Done():
+				case <-unblock:
+				}
+				return
+			}
+			switch r.URL.Path {
+			case "/v1/placement":
+				_ = json.NewEncoder(w).Encode(placement.View{
+					Host:    host,
+					TakenAt: now,
+					Decides: []string{"c"},
+					Groups: []placement.Group{{
+						Name:  "c",
+						Words: []placement.Word{{Host: "heracles", Heard: now.Add(-2 * time.Minute)}},
+					}},
+				})
+			case "/v1/reach":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"host":      host,
+					"target":    "heracles",
+					"reachable": reachable,
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}
+	}
+	srv := httptest.NewServer(handler("heracles"))
+	defer srv.Close()
+	hestiaSrv := httptest.NewServer(handler("hestia"))
+	defer hestiaSrv.Close()
+
+	oldBase := peerBase
+	peerBase = func(h manifest.Host) string {
+		if h.Tailnet == "100.64.0.9" {
+			return hestiaSrv.URL
+		}
+		return srv.URL
+	}
+	defer func() { peerBase = oldBase }()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	oldTargets := internetTargets
+	internetTargets = []string{ln.Addr().String()}
+	defer func() { internetTargets = oldTargets }()
+
+	p := liveTierProbes(m, "c", home)
+	ctx := context.Background()
+
+	// Answering connections.
+	if ok, dec := p.API(ctx, "heracles"); !ok || dec != failover.DecidesYes {
+		t.Errorf("API answering: %v %v", ok, dec)
+	}
+	if ago, ok := p.Heard(ctx, "hestia", "heracles"); !ok || ago != 2*time.Minute {
+		t.Errorf("Heard answering: %v %v", ago, ok)
+	}
+	if !p.Reach(ctx, "hestia", "heracles") {
+		t.Error("Reach answering: expected true")
+	}
+	reachable = false
+	if p.Reach(ctx, "hestia", "heracles") {
+		t.Error("Reach with a witness that cannot reach the host: expected false")
+	}
+	if !p.Ping(ctx, "heracles") {
+		t.Error("Ping succeeding: expected true")
+	}
+	if !p.Internet(ctx) {
+		t.Error("Internet accepting: expected true")
+	}
+	if p.Home(ctx) {
+		t.Error("Home with no DNS target: expected false")
+	}
+
+	// Timed-out connections.
+	block = true
+	toCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer cancel()
+	if ok, dec := p.API(toCtx, "heracles"); ok || dec != failover.DecidesUnsaid {
+		t.Errorf("API timed out: %v %v", ok, dec)
+	}
+	if _, ok := p.Heard(toCtx, "hestia", "heracles"); ok {
+		t.Error("Heard timed out: expected false")
+	}
+	if p.Reach(toCtx, "hestia", "heracles") {
+		t.Error("Reach timed out: expected false")
+	}
+	if err := os.WriteFile(tsFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if p.Ping(ctx, "heracles") {
+		t.Error("Ping failing: expected false")
+	}
+	if p.Internet(toCtx) {
+		t.Error("Internet with expired context: expected false")
+	}
+
+	// Refused connections.
+	srv.Close()
+	hestiaSrv.Close()
+	ln.Close()
+	if ok, dec := p.API(ctx, "heracles"); ok || dec != failover.DecidesUnsaid {
+		t.Errorf("API refused: %v %v", ok, dec)
+	}
+	if _, ok := p.Heard(ctx, "hestia", "heracles"); ok {
+		t.Error("Heard refused: expected false")
+	}
+	if p.Reach(ctx, "hestia", "heracles") {
+		t.Error("Reach refused: expected false")
+	}
+	if p.Internet(ctx) {
+		t.Error("Internet refused: expected false")
 	}
 }

@@ -5,17 +5,20 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"git.rootiest.dev/rootiest/hermes/internal/api"
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/fence"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 	"git.rootiest.dev/rootiest/hermes/internal/placement"
@@ -417,5 +420,225 @@ func TestCopiesThatStayStoppedAreTold(t *testing.T) {
 	r.run(t, 30*time.Minute)
 	if len(r.running) != 0 || len(r.notified) != 2 || r.notified[1] != "atlas's copies of group a stay stopped" {
 		t.Errorf("told once: %v %v", r.running, r.notified)
+	}
+}
+
+func TestSelfFenceLookGathersFactsFromLoopbackListeners(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	m, err := manifest.Parse(strings.NewReader(`version: 1
+hosts:
+  prometheus: {tailnet: 100.64.0.3, role: worker}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+  atlas: {tailnet: 100.64.0.1, role: worker, promoted_marker: docker/failover/PROMOTED-REV}
+failover_groups:
+  c: {home: prometheus, backups: [heracles, atlas], marker: docker/failover/PROMOTED-C}
+services:
+  gitea: {compose: docker/gitea, home: prometheus, fallbacks: [heracles, atlas], failover: c}
+`))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+
+	now := time.Now().UTC()
+	deciderSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := placement.View{
+			Host:    "heracles",
+			TakenAt: now,
+			Decides: []string{"c"},
+			Markers: []placement.GroupMarker{{Group: "c", Present: false}},
+			Groups:  []placement.Group{{Name: "c", Owner: "prometheus", Epoch: 1, Since: now.Add(-time.Hour)}},
+		}
+		if r.URL.Query().Get("internet") == "1" {
+			b := true
+			v.Internet = &b
+		}
+		_ = json.NewEncoder(w).Encode(v)
+	}))
+	defer deciderSrv.Close()
+
+	laterSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := false
+		v := placement.View{
+			Host:     "atlas",
+			TakenAt:  now,
+			Internet: &b,
+			Decides:  []string{"other"},
+			Markers:  []placement.GroupMarker{{Group: "c", Present: false}},
+		}
+		_ = json.NewEncoder(w).Encode(v)
+	}))
+	defer laterSrv.Close()
+
+	oldTargets, oldBase := internetTargets, peerBase
+	internetTargets = []string{ln.Addr().String()}
+	peerBase = func(h manifest.Host) string {
+		if h.Tailnet == "100.64.0.2" {
+			return deciderSrv.URL
+		}
+		return laterSrv.URL
+	}
+	defer func() { internetTargets, peerBase = oldTargets, oldBase }()
+
+	look := selfFenceLook(m, "c", home)
+	f := look(context.Background(), false)
+	if !f.Internet || !f.Decider || f.DeciderOnline == nil || !*f.DeciderOnline || f.DeciderAbstains {
+		t.Fatalf("unexpected facts: %+v", f)
+	}
+	if f.Placement == nil || f.Placement.Owner != "prometheus" || f.Placement.Marker {
+		t.Errorf("unexpected placement: %+v", f.Placement)
+	}
+	if len(f.Later) != 1 || !f.Later[0].Answers || f.Later[0].Online == nil || *f.Later[0].Online || !f.Later[0].Abstains {
+		t.Errorf("unexpected later: %+v", f.Later)
+	}
+
+	// Closed internet listener and closed decider server: both report false.
+	ln.Close()
+	deciderSrv.Close()
+	f2 := look(context.Background(), false)
+	if f2.Internet || f2.Decider {
+		t.Errorf("expected offline and unreachable decider, got: %+v", f2)
+	}
+}
+
+func TestSelfFenceStartStartsOnlyStoppedCopiesWhenGroupHasNotMoved(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", binDir)
+	logFile := filepath.Join(t.TempDir(), "docker.log")
+	writeFakeDocker(t, binDir, logFile)
+	for _, d := range []string{"docker/gitea", "docker/caddy"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m, err := manifest.Parse(strings.NewReader(`version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+failover_groups:
+  a: {home: atlas, backups: [heracles], self_fence: on}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: a}
+  caddy: {compose: docker/caddy, home: atlas}
+`))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	docker := fakeContainers{cts: []dockeract.Container{
+		labelled("gitea", "running", filepath.Join(home, "docker/gitea"), "gitea"),
+		labelled("caddy", "running", filepath.Join(home, "docker/caddy"), "caddy"),
+	}}
+
+	now := time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)
+	cut := false
+	owner := "atlas"
+	marker := false
+	sf := selfFencerFor(m, "a", "atlas", home, db, docker, nil)
+	if err := os.MkdirAll(filepath.Dir(sf.file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sf.after = 2 * time.Minute
+	sf.look = func(context.Context, bool) selffence.Facts {
+		if cut {
+			return selffence.Facts{Now: now}
+		}
+		return selffence.Facts{
+			Now:       now,
+			Internet:  true,
+			Decider:   true,
+			Placement: &selffence.Placement{Owner: owner, Marker: marker, Since: now.Add(-time.Hour), Age: time.Hour},
+		}
+	}
+
+	// Cut off: stops only group a's gitea, not caddy.
+	cut = true
+	for end := now.Add(3 * time.Minute); now.Before(end); now = now.Add(15 * time.Second) {
+		if _, err := sf.check(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantStop := filepath.Join(home, "docker/gitea") + "|compose stop gitea"
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) == 0 || lines[0] != wantStop || strings.Contains(string(b), "caddy") {
+		t.Fatalf("cut off stop:\ngot:\n%s\nwant only %q", string(b), wantStop)
+	}
+
+	// Reconnected, but group moved to heracles: start must NOT happen.
+	_ = os.WriteFile(logFile, nil, 0o644)
+	cut, owner, marker = false, "heracles", true
+	now = now.Add(15 * time.Second)
+	if _, err := sf.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(logFile); len(b) != 0 {
+		t.Errorf("moved group must not start copies, got: %s", string(b))
+	}
+
+	// Reset and cut off again, then reconnect with group still at atlas: selfFenceStart runs.
+	_ = os.Remove(sf.file)
+	_ = os.WriteFile(logFile, nil, 0o644)
+	sf = selfFencerFor(m, "a", "atlas", home, db, docker, nil)
+	sf.after = 2 * time.Minute
+	sf.look = func(context.Context, bool) selffence.Facts {
+		if cut {
+			return selffence.Facts{Now: now}
+		}
+		return selffence.Facts{
+			Now:       now,
+			Internet:  true,
+			Decider:   true,
+			Placement: &selffence.Placement{Owner: "atlas", Marker: false, Since: now.Add(-time.Hour), Age: time.Hour},
+		}
+	}
+	cut = true
+	for end := now.Add(3 * time.Minute); now.Before(end); now = now.Add(15 * time.Second) {
+		if _, err := sf.check(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(logFile, nil, 0o644)
+	cut = false
+	now = now.Add(15 * time.Second)
+	if _, err := sf.check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantStart := filepath.Join(home, "docker/gitea") + "|compose up -d gitea\n"
+	if b, _ := os.ReadFile(logFile); string(b) != wantStart {
+		t.Errorf("unmoved group start:\ngot:\n%s\nwant:\n%s", string(b), wantStart)
 	}
 }

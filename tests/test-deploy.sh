@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests deploy/install-on-host.sh in a sandbox: stub systemctl, curl and loginctl, a real hermes binary built with different versions.
 set -eu
+export HERMES_COMMIT_SIGNERS=/nonexistent # the commits of the made-up repositories are not signed (test-verify-commits.sh)
 unset CDPATH   # a login environment that sets it (Atlas does) makes a bare cd print the directory
 cd -- "$(dirname -- "$0")/.." || exit 1
 REPO=$PWD
@@ -825,7 +826,7 @@ check "make deploy: both at once is refused" test "$(make -n deploy APPROVE=1 TO
 # The deploy.sh of origin/main takes over from the checkout's when they differ. (A manifest-only dry run: it needs no build.)
 W=$D/own; mkdir -p "$W/tmp" "$W/first/deploy"
 og() { git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false -c core.hooksPath=/dev/null -c init.defaultBranch=main "$@" >/dev/null 2>&1; }
-cp deploy/deploy.sh deploy/owner-ssh.sh "$W/first/deploy/"
+cp deploy/deploy.sh deploy/owner-ssh.sh deploy/verify-commits.sh "$W/first/deploy/"
 og init --bare "$W/origin"; og init "$W/first"; og -C "$W/first" add -A; og -C "$W/first" commit -m one; og -C "$W/first" push "$W/origin" HEAD:main
 og clone -b main "$W/origin" "$W/checkout"
 own() { TMPDIR=$W/tmp HERMES_BIN=$REPO/bin/hermes HERMES_RELEASE_KEY=$D/release.key bash "$W/checkout/deploy/deploy.sh" -M -a -n -m "$D/fleet-a.yaml" -c h2 "$@" 2>&1; }

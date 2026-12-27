@@ -140,7 +140,8 @@ if [ "$LOCAL" = 0 ] && [ -z "$src" ]; then
   verify_commits "$REPO" || exit 1 # before origin/main's deploy.sh takes over
   src=$tmp/src
   git worktree add -q --detach "$src" origin/main
-  if ! cmp -s "$HERE/deploy.sh" "$src/deploy/deploy.sh" || ! cmp -s "$HERE/owner-ssh.sh" "$src/deploy/owner-ssh.sh"; then
+  if ! cmp -s "$HERE/deploy.sh" "$src/deploy/deploy.sh" || ! cmp -s "$HERE/owner-ssh.sh" "$src/deploy/owner-ssh.sh" ||
+    ! cmp -s "$HERE/verify-commits.sh" "$src/deploy/verify-commits.sh"; then
     if grep -q HERMES_DEPLOY_SRC "$src/deploy/deploy.sh"; then
       echo "deploy: this checkout's deploy.sh is not origin/main's; origin/main's takes over"
       : >"$tmp/handed-over"

@@ -6,17 +6,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/api"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/failover"
+	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/notify"
 	"git.rootiest.dev/rootiest/hermes/internal/replicate"
 	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
@@ -289,5 +295,211 @@ func TestHowAPlanFailedIsToldToThePolicy(t *testing.T) {
 				t.Errorf("%s: %v, want %v", name, err, c.want)
 			}
 		}
+	}
+}
+
+func writeFakeDocker(t *testing.T, binDir, logFile string) {
+	t.Helper()
+	script := `#!/bin/sh
+printf '%s|%s\n' "$PWD" "$*" >> "` + logFile + `"
+if [ -n "$DOCKER_FAIL_DIR" ] && [ "$PWD" = "$DOCKER_FAIL_DIR" ] && [ "$1" = "compose" ] && [ "$2" = "up" ]; then
+  echo "simulated up failure" >&2
+  exit 1
+fi
+exit 0
+`
+	p := filepath.Join(binDir, "docker")
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readDockerOps(t *testing.T, logFile string) []string {
+	t.Helper()
+	b, err := os.ReadFile(logFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.Contains(line, "|compose stop") || strings.Contains(line, "|compose up") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestGroupActionsPromoteFailbackAndRepairWithFakeDocker(t *testing.T) {
+	home := t.TempDir()
+	binDir := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", binDir)
+	logFile := filepath.Join(t.TempDir(), "docker.log")
+	writeFakeDocker(t, binDir, logFile)
+
+	for _, dir := range []string{"docker/gitea", "docker/memos", "docker/runner", "docker/failover"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m, err := manifest.Parse(strings.NewReader(`version: 1
+hosts:
+  atlas: {tailnet: 100.64.0.1, public: 127.0.0.1, role: worker}
+  heracles: {tailnet: 100.64.0.2, public: 127.0.0.2, role: witness, promoted_marker: docker/standby/PROMOTED}
+failover_groups:
+  d:
+    home: atlas
+    backups: [heracles]
+    drill: true
+    marker: docker/failover/PROMOTED-DRILL
+    promote: {stop: [runner]}
+    receive: {}
+    failback: {verify: [{url: "https://drill.example.dev/", status: 200}]}
+services:
+  gitea: {compose: docker/gitea, home: atlas, fallbacks: [heracles], failover: d}
+  memos: {compose: docker/memos, home: atlas, fallbacks: [heracles], failover: d}
+  runner: {compose: docker/runner, home: heracles}
+`))
+	if err == nil {
+		err = m.Validate()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	k, err := hostkey.Generate(filepath.Join(t.TempDir(), "host.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var receiveStatus string
+	var receiveCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/failover/receive" {
+			receiveCalls++
+			_ = json.NewEncoder(w).Encode(api.ReceiveStatus{Status: receiveStatus, Error: "home refused"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	oldBase := peerBase
+	peerBase = func(manifest.Host) string { return srv.URL }
+	defer func() { peerBase = oldBase }()
+
+	eng, err := notify.New(notify.Config{Manifest: m, Self: "heracles", Store: db})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lender := &replicate.Lender{Out: filepath.Join(t.TempDir(), "lend")}
+	actions := groupActions(m, "d", "heracles", home, eng, lender, db, k, func(failover.Note) string { return string(manifest.SeverityWarn) })
+	ctx := context.Background()
+
+	// 1. Promotion through groupActions: stops runner, then starts gitea and memos.
+	if err := actions.Promote(ctx); err != nil {
+		t.Fatalf("Promote: %v", err)
+	}
+	wantPromote := []string{
+		filepath.Join(home, "docker/runner") + "|compose stop",
+		filepath.Join(home, "docker/gitea") + "|compose up -d",
+		filepath.Join(home, "docker/memos") + "|compose up -d",
+	}
+	if got := readDockerOps(t, logFile); strings.Join(got, "\n") != strings.Join(wantPromote, "\n") {
+		t.Fatalf("Promote order:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantPromote, "\n"))
+	}
+	if _, err := os.Stat(filepath.Join(home, "docker/failover/PROMOTED-DRILL")); err != nil {
+		t.Errorf("promoted marker missing: %v", err)
+	}
+
+	// 2. Failback through groupActions when home refuses receive: stops copies, then undoes by starting them again.
+	_ = os.WriteFile(logFile, nil, 0o644)
+	receiveStatus = "refused"
+	err = actions.Failback(ctx)
+	if !errors.Is(err, failover.ErrUndone) {
+		t.Fatalf("Failback refused: got %v, want ErrUndone", err)
+	}
+	if receiveCalls != 1 {
+		t.Errorf("expected 1 receive call, got %d", receiveCalls)
+	}
+	wantUndo := []string{
+		filepath.Join(home, "docker/gitea") + "|compose stop",
+		filepath.Join(home, "docker/memos") + "|compose stop",
+		filepath.Join(home, "docker/memos") + "|compose up -d",
+		filepath.Join(home, "docker/gitea") + "|compose up -d",
+	}
+	if got := readDockerOps(t, logFile); strings.Join(got, "\n") != strings.Join(wantUndo, "\n") {
+		t.Fatalf("Failback undo order:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantUndo, "\n"))
+	}
+
+	// 3. Full failback through groupPlans.run with HTTP check stubbed to a loopback listener.
+	_ = os.WriteFile(logFile, nil, 0o644)
+	receiveStatus = "done"
+	plans := groupPlans{m: m, group: "d", self: "heracles", home: home, lender: lender, sign: hostSigner(k, "heracles"),
+		runner: &executor.Runner{DB: db}}
+	err = plans.run(ctx, func(b failback.Backup) (executor.Plan, error) {
+		if b.WaitInstalls == nil {
+			t.Error("the plan would not wait for a standby copy that is still being installed")
+		}
+		b.Steps.HTTP = func(context.Context, string, string) (int, error) { return http.StatusOK, nil }
+		return failback.FailbackPlan(b)
+	})
+	if err != nil {
+		t.Fatalf("full Failback via groupPlans.run: %v", err)
+	}
+	wantFailback := []string{
+		filepath.Join(home, "docker/gitea") + "|compose stop",
+		filepath.Join(home, "docker/memos") + "|compose stop",
+		filepath.Join(home, "docker/runner") + "|compose up -d",
+	}
+	if got := readDockerOps(t, logFile); strings.Join(got, "\n") != strings.Join(wantFailback, "\n") {
+		t.Fatalf("Full failback order:\ngot:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantFailback, "\n"))
+	}
+	if _, err := os.Stat(filepath.Join(home, "docker/failover/PROMOTED-DRILL")); !os.IsNotExist(err) {
+		t.Errorf("promoted marker should be cleared after failback: %v", err)
+	}
+
+	// 4. Promotion where memos fails to start (after gitea commits): degraded promotion, then repair starts memos.
+	db2, err := state.Open(filepath.Join(t.TempDir(), "state2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	eng2, err := notify.New(notify.Config{Manifest: m, Self: "heracles", Store: db2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions2 := groupActions(m, "d", "heracles", home, eng2, lender, db2, k, func(failover.Note) string { return string(manifest.SeverityWarn) })
+	_ = os.WriteFile(logFile, nil, 0o644)
+	t.Setenv("DOCKER_FAIL_DIR", filepath.Join(home, "docker/memos"))
+	err = actions2.Promote(ctx)
+	var deg *failover.DegradedPromotion
+	if !errors.As(err, &deg) || len(deg.Failed) != 1 || !strings.Contains(deg.Failed[0], "memos") {
+		t.Fatalf("expected DegradedPromotion for memos, got: %v", err)
+	}
+	_ = os.WriteFile(logFile, nil, 0o644)
+	t.Setenv("DOCKER_FAIL_DIR", "")
+	rep, err := actions2.Repair(ctx)
+	if err != nil || len(rep.Started) != 1 || !strings.Contains(rep.Started[0], "memos") || len(rep.Failed) != 0 {
+		t.Fatalf("Repair: %+v, err=%v", rep, err)
+	}
+	wantRepair := []string{filepath.Join(home, "docker/memos") + "|compose up -d"}
+	if got := readDockerOps(t, logFile); strings.Join(got, "\n") != strings.Join(wantRepair, "\n") {
+		t.Fatalf("Repair order: got %v, want %v", got, wantRepair)
+	}
+	// Nothing left to repair.
+	if rep2, err := actions2.Repair(ctx); err != nil || len(rep2.Started) != 0 || len(rep2.Failed) != 0 {
+		t.Errorf("second Repair should be a no-op: %+v, err=%v", rep2, err)
 	}
 }

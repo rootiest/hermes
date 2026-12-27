@@ -35,10 +35,9 @@ ep=${ep:-https://s3.us-east-005.backblazeb2.com}
 # -o: the owner's keys from an agent session, over connections of this run's own; else none are shared
 CTL=(-o ControlPath=none)
 if owner_ssh_wanted "$AS_OWNER"; then owner_ssh_begin; CTL=("${OWNER_SSH_OPTS[@]}"); fi
-# Agent sessions (ROOTIEST_AGENT=1) route to the agent key in ~/.ssh/config; otherwise the plain key (no YubiKey touch).
-ID=(-i "$HOME/.ssh/id_ed25519" -o IdentitiesOnly=yes); [ -z "${ROOTIEST_AGENT:-}" ] || ID=()
+# The keys come from ~/.ssh/config: the agent key in agent sessions (ROOTIEST_AGENT=1), else the owner's two keys.
 # As the account Hermes runs as, whatever ~/.ssh/config picks (an agent session logs in as `agents`): deploy.sh, $HERMES_DEPLOY_USER.
-K=("${ID[@]}" "${CTL[@]}" -o BatchMode=yes -o "User=${HERMES_DEPLOY_USER:-rootiest}")
+K=("${CTL[@]}" -o BatchMode=yes -o "User=${HERMES_DEPLOY_USER:-rootiest}")
 # the remote login shell is fish: everything goes through /bin/bash (a fish `bash` function there drops exit codes)
 R() { ssh "${K[@]}" "$SSH_HOST" "/bin/bash -c '$1'"; }
 ts=$(date +%Y%m%d%H%M)

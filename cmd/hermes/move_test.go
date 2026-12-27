@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
 	"git.rootiest.dev/rootiest/hermes/internal/hostkey"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -61,6 +62,9 @@ func moveTestRig(t *testing.T) (*manifest.Manifest, string, *state.DB, *hostkey.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	was := standbyDocker // no copy runs here: never this machine's own Docker
+	standbyDocker = func() dockeract.API { return fakeContainers{} }
+	t.Cleanup(func() { standbyDocker = was })
 	if err := os.MkdirAll(filepath.Join(home, "docker/svc"), 0o755); err != nil {
 		t.Fatal(err)
 	}

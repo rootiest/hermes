@@ -42,16 +42,72 @@ Unknown fields and multiple YAML documents are rejected, so a typo or stray `---
 | `heartbeat_port` | Serve the heartbeat pages the status page reads on the tailnet address at this port (8098 beside the old heartbeat, 8099 after cutover; absent = not served). Not 8421. See [heartbeat.md](heartbeat.md) |
 | `promoted_marker` | A file (relative to the home directory, or absolute) whose existence means this host is serving its standby copies; until the controller exists |
 | `maintenance_pages` | The folder of this host's Caddy maintenance switch (relative to the home directory, or absolute): a file named after a site's `import errors <name>` puts up its maintenance page. An update of a service here (`hermes update`, or `hermes update services --home --apply` for a group's, [rollout/failover.md](rollout/failover.md), "Updating the home" and "Updating every service") puts up the page named after the service while it is stopped and recreated. Absent: no page |
-| `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of. A backup of a service in a failover group **moves with the group** ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5d): while the group is served away from this host, the serving host backs the data up and publishes the report, and this host's job writes none (`hermes backup job` tells each job which). `paths` are the directories that hold the data on the serving host (relative to the home directory; default: the service's compose directory there); `stays: true` keeps the backup here whatever the group does (the hub's status history), and needs `service`. On a host with `backup_job`, `paths` is required (where the data is here; under one of the job's paths, written the same way) and `dumps` names the backup's database dumps, files in the job's `stage/dumps` (`wakapi-db.sql`); a moving backup's `paths` are used on every host of its group, so its service must keep the same directory on all of them |
+| `backups` | Backup reports this host passes on at `/backup/<id>.json` for the status page: a list of `{id, report, service}`. `id` is the hub catalog's id for the report (unique across hosts), `report` the JSON file restic's job writes (relative to the home directory, or absolute), `service` an optional manifest service it is the backup of. A backup of a service in a failover group **moves with the group** ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5d): while the group is served away from this host, the serving host backs the data up and publishes the report, and this host's job writes none (`hermes backup job` tells each job which). `paths` are the directories that hold the data on the serving host (relative to the home directory; default: the service's compose directory there); `stays`: `true` keeps the backup here whatever the group does (the hub's status history), and needs `service`. On a host with `backup_job`, `paths` is required (where the data is here; under one of the job's paths, written the same way) and `dumps` names the backup's database dumps, files in the job's `stage/dumps` (`wakapi-db.sql`); a moving backup's `paths` are used on every host of its group, so its service must keep the same directory on all of them |
 | `backup_job` | What this host's restic job (`deploy/restic`, [backup.md](backup.md)) backs up ([rollout/backups-and-icon-deploys.md](rollout/backups-and-icon-deploys.md), M5e): `paths`, the directories it backs up and mounts into its container at their own paths (relative to the home directory, or absolute; a plain path, or `{path, ro: true}` to mount it read-only), and `excludes`, restic exclude patterns as restic reads them. `hermes backup job --files <dir>` writes them, with each backup's `paths` and `dumps`, as the job's `paths`, `mounts`, `excludes` and `services` files at the start of every run |
 | `backup_reports` | The folder where this host's restic job writes its reports (relative to the home directory). A backup of a failover group also publishes, from there, the group's moving backups listed by other hosts, so the status page finds the report of a run made while it served the group |
-| `checks` | Component checks for things with no hostname of their own, served at `/checks`: a map of id to `{kind, target}`. Kinds: `z2m` (a Zigbee2MQTT container: running, not unhealthy, web frontend answering; target is the container name), `otbr` (a Thread border router: its REST API's `/node` says leader, router or child; target is its base URL), `matter` (a Matter server: container running and not unhealthy, port answering; target is `container:port`; on a `haos` host the container is not tested and the nodes are counted through the server's API, [haos.md](haos.md)), `mqtt` (an MQTT broker: it answers a CONNECT with a CONNACK, so a broker that refuses a client without credentials is up and one that only accepts the TCP connection is not; target is `host:port`; the broker logs one refused connection per check). They run every minute |
+| `checks` | Component checks for things with no hostname of their own, served at `/checks`: a map of id to `{kind, target}`. Kinds: `z2m` (a Zigbee2MQTT container: running, not unhealthy, web frontend answering; `target` is the container name), `otbr` (a Thread border router: its REST API's `/node` says leader, router or child; `target` is its base URL), `matter` (a Matter server: container running and not unhealthy, port answering; `target` is `container:port`; on a `haos` host the container is not tested and the nodes are counted through the server's API, [haos.md](haos.md)), `mqtt` (an MQTT broker: it answers a CONNECT with a CONNACK, so a broker that refuses a client without credentials is up and one that only accepts the TCP connection is not; `target` is `host:port`; the broker logs one refused connection per check). They run every minute |
 | `units` | systemd units that must be active; one that is not shows up in `/problems` |
 | `maintenance` | Scheduled upkeep tasks (below). A task that is not listed does not run on this host |
 | `jobs` | Cron jobs that stay bash and that Hermes watches (below) |
 | `support_dirs` | The entries of `~/docker` that are not Compose projects (`restic`, `failover`, `ntfy.env`): plain names. Rule `C3` of the compose standard ([compose.md](compose.md)) reports any other entry |
 | `secret_readers` | Accounts besides a file's owner that may read env files through an ACL (`[agents]`). Rule `K2` of the compose standard ([compose.md](compose.md)) accepts an env file whose ACL gives only them and the owner any right, and `hermes compose perms` hands their files in `~/docker` back to the owner |
-| `compose_exceptions` | Excuses this host from a rule of the compose standard, for every project on it or for a host-wide rule (`H1`): a list of `{rule, reason}`, the reason required ([compose.md](compose.md)) |
+| `compose_exceptions` | Excuses this host from a rule of the compose standard, for every project on it or for a host-wide rule (`H1`): a list of `{rule, service, reason}`, `reason` required and `service` optional ([compose.md](compose.md)) |
+
+## Service
+
+Each entry under `services` is one Compose project, or a group of them:
+
+| Field | Meaning |
+|---|---|
+| `name` | Optional display name |
+| `group` | Optional name joining projects that form one stack |
+| `compose` | Required: Compose directory under the host's home directory |
+| `compose_on` | Optional per-host map overriding `compose` where a host keeps the directory elsewhere |
+| `home` | Preferred host for single-owner services (either `home` or `live` is set) |
+| `fallbacks` | Ordered list of fallback hosts for single-owner services |
+| `failover` | Failover group name, or `none` to leave the service where it is (see [Failover groups](#failover-groups)) |
+| `live` | Hosts where the service runs on all of them at once, instead of `home` and `fallbacks` |
+| `budget` | Optional resource minimums a fallback host must have free before taking the service: `ram_mb` and `disk_gb` |
+| `criticality` | `low`, `medium` or `high` |
+| `logo` | Icon name from `rootiest-icons` without `.svg`, or `none` if the service has no logo |
+| `icons` | Map of icon role to icon name from `rootiest-icons` |
+| `icon_targets` | List of icon deployment targets (see [Icon targets](#icon-targets)) |
+| `icons_untracked` | Reason a service with a `logo` lists no `icon_targets`; silences `icon-untracked` |
+| `health` | Service probe: `http` (an `http` or `https` URL) or `tcp` (`host:port`), not both; `{host}` is replaced with the probed host's tailnet address |
+| `data` | List of data entries to keep a standby copy of (see [Data](#data)) |
+| `replica` | Replication settings for `data` (see [replica](#replica)) |
+| `public_ports` | Host ports the service may publish on every interface (such as `80` and `443` for Caddy) |
+| `edge` | Public edge routing: `hostnames` (required list of lowercase DNS names) and optional `flip` (`caddy` and `shim`, per-node file paths that switch where an edge host sends the service's traffic) |
+| `version_lock` | Pins the image (`image`) a standby must run to match the owner |
+| `update` | Tag update range and archive settings (see [Updates](#updates)) |
+| `changelog` | HTTP(S) release notes URL template with `{version}` replaced by the version tag |
+| `standby_containers` | Map of host to container names that are standby copies even though the service runs `live` |
+| `paused_when_promoted` | `true` if the service is expected stopped while this host's promoted marker exists |
+| `watch` | Set to `ignore` to never report the service as a problem |
+| `standby_copy` | Set to `none` when a failover group service's `data` is deliberately not copied to backups |
+| `compose_differs` | Keys of the home's compose file that a backup's compose file may differ in |
+| `runner_db` | Gitea SQLite database path (relative to the home directory), opened read-only to find CI runners it has not heard from |
+| `notes` | Free text |
+| `compose_exceptions` | List of `{rule, service, reason}` excusing the project (or one `service` in it) from compose standard rules |
+
+### Data
+
+Each entry in `data` describes one thing to keep a standby copy of:
+
+| Field | Meaning |
+|---|---|
+| `path` | Path under the host's home directory, or inside `volume` (empty means the whole volume, `files` only) |
+| `volume` | Docker named volume holding the data instead of a path under the home directory |
+| `container` | Running container that has `volume` mounted (required for a replicated volume) |
+| `mount` | Path inside a running container where a root-only host `path` is bind-mounted (`files` only, not with `volume`) |
+| `pause` | `true` to pause the running container while copying (`files` only) |
+| `kind` | Required: `sqlite`, `boltdb`, `postgres`, `couchdb`, `files`, or `none` |
+| `exclude` | Paths or patterns to omit (`files` only) |
+| `interval` | How often a standby copy is refreshed (Go duration of at least `1m`; default per kind) |
+| `volatile` | Table names whose differences are explained, not a mismatch (`sqlite` only) |
+| `install_ignore` | Table names and `table.column` entries that change with mere use (`sqlite` only) |
+| `ignore_mode` | `true` to ignore permission bits when comparing with the old pull's copy (`files` only) |
+| `standby` | Path on a `to` host (relative to its home) where the old pull keeps its copy (default: `path`) |
 
 ## Jobs
 
@@ -224,7 +280,7 @@ status_page:
 
 ### `release`
 
-A deploy approved with a passkey ([passkey-deploys.md](passkey-deploys.md)). Optional: without it no host takes a release over the API.
+A deploy approved with a passkey ([passkey-deploys.md](passkey-deploys.md)). Optional: without it no host takes a release over the API. Fields: `site` (the approval page's HTTPS hostname, no port), `hosts` (hosts serving the page), `port` (default `8422`), `from` (devices allowed to send a release), `channels` (map of channel name to route), `notify` (default channels when a deploy names none), and `couriers` (optional hosts passing releases on to `haos` hosts).
 
 ```yaml
 release:
@@ -249,7 +305,7 @@ by that of `notice`.
 ### `netprobe`
 
 The connectivity probe ([netprobe.md](netprobe.md)): which hosts measure their public IP, their latency to a few anchors and, optionally, their speed, and
-where they publish it. Optional.
+where they publish it. Optional. Fields: `hosts` (required), `every` (`30s` to `1h`, default `1m`), `anchors` (default `1.1.1.1:443`, `8.8.8.8:443`, `gateway`), `ip_sources` (default `1.1.1.1` and `1.0.0.1` `/cdn-cgi/trace`), `mqtt` (`notifier` and `topic`, default `rootiest/hosts/{host}`), and `speed` (`every` at least `1h`, default `6h`; `download_mb` default `25`, max `500`; `upload_mb` default `10`, max `200`; `url` default `https://speed.cloudflare.com`).
 
 ```yaml
 netprobe:
@@ -271,12 +327,12 @@ Top-level. `notifiers` is how to reach the owner: a map from an id to `{kind, to
 | `kind` | `endpoints` | `topic` | `secret` is | Also |
 |---|---|---|---|---|
 | `ntfy` | `https://ntfy.example.org` | the ntfy topic | the bearer token | |
-| `mqtt` | `mqtt://host:1883` | the publish topic (no wildcards) | the broker password | `user` (needs the secret, and the secret needs it; `{host}` in it is the sending host's name, so `hermes-{host}` is a broker user of its own on every host and one can be revoked alone), `payload: text` (default, what the bash alerts publish) or `json` |
+| `mqtt` | `mqtt://host:1883` | the publish topic (no wildcards) | the broker password | `user` (needs the secret, and the secret needs it; `{host}` in it is the sending host's name, so `hermes-{host}` is a broker user of its own on every host and one can be revoked alone), `payload` (`text`, the default, or `json`) |
 | `mattermost` | the server's `https://` URL | none | the incoming-webhook id, or with `channel` the bot's access token (required) | `channel`: post as a bot account through the REST API to this channel, a channel id or `team/channel-name` (the names in its URL; the bot must be a member), instead of to the incoming webhook; `server` and `users` for buttons ([notify.md](notify.md)) |
 | `email` | `smtps://host:465` (TLS from the first byte) or `smtp://host:587` (STARTTLS, which is then required: a server that does not offer it is refused) | none | the SMTP password | `user` (the SMTP login; needs the secret, and the secret needs it), `from` (`"Name <address>"`, required: the sender the server lets `user` send as) and `to` (the recipients, at least one) |
 | `app` | none: it posts to every page of [`status_page`](#status_page), which it needs | none | none: it uses `status_page.secret` | `to` (required): who sees it, as groups the status page's catalog names, or `public` or `signed-in` alone. It reaches the phones with the Rootiest Status app ([notify.md](notify.md#the-status-app)). At most one in a route |
 
-`notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`; each entry of `notifiers` is a notifier or a **fallback group**, a list of notifiers tried in order until one takes the message, so `[[mail, mail-resend], mattermost]` with `deliver: all` sends by email through the first mail server that takes it, and to Mattermost), `dedupe: {window: 1h}`, `rate: {per_key: 1/10m, global: 30/h}`, `relay: false` (the default is on: when no notifier of a host takes a message, the other hosts are asked to send it) and `outbox: {alert_after: 1h, expire_after: 24h}` (a message no notifier took is kept and retried; `/problems` says so after `alert_after`, and it is dropped, and counted in `/problems` for a day, after `expire_after`) and `actions: {ops: [...], ttl: 1h}` (the operations a notification may carry a button for; buttons stay switched off until M4). The severities are `info`, `notice`, `warn` and `critical`.
+`notifications` is the policy over them ([notify.md](notify.md)): `routes` (a severity or a route name, mapped to `{notifiers: [...], deliver: first|all}`; `deliver` defaults to `first` below `critical` and `all` for `critical`; each entry of `notifiers` is a notifier or a **fallback group**, a list of notifiers tried in order until one takes the message, so `[[mail, mail-resend], mattermost]` with `deliver: all` sends by email through the first mail server that takes it, and to Mattermost), `dedupe` (`{window: 1h}`, default `1h`), `rate` (`{per_key: 1/10m, global: 30/h}`), `relay` (`false` turns off asking other hosts to send a message this host could not; default `true`), `outbox` (`{alert_after: 1h, expire_after: 24h}`; a message no notifier took is kept and retried, `/problems` says so after `alert_after`, and it is dropped, and counted in `/problems` for a day, after `expire_after`), and `actions` (`{ops: [...], ttl: 1h}`; the operations a notification may carry a button for and how long it stays valid). The severities are `info`, `notice`, `warn` and `critical`.
 
 ```yaml
 notifiers:
@@ -302,6 +358,7 @@ Hermes keeps its own copy of a service's `data` on each fallback, beside the bas
 | `to` | The hosts that keep a copy. Default: the service's `fallbacks`. Required without them; never the `from` host, and each must carry the service |
 | `stamp` | A file on the `from` host (relative to its home) that the old snapshot job writes when it has finished. When it changes Hermes snapshots at once, so its copy is seconds from the old one. Without it, Hermes snapshots at the schedule's interval |
 | `installed_stamp` | The same stamp as the old pull left it on a `to` host, once it had installed that snapshot. Hermes compares only when the two are equal. Needs `stamp` |
+| `install` | `true` makes Hermes install its verified copies into the standby paths on the `to` hosts |
 
 Only `sqlite`, `boltdb` and `files` data can be replicated in M3 (Postgres and CouchDB are not), and at least one such entry is needed.
 
@@ -331,6 +388,9 @@ A failover group is a home host and its ordered backups whose services move toge
 | `decider` | The host that judges the group first, when it is not the one the rule gives (the witness, unless the witness is the group's home: then the first backup). A live decider must be one of the group's backups, where the plans run, so a group none of whose backups is the witness names one here ([rollout/gitea-move.md](rollout/gitea-move.md)), and it can name no other host. `hermes manifest check` refuses a group with a `check` (a drill group aside) whose decider, by the rule, is no backup of it, and notes one whose witness is a later backup: it decides, and promotes its own copy, before the first backup. Naming either one here says which is meant. The group's other backups decide after it, in order ([rollout/second-backup.md](rollout/second-backup.md)) |
 | `marker` | The group's own promoted marker, a file relative to the home directory (or absolute), the same path on every backup: it exists on the backup that holds the group. Without it the group uses its first backup's `promoted_marker`. Required with a second backup; no other group may use the same file on any of the group's backups, and it is no host's `promoted_marker` |
 | `promote` | `stop`: services a backup stops while it serves the group (Heracles's CI runner), started again by the failback once the old DNS answers for the group's target have expired (its TTL and 30 s, hermes #189). Each must run on one of the group's backups, and each backup stops only its own ([rollout/second-backup.md](rollout/second-backup.md)) |
+| `failback` | Backups' part of a failback: `readable` (services whose standby copies a root process writes `0600`, handed to Hermes's user before lending) and `verify` (list of `{url, status}` checked at the home's public address before the point of no return; `status` `0` accepts any answer below `500`) |
+| `receive` | Home's part of a failback: `pause_jobs` (the home's cron jobs paused while data is replaced), `start_first` (list of `{service, healthy}` started and waited on for healthy before the rest), `containers` (per-service map of compose services to stop and start with the data; default: whole compose directory), and `no_archive` (services whose trees are not archived before replacement, only their databases) |
+| `drill` | `true` marks a group that exists only to be drilled: promoted and failed back only in drill mode on simulated checks |
 | `fence` | What the group's home does when its backup holds the group and its own copies run (docs/rollout/failover.md, "Fencing and the boot guard"): `dry-run` (the default: says what it would stop, stops nothing), `on` (stops them, tells the owner at critical) or `off`. `hermes failover fence <group>` shows what it sees. A drill group has none |
 | `self_fence` | What the group's home does when it sees neither the internet nor its decider, or, in a group with a second backup, only deciders that are cut off too (docs/rollout/failover.md, "The self-fence"): `dry-run` (the default: says what it would stop and start), `on` (stops its copies one minute before the earliest possible promotion, tells the owner at critical, and starts them again once it can tell the group has not moved) or `off`. `hermes failover self-fence <group>` on the home shows what it sees. A drill group has none |
 | `notes` | Free text |
@@ -442,8 +502,8 @@ A service lists the places it shows an icon. Each target names the upstream file
 |---|---|
 | `source` | Required: a clean path under `icons/` of rootiest-icons: an image (`svg`, `png`, `webp`, `ico`, `jpg`; `color/raster/rootiest-notes/apple-touch-icon.png`, `color/rootiest-gists.svg`), or a service theme's file under `themes/` (`css`, `json`, `js`, `woff2`, `woff`; `themes/memos.css`, `themes/stalwart.js`, a script served beside its stylesheet). `hermes icons check` fails if the file is not in the checkout |
 | `host` | The host that carries the deployment. Default: the service's `home` (else its first `live` host). It must be a host that carries the service |
-| `verify` | Exactly one way to read the deployed bytes: `file: PATH` (on the host; relative to the home directory, or absolute), `container: NAME` with `path: /ABS/PATH` (inside a running container), or `url: https://...` (what the service serves; no credentials) |
-| `record: true` | Instead of `verify`, for what cannot be read back: Hermes keeps a deployment record that a person makes with `hermes icons mark` |
+| `verify` | Exactly one way to read the deployed bytes: `file` (path on the host, relative to the home directory or absolute), `container` with `path` (`/ABS/PATH` inside a running container), or `url` (`https://...` served by the service; no credentials) |
+| `record` | `true` instead of `verify`, for what cannot be read back: Hermes keeps a deployment record that a person makes with `hermes icons mark` |
 | `note` | Free text |
 
 A target has `verify` or `record: true`, not both and not neither. The same source may appear more than once (it is often deployed in several places); an exact repeat is an error.

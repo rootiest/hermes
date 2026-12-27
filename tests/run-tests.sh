@@ -21,6 +21,6 @@ scripts/vendor-yk-key.sh --check
 bash tests/test-deploy.sh
 bash tests/test-install-haos.sh
 # the restic job (deploy/restic, hermes docs/rollout/backups-and-icon-deploys.md; moved here from rootiest-hub for M5e): checked at warning level, its tests use `a && ok || bad`
-if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning deploy/restic/*.sh tests/restic/*.sh; fi
+if command -v shellcheck >/dev/null 2>&1; then shellcheck -S warning deploy/restic/*.sh deploy/restic/workstation/*.sh tests/restic/*.sh; fi
 for t in tests/restic/test-*.sh; do bash "$t"; done
 echo PASS

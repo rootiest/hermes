@@ -1,0 +1,11 @@
+# Nightly at 02:30 UTC, inside the hours in which backup.sh also prunes (00:00 to 04:00 UTC). Persistent: a run missed while the workstation was
+# off or asleep starts when it is back.
+[Unit]
+Description=Nightly backup of the home directory
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

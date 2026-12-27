@@ -16,6 +16,8 @@ cat > "$T/bin/restic" <<'S'
 #!/bin/sh
 # stub: HANG names the subcommand that never returns
 [ "${HANG:-}" = "$1" ] && exec sleep 60
+trap 'exit ${BACKUP_RC:-0}' EXIT
+[ "$1" = backup ] || BACKUP_RC=0
 case "$1" in
   backup) echo '{"message_type":"summary","snapshot_id":"abcdef0123456789","total_files_processed":1,"total_bytes_processed":10,"data_added":5}' ;;
   forget) echo "keep 3 snapshots:"; echo "3 snapshots" ;;
@@ -45,6 +47,16 @@ grep -q "restic ls for svc failed or timed out" "$T/err" && ok || bad "no warnin
 [ "$(stat -c %Y "$T/stage/reports/svc.json")" -lt 1600000000 ] && ok || bad "a hung ls rewrote the report"
 
 [ "$(run backup)" != 0 ] && ok || bad "a hung backup did not fail the run"
+
+# restic's exit 3: a snapshot that misses unreadable files. A failure on a server, fine on a workstation in use (PARTIAL_OK=1, workstation/run.sh)
+export BACKUP_RC=3
+expect "a partial snapshot fails a server's run" "$(run)" 3
+expect "a partial snapshot is fine with PARTIAL_OK" "$(PARTIAL_OK=1 run)" 0
+grep -q "some files could not be read" "$T/out" && ok || bad "no warning for the partial snapshot"
+export BACKUP_RC=1
+expect "any other failure still fails with PARTIAL_OK" "$(PARTIAL_OK=1 run)" 1
+unset BACKUP_RC
+
 [ ! -e "$T/stage/forget.out" ] && [ ! -e "$T/stage/ls.json" ] && ok || bad "temp files left behind"
 
 echo "restic-timeouts: $pass passed, $fail failed"

@@ -111,6 +111,8 @@ else
   tmp=$(mktemp -d)
 fi
 unset HERMES_DEPLOY_REPO HERMES_DEPLOY_SRC
+# shellcheck source=deploy/verify-commits.sh
+. "$HERE/verify-commits.sh"
 # shellcheck source=deploy/owner-ssh.sh
 . "$HERE/owner-ssh.sh"   # -o: the owner's keys over this deploy's own connections
 if [ "$APPROVE" = 1 ]; then
@@ -135,9 +137,11 @@ fetch() {
 # merge) or another branch's, and would build or install what is shipped in another way than it was made for.
 if [ "$LOCAL" = 0 ] && [ -z "$src" ]; then
   fetch "$REPO"
+  verify_commits "$REPO" || exit 1 # before origin/main's deploy.sh takes over
   src=$tmp/src
   git worktree add -q --detach "$src" origin/main
-  if ! cmp -s "$HERE/deploy.sh" "$src/deploy/deploy.sh" || ! cmp -s "$HERE/owner-ssh.sh" "$src/deploy/owner-ssh.sh"; then
+  if ! cmp -s "$HERE/deploy.sh" "$src/deploy/deploy.sh" || ! cmp -s "$HERE/owner-ssh.sh" "$src/deploy/owner-ssh.sh" ||
+    ! cmp -s "$HERE/verify-commits.sh" "$src/deploy/verify-commits.sh"; then
     if grep -q HERMES_DEPLOY_SRC "$src/deploy/deploy.sh"; then
       echo "deploy: this checkout's deploy.sh is not origin/main's; origin/main's takes over"
       : >"$tmp/handed-over"
@@ -151,6 +155,7 @@ fi
 if [ -z "$MANIFEST" ]; then
   [ -d "$INFRA/.git" ] || { echo "deploy: no rootiest-infra checkout at $INFRA (set \$HERMES_INFRA, or use -m)" >&2; exit 1; }
   fetch "$INFRA"
+  verify_commits "$INFRA" wkd || exit 1
   git -C "$INFRA" show origin/main:manifest/manifest.yaml >"$tmp/manifest.yaml"
   from_manifest="manifest: rootiest-infra origin/main ($(git -C "$INFRA" log -1 --format='%h %s' origin/main))"
   echo "deploy: ${from_manifest/:/ from}"

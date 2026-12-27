@@ -20,6 +20,20 @@ mode-0600 files that never enter git or the deploy.
 | **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
 | Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic); a Gitea token per host for the read-only `hermes` user, which can read only the repositories it is added to ([icons.md](icons.md#gitea-token)) | |
 
+## Who made the commits
+
+A deploy ships `origin/main` of two repositories on Gitea, and the owner's approval names commits, not what is in them. So `deploy.sh` first checks every
+commit that is new since the last deploy ([`deploy/verify-commits.sh`](../deploy/verify-commits.sh)): it must be signed with a key in
+`~/.config/hermes/commit-signers.asc` on the workstation, or be a merge that adds nothing to its parents, or touch only `wkd/` of rootiest-infra, which is
+not shipped. Gitea signs the merges it makes, but that key proves nothing when Gitea is what was broken into, so a merge is made again and compared
+instead. Anything else, or a rewritten `main`, stops the deploy before a line of it is run, and it says which commits.
+
+- **Turning it on:** `gpg --export --armor <fingerprint> > ~/.config/hermes/commit-signers.asc`. Without the file nothing is checked. The first deploy takes
+  what is on `main` as good; from then on `refs/hermes/verified` in each checkout is the last commit checked.
+- **A merge with a conflict solved in Gitea's web editor** is stopped: solve conflicts in a signed commit on the branch.
+- **What it does not cover:** a checkout pulled by hand before the deploy, whose own `deploy.sh` is then the one that runs, and `-w` and `-m`, which ship
+  local files. A stolen signing key passes.
+
 ## Host identity keys
 
 - `hermes keys init` makes `~/.config/hermes/host.key` (ed25519, PKCS#8 PEM, mode 0600; it is never replaced) and prints the public half,

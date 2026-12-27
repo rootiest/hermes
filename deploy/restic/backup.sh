@@ -220,9 +220,17 @@ done < "$stage/sqlite.list"
 rm -rf "$work"
 echo "sqlite: $copied copied, $kept as is"
 
+rc=0
 # shellcheck disable=SC2086
 timeout -k 30 "$t_backup" nice -n 19 restic backup --host "$SOURCE" --exclude-file "$excl" --exclude-caches --json \
-  $paths "$stage/sqlite" "$stage/dumps" > "$stage/backup.json"
+  $paths "$stage/sqlite" "$stage/dumps" > "$stage/backup.json" || rc=$?
+# restic's exit 3 is a saved snapshot that misses files it could not read. On a server that is a failure. On a workstation in use (PARTIAL_OK=1,
+# workstation/run.sh) files go away between the listing and the read every time.
+if [ "$rc" = 3 ] && [ "${PARTIAL_OK:-0}" = 1 ]; then
+  echo "WARN: some files could not be read (gone meanwhile, or not readable); the snapshot has the rest"
+elif [ "$rc" != 0 ]; then
+  exit "$rc"
+fi
 summary=$(jq -c 'select(.message_type == "summary")' "$stage/backup.json")
 rm -f "$stage/backup.json"
 snap=$(echo "$summary" | jq -r '.snapshot_id')

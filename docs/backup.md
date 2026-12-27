@@ -8,7 +8,7 @@ repository in the B2 bucket `rootiest-backups`, reached through B2's S3-compatib
 
 | Host | Repository | When | What |
 |---|---|---|---|
-| Hestia | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, CopyParty, Obsidian web and the rest of `~/docker` |
+| Hestia | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, Obsidian web and the rest of `~/docker` |
 | Atlas | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
 | Heracles | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/heracles` | every 6 hours (:47) | the hub: the status page history and the support desk (its other directories are standby copies of Atlas) |
 | Prometheus | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
@@ -242,6 +242,40 @@ To restore from the copy without the workstation: restic, the copy key (or the p
 export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… RESTIC_PASSWORD=…
 restic -r s3:https://s3.us-west-004.backblazeb2.com/rootiest-backups-copy/atlas snapshots
 ```
+
+## The workstation
+
+The workstation backs up its home directory every night to a repository of its own in the same bucket, `rootiest-backups/<hostname>`
+(`deploy/restic/workstation`). It uses the hosts' `backup.sh`, so SQLite copies and retention are the same; there is no Hermes on it, so what is
+backed up is in two exclude lists instead of the manifest:
+
+- `deploy/restic/workstation/excludes`: caches, package stores and build output, for any workstation.
+- `~/.config/rootiest/workstation-backup.exclude`: this machine's own. Everything else under the home directory is in.
+
+`run.sh` runs in a container as the user, with the home directory mounted read-only and no capabilities, from the systemd user timer
+`workstation-backup.timer` (02:30 UTC, `Persistent=true`). Two things differ from a host:
+
+- Files come and go while it runs. restic then saves the snapshot and exits 3; `PARTIAL_OK=1` makes that a warning in the log.
+- A SQLite database in WAL mode that no program has open cannot be opened from a read-only mount. The log says it is `backed up as it is`; nothing is
+  writing to it then, so the plain file is whole.
+
+Once a week the run ends with `restic check --read-data-subset=1%`. A failed run shows a desktop notification; the log is
+`~/.local/state/workstation-backup/backup.log`, and `last-success` beside it has the time of the last good run.
+
+**The key** has `listBuckets`, `listFiles`, `readFiles` and `writeFiles` on its own folder, and no `deleteFiles`. Pruning still works: through the S3 API a
+delete only hides a file, which counts as a write, and the lifecycle rule removes hidden files 30 days later. So a stolen key cannot destroy a backup at
+once, but it can hide one: the weekly check fails then, and the files can be unhidden with the master key within those 30 days.
+
+**Install:** `deploy/restic/workstation/setup.sh` once (makes the key and the password; needs the b2 CLI signed in), then `install.sh`, which is also how to
+update. By hand, with `~/.local/share/workstation-backup/run.sh`:
+
+```sh
+run.sh                    # a backup now
+run.sh snapshots
+run.sh restore latest --target /stage/restore --include /home/me/projects/x   # lands in ~/.local/state/workstation-backup/restore
+```
+
+On a new machine: restic, any key that can read the folder, and the password from Vaultwarden.
 
 ## The passwords
 

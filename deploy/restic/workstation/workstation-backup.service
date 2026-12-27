@@ -1,0 +1,13 @@
+# The nightly backup of this workstation (hermes docs/backup.md, "The workstation"). Installed by install.sh; started by workstation-backup.timer.
+[Unit]
+Description=Back up the home directory to Backblaze B2
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/workstation-backup/run.sh
+StandardOutput=append:%h/.local/state/workstation-backup/backup.log
+StandardError=inherit
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,41 @@
+# Left out on every workstation: what can be fetched or built again. A line may start with ~/. Directories tagged as caches (CACHEDIR.TAG, as
+# cargo's target/) are left out by restic itself. This machine's own list: ~/.config/rootiest/workstation-backup.exclude.
+~/.cache
+~/.npm
+~/.nuget
+~/.gradle
+~/.m2/repository
+~/.cargo/registry
+~/.cargo/git
+~/go/pkg
+~/Android/Sdk
+~/.local/share/Trash
+~/.local/state/restic-copy
+~/.local/share/Steam
+~/.local/share/baloo
+~/.local/share/akonadi
+~/.local/share/go
+~/.local/share/rustup
+~/.local/share/android
+~/.local/share/NuGet
+~/.local/share/uv
+~/.local/share/npm-global
+node_modules
+.venv
+__pycache__
+.gradle
+Cache
+Code Cache
+GPUCache
+GPUPersistentCache
+CacheStorage
+DawnWebGPUCache
+DawnGraphiteCache
+GrShaderCache
+ShaderCache
+cache2
+*_crx_cache
+Crash Reports
+SODA
+SODALanguagePacks
+vm_bundles

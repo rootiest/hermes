@@ -388,6 +388,7 @@ exit 0
 
 	now := time.Now().UTC()
 	var block bool
+	reachable := true
 	unblock := make(chan struct{})
 	defer close(unblock)
 
@@ -415,7 +416,7 @@ exit 0
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"host":      host,
 					"target":    "heracles",
-					"reachable": true,
+					"reachable": reachable,
 				})
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -466,6 +467,10 @@ exit 0
 	}
 	if !p.Reach(ctx, "hestia", "heracles") {
 		t.Error("Reach answering: expected true")
+	}
+	reachable = false
+	if p.Reach(ctx, "hestia", "heracles") {
+		t.Error("Reach with a witness that cannot reach the host: expected false")
 	}
 	if !p.Ping(ctx, "heracles") {
 		t.Error("Ping succeeding: expected true")

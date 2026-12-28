@@ -68,9 +68,18 @@ func (v V) PreRelease() bool {
 	return false
 }
 
-// SameScheme says whether two versions can be compared: the same prefix, as many numbers and the same suffix.
+// SameScheme says whether two versions can be compared: the same prefix, as many numbers and the same suffix. The suffixes of two dated builds are
+// their commits, so they always differ.
 func (v V) SameScheme(w V) bool {
-	return v.Prefix == w.Prefix && len(v.Nums) == len(w.Nums) && v.Suffix == w.Suffix
+	return v.Prefix == w.Prefix && len(v.Nums) == len(w.Nums) && (v.Suffix == w.Suffix || (v.dated() && w.dated()))
+}
+
+var commitRE = regexp.MustCompile(`^-[0-9a-f]{7,40}$`)
+
+// dated says whether the version is a date and a commit (searxng's 2026.12.16-8394d4f5b).
+func (v V) dated() bool {
+	return len(v.Nums) == 3 && v.Nums[0] >= 2000 && v.Nums[0] < 2100 && v.Nums[1] >= 1 && v.Nums[1] <= 12 && v.Nums[2] >= 1 && v.Nums[2] <= 31 &&
+		commitRE.MatchString(v.Suffix)
 }
 
 // Extends says whether v is a more precise version of base, in base's family: v3.4.1 of v3, 16.17-alpine of 16-alpine.

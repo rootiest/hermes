@@ -257,6 +257,37 @@ func (u *UpdateRange) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
+// Upstream is a service's upstream repository: one for the compose service with the service's own name or any other that is not named
+// (`upstream: github.com/thedevs-network/kutt`), or a map of compose services to repositories (`upstream: {mattermost: github.com/mattermost/mattermost}`),
+// whose default is the repository of the others.
+type Upstream map[string]string
+
+// UnmarshalYAML reads a repository or a map of them.
+func (u *Upstream) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var s string
+		if err := n.Decode(&s); err != nil {
+			return err
+		}
+		*u = Upstream{"default": s}
+		return nil
+	}
+	var m map[string]string
+	if err := n.Decode(&m); err != nil {
+		return fmt.Errorf("upstream is a repository (github.com/owner/name) or a map of compose services to repositories: %w", err)
+	}
+	*u = m
+	return nil
+}
+
+// For is the repository of one compose service ("" when none is named).
+func (u Upstream) For(compose string) string {
+	if r, ok := u[compose]; ok {
+		return r
+	}
+	return u["default"]
+}
+
 // IsZero says the service sets no range at all.
 func (u UpdateRange) IsZero() bool { return u.Default == "" && len(u.ByCompose) == 0 }
 
@@ -498,6 +529,9 @@ type Service struct {
 	// Changelog is where the service's release notes are, for the update's report of newer versions, when its image does not say (its
 	// org.opencontainers.image.source label) or says wrong: an http(s) URL, where {version} is replaced with the version's tag.
 	Changelog string `yaml:"changelog,omitempty"`
+	// Upstream is the repository the service's image comes from (github.com/owner/name), for its releases when the image is built here, and for its
+	// security advisories. A map gives compose services their own. Not needed when the image's source label names it.
+	Upstream Upstream `yaml:"upstream,omitempty"`
 	// Heartbeat behavior (docs/rollout/heartbeat.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists

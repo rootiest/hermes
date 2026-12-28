@@ -5,6 +5,7 @@ package imagever
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -118,5 +119,17 @@ func TestMovingTagsAndTheirFamilies(t *testing.T) {
 	}
 	if got := tagsOf(Family("latest", rel)); !slices.Equal(got, []string{"9.0.0", "8.2.1", "v4.0.0", "v3.4.2", "v3.4.1"}) {
 		t.Errorf("family of latest: %v", got)
+	}
+}
+
+// Two dated builds (a date and a commit) are compared by date, and nothing else is by a suffix that differs.
+func TestDatedBuildsAreOneScheme(t *testing.T) {
+	cur := p(t, "2026.12.16-8394d4f5b")
+	got := tagsOf(Newer(cur, Releases([]string{"2026.12.26-0a1b2c3d4", "2026.12.10-aaaaaaa", "2026.12.27", "2026.12.28-arm64", "latest"})))
+	if strings.Join(got, " ") != "2026.12.26-0a1b2c3d4" {
+		t.Errorf("newer: %v", got)
+	}
+	if p(t, "16.17-abcdef0").SameScheme(p(t, "16.17-abcdef1")) {
+		t.Error("two suffixes that differ are one scheme without a date")
 	}
 }

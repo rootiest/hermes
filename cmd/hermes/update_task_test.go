@@ -380,3 +380,25 @@ func TestTheUpdateTaskIsAFinisherInsideTheUnitsStopTimeout(t *testing.T) {
 		t.Errorf("TimeoutStopSec (%v) must leave the update's grace (%v) a margin, or systemd kills Hermes mid-update", stop, f.Grace())
 	}
 }
+
+// An advisory that covers a version that runs is told at once, even by a quiet task, once, as a warning; one the update fixes is not.
+func TestASecurityAdvisoryIsToldAtOnceAndOnce(t *testing.T) {
+	g := newTaskRig(t)
+	g.t.quiet = true
+	kutt := update.HomeItem{Service: "kutt", Compose: "server", Ref: "kutt-server:v3.2.7-longurl", Action: update.HomeBuilt, Current: "v3.2.7-longurl",
+		Advisories: []update.Advisory{{ID: "GHSA-a", Severity: "critical", Summary: "a hole", URL: "https://x/a", Fixed: "3.2.8"}, {ID: "GHSA-b", Severity: "high", Taken: true}}}
+	g.plans = []update.HomePlan{{Home: "atlas", Items: []update.HomeItem{kutt}}}
+	r := g.runner(t, manifest.ModeDryRun)
+	if _, err := r.Run(context.Background(), "update", tasks.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.sent) != 1 || !strings.HasPrefix(g.sent[0], "warn | ") || !strings.Contains(g.sent[0], "GHSA-a (critical): a hole; fixed in 3.2.8 https://x/a") || strings.Contains(g.sent[0], "GHSA-b") {
+		t.Fatalf("sent: %q", g.sent)
+	}
+	if _, err := r.Run(context.Background(), "update", tasks.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.sent) != 1 {
+		t.Errorf("said again: %q", g.sent)
+	}
+}

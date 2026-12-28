@@ -9,6 +9,7 @@
 # any earlier line for it: restrict (no shell, pty or forwarding), from= the workstation's tailnet address, command= remote.sh (with
 # "record" on the record host only).
 set -euo pipefail
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 here=$(cd "$(dirname "$0")" && pwd)
 key=${COPY_SSH_KEY:-$HOME/.ssh/id_restic_copy}
 pq_key=${COPY_SSH_PQ_KEY:-${key}_pq}

@@ -6,6 +6,7 @@
 # tampered file cannot grant anything else. It refuses if a user already exists, backs both files up first, and puts them back if the broker does not come
 # up cleanly after the reload. Existing users are not touched.
 set -eu
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 PASSWD=/etc/mosquitto/passwd ACL=/etc/mosquitto/acl.failover RELOAD=1
 while [ $# -gt 0 ]; do
   case $1 in

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # selftest.sh: proves mqtt-users.py and mqtt-apply.sh against a throwaway Mosquitto 2 in Docker (skips when there is no Docker or image). Nothing real is touched.
 set -eu
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 here=$(cd "$(dirname "$0")" && pwd)
 img=${MOSQUITTO_IMAGE:-eclipse-mosquitto:2.0}
 docker image inspect "$img" >/dev/null 2>&1 || { echo "selftest: skipped (no $img image)"; exit 0; }

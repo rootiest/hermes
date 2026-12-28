@@ -26,6 +26,8 @@ type Newer struct {
 	Level   string `json:"level"` // patch, minor or major, from the version that runs
 	Why     string `json:"why"`
 	Notes   string `json:"notes,omitempty"` // where to read about it (ReleaseNotes)
+	// Security is the newest release up to this one whose notes speak of security fixes ("" none): a hint, from the project's forge.
+	Security string `json:"security,omitempty"`
 }
 
 // versionInfo is what the registry's tag list says about the version a service runs.

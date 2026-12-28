@@ -253,8 +253,15 @@ type digestLine struct {
 }
 
 // The digest's sections, in the order it shows them.
-var digestSections = []string{"Rolled back", "Failed, needs a person", "Updated", "Would update (dry run)", "Not updated now", "Held by a check",
-	secNotKept, "Newer versions outside the range"}
+var digestSections = []string{secAdvisories, "Rolled back", "Failed, needs a person", "Updated", "Would update (dry run)", "Not updated now", "Held by a check",
+	secNotKept, "Newer versions outside the range", secUnchecked}
+
+// secAdvisories is the section of the security advisories that cover a version that runs: told at once, whatever the weekly digest does. secUnchecked
+// is the section of the services whose advisories or releases could not be judged, so that a gap in the check is not read as "nothing found".
+const (
+	secAdvisories = "Security advisories, update these soon"
+	secUnchecked  = "Not checked for security fixes"
+)
 
 // secNotKept is the section of the services whose data an update keeps no copy of: said before one of them has to be rolled back.
 const secNotKept = "No copy kept of some data"
@@ -270,7 +277,7 @@ func (t *updateTask) Report(ctx context.Context, run state.Run) {
 	t.saveHeld(ctx, lines)
 	var fresh []digestLine
 	for _, l := range lines {
-		if t.quiet && l.section != "Rolled back" && l.section != "Failed, needs a person" {
+		if t.quiet && l.section != secAdvisories && l.section != "Rolled back" && l.section != "Failed, needs a person" {
 			continue // the weekly digest tells it
 		}
 		if l.key == "" || !announced[l.key] {
@@ -346,11 +353,17 @@ func (t *updateTask) digestLines(run state.Run) ([]digestLine, map[string]bool) 
 		}
 	}
 	for _, hp := range t.planR.Plans {
+		for _, l := range securityLines(hp.Items) {
+			once(secAdvisories, "advisory:"+l.key, l.text)
+		}
 		for _, l := range notKept(hp.Items) {
 			once(secNotKept, "notkept:"+l.service+":"+l.paths, fmt.Sprintf("%s: an update keeps no copy of %s, so a rollback could not put it back", l.service, l.paths))
 		}
 		for _, it := range hp.Items {
 			label := itemLabel(it)
+			if it.Unchecked != "" && it.Action != update.HomePair {
+				once(secUnchecked, "unchecked:"+label+":"+it.Unchecked, label+": "+it.Unchecked)
+			}
 			if it.Action != update.HomeUpdate && it.Action != update.HomeCurrent && it.Action != update.HomePair && it.Candidate != "" && it.InRange {
 				once("Held by a check", "held:"+label+":"+it.Candidate+":"+it.Action,
 					fmt.Sprintf("%s: %s, %s: %s", label, updateWhat(hp.Group, it), strings.ToUpper(it.Action), it.Detail))
@@ -359,7 +372,7 @@ func (t *updateTask) digestLines(run state.Run) ([]digestLine, map[string]bool) 
 				if strings.HasPrefix(n.Why, "in range, not taken") {
 					continue // the check that held it is said above
 				}
-				text := fmt.Sprintf("%s: %s (%s): %s", label, n.Version, n.Level, n.Why)
+				text := fmt.Sprintf("%s: %s (%s): %s", label, n.Version, n.Level, newerWhy(n))
 				if n.Notes != "" {
 					text += " " + n.Notes
 				}
@@ -378,14 +391,14 @@ func (t *updateTask) digestHead(run state.Run, lines []digestLine) (string, stri
 	}
 	severity := string(manifest.SeverityInfo)
 	switch {
-	case count["Rolled back"] > 0 || count["Failed, needs a person"] > 0:
+	case count[secAdvisories] > 0 || count["Rolled back"] > 0 || count["Failed, needs a person"] > 0:
 		severity = string(manifest.SeverityWarn)
 	case count["Updated"] > 0:
 		severity = string(manifest.SeverityNotice)
 	}
 	var parts []string
-	for _, c := range []struct{ section, what string }{{"Updated", "updated"}, {"Rolled back", "rolled back"}, {"Failed, needs a person", "failed"},
-		{"Would update (dry run)", "would update"}, {"Held by a check", "held"}, {secNotKept, "without a copy of all data"}, {"Newer versions outside the range", "newer"}} {
+	for _, c := range []struct{ section, what string }{{secAdvisories, "to update for security"}, {"Updated", "updated"}, {"Rolled back", "rolled back"}, {"Failed, needs a person", "failed"},
+		{"Would update (dry run)", "would update"}, {"Held by a check", "held"}, {secNotKept, "without a copy of all data"}, {"Newer versions outside the range", "newer"}, {secUnchecked, "not checked for security fixes"}} {
 		if n := count[c.section]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, c.what))
 		}
@@ -440,7 +453,7 @@ func (t *updateTask) saveHeld(ctx context.Context, lines []digestLine) {
 	}
 	held := []string{}
 	for _, l := range lines {
-		if l.section == "Held by a check" || l.section == secNotKept || l.section == "Newer versions outside the range" {
+		if l.section == secAdvisories || l.section == secUnchecked || l.section == "Held by a check" || l.section == secNotKept || l.section == "Newer versions outside the range" {
 			held = append(held, l.text)
 		}
 	}

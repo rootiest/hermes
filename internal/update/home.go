@@ -95,6 +95,9 @@ type HomeItem struct {
 	// ReleaseNotes is where to read about the candidate (ReleaseNotes; each Newer has its own).
 	ReleaseNotes string `json:"release_notes,omitempty"`
 	Note         string `json:"note,omitempty"`
+	// Advisories are the security advisories that cover the version that runs, and Unchecked why they, or its releases, could not be judged.
+	Advisories []Advisory `json:"advisories,omitempty"`
+	Unchecked  string     `json:"unchecked,omitempty"`
 	// Pair are the hosts of a live pair's copies that run this image, in the order they are updated (hermes #310): set on the line a pair's plan
 	// shows for the pair as a whole, never on one copy's own.
 	Pair   []string `json:"pair,omitempty"`
@@ -163,6 +166,11 @@ type HomePlanner struct {
 	ImageAt  func(dir, service string, files []string) (file, image string, err error)
 	// Changelog is a service's changelog URL in the manifest ("" when it has none): the first source of release notes.
 	Changelog func(service string) string
+	// Forge is asked for the releases and security advisories of the project an image comes from (nil: not asked), and Upstream is the repository
+	// the manifest names for a compose service ("" when it names none). Now is the clock (nil: time.Now).
+	Forge    Forge
+	Upstream func(service, compose string) string
+	Now      func() time.Time
 	// Copies are the hosts that keep a standby copy of a service, each with a compose file of its own (nil: none). Its tag is not moved here.
 	Copies func(service string) []string
 }
@@ -208,6 +216,8 @@ func (h *HomePlanner) Plan(ctx context.Context, only []string) (HomePlan, error)
 func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *HomeItem) {
 	if u.Built {
 		it.Action, it.Detail = HomeBuilt, "built from source here: ship it with its own script (rootiest-hub deploy/ship.sh, ship-kutt-image.sh)"
+		run, _ := h.Running(ctx, u.Dir, u.Compose) // only its version label is wanted, and only when the tag names none
+		h.askUpstream(ctx, u, run, nil, it)
 		return
 	}
 	run, err := h.Running(ctx, u.Dir, u.Compose)
@@ -240,6 +250,7 @@ func (h *HomePlanner) judge(ctx context.Context, u standby.Use, named bool, it *
 			it.ReleaseNotes = ReleaseNotes(cl, run.Source, u.Ref, it.Candidate)
 		}
 	}
+	h.askUpstream(ctx, u, run, vi, it)
 	h.sayNotKept(ctx, u, it)
 }
 

@@ -23,6 +23,7 @@ import (
 	"git.rootiest.dev/rootiest/hermes/internal/dockeract"
 	"git.rootiest.dev/rootiest/hermes/internal/executor"
 	"git.rootiest.dev/rootiest/hermes/internal/failback"
+	"git.rootiest.dev/rootiest/hermes/internal/forge"
 	"git.rootiest.dev/rootiest/hermes/internal/imageref"
 	"git.rootiest.dev/rootiest/hermes/internal/maintenance"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
@@ -835,7 +836,12 @@ func withVersions(h *update.HomePlanner, m *manifest.Manifest) {
 	h.Remote = remoteOr(h.Remote, c.Digest)
 	h.Range = func(s, compose string) string { return m.Services[s].Update.For(compose) }
 	h.Changelog = func(s string) string { return m.Services[s].Changelog }
+	h.Forge = forgeClient
+	h.Upstream = func(s, compose string) string { return m.Services[s].Upstream.For(compose) }
 }
+
+// forgeClient is one client for the process: the update task plans again when it applies, and GitHub counts every request (forge.Client).
+var forgeClient = forge.New()
 
 // updateWindow is the maintenance window an update run keeps open on this host (hermes #276): before each service it is opened, or extended, for
 // that service's budget (update.Updater.Budget), so that a long run never outlives it and a run that dies leaves one that ends within a service's
@@ -1013,10 +1019,19 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 	var newer, notes []string
 	for _, it := range p.Items {
 		for _, n := range it.Newer {
-			newer = append(newer, fmt.Sprintf("  %s\t%s\t%s\t%s\t%s", itemLabel(it), n.Version, n.Level, n.Why, n.Notes))
+			newer = append(newer, fmt.Sprintf("  %s\t%s\t%s\t%s\t%s", itemLabel(it), n.Version, n.Level, newerWhy(n), n.Notes))
+		}
+		if it.Unchecked != "" {
+			notes = append(notes, fmt.Sprintf("  %s: not checked for security fixes: %s", itemLabel(it), it.Unchecked))
 		}
 		if it.Note != "" {
 			notes = append(notes, fmt.Sprintf("  %s: %s", itemLabel(it), it.Note))
+		}
+	}
+	if lines := securityLines(p.Items); len(lines) > 0 {
+		fmt.Fprintf(w, "\nsecurity advisories for the versions that run:\n")
+		for _, l := range lines {
+			fmt.Fprintf(w, "  %s\n", l.text)
 		}
 	}
 	if len(newer) > 0 {
@@ -1071,6 +1086,42 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 		}
 	}
 	fmt.Fprintf(w, "\n%d services: %s.\n", len(p.Items), strings.Join(parts, ", "))
+}
+
+// securityLine is one advisory that covers a version that runs; key names it, by service, so that a project's several images say it once.
+type securityLine struct{ key, text string }
+
+// securityLines are the items' advisories. One the plan's update fixes is left out: it says so again if the update does not go through. So is a
+// copy's of a pair that another host updates and reports.
+func securityLines(items []update.HomeItem) []securityLine {
+	var out []securityLine
+	seen := map[string]bool{}
+	for _, it := range items {
+		for _, a := range it.Advisories {
+			key := it.Service + ":" + a.ID
+			if a.Taken || it.Action == update.HomePair || seen[key] {
+				continue
+			}
+			seen[key] = true
+			text := fmt.Sprintf("%s: %s runs and is covered by %s (%s): %s", itemLabel(it), orDash(it.Current), a.ID, orDash(a.Severity), a.Summary)
+			if a.Unclear {
+				text = fmt.Sprintf("%s: %s runs, look whether %s (%s) covers it, its versions could not be read: %s", itemLabel(it), orDash(it.Current), a.ID, orDash(a.Severity), a.Summary)
+			}
+			if a.Fixed != "" {
+				text += "; fixed in " + a.Fixed
+			}
+			out = append(out, securityLine{key, text + " " + a.URL})
+		}
+	}
+	return out
+}
+
+// newerWhy is why a newer version is not taken, and whether its notes speak of security fixes.
+func newerWhy(n update.Newer) string {
+	if n.Security == "" {
+		return n.Why
+	}
+	return n.Why + " [security fixes in the notes of " + n.Security + "]"
 }
 
 // archiveLines are what each update of the plan archives (hermes #349), one line per plan (update.Batches: the images of one project share one

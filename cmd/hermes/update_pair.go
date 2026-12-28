@@ -858,11 +858,12 @@ func itemsJSON(items []update.HomeItem) json.RawMessage {
 	return b
 }
 
-// leanItems are the items without the report's newer versions and release notes.
+// leanItems are the items without the report's newer versions, release notes and security advisories.
 func leanItems(items []update.HomeItem) []update.HomeItem {
 	lean := make([]update.HomeItem, len(items))
 	for i, it := range items {
 		it.Newer, it.ReleaseNotes, it.Note = nil, "", ""
+		it.Advisories, it.Unchecked = nil, ""
 		lean[i] = it
 	}
 	return lean

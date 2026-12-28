@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/forge"
 	"git.rootiest.dev/rootiest/hermes/internal/schedule"
 )
 
@@ -439,6 +440,11 @@ func (m *Manifest) Validate() error {
 		if s.Changelog != "" {
 			if u, err := url.Parse(strings.ReplaceAll(s.Changelog, "{version}", "1.0.0")); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 				add(where+".changelog", "must be an http(s) URL ({version} is replaced with the version), got %q", s.Changelog)
+			}
+		}
+		for _, c := range sortedKeys(s.Upstream) {
+			if _, ok := forge.ParseRepo(s.Upstream[c]); !ok {
+				add(where+".upstream", "must be a repository on github.com, gitea.com or codeberg.org (github.com/owner/name), got %q", s.Upstream[c])
 			}
 		}
 		for _, r := range s.Update.Ranges() {

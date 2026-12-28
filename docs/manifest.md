@@ -488,6 +488,21 @@ services:
     changelog: "https://example.com/mattermost/releases/{version}"
 ```
 
+`upstream` is the repository an image's project is developed in (`github.com/owner/name`, or one on gitea.com or codeberg.org). The plan reads its
+releases and its published security advisories (GitHub only). An image from a registry whose `org.opencontainers.image.source` label names the
+repository needs none; an image built here always does, since its label may be its base image's. Its version is read from the tag, else from the
+image's version label, and only the numbers are compared (`v3.2.8-longurl` is 3.2.8). A plain value is used for every compose service of the service,
+so give a service with a database beside it a map, whose `default` is the repository of the compose services it does not name (none when left out):
+
+```yaml
+services:
+  kutt:
+    upstream: {server: github.com/thedevs-network/kutt}
+```
+
+A repository renamed or a version that cannot be read is reported ("not checked for security fixes"). An image with neither an `upstream` nor a
+label that names one is not checked, and the plan does not say so. It needs a Hermes that knows the field on every host first.
+
 ## Icons
 
 `logo` and `icons` name files in `icons/color/` of the rootiest-icons repository. `hermes icons check [--manifest FILE] [--json] <checkout>`

@@ -42,6 +42,19 @@ grep -qx "$T/moved" "$T/stage/excludes.seen" && bad "the exclude covering the mo
 [ -f "$T/stage/reports/svc.json" ] && bad "svc was reported while its group is served elsewhere" || ok
 grep -q "report svc: not written" "$T/out" && ok || bad "the skipped report is not said"
 
+# Heracles lists all of ~/docker and leaves only the standby data out of a service's folder: once the group is served here that data is in
+rm -rf "$T/stage/reports" "$T/stage/move.skip"
+mkdir -p "$T/data/vault/vw-data" "$T/data/vault-old/data"
+printf '%s\n' "$T/moved" "$T/data/vault/vw-data" "$T/data/vault-old/data" '*.log' > "$T/job/excludes"
+rm -f "$T/stage/move.paths" "$T/stage/move.services"
+[ "$(run)" = 0 ] && grep -qx "$T/data/vault/vw-data" "$T/stage/excludes.seen" && ok || bad "the standby data is not left out"
+printf '%s\n' "$T/data/vault" > "$T/stage/move.paths"
+printf 'vault %s\n' "$T/data/vault" > "$T/stage/move.services"
+[ "$(run)" = 0 ] && ok || bad "a run with an exclude inside the moved-in directory fails: $(cat "$T/err")"
+grep -qx "$T/data/vault/vw-data" "$T/stage/excludes.seen" && bad "the moved-in service's data is still left out" || ok
+grep -qx "$T/data/vault-old/data" "$T/stage/excludes.seen" && grep -qxF '*.log' "$T/stage/excludes.seen" && ok || bad "an exclude of something else was dropped"
+printf '%s\n' "$T/moved" > "$T/job/excludes"
+
 # a moved-in directory under a listed path (the support desk under Atlas's ~/docker): its database is copied once and the copy kept.
 # Needs sqlite3, as backup.sh does (the CI image has it from its next build).
 if ! command -v sqlite3 > /dev/null; then

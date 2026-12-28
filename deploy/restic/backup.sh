@@ -44,9 +44,10 @@ echo "== $(date -Iseconds) backup ($SOURCE)"
 paths=$({ grep -v '^[[:space:]]*\(#\|$\)' "$job/paths"; cat "$stage/move.paths" 2>/dev/null || true; })
 excl=$stage/excludes.run
 { grep -v '^[[:space:]]*\(#\|$\)' "$job/excludes"; cat "$stage/dumps/excludes" 2>/dev/null || true; } > "$excl"
-# an exclude that covers a moved-in directory is dropped for this run (Atlas leaves ~/docker/gitea out while Prometheus serves Gitea)
+# an exclude that covers a moved-in directory, or names something inside it, is dropped for this run (Atlas leaves ~/docker/gitea out while
+# Prometheus serves Gitea; Heracles leaves only the standby data out of each service's folder)
 if [ -s "$stage/move.paths" ]; then
-  awk 'NR == FNR { moved[$0] = 1; next } { for (p in moved) if (p == $0 || index(p, $0 "/") == 1) next; print }' "$stage/move.paths" "$excl" > "$excl.tmp"
+  awk 'NR == FNR { moved[$0] = 1; next } { for (p in moved) if (p == $0 || index(p, $0 "/") == 1 || index($0, p "/") == 1) next; print }' "$stage/move.paths" "$excl" > "$excl.tmp"
   mv -f "$excl.tmp" "$excl"
 fi
 

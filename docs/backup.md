@@ -10,7 +10,7 @@ repository in the B2 bucket `rootiest-backups`, reached through B2's S3-compatib
 |---|---|---|---|
 | Hestia | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/hestia` | every 4 hours (:17) | MA Home Assistant (config, add-on data, database), Immich (originals and database), LibreChat, Obsidian web and the rest of `~/docker` |
 | Atlas | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
-| Heracles | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/heracles` | every 6 hours (:47) | the hub: the status page history and the support desk (its other directories are standby copies of Atlas) |
+| Heracles | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/heracles` | every 6 hours (:47) | the hub (the status page history and the support desk), and the compose files and settings of everything else in `~/docker`; the standbys' data is backed up at its home |
 | Prometheus | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
 
 Each server running the status page keeps its own history (`status.db`), so each is backed up from its own host.

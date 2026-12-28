@@ -17,6 +17,7 @@
 #                                         SOURCE_B2_KEY_ID/_KEY (read-only on rootiest-backups), <HOST>_SOURCE_PASSWORD, <HOST>_COPY_PASSWORD
 #   ~/.config/rootiest/b2-copy-prune.env  PRUNE_B2_KEY_ID/_KEY (deleteFiles on the copy bucket), loaded only for forget and prune
 set -euo pipefail
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 here=$(cd "$(dirname "$0")" && pwd)
 env_file=${COPY_ENV:-$HOME/.config/rootiest/b2-copy.env}
 prune_file=${PRUNE_ENV:-$HOME/.config/rootiest/b2-copy-prune.env}

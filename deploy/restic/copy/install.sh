@@ -2,6 +2,7 @@
 # install.sh: installs the copy job (copy.sh, its image, the systemd user timer) on the workstation, from this checkout. Run again after a change.
 # The keys and passwords are made by hand first (hermes docs/backup.md, "The second copy"); this only checks they are there.
 set -euo pipefail
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 here=$(cd "$(dirname "$0")" && pwd)
 dest=$HOME/.local/share/restic-copy
 for f in "${COPY_ENV:-$HOME/.config/rootiest/b2-copy.env}" "${PRUNE_ENV:-$HOME/.config/rootiest/b2-copy-prune.env}"; do

@@ -10,6 +10,7 @@
 #   ~/.config/rootiest/workstation-backup.exclude  what this machine leaves out besides `excludes` here; a line may start with ~/
 #   ~/.local/state/workstation-backup              the stage: SQLite copies, restic's cache, the log
 set -euo pipefail
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 here=$(cd "$(dirname "$0")" && pwd)
 env_file=${WSB_ENV:-$HOME/.config/rootiest/workstation-backup.env}
 own_excludes=${WSB_EXCLUDES:-$HOME/.config/rootiest/workstation-backup.exclude}

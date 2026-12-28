@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # install.sh: installs the workstation backup from this checkout (scripts, image, systemd user timer). Run again after a change.
 set -euo pipefail
+unset CDPATH # with it, cd prints the folder and $(cd … && pwd) gives two lines
 here=$(cd "$(dirname "$0")" && pwd)
 dest=$HOME/.local/share/workstation-backup
 f=$HOME/.config/rootiest/workstation-backup.env

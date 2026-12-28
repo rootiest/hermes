@@ -161,6 +161,36 @@ To add a host: create a B2 key limited to `<host>/`, add `<HOST>_B2_KEY_ID` and 
 `hosts/atlas` to `hosts/<host>` and adjust its `job.env`, give the host a `backup_job` and its `backups` their `paths` in the manifest and
 deploy it, then run the installer. Then add the host to `hosts_all` in `copy/copy.sh` and its two passwords to the copy's key file (below).
 
+## The host's settings
+
+Each run also takes what a rebuilt host needs from outside `~/docker`. `run.sh` mounts these folders read-only under `/host`, and they are in the
+snapshot at that path. A folder that a host does not have is left out.
+
+| Folder | Holds |
+|---|---|
+| `/etc` | ssh host keys and rules, firewall, fail2ban, network, sysctl, Docker's settings, systemd units, accounts and their password hashes |
+| `/usr/local` (without `go`) | scripts and helpers installed by hand |
+| `/var/spool/cron/crontabs` | every user's cron jobs |
+| `/home/git` | Git over SSH |
+| `~/.ssh` | the keys that may log in, and the jobs' own keys |
+| `~/.config/hermes` | Hermes's identity key, tokens and the owner's approval keys |
+| `~/.config/systemd/user`, `~/.local/bin` | user services and scripts |
+
+`/stage/host/packages.txt` lists the packages installed by hand (`apt-mark showmanual`).
+
+These are keys and tokens, so nothing is copied to another place on the host first: restic reads them where they are and encrypts them before they
+leave. `~/.secrets` is left out on purpose (a master key there must not be stored beside the data it opens). To change the list for one host, set
+`HOST_SETTINGS` in its `job.env`; an empty value turns it off.
+
+To look at them, or to get them back:
+
+```sh
+./run.sh ls latest /host/etc
+./run.sh restore latest --target /stage/restore --include /host/etc/ssh   # lands in stage/restore/host/etc/ssh
+```
+
+Put single files back by hand. Never lay an old `/etc` over a new system.
+
 ## The second copy
 
 Every host's repository is copied once a week into a **second B2 account**, in US West (`us-west-004`), bucket `rootiest-backups-copy`,

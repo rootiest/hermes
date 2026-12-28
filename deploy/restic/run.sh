@@ -89,6 +89,15 @@ while read -r kind id dirs; do
   esac
 done < stage/move.out
 rm -f stage/move.out
+# The host's settings outside ~/docker, which a rebuilt host needs (rootiest-infra docs/recovery.md): mounted read-only under /host, so they go
+# straight into the encrypted repository and no copy of a key is left lying on the host. --mount, not -v: docker would make a missing folder.
+# Not in the list, on purpose: ~/.secrets. HOST_SETTINGS in job.env replaces the list.
+for p in ${HOST_SETTINGS-/etc /usr/local /var/spool/cron/crontabs /home/git "$HOME/.ssh" "$HOME/.config/hermes" "$HOME/.config/systemd/user" "$HOME/.local/bin"}; do
+  if [ -d "$p" ]; then args+=(--mount "type=bind,src=$p,dst=/host$p,readonly"); fi
+done
+rm -rf stage/host
+mkdir -p stage/host
+{ apt-mark showmanual > stage/host/packages.txt; } 2>/dev/null || rm -f stage/host/packages.txt
 echo "== $(date -Iseconds) dumps"
 ok=1
 ./dumps.sh || ok=0

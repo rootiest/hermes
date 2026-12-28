@@ -64,6 +64,18 @@ grep -qx "git /opt/gitea /opt/gitea-extra" "$T/job/stage/move.services" && ok ||
 [ "$(cat "$T/job/stage/move.skip")" = support ] && ok || bad "move.skip: $(cat "$T/job/stage/move.skip")"
 grep -q "move: no report for support" "$T/out" && ok || bad "the skip is not logged"
 
+# the host's settings: mounted read-only under /host by default; a list of its own in job.env replaces it, and a folder that is not there is left out
+grep -q -- "--mount type=bind,src=/etc,dst=/host/etc,readonly" "$T/args" && grep -q -- "src=/usr/local,dst=/host/usr/local,readonly" "$T/args" && ok || bad "the host's settings are not mounted: $(cat "$T/args")"
+grep -q "secrets" "$T/args" && bad "the secrets folder is mounted" || ok
+mkdir -p "$T/settings"
+HOST_SETTINGS="$T/settings $T/nowhere" run > /dev/null
+grep -q -- "--mount type=bind,src=$T/settings,dst=/host$T/settings,readonly" "$T/args" && ok || bad "HOST_SETTINGS is not used: $(cat "$T/args")"
+grep -q "nowhere\|src=/etc," "$T/args" && bad "a missing folder, or the default list beside HOST_SETTINGS, is mounted: $(cat "$T/args")" || ok
+[ -e "$T/nowhere" ] && bad "a missing folder was made" || ok
+[ -d "$T/job/stage/host" ] && ok || bad "stage/host is missing"
+HOST_SETTINGS="" run > /dev/null
+grep -q "dst=/host" "$T/args" && bad "an empty HOST_SETTINGS still mounts something" || ok
+
 HERMES_FAIL=1 run > /dev/null
 [ -e "$T/job/stage/move.paths" ] || [ -e "$T/job/stage/move.skip" ] && bad "a failed Hermes left move files" || ok
 grep -q "hermes backup job did not answer (no state database); the run uses the job files of " "$T/out" && ok || bad "the failure is not logged: $(cat "$T/out")"

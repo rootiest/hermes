@@ -36,6 +36,7 @@ t_backup=${RESTIC_TIMEOUT_BACKUP:-10800} t_forget=${RESTIC_TIMEOUT_FORGET:-900} 
 t_sqlite=${RESTIC_TIMEOUT_SQLITE:-1800} # each copy, dump and check of a database: Gitea's 1.7 GB on a busy disk needs minutes
 t_sqlite_busy=${RESTIC_SQLITE_BUSY_MS:-15000}
 stage=${STAGE:-/stage}
+host_root=${HOST_ROOT:-/host}
 job=${JOB:-$stage/job} # paths, excludes, services: the manifest's, written by run.sh from `hermes backup job --files` (M5e); the tests point it elsewhere
 echo "== $(date -Iseconds) backup ($SOURCE)"
 # move.* (written by run.sh from `hermes backup job`, hermes docs/rollout/backups-and-icon-deploys.md, M5d): the directories of a failover group this host serves away from
@@ -220,10 +221,17 @@ done < "$stage/sqlite.list"
 rm -rf "$work"
 echo "sqlite: $copied copied, $kept as is"
 
+# the host's settings, mounted by run.sh (hermes docs/backup.md, "The host's settings"); Go's own files are installed again, not restored
+hostset=""
+if [ -d "$host_root" ] && [ -d "$stage/host" ]; then
+  hostset="$host_root $stage/host"
+  echo "$host_root/usr/local/go" >> "$excl"
+fi
+
 rc=0
 # shellcheck disable=SC2086
 timeout -k 30 "$t_backup" nice -n 19 restic backup --host "$SOURCE" --exclude-file "$excl" --exclude-caches --json \
-  $paths "$stage/sqlite" "$stage/dumps" > "$stage/backup.json" || rc=$?
+  $paths "$stage/sqlite" "$stage/dumps" $hostset > "$stage/backup.json" || rc=$?
 # restic's exit 3 is a saved snapshot that misses files it could not read. On a server that is a failure. On a workstation in use (PARTIAL_OK=1,
 # workstation/run.sh) files go away between the listing and the read every time.
 if [ "$rc" = 3 ] && [ "${PARTIAL_OK:-0}" = 1 ]; then

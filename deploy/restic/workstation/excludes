@@ -1,9 +1,17 @@
 # Left out on every workstation: what can be fetched or built again. A line may start with ~/. Directories tagged as caches (CACHEDIR.TAG, as
 # cargo's target/) are left out by restic itself. This machine's own list: ~/.config/rootiest/workstation-backup.exclude.
+# Name the folders of a tool that can go, not its whole home: ~/.gradle/gradle.properties and ~/.local/share/android hold signing keys and passwords.
 ~/.cache
 ~/.npm
 ~/.nuget
-~/.gradle
+~/.gradle/.tmp
+~/.gradle/caches
+~/.gradle/daemon
+~/.gradle/jdks
+~/.gradle/kotlin-profile
+~/.gradle/native
+~/.gradle/workers
+~/.gradle/wrapper
 ~/.m2/repository
 ~/.cargo/registry
 ~/.cargo/git
@@ -16,14 +24,17 @@
 ~/.local/share/akonadi
 ~/.local/share/go
 ~/.local/share/rustup
-~/.local/share/android
+~/.local/share/android/avd
+~/.local/share/android/bin
+~/.local/share/android/cache
+~/.local/share/android/cli
 ~/.local/share/NuGet
 ~/.local/share/uv
 ~/.local/share/npm-global
 node_modules
 .venv
 __pycache__
-.gradle
+~/projects/**/.gradle
 Cache
 Code Cache
 GPUCache

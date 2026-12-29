@@ -12,6 +12,7 @@ repository in the B2 bucket `rootiest-backups`, reached through B2's S3-compatib
 | Atlas | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/atlas` | every 6 hours (:37) | Vaultwarden, PocketID, Tinyauth, Opengist, Wakapi, Memos, Joplin, Kutt, ntfy, MollySocket, the Bluesky PDS, LiveSync and the rest of `~/docker`, plus the support desk copy pulled from Heracles and Atlas's own status page history |
 | Heracles | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/heracles` | every 6 hours (:47) | the hub (the status page history and the support desk), and the compose files and settings of everything else in `~/docker`; the standbys' data is backed up at its home |
 | Prometheus | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/prometheus` | every 6 hours (:27) | Gitea (moved from Atlas on 2026-10-24), Mattermost (its files, settings and plugins, and a dump of its Postgres database) and the rest of `~/docker` |
+| Daedalus | `s3:https://s3.us-east-005.backblazeb2.com/rootiest-backups/daedalus` | every 6 hours (:57) | its settings, Hermes's database and all of `~/docker`; the alert broker, the search and Gitea move there (rootiest-infra #394) |
 
 Each server running the status page keeps its own history (`status.db`), so each is backed up from its own host.
 The page's "Backup of Status page" and "Backup of Support desk" rows follow Heracles's job; Atlas's copy of the history
@@ -141,9 +142,9 @@ logs in with the owner's keys: [deploy.md](deploy.md)):
 - Regenerable data is left out: Immich thumbnails and transcodes, LibreChat's source checkout and search index,
   caches, logs, Home Assistant's crash dumps and its own backup files.
 
-The B2 keys are one per host, each limited to the bucket and its own folder (`hestia/`, `atlas/`, `heracles/`, `prometheus/`), so one host cannot
+The B2 keys are one per host, each limited to the bucket and its own folder (`hestia/`, `atlas/`, `heracles/`, `prometheus/`, `daedalus/`), so one host cannot
 touch the other's backups. They live on the workstation in `~/.config/rootiest/b2-backup.env` (mode 0600:
-`B2_BUCKET` and `<HOST>_B2_KEY_ID`, `<HOST>_B2_KEY` for `HESTIA`, `ATLAS`, `HERACLES` and `PROMETHEUS`, and optionally `B2_S3_ENDPOINT`
+`B2_BUCKET` and `<HOST>_B2_KEY_ID`, `<HOST>_B2_KEY` for `HESTIA`, `ATLAS`, `HERACLES`, `PROMETHEUS` and `DAEDALUS`, and optionally `B2_S3_ENDPOINT`
 when the bucket is not on `s3.us-east-005`); the installer copies each host's
 own key into its `.env`. Since the switch to B2's S3 API (2026-11-09), restic's deletes hide files instead of removing
 them, and the bucket's lifecycle rule deletes hidden files 30 days later. A host key may only carry file capabilities
@@ -157,7 +158,10 @@ a file is hidden only after it was uploaded, and the lifecycle rule waits 30 day
 days are not locked, so a stolen host key can still delete those (its own, not the other hosts'). The second copy
 (below) is the answer to that.
 
-To add a host: create a B2 key limited to `<host>/`, add `<HOST>_B2_KEY_ID` and `<HOST>_B2_KEY` to the key file, copy
+Daedalus's key (2026-12-28) has no `deleteFiles`, as the workstation's: a delete through the S3 API only hides a file, which `writeFiles` allows, so
+pruning works and a stolen key destroys nothing at once. Make new host keys this way.
+
+To add a host: create a B2 key limited to `<host>/` (`listBuckets,listFiles,readFiles,writeFiles`), add `<HOST>_B2_KEY_ID` and `<HOST>_B2_KEY` to the key file, copy
 `hosts/atlas` to `hosts/<host>` and adjust its `job.env`, give the host a `backup_job` and its `backups` their `paths` in the manifest and
 deploy it, then run the installer. Then add the host to `hosts_all` in `copy/copy.sh` and its two passwords to the copy's key file (below).
 

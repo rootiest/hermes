@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install.sh [-o] <host>: run by the owner on the workstation. Sets up incremental restic backups of one host to Backblaze B2
-# (docs/backup.md); <host> is a directory under hosts/ (hestia, atlas, heracles, prometheus). What it backs up is the manifest's
+# (docs/backup.md); <host> is a directory under hosts/ (hestia, atlas, heracles, prometheus, daedalus). What it backs up is the manifest's
 # (backup_job, backups), given to each run by Hermes (docs/rollout/backups-and-icon-deploys.md, M5e).
 #   1. copies the scripts and the host's job.env to ~/<DIR> on the host
 #   2. the first time, writes the host's .env (mode 0600): the B2 key for that host from

@@ -12,15 +12,16 @@ const haosBase = "version: 1\nhosts:\n  a: {tailnet: 100.64.0.1, role: witness}\
 
 func TestPlatformValidation(t *testing.T) {
 	for name, c := range map[string]struct{ yaml, want string }{
-		"good":         {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, heartbeat_port: 8098, checks: {mq: {kind: mqtt, target: \"127.0.0.1:1883\"}}}\nservices: {}\nnetprobe: {hosts: [t]}\n", ""},
-		"unknown":      {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: talos}\nservices: {}\n", "hosts.t.platform: must be haos or unset"},
-		"worker":       {haosBase + "  t: {tailnet: 100.64.0.9, role: worker, platform: haos}\nservices: {}\n", "hosts.t.role: a haos host must be standalone"},
-		"units":        {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, units: [x.service]}\nservices: {}\n", "hosts.t.units: not on a haos host"},
-		"signed reads": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, require_signed_reads: true}\nservices: {}\n", "hosts.t.require_signed_reads: not on a haos host"},
-		"maintenance":  {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, maintenance: {}}\nservices: {}\n", "hosts.t.maintenance: not on a haos host"},
-		"docker check": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, checks: {z: {kind: z2m, target: zigbee2mqtt}}}\nservices: {}\n", "z2m needs Docker"},
-		"service home": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos}\nservices:\n  s: {compose: s, home: t}\n", "services.s: cannot run on t"},
-		"status page":  {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos}\nservices: {}\nstatus_page: {hosts: [a, t], secret: s}\n", "status_page.hosts: cannot include t"},
+		"good":             {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, heartbeat_port: 8098, checks: {mq: {kind: mqtt, target: \"127.0.0.1:1883\"}, bt: {kind: bluetooth, target: supervisor}}}\nservices: {}\nnetprobe: {hosts: [t]}\n", ""},
+		"unknown":          {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: talos}\nservices: {}\n", "hosts.t.platform: must be haos or unset"},
+		"worker":           {haosBase + "  t: {tailnet: 100.64.0.9, role: worker, platform: haos}\nservices: {}\n", "hosts.t.role: a haos host must be standalone"},
+		"units":            {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, units: [x.service]}\nservices: {}\n", "hosts.t.units: not on a haos host"},
+		"signed reads":     {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, require_signed_reads: true}\nservices: {}\n", "hosts.t.require_signed_reads: not on a haos host"},
+		"maintenance":      {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, maintenance: {}}\nservices: {}\n", "hosts.t.maintenance: not on a haos host"},
+		"docker check":     {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, checks: {z: {kind: z2m, target: zigbee2mqtt}}}\nservices: {}\n", "z2m needs Docker"},
+		"bluetooth by URL": {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos, checks: {bt: {kind: bluetooth, target: \"http://127.0.0.1:8123\"}}}\nservices: {}\n", "needs the target supervisor"},
+		"service home":     {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos}\nservices:\n  s: {compose: s, home: t}\n", "services.s: cannot run on t"},
+		"status page":      {haosBase + "  t: {tailnet: 100.64.0.9, role: standalone, platform: haos}\nservices: {}\nstatus_page: {hosts: [a, t], secret: s}\n", "status_page.hosts: cannot include t"},
 	} {
 		m, err := Parse(strings.NewReader(c.yaml))
 		if err != nil {

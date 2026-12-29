@@ -484,7 +484,7 @@ func TestChecks(t *testing.T) {
 	const ck = `
 version: 1
 hosts:
-  a: {tailnet: 100.64.0.1, role: witness, checks: {ma-zigbee: {kind: z2m, target: app_z2m}, ma-thread: {kind: otbr, target: "http://127.0.0.1:8081"}, ma-matter: {kind: matter, target: "app_matter:5580"}, mqtt: {kind: mqtt, target: "127.0.0.1:1883"}}}
+  a: {tailnet: 100.64.0.1, role: witness, checks: {ma-zigbee: {kind: z2m, target: app_z2m}, ma-thread: {kind: otbr, target: "http://127.0.0.1:8081"}, ma-matter: {kind: matter, target: "app_matter:5580"}, mqtt: {kind: mqtt, target: "127.0.0.1:1883"}, ma-bluetooth: {kind: bluetooth, target: "http://127.0.0.1:8123"}}}
 services:
   svc: {compose: docker/svc, home: a}
 `
@@ -492,15 +492,20 @@ services:
 		t.Fatalf("valid checks: %v", err)
 	}
 	for name, edit := range map[string]func(string) string{
-		"unknown kind":      func(s string) string { return strings.Replace(s, "kind: z2m", "kind: ping", 1) },
-		"z2m with a port":   func(s string) string { return strings.Replace(s, "target: app_z2m", "target: app_z2m:80", 1) },
-		"otbr not a URL":    func(s string) string { return strings.Replace(s, "http://127.0.0.1:8081", "127.0.0.1:8081", 1) },
-		"matter no port":    func(s string) string { return strings.Replace(s, "app_matter:5580", "app_matter", 1) },
-		"matter port range": func(s string) string { return strings.Replace(s, "app_matter:5580", "app_matter:70000", 1) },
-		"mqtt no port":      func(s string) string { return strings.Replace(s, "127.0.0.1:1883", "127.0.0.1", 1) },
-		"mqtt no host":      func(s string) string { return strings.Replace(s, "127.0.0.1:1883", ":1883", 1) },
-		"mqtt port range":   func(s string) string { return strings.Replace(s, "127.0.0.1:1883", "127.0.0.1:0", 1) },
-		"bad id":            func(s string) string { return strings.Replace(s, "ma-zigbee:", "Ma_Zigbee:", 1) },
+		"unknown kind":        func(s string) string { return strings.Replace(s, "kind: z2m", "kind: ping", 1) },
+		"z2m with a port":     func(s string) string { return strings.Replace(s, "target: app_z2m", "target: app_z2m:80", 1) },
+		"otbr not a URL":      func(s string) string { return strings.Replace(s, "http://127.0.0.1:8081", "127.0.0.1:8081", 1) },
+		"matter no port":      func(s string) string { return strings.Replace(s, "app_matter:5580", "app_matter", 1) },
+		"matter port range":   func(s string) string { return strings.Replace(s, "app_matter:5580", "app_matter:70000", 1) },
+		"mqtt no port":        func(s string) string { return strings.Replace(s, "127.0.0.1:1883", "127.0.0.1", 1) },
+		"mqtt no host":        func(s string) string { return strings.Replace(s, "127.0.0.1:1883", ":1883", 1) },
+		"mqtt port range":     func(s string) string { return strings.Replace(s, "127.0.0.1:1883", "127.0.0.1:0", 1) },
+		"bluetooth not a URL": func(s string) string { return strings.Replace(s, "http://127.0.0.1:8123", "127.0.0.1:8123", 1) },
+		"bluetooth with a password": func(s string) string {
+			return strings.Replace(s, "http://127.0.0.1:8123", "http://a:b@127.0.0.1:8123", 1)
+		},
+		"supervisor off haos": func(s string) string { return strings.Replace(s, "http://127.0.0.1:8123", "supervisor", 1) },
+		"bad id":              func(s string) string { return strings.Replace(s, "ma-zigbee:", "Ma_Zigbee:", 1) },
 	} {
 		if err := parse(t, edit(ck)).Validate(); err == nil {
 			t.Errorf("%s must be rejected", name)

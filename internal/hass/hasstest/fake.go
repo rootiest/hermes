@@ -1,8 +1,8 @@
 // Copyright (C) 2026 Rootiest
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package hasstest is a fake Home Assistant WebSocket API for tests: it signs in one token, answers repairs/list_issues from its list and
-// repairs/ignore_issue by marking the issue ignored, and records the commands it was sent.
+// Package hasstest is a fake Home Assistant WebSocket API for tests: it signs in one token, answers repairs/list_issues from its list,
+// repairs/ignore_issue by marking the issue ignored and the Bluetooth subscriptions from its Bluetooth, and records the commands it was sent.
 package hasstest
 
 import (
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 
 	"git.rootiest.dev/rootiest/hermes/internal/wsframe"
@@ -25,6 +26,14 @@ type Issue struct {
 	Severity string `json:"severity"`
 }
 
+// Bluetooth is the fake's Bluetooth integration.
+type Bluetooth struct {
+	Modes     map[string]string // current scanning mode by scanner; empty for one that is not scanning
+	Visible   []string          // addresses heard
+	Gone      []string          // addresses that disappear right after
+	Connected []string          // addresses connected through the first scanner
+}
+
 // Server is the fake. Set its fields before the first connection; read them through the methods afterwards.
 type Server struct {
 	*httptest.Server
@@ -33,6 +42,10 @@ type Server struct {
 	RefuseIgnore map[string]bool
 	// UnknownRepairs answers every repairs command with unknown_command (Home Assistant still starting).
 	UnknownRepairs bool
+	// State is the core state get_config reports; empty is RUNNING.
+	State string
+	// Bluetooth is the fake's Bluetooth integration; nil when it is not set up.
+	Bluetooth *Bluetooth
 
 	mu       sync.Mutex
 	issues   []Issue
@@ -136,6 +149,46 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.commands = append(s.commands, rec)
 		s.mu.Unlock()
 		switch {
+		case m.Type == "ping":
+			send(map[string]any{"id": m.ID, "type": "pong"})
+		case m.Type == "get_config":
+			state, comps := s.State, []string{"repairs"}
+			if state == "" {
+				state = "RUNNING"
+			}
+			if s.Bluetooth != nil {
+				comps = append(comps, "bluetooth")
+			}
+			send(map[string]any{"id": m.ID, "type": "result", "success": true, "result": map[string]any{"state": state, "components": comps}})
+		case strings.HasPrefix(m.Type, "bluetooth/subscribe_") && s.Bluetooth != nil:
+			send(map[string]any{"id": m.ID, "type": "result", "success": true, "result": nil})
+			event := func(v any) { send(map[string]any{"id": m.ID, "type": "event", "event": v}) }
+			devices := func(addrs []string) []map[string]string {
+				out := []map[string]string{}
+				for _, a := range addrs {
+					out = append(out, map[string]string{"address": a, "name": "a private name"})
+				}
+				return out
+			}
+			switch b := s.Bluetooth; strings.TrimPrefix(m.Type, "bluetooth/subscribe_") {
+			case "scanner_state":
+				for src, mode := range b.Modes {
+					var cur any
+					if mode != "" {
+						cur = mode
+					}
+					event(map[string]any{"source": src, "adapter": "hci0", "current_mode": cur, "requested_mode": "auto"})
+				}
+			case "connection_allocations":
+				if len(b.Modes) > 0 {
+					event([]map[string]any{{"source": "hci0", "slots": 5, "free": 5 - len(b.Connected), "allocated": append([]string{}, b.Connected...)}})
+				}
+			case "advertisements":
+				event(map[string]any{"add": devices(b.Visible)})
+				for _, a := range b.Gone {
+					event(map[string]any{"remove": devices([]string{a})})
+				}
+			}
 		case s.UnknownRepairs:
 			fail("unknown_command", "Unknown command.")
 		case m.Type == "repairs/list_issues":

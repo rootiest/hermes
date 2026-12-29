@@ -350,7 +350,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			}
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(), time.Minute).Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, diskProblems, health.Problems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
+			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.DefaultEnv(home), time.Minute).Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, diskProblems, health.Problems), Planned: planned.Lines, Notices: tasksNotices, Owners: owners, Net: netLatest}
 		hostProblems = pages.Problems
 		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}

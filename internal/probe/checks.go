@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"git.rootiest.dev/rootiest/hermes/internal/hass"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
 )
 
@@ -34,11 +35,13 @@ type Env struct {
 	Get func(ctx context.Context, url string) (body []byte, status int, took time.Duration, err error)
 	// MatterNodes counts a Matter server's nodes through its API, where Docker is nil (a Home Assistant OS host, docs/haos.md).
 	MatterNodes func(ctx context.Context, port string) (int, error)
+	// Bluetooth asks the Home Assistant at a check's target about its Bluetooth integration, and says how long the answer took.
+	Bluetooth func(ctx context.Context, target string) (hass.Bluetooth, time.Duration, error)
 }
 
 // HAOSEnv is the environment of a Home Assistant OS host, which gives Hermes no Docker: net/http, and the Matter server's API for its nodes.
-func HAOSEnv() Env {
-	e := DefaultEnv()
+func HAOSEnv(home string) Env {
+	e := DefaultEnv(home)
 	e.Docker = nil
 	e.MatterNodes = MatterNodes
 	return e
@@ -47,9 +50,10 @@ func HAOSEnv() Env {
 // dockerCheckTimeout bounds a single docker CLI call in DefaultEnv so a hung container or daemon cannot freeze /checks.
 var dockerCheckTimeout = 15 * time.Second
 
-// DefaultEnv uses the docker CLI and net/http.
-func DefaultEnv() Env {
+// DefaultEnv uses the docker CLI and net/http. home is where Hermes keeps its Home Assistant token.
+func DefaultEnv(home string) Env {
 	return Env{
+		Bluetooth: askBluetooth(home),
 		Docker: func(ctx context.Context, args ...string) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, dockerCheckTimeout)
 			defer cancel()
@@ -95,7 +99,8 @@ func sortedChecks(m map[string]manifest.Check) []string {
 	return ids
 }
 
-// RunChecks runs the checks and returns the lines of /checks: "<id> up <n>ms <detail>" or "<id> down <why>". <n>ms is how long the
+// RunChecks runs the checks and returns the lines of /checks: "<id> up <n>ms <detail>", "<id> down <why>", or "<id> unknown <why>" when
+// what would know could not be asked (bluetooth). <n>ms is how long the
 // component took to answer (rounded up, at least 1), which the status page charts as its response time.
 func RunChecks(ctx context.Context, specs []CheckSpec, env Env) []string {
 	var out []string
@@ -109,6 +114,8 @@ func RunChecks(ctx context.Context, specs []CheckSpec, env Env) []string {
 			out = append(out, checkMatter(ctx, env, s))
 		case manifest.CheckMQTT:
 			out = append(out, checkMQTT(ctx, s))
+		case manifest.CheckBluetooth:
+			out = append(out, checkBluetooth(ctx, env, s))
 		default:
 			out = append(out, fmt.Sprintf("%s down unknown check kind %s", s.ID, s.Kind))
 		}

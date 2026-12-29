@@ -79,6 +79,10 @@ func TestAffectsReadsTheRangesAuthorsWrite(t *testing.T) {
 		{"2.5.4", "2.6.x", "2.7.0", No},
 		{"2.9.0", "<=latest", "v3.0.0", Yes},
 		{"2.40.0", ">= 2.18.4, < 2.45.0", "null", Yes},
+		{"28.5.0", "none released (only main between #40431 and #41226)", "29.0.0", No}, // GHSA-6pgr-frw3-h28m
+		{"28.5.0", "None released", "", No},
+		{"28.5.0", "none released on the 27 line, <= 28.5.0", "29.0.0", Yes}, // more than that is said: not read, so the fix decides
+		{"28.5.0", "only main", "29.0.0", Yes},
 	} {
 		cur, ok := imagever.Parse(c.cur)
 		if !ok {

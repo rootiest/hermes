@@ -402,3 +402,38 @@ func TestASecurityAdvisoryIsToldAtOnceAndOnce(t *testing.T) {
 		t.Errorf("said again: %q", g.sent)
 	}
 }
+
+// An advisory the manifest accepts is not told while it has no fix, and is told once it has one, even when it was told before it was accepted.
+func TestAnAcceptedAdvisoryIsToldOnceItHasAFix(t *testing.T) {
+	g := newTaskRig(t)
+	g.t.quiet = true
+	r := g.runner(t, manifest.ModeDryRun)
+	run := func(a update.Advisory) {
+		t.Helper()
+		a.ID, a.Severity, a.Summary, a.URL = "GHSA-a", "medium", "a hole", "https://x/a"
+		g.plans = []update.HomePlan{{Home: "atlas", Items: []update.HomeItem{{Service: "kutt", Compose: "server", Action: update.HomeBuilt, Current: "v3.2.7", Advisories: []update.Advisory{a}}}}}
+		if _, err := r.Run(context.Background(), "update", tasks.RunOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(update.Advisory{})
+	if len(g.sent) != 1 {
+		t.Fatalf("not accepted: %q", g.sent)
+	}
+	run(update.Advisory{Accepted: "as designed"})
+	if len(g.sent) != 1 {
+		t.Fatalf("accepted: %q", g.sent)
+	}
+	run(update.Advisory{Accepted: "as designed", Fixed: "3.2.8"})
+	if len(g.sent) != 2 || !strings.Contains(g.sent[1], "fixed in 3.2.8 (accepted in the manifest while it had no fix)") {
+		t.Fatalf("fixed: %q", g.sent)
+	}
+	items := g.plans[0].Items
+	if l := acceptedLines(items); len(l) != 0 {
+		t.Errorf("one with a fix is listed as accepted: %q", l)
+	}
+	items[0].Advisories[0].Fixed = ""
+	if l := acceptedLines(items); len(l) != 1 || !strings.Contains(l[0], "GHSA-a (medium): as designed") {
+		t.Errorf("accepted lines: %q", l)
+	}
+}

@@ -120,3 +120,31 @@ func TestAForgeThatDoesNotAnswerIsSaidAndHoldsNothing(t *testing.T) {
 		t.Errorf("%s %q", it.Action, it.Unchecked)
 	}
 }
+
+func TestAListNotReadToItsEndIsJudgedAndSaid(t *testing.T) {
+	f := &fakeForge{advs: []forge.Advisory{adv("GHSA-a", "high", "< 12.2.0", "12.2.0", time.Hour)}, aErr: errors.New("only the newest 100 were read")}
+	it := planOne(t, withForge(versionPlanner(mmRef, "sha256:a", "", mattermost, "patch"), f, "github.com/mattermost/mattermost"))
+	if len(it.Advisories) != 1 || !strings.Contains(it.Unchecked, "only the newest 100 were read") {
+		t.Errorf("%+v %q", it.Advisories, it.Unchecked)
+	}
+}
+
+func TestAnAcceptedAdvisoryIsSettledOnlyWithoutAFix(t *testing.T) {
+	f := &fakeForge{advs: []forge.Advisory{adv("GHSA-none", "medium", "<= 99.0.0", "", time.Hour), adv("GHSA-word", "medium", "<= 99.0.0", "will not fix", time.Hour),
+		adv("GHSA-fixed", "medium", "< 99.0.0", "99.0.0", time.Hour), adv("GHSA-other", "medium", "<= 99.0.0", "", time.Hour)}}
+	h := withForge(versionPlanner(mmRef, "sha256:a", "", mattermost, "patch"), f, "github.com/mattermost/mattermost")
+	h.Accepted = func(_, id string) string {
+		if id == "GHSA-other" {
+			return ""
+		}
+		return "as designed"
+	}
+	it := planOne(t, h)
+	got := map[string]bool{}
+	for _, a := range it.Advisories {
+		got[a.ID] = a.Settled()
+	}
+	if len(got) != 4 || !got["GHSA-none"] || !got["GHSA-word"] || got["GHSA-fixed"] || got["GHSA-other"] {
+		t.Errorf("settled: %v", got)
+	}
+}

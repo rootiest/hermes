@@ -24,6 +24,7 @@ var (
 	nameRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	unitRE     = regexp.MustCompile(`^[A-Za-z0-9@._:-]+$`)
 	tagRE      = regexp.MustCompile(`^tag:[a-z][a-z0-9-]*$`)
+	advisoryRE = regexp.MustCompile(`^GHSA(-[0-9a-z]{4}){3}$`)
 	iconRE     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	hostnameRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$`)
 	tailnetV4  = netip.MustParsePrefix("100.64.0.0/10")
@@ -455,6 +456,13 @@ func (m *Manifest) Validate() error {
 		for _, c := range sortedKeys(s.Upstream) {
 			if _, ok := forge.ParseRepo(s.Upstream[c]); !ok {
 				add(where+".upstream", "must be a repository on github.com, gitea.com or codeberg.org (github.com/owner/name), got %q", s.Upstream[c])
+			}
+		}
+		for _, id := range sortedKeys(s.AcceptedAdvisories) {
+			if !advisoryRE.MatchString(id) {
+				add(where+".accepted_advisories", "must be a GitHub advisory's ID (GHSA-xxxx-xxxx-xxxx), got %q", id)
+			} else if strings.TrimSpace(s.AcceptedAdvisories[id]) == "" {
+				add(where+".accepted_advisories."+id, "must say why it is accepted")
 			}
 		}
 		for _, r := range s.Update.Ranges() {

@@ -575,12 +575,13 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
   list, not one release: a repository's release tags are not always the image's (`v2.38.1` and `2.38.1`).
 - *Security advisories.* For each image whose repository is known (the manifest's `upstream`, else its source label) the plan lists the
   repository's published GitHub advisories whose affected versions include the one that runs (`advisories` in `--json`), and marks a newer
-  version when the notes of a release up to it speak of security fixes (`security`): a hint, since some projects publish no advisories. Authors
-  write the versions by hand; one that says no release has the bug (`none released (only main ...)`) covers none, any other range that
-  cannot be read is judged by its fixed version, and without one a high or critical advisory of the last
-  30 days is listed for a person to look at. Images built on the host get their upstream's newer releases the same way. Nothing of this
-  changes what an update does. GitHub is asked without credentials (60 requests an hour per address), and answers are kept for six hours in the
-  daemon; what could not be asked is listed as not checked.
+  version when the notes of a release up to it speak of security fixes (`security`): a hint, since some projects publish no advisories.
+  Authors write the versions by hand; one that says no release has the bug (`none released (only main ...)`) covers none, any other range
+  that cannot be read is judged by its fixed version, and without one a high or critical advisory of the last 30 days is listed for a person
+  to look at. One the manifest accepts (`accepted_advisories`) is not warned of while it has no fix. Images built on the host get their
+  upstream's newer releases the same way. Nothing of this changes what an update does. GitHub is asked without credentials (60 requests an
+  hour per address; one for each 100 advisories, up to 1000 of them), and answers are kept for six hours in the daemon; what could not be
+  asked is listed as not checked.
 - *Dated builds* (`2026.12.16-8394d4f5b`, SearXNG) are compared by their date; the commit after it is no variant.
 - *`version_lock`* names the version, so a service with one takes no range: `update: patch` or `minor` beside a lock is refused by `hermes
   manifest check` (`update: none` is allowed). Its newer versions are reported as held by the lock.

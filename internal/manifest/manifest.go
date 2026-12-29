@@ -536,6 +536,9 @@ type Service struct {
 	// Upstream is the repository the service's image comes from (github.com/owner/name), for its releases when the image is built here, and for its
 	// security advisories. A map gives compose services their own. Not needed when the image's source label names it.
 	Upstream Upstream `yaml:"upstream,omitempty"`
+	// AcceptedAdvisories are the security advisories the owner lives with, by ID (GHSA-...), each with the reason. One is not warned of until its
+	// author names a version that fixes it.
+	AcceptedAdvisories map[string]string `yaml:"accepted_advisories,omitempty"`
 	// Heartbeat behavior (docs/rollout/heartbeat.md).
 	StandbyContainers  map[string][]string `yaml:"standby_containers,omitempty"`   // host -> containers there that are standby copies even though the service runs live
 	PausedWhenPromoted bool                `yaml:"paused_when_promoted,omitempty"` // expected stopped while this host's promoted marker exists

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -92,8 +93,12 @@ type Client struct {
 
 type answer struct {
 	body []byte
+	next string // the URL of the next page, "" on the last
 	at   time.Time
 }
+
+// advisoryPages is how many pages of 100 advisories are read. The largest known list has 3 (Gitea); each page is one of GitHub's 60 requests an hour.
+const advisoryPages = 10
 
 // New is a client with a 20 second timeout per request that keeps answers for six hours.
 func New() *Client {
@@ -114,7 +119,7 @@ func (c *Client) Releases(ctx context.Context, r Repo) ([]Release, error) {
 		q = "?limit=50"
 	}
 	var all, out []Release
-	if err := c.get(ctx, r, "/releases"+q, &all); err != nil {
+	if _, err := c.get(ctx, r, c.repoURL(r)+"/releases"+q, &all); err != nil {
 		return nil, err
 	}
 	for _, x := range all {
@@ -125,53 +130,93 @@ func (c *Client) Releases(ctx context.Context, r Repo) ([]Release, error) {
 	return out, nil
 }
 
-// Advisories are the repository's 100 newest published advisories. Only GitHub has them: none, and no error, elsewhere.
+// Advisories are the repository's published advisories, newest first. Only GitHub has them: none, and no error, elsewhere. When the list could not
+// be read to its end, those that were read come with the error.
 func (c *Client) Advisories(ctx context.Context, r Repo) ([]Advisory, error) {
 	if r.Host != "github.com" {
 		return nil, nil
 	}
-	var all, out []Advisory
-	if err := c.get(ctx, r, "/security-advisories?per_page=100&state=published&sort=published&direction=desc", &all); err != nil {
-		return nil, err
-	}
-	for _, a := range all {
-		if a.Withdrawn == nil {
-			out = append(out, a)
+	var out []Advisory
+	u := c.repoURL(r) + "/security-advisories?per_page=100&state=published&sort=published&direction=desc"
+	for n := 0; n < advisoryPages; n++ {
+		var page []Advisory
+		next, err := c.get(ctx, r, u, &page)
+		if err != nil {
+			if n > 0 {
+				err = fmt.Errorf("only the newest %d were read: %w", n*100, err)
+			}
+			return out, err
+		}
+		for _, a := range page {
+			if a.Withdrawn == nil {
+				out = append(out, a)
+			}
+		}
+		if next == "" {
+			return out, nil
+		}
+		if u, err = nextPage(next, u); err != nil {
+			return out, fmt.Errorf("only the newest %d were read: %w", (n+1)*100, err)
 		}
 	}
-	return out, nil
+	return out, fmt.Errorf("only the newest %d were read, there are more", advisoryPages*100)
 }
 
-func (c *Client) get(ctx context.Context, r Repo, path string, into any) error {
-	u := c.Base(r.Host) + "/repos/" + url.PathEscape(r.Owner) + "/" + url.PathEscape(r.Name) + path
+func (c *Client) repoURL(r Repo) string {
+	return c.Base(r.Host) + "/repos/" + url.PathEscape(r.Owner) + "/" + url.PathEscape(r.Name)
+}
+
+var nextRE = regexp.MustCompile(`<([^<>]+)>\s*;\s*rel="next"`)
+
+// nextPage is the URL of the page after asked, as the forge named it. One on another host is refused: only the forge is asked.
+func nextPage(next, asked string) (string, error) {
+	a, err := url.Parse(asked)
+	if err != nil {
+		return "", err
+	}
+	n, err := a.Parse(next)
+	if err != nil {
+		return "", err
+	}
+	if n.Scheme != a.Scheme || n.Host != a.Host {
+		return "", fmt.Errorf("its next page is on another host (%s)", n.Host)
+	}
+	return n.String(), nil
+}
+
+// get reads the page at u into into, from the kept answers when it is there, and returns the URL of the next page the forge names.
+func (c *Client) get(ctx context.Context, r Repo, u string, into any) (string, error) {
 	c.mu.Lock()
 	a, ok := c.kept[u]
 	c.mu.Unlock()
 	if !ok || c.Now().Sub(a.at) >= c.TTL {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			return err
+			return "", err
 		}
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", "hermes")
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
-			return err
+			return "", err
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			if resp.Header.Get("X-Ratelimit-Remaining") == "0" {
-				return fmt.Errorf("%s: its limit of anonymous requests is reached (HTTP %d)", r.Host, resp.StatusCode)
+				return "", fmt.Errorf("%s: its limit of anonymous requests is reached (HTTP %d)", r.Host, resp.StatusCode)
 			}
-			return fmt.Errorf("%s: HTTP %d", r, resp.StatusCode)
+			return "", fmt.Errorf("%s: HTTP %d", r, resp.StatusCode)
 		}
 		b, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		if err != nil {
-			return err
+			return "", err
 		}
-		a = answer{b, c.Now()}
+		a = answer{b, "", c.Now()}
+		if m := nextRE.FindStringSubmatch(strings.Join(resp.Header.Values("Link"), ", ")); m != nil {
+			a.next = m[1]
+		}
 		if err := json.Unmarshal(b, into); err != nil {
-			return fmt.Errorf("%s: %w", r, err)
+			return "", fmt.Errorf("%s: %w", r, err)
 		}
 		c.mu.Lock()
 		if c.kept == nil {
@@ -179,7 +224,7 @@ func (c *Client) get(ctx context.Context, r Repo, path string, into any) error {
 		}
 		c.kept[u] = a
 		c.mu.Unlock()
-		return nil
+		return a.next, nil
 	}
-	return json.Unmarshal(a.body, into)
+	return a.next, json.Unmarshal(a.body, into)
 }

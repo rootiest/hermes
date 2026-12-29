@@ -55,6 +55,8 @@ var (
 	belowRE      = regexp.MustCompile(`^(` + versionPat + `) and (?:below|earlier|older)$`)
 	lineRE       = regexp.MustCompile(`^(v?\d+(?:\.\d+)*)\.[xX*]$`)
 	fixRE        = regexp.MustCompile(versionPat)
+	// "none released (only main between #40431 and #41226)": the bug was fixed before any release had it
+	noReleaseRE = regexp.MustCompile(`(?i)^none released(?:\s*\([^)]*\))?$`)
 )
 
 func parse(s string) (imagever.V, bool) {
@@ -93,9 +95,9 @@ func (s span) has(cur imagever.V) bool {
 
 // in judges one range as its author wrote it by hand. Several upper bounds are one per release line ("<= 9.1.1, <= 9.0.5, <= 8.1.9") or the same one
 // twice ("<= 0.8.7, < 0.8.8"), so the highest counts, and the fix of cur's own line decides. A version named alone is the one the author tried: the
-// range goes on until the fix. Text that cannot be read is judged by the fix alone.
+// range goes on until the fix. A range that says no release has the bug covers none. Other text that cannot be read is judged by the fix alone.
 func in(v Vuln, fixes []imagever.V, cur imagever.V) Verdict {
-	if fixed(cur, fixes) {
+	if fixed(cur, fixes) || noReleaseRE.MatchString(strings.TrimSpace(v.Range)) {
 		return No
 	}
 	var spans []span

@@ -576,7 +576,8 @@ was, across a major or onto a nightly. Now the plan reads versions from the regi
 - *Security advisories.* For each image whose repository is known (the manifest's `upstream`, else its source label) the plan lists the
   repository's published GitHub advisories whose affected versions include the one that runs (`advisories` in `--json`), and marks a newer
   version when the notes of a release up to it speak of security fixes (`security`): a hint, since some projects publish no advisories. Authors
-  write the versions by hand; a range that cannot be read is judged by its fixed version, and without one a high or critical advisory of the last
+  write the versions by hand; one that says no release has the bug (`none released (only main ...)`) covers none, any other range that
+  cannot be read is judged by its fixed version, and without one a high or critical advisory of the last
   30 days is listed for a person to look at. Images built on the host get their upstream's newer releases the same way. Nothing of this
   changes what an update does. GitHub is asked without credentials (60 requests an hour per address), and answers are kept for six hours in the
   daemon; what could not be asked is listed as not checked.

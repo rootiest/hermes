@@ -3,7 +3,7 @@
 # Runs on the workstation from a systemd user timer (restic-copy.timer, Persistent=true: a run missed while the laptop was off or asleep starts
 # when it is back).
 #
-#   copy.sh [host...]                    the weekly run, per host (all four by default): restic copy from rootiest-backups into
+#   copy.sh [host...]                    the weekly run, per host (all by default): restic copy from rootiest-backups into
 #                                        rootiest-backups-copy/<host> (initialized on the first run with the source's chunker parameters),
 #                                        then forget and prune with the hosts' retention, then the restore check (verify.sh) against the copy
 #   copy.sh verify [--dry-run] [host...] only the restore check
@@ -22,7 +22,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 env_file=${COPY_ENV:-$HOME/.config/rootiest/b2-copy.env}
 prune_file=${PRUNE_ENV:-$HOME/.config/rootiest/b2-copy-prune.env}
 state=${COPY_STATE:-$HOME/.local/state/restic-copy}
-hosts_all=(hestia atlas heracles prometheus)
+hosts_all=(hestia atlas heracles prometheus daedalus)
 source_bucket=${SOURCE_B2_BUCKET:-rootiest-backups}
 source_endpoint=${SOURCE_B2_S3_ENDPOINT:-https://s3.us-east-005.backblazeb2.com}
 record_host=${RECORD_HOST:-heracles}

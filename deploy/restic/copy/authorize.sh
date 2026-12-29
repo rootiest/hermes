@@ -22,7 +22,7 @@ read -r ktype kblob _ < "$key.pub"
 read -r pqtype pqblob _ < "$pq_key.pub"
 remote_b64=$(base64 -w 0 "$here/remote.sh")
 hosts=("$@")
-[ ${#hosts[@]} -gt 0 ] || hosts=(hestia atlas heracles prometheus)
+[ ${#hosts[@]} -gt 0 ] || hosts=(hestia atlas heracles prometheus daedalus)
 rc=0
 for h in "${hosts[@]}"; do
   extra=""

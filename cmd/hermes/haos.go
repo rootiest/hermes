@@ -98,7 +98,7 @@ func runHAOS(ctx context.Context, m *manifest.Manifest, self, home string, o hao
 		o.ready <- ln.Addr().String()
 	}
 	pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get,
-		Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.HAOSEnv(), time.Minute).Lines, Extra: joinProblems(notifyProblems, readOnlyProblems, diskProblems, health.Problems), Net: netLatest}
+		Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), probe.HAOSEnv(home), time.Minute).Lines, Extra: joinProblems(notifyProblems, readOnlyProblems, diskProblems, health.Problems), Net: netLatest}
 	mux := http.NewServeMux()
 	mux.Handle("/", pages.Handler())
 	mux.HandleFunc("GET /healthz", api.Healthz(self, version, w.Latest)) // what a deploy reads to confirm the release and manifest (docs/haos.md)

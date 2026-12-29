@@ -275,7 +275,7 @@ func TestDefaultEnvDockerTimesOut(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := DefaultEnv().Docker(context.Background(), "exec", "z2m", "true")
+		_, err := DefaultEnv(t.TempDir()).Docker(context.Background(), "exec", "z2m", "true")
 		done <- err
 	}()
 	select {

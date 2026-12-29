@@ -11,6 +11,8 @@ startup: services
 boot: auto
 # the tailnet address lives on the host's network; the pages answer tailnet and loopback callers only
 host_network: true
+# lets a bluetooth check ask Home Assistant, through the Supervisor (docs/haos.md)
+homeassistant_api: true
 # Home Assistant backups do not stop it
 backup: hot
 # its config folder (/addon_configs/local_hermes on the host) is Hermes's home: manifest, signature, owner keys, secrets and state.db

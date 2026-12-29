@@ -79,18 +79,25 @@ func ReadToken(path string) (string, error) {
 type Session struct {
 	conn *wsframe.Conn
 	id   int
+	// events, when set, collects the events of this session's own commands, by command id (Bluetooth)
+	events map[int][]json.RawMessage
 }
 
 // Connect opens base's /api/websocket (base is Home Assistant's http or https URL, without a path) and signs in with token. The whole session,
 // commands included, must finish by ctx's deadline, or within DefaultTimeout when that is sooner.
 func Connect(ctx context.Context, base, token string) (*Session, error) {
-	ctx, cancel := withTimeout(ctx)
-	defer cancel()
 	u, err := url.Parse(base)
 	if err != nil {
 		return nil, err
 	}
 	u.Path = "/api/websocket"
+	return connect(ctx, u, token)
+}
+
+// connect opens a session on the WebSocket API at u.
+func connect(ctx context.Context, u *url.URL, token string) (*Session, error) {
+	ctx, cancel := withTimeout(ctx)
+	defer cancel()
 	conn, err := wsframe.Dial(ctx, u)
 	if err != nil {
 		return nil, err
@@ -169,7 +176,17 @@ func (s *Session) call(cmd string, fields map[string]any) (json.RawMessage, erro
 			return nil, err
 		}
 		var id int
-		if json.Unmarshal(m["id"], &id) != nil || id != s.id || str(m, "type") != "result" {
+		if json.Unmarshal(m["id"], &id) != nil {
+			continue
+		}
+		t := str(m, "type")
+		if t == "event" && s.events != nil {
+			s.events[id] = append(s.events[id], m["event"])
+		}
+		if id == s.id && t == "pong" {
+			return nil, nil
+		}
+		if id != s.id || t != "result" {
 			continue
 		}
 		var ok bool

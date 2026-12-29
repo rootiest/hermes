@@ -31,6 +31,13 @@ type Advisory struct {
 	Unclear bool `json:"unclear,omitempty"`
 	// Taken says the version this plan's update takes is not covered any more.
 	Taken bool `json:"taken,omitempty"`
+	// Accepted is the reason the manifest gives for living with it (accepted_advisories). It holds only while no fix is named (Settled).
+	Accepted string `json:"accepted,omitempty"`
+}
+
+// Settled says the manifest accepts the advisory and its author names no version that fixes it, so there is nothing to do about it.
+func (a Advisory) Settled() bool {
+	return a.Accepted != "" && !strings.ContainsAny(a.Fixed, "0123456789")
 }
 
 // unclearFor is how long an advisory whose range cannot be read is listed: an old one is about versions long gone.
@@ -85,8 +92,7 @@ func (h *HomePlanner) askUpstream(ctx context.Context, u standby.Use, run Runnin
 	}
 	advs, err := h.Forge.Advisories(ctx, repo)
 	if err != nil {
-		it.Unchecked = "its security advisories: " + oneLine(err)
-		return
+		it.Unchecked = "its security advisories: " + oneLine(err) // those that were read are judged all the same
 	}
 	now := time.Now
 	if h.Now != nil {
@@ -101,6 +107,9 @@ func (h *HomePlanner) askUpstream(ctx context.Context, u standby.Use, run Runnin
 			continue
 		}
 		out := Advisory{ID: a.ID, Severity: a.Severity, Summary: strings.Join(strings.Fields(a.Summary), " "), URL: a.URL, Fixed: fixed, Unclear: unclear}
+		if h.Accepted != nil {
+			out.Accepted = strings.Join(strings.Fields(h.Accepted(u.Service, a.ID)), " ")
+		}
 		if takes {
 			after, _ := a.Affects(cand)
 			out.Taken = after == forge.No

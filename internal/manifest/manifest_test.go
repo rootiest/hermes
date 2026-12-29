@@ -89,6 +89,8 @@ func TestValidateProblems(t *testing.T) {
 		{"empty version lock", func(s string) string { return s + "    version_lock: {image: \"\"}\n" }, "version_lock.image"},
 		{"changelog not a url", func(s string) string { return s + "    changelog: \"docs/{version}\"\n" }, "changelog: must be an http(s) URL"},
 		{"upstream not a repository", func(s string) string { return s + "    upstream: {default: example.org/x}\n" }, "upstream: must be a repository"},
+		{"accepted advisory not an ID", func(s string) string { return s + "    accepted_advisories: {CVE-2026-1: no fix}\n" }, "accepted_advisories: must be a GitHub advisory's ID"},
+		{"accepted advisory without a reason", func(s string) string { return s + "    accepted_advisories: {GHSA-66m4-5jjr-2rg5: \"\"}\n" }, "GHSA-66m4-5jjr-2rg5: must say why"},
 		{"bad update range", func(s string) string { return s + "    update: major\n" }, "must be patch, minor or none"},
 		{"update range with a lock", func(s string) string { return s + "    update: minor\n    version_lock: {image: \"x:1\"}\n" }, "would move the version that version_lock pins"},
 		{"bad compose update range", func(s string) string { return s + "    update: {default: patch, postgres: major}\n" }, "services.svc.update.postgres: must be patch, minor or none"},

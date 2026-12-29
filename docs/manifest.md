@@ -500,8 +500,22 @@ services:
     upstream: {server: github.com/thedevs-network/kutt}
 ```
 
-A repository renamed or a version that cannot be read is reported ("not checked for security fixes"). An image with neither an `upstream` nor a
+A repository renamed, a version that cannot be read or a list of advisories that could not be read to its end is reported ("not checked for security
+fixes"). An image with neither an `upstream` nor a
 label that names one is not checked, and the plan does not say so. It needs a Hermes that knows the field on every host first.
+
+`accepted_advisories` are the security advisories of the service you live with, by ID, each with the reason. It is for one that covers the version
+that runs and has no fix (the project calls it intended, or took its fix back), which would otherwise be in every weekly digest:
+
+```yaml
+services:
+  gitea:
+    accepted_advisories:
+      GHSA-66m4-5jjr-2rg5: works as intended; webhooks are reviewed when an admin of a repository leaves
+```
+
+An accepted advisory raises no warning; `hermes update --dry-run` lists it with its reason. As soon as its author names a version that fixes it, it is
+warned of again, and accepting one that already has a fix changes nothing. It needs a Hermes that knows the field on every host first.
 
 ## Icons
 

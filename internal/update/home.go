@@ -171,6 +171,8 @@ type HomePlanner struct {
 	Forge    Forge
 	Upstream func(service, compose string) string
 	Now      func() time.Time
+	// Accepted is the manifest's reason for living with a security advisory of a service ("" when it is not accepted).
+	Accepted func(service, id string) string
 	// Copies are the hosts that keep a standby copy of a service, each with a compose file of its own (nil: none). Its tag is not moved here.
 	Copies func(service string) []string
 }

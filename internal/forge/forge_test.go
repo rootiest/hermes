@@ -5,8 +5,10 @@ package forge
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +160,71 @@ func TestTheClientKeepsAnswersAndNotFailures(t *testing.T) {
 	before := asked
 	if adv, err := c.Advisories(context.Background(), Repo{"gitea.com", "o", "r"}); err != nil || adv != nil || asked != before {
 		t.Errorf("gitea has no advisories: %v %v", adv, err)
+	}
+}
+
+// pagedForge serves pages of one advisory each, GHSA-1 to GHSA-n; the page in bad answers 500, and link writes the URL of page p.
+func pagedForge(t *testing.T, n int, bad *int, link func(base string, p int) string) (*Client, *int) {
+	asked := new(int)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*asked++
+		p, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		p = max(p, 1)
+		if p == *bad {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if p < n {
+			w.Header().Set("Link", `<`+link(srv.URL, p-1)+`>; rel="prev", <`+link(srv.URL, p+1)+`>; rel="next"`)
+		}
+		_, _ = fmt.Fprintf(w, `[{"ghsa_id":"GHSA-%d"}]`, p)
+	}))
+	t.Cleanup(srv.Close)
+	c := New()
+	c.Base = func(string) string { return srv.URL }
+	return c, asked
+}
+
+func TestAdvisoriesReadsEveryPage(t *testing.T) {
+	// GitHub names the next page by the repository's number, not by its name
+	own := func(base string, p int) string {
+		return fmt.Sprintf("%s/repositories/7/security-advisories?page=%d", base, p)
+	}
+	r := Repo{"github.com", "o", "r"}
+	bad := 0
+	c, asked := pagedForge(t, 3, &bad, own)
+	for range 2 {
+		if adv, err := c.Advisories(context.Background(), r); err != nil || len(adv) != 3 || adv[2].ID != "GHSA-3" {
+			t.Fatalf("%v %v", adv, err)
+		}
+	}
+	if *asked != 3 {
+		t.Errorf("asked %d times, want 3: every page is kept, with its next one", *asked)
+	}
+
+	// a page that fails: what was read is returned with the error, and only the failed page is asked again
+	bad = 2
+	c, asked = pagedForge(t, 3, &bad, own)
+	if adv, err := c.Advisories(context.Background(), r); err == nil || !strings.Contains(err.Error(), "only the newest 100 were read") || len(adv) != 1 {
+		t.Errorf("a failed page: %v %v", adv, err)
+	}
+	bad = 0
+	if adv, err := c.Advisories(context.Background(), r); err != nil || len(adv) != 3 || *asked != 4 {
+		t.Errorf("after it: %v %v, asked %d", adv, err, *asked)
+	}
+
+	c, asked = pagedForge(t, advisoryPages, &bad, own)
+	if adv, err := c.Advisories(context.Background(), r); err != nil || len(adv) != advisoryPages {
+		t.Errorf("as many pages as are read: %v %v", adv, err)
+	}
+	c, asked = pagedForge(t, advisoryPages+1, &bad, own)
+	if adv, err := c.Advisories(context.Background(), r); err == nil || !strings.Contains(err.Error(), "there are more") || len(adv) != advisoryPages || *asked != advisoryPages {
+		t.Errorf("more pages than are read: %v %v, asked %d", adv, err, *asked)
+	}
+
+	c, asked = pagedForge(t, 3, &bad, func(string, int) string { return "https://example.org/x" })
+	if adv, err := c.Advisories(context.Background(), r); err == nil || !strings.Contains(err.Error(), "another host") || len(adv) != 1 || *asked != 1 {
+		t.Errorf("a next page elsewhere: %v %v", adv, err)
 	}
 }

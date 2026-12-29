@@ -838,6 +838,7 @@ func withVersions(h *update.HomePlanner, m *manifest.Manifest) {
 	h.Changelog = func(s string) string { return m.Services[s].Changelog }
 	h.Forge = forgeClient
 	h.Upstream = func(s, compose string) string { return m.Services[s].Upstream.For(compose) }
+	h.Accepted = func(s, id string) string { return m.Services[s].AcceptedAdvisories[id] }
 }
 
 // forgeClient is one client for the process: the update task plans again when it applies, and GitHub counts every request (forge.Client).
@@ -1034,6 +1035,12 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 			fmt.Fprintf(w, "  %s\n", l.text)
 		}
 	}
+	if lines := acceptedLines(p.Items); len(lines) > 0 {
+		fmt.Fprintf(w, "\naccepted security advisories, no fix yet:\n")
+		for _, l := range lines {
+			fmt.Fprintf(w, "  %s\n", l)
+		}
+	}
 	if len(newer) > 0 {
 		fmt.Fprintf(w, "\nnewer versions not taken:\n")
 		tw = tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -1092,14 +1099,15 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 type securityLine struct{ key, text string }
 
 // securityLines are the items' advisories. One the plan's update fixes is left out: it says so again if the update does not go through. So is a
-// copy's of a pair that another host updates and reports.
+// copy's of a pair that another host updates and reports, and one the manifest accepts while it has no fix (acceptedLines). An accepted one that
+// has a fix now has a key of its own, so that it is said even when it was said before it was accepted.
 func securityLines(items []update.HomeItem) []securityLine {
 	var out []securityLine
 	seen := map[string]bool{}
 	for _, it := range items {
 		for _, a := range it.Advisories {
 			key := it.Service + ":" + a.ID
-			if a.Taken || it.Action == update.HomePair || seen[key] {
+			if a.Taken || a.Settled() || it.Action == update.HomePair || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -1110,7 +1118,28 @@ func securityLines(items []update.HomeItem) []securityLine {
 			if a.Fixed != "" {
 				text += "; fixed in " + a.Fixed
 			}
+			if a.Accepted != "" {
+				key += ":fixed"
+				text += " (accepted in the manifest while it had no fix)"
+			}
 			out = append(out, securityLine{key, text + " " + a.URL})
+		}
+	}
+	return out
+}
+
+// acceptedLines are the advisories the manifest accepts and that have no fix yet, each once per service, with the reason.
+func acceptedLines(items []update.HomeItem) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, it := range items {
+		for _, a := range it.Advisories {
+			key := it.Service + ":" + a.ID
+			if a.Taken || !a.Settled() || it.Action == update.HomePair || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, fmt.Sprintf("%s: %s (%s): %s %s", itemLabel(it), a.ID, orDash(a.Severity), a.Accepted, a.URL))
 		}
 	}
 	return out

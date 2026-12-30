@@ -51,7 +51,10 @@ func newHostTasks(m *manifest.Manifest, self, statePath, dockerSocket string, lo
 	ht := &hostTasks{close: func() { db.Close() }}
 	deps := tasks.Deps{Docker: dockeract.New(dockerSocket), Home: home, State: db, KillSwitch: defaultKillSwitch(),
 		Update: func() tasks.Task { return newUpdateTask(m, self, home, db, logf) },
-		Digest: func() tasks.Task { return newFleetDigest(m, self, local, db, logf) }}
+		Digest: func() tasks.Task { return newFleetDigest(m, self, local, db, logf) },
+		Notices: func(on func() bool) (tasks.Task, error) {
+			return newProviderNotices(m, self, on, local == nil, db, logf)
+		}}
 	if h.Notify != nil {
 		deps.IconFleet, deps.Notify = fleetIconFindings(m, self, local), ntfyNotifier(home, h.Notify.NtfyEnv)
 	}
@@ -216,6 +219,17 @@ func runTasks(args []string, stdout, stderr io.Writer) int {
 			defer db.Close()
 			send := digestSender(e, self)
 			taskRouteSend.Store(&send)
+		}
+		if rest[0] == "provider-notices" && *apply {
+			noSecrets := ""
+			e, db, err := loadNotifyEngine(notifyCommon{manifest: &mp, host: &self, state: statePath, secrets: &noSecrets}, true)
+			if err != nil {
+				fmt.Fprintf(stderr, "hermes: the notices cannot be sent: %v\n", err)
+				return 1
+			}
+			defer db.Close()
+			send := providerNoticeSender(e, self)
+			providerNoticeSend.Store(&send)
 		}
 		run, err := r.Run(ctx, rest[0], tasks.RunOptions{Apply: *apply, Large: *large, Manual: true})
 		if err != nil {

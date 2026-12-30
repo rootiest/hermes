@@ -60,6 +60,7 @@ func startAliveWatch(ctx context.Context, m *manifest.Manifest, self string, not
 			if notifier == nil {
 				return
 			}
+			body += providerNoticeNow(m, self)
 			// NoHold: a window opened since then is about other work
 			if _, err := notifier.Send(context.Background(), notify.Message{Source: self + "/boot", Severity: string(manifest.SeverityWarn), Title: title, Body: body, NoHold: true}); err != nil {
 				log.Printf("hermes: telling of the unclean stop: %v", err)

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+    <title type="text">RackNerd Status</title>
+    <subtitle type="html"><![CDATA[Status Feed]]></subtitle>
+    <link href="https://status.racknerd.com/atom"></link>
+    <id>https://status.racknerd.com/</id>
+    <link rel="alternate" type="text/html" href="https://status.racknerd.com/atom" ></link>
+    <link rel="self" type="application/atom+xml" href="https://status.racknerd.com/" ></link>
+        <updated>2026-12-30T04:53:39+00:00</updated>
+        <entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[OUTAGE - SJ197KVM]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4888/"></link>
+            <id>https://status.racknerd.com/incident/4888/</id>
+            <summary type="html"><![CDATA[<p>We are aware that SJ197KVM is currently experiencing connectivity issues.</p>
+<p>We are currently looking into this node further and will provide additional updates on this matter once we have more information.</p>
+<p>UPDATE: This is now resolved. If you are still experiencing any issues please open a support ticket and we'd be happy to assist.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-12-30T02:54:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[Scheduled Maintenance - Ashburn Datacenter]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4848/"></link>
+            <id>https://status.racknerd.com/incident/4848/</id>
+            <summary type="html"><![CDATA[<p>As previously communicated to affected customers via email, the &quot;ASH124KVM&quot; node will be undergoing a scheduled maintenance window shortly.</p>
+<p>Our team will be closely monitoring throughout this process, and will work closely with the on-site datacenter team to minimize disruption.</p>
+<p>We will update this status incident once the maintenance window is fully completed.</p>
+<p>UPDATE: This is now resolved. If you are still experiencing any issues please open a support ticket and we'd be happy to assist.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-12-17T16:00:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[Emergency Maintenance: DC03LA426KVM (Los Angeles DC-03) Motherboard Replacement]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4795/"></link>
+            <id>https://status.racknerd.com/incident/4795/</id>
+            <summary type="html"><![CDATA[<p>This is a follow-up to Incident #4789.</p>
+<p>Host node DC03LA426KVM showed additional symptoms today, so we are going ahead with the motherboard replacement mentioned in our previous update. The replacement motherboard was already on standby, and our on-site datacenter engineers are proceeding with the swap now.</p>
+<p>Expected downtime: less than 30 minutes. All virtual servers on this node will be offline during the replacement.</p>
+<p>Once the work is complete, all virtual servers on this node will be back online, and we are confident the node will be stable from here.</p>
+<p>We apologize for any inconvenience, and thank you for your patience.</p>
+<p>UPDATE: This is now complete, and all VMs hosted on this node are back online.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-12-03T18:48:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[Emergency Maintenance - New York (NYRN351KVM, NYRN353KVM, NYRN349KVM, NYRN354KVM and NYRN347KVM)]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4781/"></link>
+            <id>https://status.racknerd.com/incident/4781/</id>
+            <summary type="html"><![CDATA[<p>We will be taking host nodes NYRN351KVM, NYRN353KVM, NYRN349KVM, NYRN354KVM and NYRN347KVM offline shortly for emergency power maintenance.</p>
+<p>Estimated downtime is less than one hour. We will update this status incident once resolved.</p>
+<p>UPDATE: This is now resolved. If you are still experiencing any issues please open a support ticket and we'd be happy to assist.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-11-28T15:18:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[Scheduled Maintenance - RackNerd Website &amp; Client Area]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4747/"></link>
+            <id>https://status.racknerd.com/incident/4747/</id>
+            <summary type="html"><![CDATA[<p>Our engineering team will be performing backend related updates on Friday, November 13, from 11:00 AM to 12:00 PM Pacific Time.</p>
+<p>During this window, the RackNerd website and Client Area, including the support ticket system, may be intermittently unavailable for up to 15 minutes total.</p>
+<p>Customer-hosted services will continue operating normally throughout the maintenance, and no customer downtime is expected.</p>
+<p>UPDATE: Maintenance is about to commence. We will provide additional updates once available.</p>
+<p>UPDATE: Scheduled maintenance is now complete.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-11-13T17:55:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[OUTAGE - Scheduled Maintenance - Chicago Datacenter]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4711/"></link>
+            <id>https://status.racknerd.com/incident/4711/</id>
+            <summary type="html"><![CDATA[<p>As previously communicated to affected customers via email, the following nodes will be undergoing a scheduled maintenance window shortly:</p>
+<p>CHI103KVM, CHI109KVM, CHI123KVM, CHI143KVM, CHI144KVM, CHI157KVM</p>
+<p>Our team will be closely monitoring throughout this process, and will work closely with the on-site datacenter team to minimize disruption.</p>
+<p>We will update this status incident once the maintenance window is fully completed.</p>
+<p>UPDATE: All nodes listed with this maintenance event are back online, with the exception of CHI103KVM. CHI103KVM requires additional physical intervention, we will be looking into this further.</p>
+<p>UPDATE: As this maintenance is now completed, we will continue to follow up and investigate the issue with CHI103KVM separately. Updates for CHI103KVM will be shared on this status incident: https://status.racknerd.com/incident/4714</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-10-28T21:58:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[Proactive KVM VPS Security Maintenance (CVE-2026-99999)]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4692/"></link>
+            <id>https://status.racknerd.com/incident/4692/</id>
+            <summary type="html"><![CDATA[<p>Our infrastructure team is finalizing our response to CVE-2026-99999, also known as “PwnEscape,” a Linux kernel vulnerability that can affect KVM-based virtualization environments and is not specific to RackNerd.</p>
+<p>As soon as details emerged regarding this CVE, our infrastructure team began assessing exposure and implementing live patches and mitigations across our infrastructure. Throughout this response, we have been meticulously reviewing our KVM VPS fleet node by node, verifying the protection status of each host to ensure nothing is overlooked. The majority of our host nodes are already running verified live patches applied during this ongoing response, without requiring a reboot or service interruption. And therefore, most customers will not need to experience a reboot or any interruption.</p>
+<p>At this time, we will now be completing the remaining verification and maintenance steps. During this process, a small number of host nodes may require a reboot,  if live patching was either not possible or could not be fully verified. Out of an abundance of caution, we will reboot these nodes into patched kernels and verify that the required protections are active.</p>
+<p>Customers on these remaining nodes may experience a brief VPS reboot, with downtime expected to last less than 10 minutes in most cases. Our infrastructure team will closely monitor the reboot process, checking each node individually and verifying that its VPS services return online properly before considering that node’s maintenance complete. No customer action is required for this host-level maintenance.</p>
+<p>We have been closely monitoring our infrastructure throughout this response and have not identified any evidence of exploitation or compromise affecting RackNerd or our customers in connection with this vulnerability. This maintenance is part of our proactive security response and final verification process.</p>
+<p>Security remains our top priority, and we appreciate your patience and understanding as we complete these final steps. We will update this notice once the remaining maintenance and verification work is complete.</p>
+<p><strong>UPDATE: Maintenance Complete - Final Verification in Progress</strong></p>
+<p>Our infrastructure team has completed the required host-node reboots associated with our response to CVE-2026-99999, also known as “PwnEscape.” All host nodes rebooted as part of this maintenance are back online.</p>
+<p>Nodes that did not reboot were already livepatched successfully earlier.</p>
+<p>We are now completing final verification checks across our KVM VPS fleet, checking each host individually to confirm that the required protections are active and services are operating normally. Our team continues to closely monitor the fleet throughout this final validation process.</p>
+<p>Once again, we have not identified any evidence of exploitation or compromise affecting RackNerd or our customers in connection with this vulnerability. This work remains part of our proactive security response, and no customer action is required.</p>
+<p><strong>FINAL UPDATE: Maintenance and Verification Complete</strong></p>
+<p>Our infrastructure team has completed all maintenance and final verification checks associated with our response to CVE-2026-99999, also known as “PwnEscape.” We have now verified that 100% of our KVM VPS fleet is protected against this vulnerability.</p>
+<p>For customers whose VPS rebooted today, the underlying host node required a reboot because live patching was either not possible or could not be fully verified. Those nodes were rebooted into patched kernels, brought back online, and individually checked to confirm that the required protections are active.</p>
+<p>For customers whose VPS did not reboot, the required live patch had already been successfully applied and verified on the underlying host node, allowing protection to be implemented without a reboot or service interruption.</p>
+<p>We are pleased to report that throughout this response, we have not identified any evidence of exploitation or compromise affecting RackNerd or our customers in connection with this vulnerability. This was a proactive security response and was not related to any known security incident.</p>
+<p>No customer action is required. If you have any questions or are still experiencing any issues with your VPS, please contact our support team so we can investigate and assist.</p>
+<p>Security remains our top priority, and we sincerely appreciate your patience and understanding while our team completed this work.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-10-20T17:25:00+00:00</updated>
+        </entry>
+<entry>
+            <author>
+                <name>RackNerd Status</name>
+            </author>
+            <title type="text"><![CDATA[Scheduled Maintenance: Los Angeles DC-02 to DC-03 Physical Migration – Friday, May 22 Batch]]></title>
+            <link rel="alternate" type="text/html" href="https://status.racknerd.com/incident/4047/"></link>
+            <id>https://status.racknerd.com/incident/4047/</id>
+            <summary type="html"><![CDATA[<p>We will be beginning the second batch of our Los Angeles DC-02 to Los Angeles DC-03 physical migration project today.</p>
+<p>If your service is included in this specific batch, you would have already received a direct email notification from us specifically mentioning &quot;Friday, May 22&quot; in both the email subject and body, along with the exact service(s) impacted.</p>
+<p>As part of this maintenance, affected services will be physically migrated from our Los Angeles DC-02 facility to our Los Angeles DC-03 facility. This process involves powering down the affected hardware, physically transporting it to the new facility, re-racking it, reconnecting network/power, and bringing services back online.</p>
+<p>Please note that this maintenance only applies to customers who received a direct email notification for the Friday, May 22 migration batch. If you did not receive an email mentioning this date and your specific affected service, your service is not part of this batch.</p>
+<p>We appreciate your patience and understanding as we continue working through this relocation project. Our team will be actively monitoring the process and will provide additional updates on this status incident as the migration progresses.</p>
+<p>UPDATE 11:42 AM PDT:</p>
+<p>Work is currently in progress at the existing facility, and the affected equipment is being prepared for relocation as part of today’s migration batch. At this time, everything is moving forward as expected. We will continue to monitor the process closely and share additional updates as they become available.</p>
+<p>UPDATE 1:50 PM PDT:</p>
+<p>Services are beginning to come online at the new facility as today's migration batch continues progressing. Some customers may already be seeing their services restored at this time.</p>
+<p>Once your specific VPS has been brought back online, you will receive a separate email notification from us with a subject line prefixed with &quot;[RackNerd]...&quot; confirming completion for your service.</p>
+<p>Our team is continuing to work through the remaining systems in this batch, and we greatly appreciate your patience.</p>
+<p>UPDATE 4:30 PM PDT:</p>
+<p>Today’s migration batch remains actively in progress, and our team is continuing to work through the remaining systems at the new facility. A large portion of services have already been restored, and completion notices are continuing to be sent out as individual VPS services come back online.</p>
+<p>If you have not yet received a separate completion email for your specific VPS, please know that our team is still working through the remaining items in this batch. We appreciate your continued patience as we work to complete the remaining service restorations.</p>
+<p>UPDATE 7:30 PM PDT:</p>
+<p>Today’s migration batch has now been fully completed. All services included in the Friday, May 22 migration batch have been brought back online at the new facility.</p>
+<p>Customers included in today’s batch should have now received a separate completion email from us with a subject line prefixed with “[RackNerd]...” confirming completion for their specific service.</p>
+<p>We sincerely appreciate everyone’s patience and understanding while our team worked through today’s physical relocation process. This concludes today’s migration batch.</p>
+]]></summary>
+            <content type="html"><![CDATA[]]></content>
+            <updated>2026-05-22T13:35:00+00:00</updated>
+        </entry>
+</feed>

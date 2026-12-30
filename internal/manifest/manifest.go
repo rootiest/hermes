@@ -70,6 +70,8 @@ type Manifest struct {
 	// NetProbe is the connectivity probe: which hosts measure their public IP and their latency to a few anchors, and where they publish it
 	// (docs/netprobe.md).
 	NetProbe *NetProbe `yaml:"netprobe,omitempty"`
+	// ProviderNotices is where the hosting providers announce maintenance, and which hosts watch it (docs/provider-notices.md).
+	ProviderNotices *ProviderNotices `yaml:"provider_notices,omitempty"`
 	// ToolingImages are images that no container or compose file names but that must never be removed (the restic, standby and failback helpers):
 	// each is a repository (restic-backup, which protects every tag) or repository:tag, either with path.Match wildcards. See docs/tasks.md.
 	ToolingImages []string `yaml:"tooling_images,omitempty"`
@@ -104,7 +106,9 @@ type Host struct {
 	Keys   []string `yaml:"keys,omitempty"`
 	Public string   `yaml:"public,omitempty"` // public address, if any
 	SSH    []string `yaml:"ssh,omitempty"`    // SSH config aliases
-	Role   string   `yaml:"role"`
+	// Provider is who hosts this server and where, for the provider's maintenance notices (docs/provider-notices.md); unset: nobody's, or not watched.
+	Provider *HostProvider `yaml:"provider,omitempty"`
+	Role     string        `yaml:"role"`
 	// Platform is where this host's Hermes runs: unset for a systemd user service beside Docker, haos for a Home Assistant OS add-on (docs/haos.md).
 	Platform string `yaml:"platform,omitempty"`
 	Edge     bool   `yaml:"edge,omitempty"` // serves public traffic (Caddy) and can be flipped
@@ -370,6 +374,9 @@ type Maintenance struct {
 	Update *TaskConfig `yaml:"update,omitempty"`
 	// HARepairs re-ignores the Home Assistant Repairs notices listed in Ignore that Supervisor raises again after every restart (docs/tasks.md).
 	HARepairs *HARepairsConfig `yaml:"ha-repairs,omitempty"`
+	// ProviderNotices reads the providers' maintenance feeds and tells the owner of what can touch a server (docs/provider-notices.md). Only on the hosts
+	// of provider_notices.hosts.
+	ProviderNotices *TaskConfig `yaml:"provider-notices,omitempty"`
 }
 
 // Defaults of the ha-repairs task.

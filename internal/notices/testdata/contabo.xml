@@ -1,0 +1,197 @@
+<?xml version='1.0' encoding='utf-8'?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+	<updated>2026-12-29T17:20:18+01:00</updated>
+	<author>
+  		<name>Contabo</name>
+	</author>
+  	<title>Contabo Server Status</title>
+	<id>https://contabo-status.com/</id>
+	<link rel='alternate' href='https://contabo-status.com/' />
+	<link rel='self' href='https://contabo-status.com/rss.php' />
+
+			<entry>
+			<title>Security maintenance: VPS & VDS, today from 18:00 CET</title>
+			<link rel='alternate' href='https://contabo-status.com#238' />
+      		<id>https://contabo-status.com/238</id>
+      		<updated>2026-12-29T17:20:18+01:00</updated>
+      		<category term="Interruptions"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+	      			<div>
+	      				<b>Description</b>
+	      				<p>We are applying an important security update to the virtualization platform of our VPS and VDS products. Each server will be fully stopped and started once by our team, one at a time. Expected downtime per server: a few minutes.
+Start: 18:00 CET (17:00 UTC), expected to be complete by [time] CET. We cannot give an individual time per server.
+What you need to do: please save your work before 18:00 CET. After the restart, check that your applications are running. We will update this entry as the maintenance progresses.</p>
+	      			</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+											<div>
+							<b>Update 29.12.2026 05:23 pm (UTC+1)</b>
+							<p>The maintenance will take longer than expected. It starts at 18:00 CET as planned, but we are working through servers carefully, one at a time, so it will not be completed today and may continue into tomorrow, 30 December. Each server is still only affected for a few minutes. In rare cases a server may need additional manual attention from our team, which can take longer. We will keep this entry updated.</p>
+						</div>
+											<div>
+							<b>Update 29.12.2026 05:58 pm (UTC+1)</b>
+							<p>The maintenance will take longer than expected. It starts at 18:00 CET as planned, but we are working through servers carefully, one at a time, so it will not be completed today and may continue into tomorrow, 30 December. Each server is still only affected for a few minutes. In rare cases a server may need additional manual attention from our team, which can take longer. We will keep this entry updated.</p>
+						</div>
+											<div>
+							<b>Update 29.12.2026 05:58 pm (UTC+1)</b>
+							<p>The maintenance will take longer than expected. It starts at 18:00 CET as planned, but we are working through servers carefully, one at a time, so it will not be completed today and may continue into tomorrow, 30 December. Each server is still only affected for a few minutes. In rare cases a server may need additional manual attention from our team, which can take longer. We will keep this entry updated.</p>
+						</div>
+									</div>
+			</summary>
+		</entry>
+			<entry>
+			<title>Security maintenance: VPS & VDS, today from 18:00 CET</title>
+			<link rel='alternate' href='https://contabo-status.com#237' />
+      		<id>https://contabo-status.com/237</id>
+      		<updated>2026-12-29T16:52:08+01:00</updated>
+      		<category term="Interruptions"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+	      			<div>
+	      				<b>Description</b>
+	      				<p>We are applying an important security update to the virtualization platform of our VPS and VDS products. Each server will be fully stopped and started once by our team, one at a time. Expected downtime per server: a few minutes.
+Start: 18:00 CET (17:00 UTC), expected to be complete by [time] CET. We cannot give an individual time per server.
+What you need to do: please save your work before 18:00 CET. After the restart, check that your applications are running. We will update this entry as the maintenance progresses.</p>
+	      			</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+									</div>
+			</summary>
+		</entry>
+			<entry>
+			<title>Security Advisory: Microsoft IIS remote code execution vulnerability (CVE-2026-105519)</title>
+			<link rel='alternate' href='https://contabo-status.com#234' />
+      		<id>https://contabo-status.com/234</id>
+      		<updated>2026-12-11T13:57:58+01:00</updated>
+      		<category term="Interruptions"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+	      			<div>
+	      				<b>Description</b>
+	      				<p>WHAT HAPPENED  
+On 10 December 2026 Microsoft published CVE-2026-105519, a remote code execution vulnerability in Microsoft IIS. Microsoft rates its severity as Critical and rates exploit code maturity as Functional, meaning working exploit code exists. An attacker needs no authentication, and the impact depends on how each application is configured.
+
+WHO IS AFFECTED  
+Customers running IIS on the Windows Server versions below. Linux servers and customers not running IIS are not affected.
+
+IIS update per Windows Server version:
+
+- Windows Server 2025: KB5143580 (fixed build 10.0.26100.34034)
+- Windows Server 2022: KB5143584 (fixed build 10.0.20348.6019)
+- Windows Server 2019: KB5143582 (fixed build 10.0.17763.9625)
+- Windows Server 2016: KB5143581 (fixed build 10.0.14393.9784)
+
+The same update applies to both the standard (Desktop Experience) and Server Core installation options. Windows desktop versions are also affected. Please see Microsoft's advisory for the full list: https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519.
+
+ADDITIONAL REQUIRED UPDATE: .NET FRAMEWORK  
+A separate .NET Framework vulnerability, CVE-2026-142748 (remote code execution, CVSS 9.8), was fixed on 8 December 2026. Microsoft's guidance is to install it together with the update above. Install the update that matches the .NET Framework version on your server:
+https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748
+
+WHAT YOU SHOULD DO
+
+1. Install the IIS update for your Windows Server version.
+2. Install the matching .NET Framework update.
+3. Prioritize internet-facing servers, then servers holding sensitive data or running essential applications.
+4. Check for signs of compromise. On classic ASP.NET servers, check whether machine keys were exposed and rotate them if so. Rotation alone does not remove an attacker's access.
+
+Because working exploit code exists, we strongly recommend patching now. There is no workaround that replaces patching.</p>
+	      			</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+									</div>
+			</summary>
+		</entry>
+			<entry>
+			<title>Auto Backup – Delays (global)</title>
+			<link rel='alternate' href='https://contabo-status.com#233' />
+      		<id>https://contabo-status.com/233</id>
+      		<updated>2026-12-07T21:40:22+01:00</updated>
+      		<category term="Interruptions"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+	      			<div>
+	      				<b>Description</b>
+	      				<p>Because of the Object Storage performance degradation, Auto Backup may be slower than usual in all regions. Some backups may stay in "Backing Up" longer, and restores may take longer. Completed backups are not affected.</p>
+	      			</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+									</div>
+			</summary>
+		</entry>
+			<entry>
+			<title>Object Storage – Performance degradation (global)</title>
+			<link rel='alternate' href='https://contabo-status.com#232' />
+      		<id>https://contabo-status.com/232</id>
+      		<updated>2026-12-07T21:39:01+01:00</updated>
+      		<category term="Interruptions"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+	      			<div>
+	      				<b>Description</b>
+	      				<p>Customers using Object Storage may experience slower response times and occasional request timeouts. We are working on several storage systems in parallel to restore performance: adding capacity and redistributing data.
+Region status: EU: degraded · US: degraded · SIN: degraded
+We will update this notice as individual regions are restored and mark them as OK</p>
+	      			</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+									</div>
+			</summary>
+		</entry>
+			<entry>
+			<title>Finished Maintenances: UK 1 Data Center</title>
+			<link rel='alternate' href='https://contabo-status.com#7605' />
+      		<id>https://contabo-status.com/7605</id>
+      		<updated>2026-12-29T16:52:24+01:00</updated>
+      		<category term="Finished Maintenances"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+      				<div>
+      					<b>Description</b>
+      					<p>We are applying a security update to the virtualization layer on the United Kingdom Data Centre. Affected VPS will be stopped and started once, one at a time, for a few minutes each. We will update this entry when finished.</p>
+      				</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+					<div>
+						<b>Affected systems</b>
+						<p>UK 1 Data Center</p>
+					</div>
+									</div>
+			</summary>
+		</entry>
+			<entry>
+			<title>Finished Maintenances: UK 1 Data Center</title>
+			<link rel='alternate' href='https://contabo-status.com#7606' />
+      		<id>https://contabo-status.com/7606</id>
+      		<updated>2026-12-29T16:52:48+01:00</updated>
+      		<category term="Finished Maintenances"></category>
+      		<summary type="xhtml">
+      			<div xmlns="http://www.w3.org/1999/xhtml">
+      				<div>
+      					<b>Description</b>
+      					<p>We are applying a security update to the virtualization layer on the United Kingdom Data Centre. Affected VPS will be stopped and started once, one at a time, for a few minutes each. We will update this entry when finished.</p>
+      				</div>
+      				<div>
+      					<b>Estimated duration</b>
+      					<p>0 minutes</p>
+      				</div>
+					<div>
+						<b>Affected systems</b>
+						<p>UK 1 Data Center</p>
+					</div>
+									</div>
+			</summary>
+		</entry>
+	</feed>

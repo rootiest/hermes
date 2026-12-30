@@ -23,6 +23,7 @@ Unknown fields and multiple YAML documents are rejected, so a typo or stray `---
 | `services` | Map of service id to service (below), same naming rule |
 | `failover_groups` | Optional map of group name to failover group (below): the units that fail over and back together |
 | `netprobe` | Optional: the connectivity probe, which hosts run it and where it publishes ([below](#netprobe), [netprobe.md](netprobe.md)) |
+| `provider_notices` | Optional: the hosting providers' maintenance feeds and which hosts watch them ([below](#provider_notices), [provider-notices.md](provider-notices.md)) |
 | `release` | Optional: deploys approved with a passkey, the page they are approved on and who may send one ([below](#release), [passkey-deploys.md](passkey-deploys.md)) |
 | `deploy_order` | Optional list of host names: the order `make deploy` takes the hosts in, the first being the canary ([deploy.md](deploy.md)). Each must be a host, listed once. Hosts it leaves out are deployed after the listed ones, by name, with a warning, and `manifest check` notes each. Needs a Hermes that knows the field on every host before the manifest uses it |
 | `tooling_images` | Images that must never be removed even though no container or compose file names them: the restic, standby and failback helpers. Each entry is a repository (`restic-backup`, which protects every tag) or `repository:tag`, either with `path.Match` wildcards (`restic-*`). Not nothing but wildcards. Used by the maintenance tasks as a second guard (below) |
@@ -35,6 +36,7 @@ Unknown fields and multiple YAML documents are rejected, so a typo or stray `---
 | `tailnet` | Tailnet IP address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`), unique across hosts and devices. Hermes and its API bind here |
 | `public` | Public IP address, if any (unique across hosts; hosts of a `dns` target require a public IPv4 address) |
 | `ssh` | SSH config aliases |
+| `provider` | Optional: who hosts the server, for the [providers' maintenance notices](#provider_notices): `name` (one of `provider_notices.providers`), `location` (one of that provider's `locations`) and `node` (the provider's own name for the machine the server runs on, when known) |
 | `role` | `worker` (runs services, can be home or fallback), `witness` (controller and watchers; exactly one per manifest) or `standalone` (observed only, never failed over) |
 | `platform` | Where Hermes runs on the host. Unset means a systemd user service beside Docker. `haos` means a Home Assistant OS add-on: a `standalone` host that serves the heartbeat pages, sends notifications and runs the netprobe, with no API and nothing that needs Docker ([haos.md](haos.md)) |
 | `edge` | `true` if the host serves public traffic through Caddy (not allowed on a standalone host) |
@@ -136,9 +138,44 @@ hosts:
       restic-copy: {schedule: "sun 03:00", grace: 48h}                         # recorded from the workstation's timer (docs/backup.md)
 ```
 
+## `provider_notices`
+
+The hosting providers' maintenance feeds ([provider-notices.md](provider-notices.md)). The patterns are Go regular expressions, and case matters unless they start with `(?i)`.
+
+| Field | |
+|---|---|
+| `hosts` | Required: the hosts that read the feeds, each with the `provider-notices` task in its `maintenance`. The first one whose own reading works tells the owner; put the next one at another provider |
+| `time_zone` | The IANA zone the messages give times in. Default UTC |
+| `providers` | Required: a map of id to provider, below |
+
+| Provider field | |
+|---|---|
+| `name` | Required: the provider's name as the messages write it |
+| `feed` | Required: the `https` address of its status page's Atom feed |
+| `match` | Required: which titles are about maintenance |
+| `ignore` | Of those, the titles that are not about a server (its website, its client area) |
+| `node` | The names it gives its machines in a notice (`ASH124KVM`) |
+| `locations` | A map of our name for a data centre to what the notices call it, by name and by the machines there. List **every** data centre of the provider, not only ours: a notice that names none of the list is told for every server at the provider |
+
+```yaml
+provider_notices:
+  hosts: [beta, gamma]
+  time_zone: America/New_York
+  providers:
+    acme:
+      name: Acme Hosting
+      feed: https://status.acme.example/atom
+      match: '(?i)maintenance|migration'
+      ignore: '(?i)website|client area'
+      node: '\b[A-Z]{3}\d{3}KVM\b'
+      locations: {ashburn: 'Ashburn|\bASH\d', chicago: 'Chicago|\bCHI\d'}
+hosts:
+  alpha: {provider: {name: acme, location: ashburn, node: ASH124KVM}}   # and its other fields
+```
+
 ## Maintenance
 
-Tasks run inside the daemon on a schedule (design: [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest`, `update` and `ha-repairs`.
+Tasks run inside the daemon on a schedule (design: [rollout/tasks-and-icons.md](rollout/tasks-and-icons.md), operation: [tasks.md](tasks.md)). Each is a key under the host's `maintenance`: `selftest` (does nothing: proves the scheduler, the state database and how a task shows up), `prune`, `ci-volumes`, `disk-guard`, `icon-digest`, `update`, `provider-notices` and `ha-repairs`.
 Every task takes:
 
 | Field | |

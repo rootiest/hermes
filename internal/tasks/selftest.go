@@ -39,6 +39,8 @@ type Deps struct {
 	Update func() Task
 	// Digest builds the weekly fleet digest (cmd/hermes: it asks the fleet and sends through the notification engine, docs/digest.md).
 	Digest func() Task
+	// Notices builds the watch on the providers' maintenance feeds (cmd/hermes: docs/provider-notices.md); on says whether the manifest has it send.
+	Notices func(on func() bool) (Task, error)
 }
 
 // DefaultUpdateTimeout is the update task's timeout when the manifest gives none: one run updates its services one after another, each with a
@@ -125,6 +127,20 @@ func ForHost(m *manifest.Manifest, self string, d Deps) ([]Entry, error) {
 			cfg.Timeout = DefaultUpdateTimeout
 		}
 		out = append(out, Entry{Task: d.Update(), Cfg: cfg})
+	}
+	if c := mt.ProviderNotices; c != nil {
+		if d.Notices == nil {
+			return nil, errors.New("the provider-notices task needs the notification engine and the other hosts (cmd/hermes)")
+		}
+		cfg, err := ConfigFrom(*c)
+		if err != nil {
+			return nil, err
+		}
+		task, err := d.Notices(func() bool { return cfg.Mode == manifest.ModeOn && !killSwitchOn(d.KillSwitch) })
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Entry{Task: task, Cfg: cfg})
 	}
 	if c := mt.HARepairs; c != nil {
 		cfg, err := ConfigFrom(c.TaskConfig)

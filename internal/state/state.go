@@ -257,6 +257,27 @@ var migrations = []string{
 	CREATE INDEX failover_answers_by_request ON failover_answers (grp, request, at);`,
 	// 13: the event a notification is (docs/notify.md, events: a status Home Assistant acts on), as JSON {event, data}, so a queued one is sent as one.
 	`ALTER TABLE notify_messages ADD COLUMN event_json TEXT NOT NULL DEFAULT '';`,
+	// 14: the smart home devices a devices check watches (docs/devices.md): what is known of each, which outlasts a restart of Home Assistant, and when it
+	// went offline and came back, which outlasts Home Assistant's own history.
+	`CREATE TABLE devices (
+		chk      TEXT    NOT NULL,
+		device   TEXT    NOT NULL,
+		name     TEXT    NOT NULL,
+		online   INTEGER NOT NULL,
+		since    INTEGER NOT NULL,
+		seen     INTEGER NOT NULL DEFAULT 0,
+		down     INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (chk, device)
+	);
+	CREATE TABLE device_events (
+		id       INTEGER PRIMARY KEY,
+		chk      TEXT    NOT NULL,
+		device   TEXT    NOT NULL,
+		name     TEXT    NOT NULL,
+		event    TEXT    NOT NULL,
+		at       INTEGER NOT NULL
+	);
+	CREATE INDEX device_events_by_at ON device_events (at);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

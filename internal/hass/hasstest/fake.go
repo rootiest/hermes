@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package hasstest is a fake Home Assistant WebSocket API for tests: it signs in one token, answers repairs/list_issues from its list,
-// repairs/ignore_issue by marking the issue ignored and the Bluetooth subscriptions from its Bluetooth, and records the commands it was sent.
+// repairs/ignore_issue by marking the issue ignored and the Bluetooth subscriptions from its Bluetooth and render_template with its Template, and records the commands it was sent.
 package hasstest
 
 import (
@@ -46,6 +46,9 @@ type Server struct {
 	State string
 	// Bluetooth is the fake's Bluetooth integration; nil when it is not set up.
 	Bluetooth *Bluetooth
+	// Template is the result of any template (render_template); TemplateError makes rendering fail instead.
+	Template      any
+	TemplateError string
 
 	mu       sync.Mutex
 	issues   []Issue
@@ -189,6 +192,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 					event(map[string]any{"remove": devices([]string{a})})
 				}
 			}
+		case m.Type == "render_template":
+			send(map[string]any{"id": m.ID, "type": "result", "success": true, "result": nil})
+			if s.TemplateError != "" {
+				send(map[string]any{"id": m.ID, "type": "event", "event": map[string]any{"error": s.TemplateError, "level": "ERROR"}})
+				continue
+			}
+			send(map[string]any{"id": m.ID, "type": "event", "event": map[string]any{"error": "a warning first", "level": "WARNING"}})
+			send(map[string]any{"id": m.ID, "type": "event", "event": map[string]any{"result": s.Template, "listeners": map[string]any{}}})
 		case s.UnknownRepairs:
 			fail("unknown_command", "Unknown command.")
 		case m.Type == "repairs/list_issues":

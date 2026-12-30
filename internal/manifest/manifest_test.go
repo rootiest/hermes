@@ -486,7 +486,7 @@ func TestChecks(t *testing.T) {
 	const ck = `
 version: 1
 hosts:
-  a: {tailnet: 100.64.0.1, role: witness, checks: {ma-zigbee: {kind: z2m, target: app_z2m}, ma-thread: {kind: otbr, target: "http://127.0.0.1:8081"}, ma-matter: {kind: matter, target: "app_matter:5580"}, mqtt: {kind: mqtt, target: "127.0.0.1:1883"}, ma-bluetooth: {kind: bluetooth, target: "http://127.0.0.1:8123"}}}
+  a: {tailnet: 100.64.0.1, role: witness, checks: {ma-zigbee: {kind: z2m, target: app_z2m}, ma-thread: {kind: otbr, target: "http://127.0.0.1:8081"}, ma-matter: {kind: matter, target: "app_matter:5580"}, mqtt: {kind: mqtt, target: "127.0.0.1:1883"}, ma-bluetooth: {kind: bluetooth, target: "http://127.0.0.1:8123"}, ma-devices: {kind: devices, target: "http://127.0.0.1:8124"}}}
 services:
   svc: {compose: docker/svc, home: a}
 `
@@ -506,6 +506,7 @@ services:
 		"bluetooth with a password": func(s string) string {
 			return strings.Replace(s, "http://127.0.0.1:8123", "http://a:b@127.0.0.1:8123", 1)
 		},
+		"devices not a URL":   func(s string) string { return strings.Replace(s, "http://127.0.0.1:8124", "127.0.0.1:8124", 1) },
 		"supervisor off haos": func(s string) string { return strings.Replace(s, "http://127.0.0.1:8123", "supervisor", 1) },
 		"bad id":              func(s string) string { return strings.Replace(s, "ma-zigbee:", "Ma_Zigbee:", 1) },
 	} {

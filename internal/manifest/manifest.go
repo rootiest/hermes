@@ -470,16 +470,17 @@ type TaskConfig struct {
 }
 
 // Check kinds for components without a hostname. Target is a container name (z2m), the border router's base URL (otbr),
-// container:port (matter), host:port (mqtt), or Home Assistant's base URL, "supervisor" on a haos host (bluetooth).
+// container:port (matter), host:port (mqtt), or Home Assistant's base URL, "supervisor" on a haos host (bluetooth, devices).
 const (
 	CheckZ2M       = "z2m"       // Zigbee2MQTT: the container runs and is not unhealthy, its web frontend answers; detail: paired devices
 	CheckOTBR      = "otbr"      // Thread border router: its REST API says leader, router or child; detail: role and routers
 	CheckMatter    = "matter"    // Matter server: the container runs and is not unhealthy and its port answers; detail: nodes
 	CheckMQTT      = "mqtt"      // MQTT broker: answers a CONNECT with a CONNACK (any return code, "not authorised" too: no credentials are sent)
 	CheckBluetooth = "bluetooth" // Home Assistant's Bluetooth: an adapter that scans; detail: connected and visible devices
+	CheckDevices   = "devices"   // the devices labelled in Home Assistant (docs/devices.md): the critical ones are online; detail: how many are online
 )
 
-// TargetSupervisor is the target of a bluetooth check on a haos host: Home Assistant through the Supervisor, with the add-on's own token.
+// TargetSupervisor is the target of a bluetooth or devices check on a haos host: Home Assistant through the Supervisor, with the add-on's own token.
 const TargetSupervisor = "supervisor"
 
 // Check is one component check.

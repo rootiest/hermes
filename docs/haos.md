@@ -9,7 +9,7 @@ Hermes runs there as a Home Assistant add-on instead. The manifest marks such a 
 |---|---|
 | Heartbeat pages (`/`, `/problems`, `/vitals`, `/checks`, `/net.json`, ...) | yes, at `heartbeat_port`, which is required |
 | Vitals | yes, from `/proc` and `/sys` as on every host |
-| Checks | `otbr`, `mqtt`, `matter` and `bluetooth`. `z2m` needs Docker. A `matter` check skips the container test, and counts the nodes through the Matter server's WebSocket API (`/ws`, `get_nodes`) on the target's port, so its line is the one a Docker host writes: `ct-matter up 4ms 1 node` |
+| Checks | `otbr`, `mqtt`, `matter`, `bluetooth` and `devices`. `z2m` needs Docker. A `matter` check skips the container test, and counts the nodes through the Matter server's WebSocket API (`/ws`, `get_nodes`) on the target's port, so its line is the one a Docker host writes: `ct-matter up 4ms 1 node` |
 | Notifications | yes, without buttons, since a press is answered through the API |
 | The message after an unclean stop ([heartbeat.md](heartbeat.md#after-an-unclean-stop)) | yes |
 | Connectivity probe | yes, when `netprobe` lists the host |
@@ -56,7 +56,7 @@ from `/addons/hermes`, so no image registry is involved.
 | Home | the add-on's config folder (`/addon_configs/local_hermes` on the host, `/config` inside), set as `HOME`. The layout is the one every host has: `.config/hermes/manifest.yaml` and `.sig`, `owner.keys`, `notify-secrets.yaml`, `.local/share/hermes/state.db` |
 | Network | `host_network: true`, for the tailnet address |
 | Start | `boot: auto`, `startup: services`. The Supervisor's watchdog restarts it when the heartbeat port stops accepting connections |
-| Home Assistant API | `homeassistant_api: true`, for the `bluetooth` check: it reaches Home Assistant through the Supervisor (`target: supervisor`) with the add-on's own `SUPERVISOR_TOKEN`, so no token is made or stored. That token has an administrator's rights in Home Assistant; Hermes only reads the Bluetooth state with it |
+| Home Assistant API | `homeassistant_api: true`, for the `bluetooth` and `devices` checks: they reach Home Assistant through the Supervisor (`target: supervisor`) with the add-on's own `SUPERVISOR_TOKEN`, so no token is made or stored. That token has an administrator's rights in Home Assistant; Hermes only reads the state of Bluetooth and of the labelled devices with it |
 | Backups | `backup: hot`, so a Home Assistant backup does not stop it. Its home is part of the backup |
 
 The add-on has no access to Docker or the Supervisor API, and asks for none.

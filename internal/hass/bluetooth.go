@@ -41,21 +41,11 @@ type Bluetooth struct {
 // ends the subscriptions. The commands need an administrator.
 func (s *Session) Bluetooth() (Bluetooth, error) {
 	var b Bluetooth
-	raw, err := s.call("get_config", nil)
+	components, err := s.running()
 	if err != nil {
 		return b, err
 	}
-	var cfg struct {
-		State      string   `json:"state"`
-		Components []string `json:"components"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return b, fmt.Errorf("get_config: %w", err)
-	}
-	if cfg.State != "RUNNING" {
-		return b, ErrStarting
-	}
-	if !slices.Contains(cfg.Components, "bluetooth") {
+	if !slices.Contains(components, "bluetooth") {
 		return b, nil
 	}
 	b.Loaded = true

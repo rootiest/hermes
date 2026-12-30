@@ -32,6 +32,8 @@ type Server struct {
 	History   func(ctx context.Context, since time.Time) (any, error)
 	historyMu sync.Mutex
 	historyAt time.Time
+	// ProviderNotices answers GET /v1/provider-notices, what this watcher read and told of the providers' maintenance (docs/provider-notices.md); nil: it watches none.
+	ProviderNotices func(context.Context) (any, error)
 	// Reach pings a host for GET /v1/reach, the second opinion (docs/rollout/failover.md, M4d); nil: this host gives none.
 	Reach Reacher
 	// EdgeCheck fetches a live target's check at an edge for GET /v1/edge, a witness's view (docs/flip.md, step 2); nil: this host gives none.
@@ -110,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/placement", s.authed(s.placement))
 	mux.HandleFunc("GET /v1/reach", s.reach)
 	mux.HandleFunc("GET /v1/history", s.history)
+	mux.HandleFunc("GET /v1/provider-notices", s.providerNotices)
 	mux.HandleFunc("GET /v1/edge", s.edge)
 	mux.HandleFunc("GET /v1/replica", s.replicaStatus)
 	mux.HandleFunc("GET /v1/replica/{service}", s.replicaIndex(ownReplicas))

@@ -28,6 +28,7 @@ the source and regenerate.
 - [notify.md](notify.md): the plan for one notification function (notifiers, routes, failover) between M3 and M4.
 - [digest.md](digest.md): the weekly fleet digest (plan): one message a week by email and Mattermost instead of a push per host per night, what it says, when a week is clean.
 - [flip.md](flip.md): the flip: every public name is a CNAME to a target whose records Hermes points itself, in place of Cloudflare's load balancers.
+- [provider-notices.md](provider-notices.md): the watch on the hosting providers' maintenance feeds: what is told, for which server, how loud, and what happens when a feed cannot be read.
 - [maintenance.md](maintenance.md): maintenance windows: `hermes maintenance on 30m`, what a host holds while one is open, the file bash monitors read, and the slices.
 - [status-messages.md](status-messages.md): writing on the status page's Recent events list: `hermes status`, the Mattermost command and how to set them up.
 

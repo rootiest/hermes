@@ -98,6 +98,8 @@ func (m *Manifest) Validate() error {
 		seenOrder[n] = true
 	}
 
+	m.validateProviderNotices(add)
+
 	seenTailnet := map[netip.Addr]string{}
 	seenPublic := map[netip.Addr]string{}
 
@@ -203,6 +205,7 @@ func (m *Manifest) Validate() error {
 				m.validateDiskGuard(where+".maintenance.disk-guard", name, c, add)
 			}
 			validateTask(where+".maintenance.update", mt.Update, add)
+			validateTask(where+".maintenance.provider-notices", mt.ProviderNotices, add)
 			if c := mt.HARepairs; c != nil {
 				validateHARepairs(where+".maintenance.ha-repairs", c, add)
 			}

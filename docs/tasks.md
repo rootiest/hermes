@@ -144,6 +144,10 @@ After every **scheduled** run, dry or not, it sends **one digest** through the h
 
 The task's last run is also the `update-available` info finding, one per service it would update or did not (it replaces the homes' daily report-only check). Use `dry-run` first: the digest says what `on` would do.
 
+## `provider-notices`
+
+Reads the hosting providers' maintenance feeds and tells the owner once of each notice that can touch one of the servers, and again when it changes or ends. It has a page of its own: [provider-notices.md](provider-notices.md).
+
 ## `ha-repairs`
 
 Keeps Home Assistant's Repairs list free of the notices Supervisor raises again after every restart on a host it does not support: MA is a Supervised install on Debian 13, and Supervisor brings back `hassio/unsupported_system_os` and `hassio/unsupported_system_software` each time it starts, even after they were ignored. Settings are in the [manifest](manifest.md#ha-repairs).

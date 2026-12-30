@@ -321,6 +321,9 @@ func tasks(mt *manifest.Maintenance) []string {
 	if mt.IconDigest != nil {
 		add("icon-digest", mt.IconDigest)
 	}
+	if mt.ProviderNotices != nil {
+		add("provider-notices", mt.ProviderNotices)
+	}
 	if mt.Prune != nil {
 		add("prune", &mt.Prune.TaskConfig)
 	}

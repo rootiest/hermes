@@ -179,6 +179,8 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		taskNotice.Store(&sendTask)
 		sendRoute := digestSender(notifier, self)
 		taskRouteSend.Store(&sendRoute)
+		sendProvider := providerNoticeSender(notifier, self)
+		providerNoticeSend.Store(&sendProvider)
 	}
 	closeAlive := startAliveWatch(ctx, m, self, notifier) // a host that came back from an unclean stop says so
 	defer closeAlive()
@@ -241,6 +243,9 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 	}
 	srv.History = func(ctx context.Context, since time.Time) (any, error) { // the weekly digest's view of this host (docs/digest.md)
 		return collectHistory(ctx, defaultStatePath(), self, since, time.Now(), currentProblems())
+	}
+	if n := m.ProviderNotices; n != nil && slices.Contains(n.Hosts, self) {
+		srv.ProviderNotices = func(ctx context.Context) (any, error) { return localProviderNotices(ctx) }
 	}
 	srv.Reach = failover.TailscalePing // the second opinion other hosts may ask for (docs/rollout/failover.md, M4d)
 	srv.EdgeCheck = edgedns.Serves     // and a witness's view of a live target's edge (docs/flip.md, step 2)

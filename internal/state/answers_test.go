@@ -41,6 +41,7 @@ func TestUpgradeFrom11AddsAnswers(t *testing.T) {
 	old, p := open(t)
 	old.db.Exec(`DROP TABLE failover_answers`)
 	old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN event_json`)
+	old.db.Exec(`DROP TABLE device_windows`)
 	old.db.Exec(`DROP TABLE devices`)
 	old.db.Exec(`DROP TABLE device_events`)
 	old.db.Exec(`PRAGMA user_version = 11`)
@@ -62,6 +63,7 @@ func TestUpgradeFrom12KeepsAQueuedMessagesEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN event_json`)
+	old.db.Exec(`DROP TABLE device_windows`)
 	old.db.Exec(`DROP TABLE devices`)
 	old.db.Exec(`DROP TABLE device_events`)
 	old.db.Exec(`PRAGMA user_version = 12`)

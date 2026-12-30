@@ -2,7 +2,7 @@
 
 A **maintenance window** says "this host is being worked on until T". While it is open, Hermes holds the notifications this host would send below `critical`, and
 the bash monitors that read the same file hold their fault alerts. It ends by itself. It is separate from the [kill switch](tasks.md#how-a-task-runs), which stops
-tasks from acting; a window changes what is *sent*, never what runs.
+tasks from acting; a window changes what is *sent*, never what runs. For one smart home device there are [device windows](devices.md#device-windows).
 
 **Why.** On 2026-10-20 at 20:57 EDT `dockerd` was restarted on Atlas (to turn on `live-restore` and log rotation). The `livesync` container never stopped, but Docker
 reports its health as `starting` for up to a minute after a daemon restart, and the LiveSync check, which runs every minute, sent `LiveSync problem on Atlas: container

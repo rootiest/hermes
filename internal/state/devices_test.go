@@ -48,7 +48,7 @@ func TestDevices(t *testing.T) {
 
 func TestUpgradeFrom13AddsDevices(t *testing.T) {
 	old, p := open(t)
-	for _, q := range []string{`DROP TABLE devices`, `DROP TABLE device_events`, `PRAGMA user_version = 13`} {
+	for _, q := range []string{`DROP TABLE device_windows`, `DROP TABLE devices`, `DROP TABLE device_events`, `PRAGMA user_version = 13`} {
 		if _, err := old.db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

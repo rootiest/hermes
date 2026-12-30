@@ -278,6 +278,26 @@ var migrations = []string{
 		at       INTEGER NOT NULL
 	);
 	CREATE INDEX device_events_by_at ON device_events (at);`,
+	// 15: the device windows (docs/devices.md): what is known to be wrong with a device, so that it is not reported.
+	`CREATE TABLE device_windows (
+		id         INTEGER PRIMARY KEY,
+		chk        TEXT    NOT NULL,
+		device     TEXT    NOT NULL,
+		name       TEXT    NOT NULL,
+		starts     INTEGER NOT NULL,
+		ends       INTEGER NOT NULL DEFAULT 0,
+		until_back INTEGER NOT NULL DEFAULT 0,
+		covers     TEXT    NOT NULL,
+		reason     TEXT    NOT NULL,
+		notes      TEXT    NOT NULL DEFAULT '',
+		opened     INTEGER NOT NULL,
+		closed     INTEGER NOT NULL DEFAULT 0,
+		closed_how TEXT    NOT NULL DEFAULT '',
+		was_away   INTEGER NOT NULL DEFAULT 0,
+		back_since INTEGER NOT NULL DEFAULT 0,
+		reminded   INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX device_windows_by_closed ON device_windows (closed);`,
 }
 
 // ErrNewer is returned for a database written by a newer Hermes: an older binary (a rollback) must not touch a schema it does not know.

@@ -50,6 +50,7 @@ func TestUpgradeFrom8AddsPlacement(t *testing.T) {
 	old.db.Exec(`DROP TABLE failover_plans`)
 	old.db.Exec(`DROP TABLE IF EXISTS failover_answers`)
 	old.db.Exec(`ALTER TABLE notify_messages DROP COLUMN event_json`)
+	old.db.Exec(`DROP TABLE device_windows`)
 	old.db.Exec(`DROP TABLE devices`)
 	old.db.Exec(`DROP TABLE device_events`)
 	old.db.Exec(`PRAGMA user_version = 8`)

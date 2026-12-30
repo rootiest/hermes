@@ -52,6 +52,9 @@ type DeviceStore interface {
 	Devices(ctx context.Context, check string) ([]state.Device, error)
 	SaveDevice(ctx context.Context, d state.Device, events ...state.DeviceEvent) error
 	ForgetDevice(ctx context.Context, check, id string) error
+	OpenDeviceWindows(ctx context.Context, check string) ([]state.DeviceWindow, error)
+	CloseDeviceWindow(ctx context.Context, id int64, at time.Time, how string) (bool, error)
+	TrackDeviceWindow(ctx context.Context, w state.DeviceWindow) error
 }
 
 // DeviceWatch is the devices check: it asks Home Assistant for the labelled devices and compares them with what it knew. Set Store and Tell before the
@@ -59,7 +62,7 @@ type DeviceStore interface {
 type DeviceWatch struct {
 	Ask   func(ctx context.Context, target string) (hass.Fleet, time.Duration, error)
 	Store DeviceStore              // nil: nothing is remembered across a restart of Hermes
-	Tell  func(title, body string) // sends the message about a device that woke up; nil: none is sent
+	Tell  func(title, body string) // sends a message: a device woke up, a window closed by itself or is still open; nil: none is sent
 
 	known map[string]map[string]state.Device // by check, then by device
 
@@ -102,7 +105,12 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		return s.ID + " unknown the state database cannot be read"
 	}
 	roles, limits, notices := deviceLabels(f)
-	var total, online, critical int
+	windows, err := w.windows(ctx, s.ID, f.Now)
+	if err != nil {
+		log.Printf("%s: %v", s.ID, err)
+		return s.ID + " unknown the state database cannot be read"
+	}
+	var total, online, critical, planned, unguarded int
 	failed := map[string][]string{} // devices offline because their integration is not loaded, by integration
 	for _, d := range f.Devices {
 		role := roles[d.ID]
@@ -115,18 +123,28 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 			continue
 		}
 		here := deviceHere(d)
-		v := w.update(ctx, s.ID, d.ID, name, role, here, deviceReported(d), f, known)
+		covered := w.coverage(ctx, windows[d.ID], here, f.Now)
+		v := w.update(ctx, s.ID, d.ID, name, role, here, covered, deviceReported(d), f, known)
 		if role == labelWake {
-			if n := wakeNotice(v, name, f.Now); n != "" {
+			if n := wakeNotice(v, name, f.Now); n != "" && !covered.has(signalOffline) && !(here && covered.has(signalOnline)) {
 				notices = append(notices, n)
 			}
 			continue
 		}
 		total++
-		if here {
+		switch {
+		case !here && covered.has(signalOffline), here && covered.has(signalOnline|signalReadings):
+			planned++
+			if role == labelCritical {
+				unguarded++
+			}
+		case here:
 			online++
 		}
 		if !v.Online {
+			if covered.has(signalOffline) {
+				continue
+			}
 			if role == labelCritical {
 				critical++
 			}
@@ -140,10 +158,10 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		if !here {
 			continue
 		}
-		if limit := limits[d.ID]; limit > 0 && !v.Seen.IsZero() && f.Now.Sub(v.Seen) > limit {
+		if limit := limits[d.ID]; limit > 0 && !covered.has(signalOffline|signalReadings) && !v.Seen.IsZero() && f.Now.Sub(v.Seen) > limit {
 			notices = append(notices, "device "+name+" silent since "+stamp(v.Seen))
 		}
-		if b := deviceBattery(d); b != "" {
+		if b := deviceBattery(d); b != "" && !covered.has(signalBattery|signalReadings) {
 			notices = append(notices, "device "+name+" has a low battery"+b)
 		}
 	}
@@ -151,6 +169,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		slices.Sort(names)
 		notices = append(notices, "integration "+in+", offline with it: "+strings.Join(names, ", "))
 	}
+	notices = append(notices, windowNotices(windows, roles)...)
 	w.forget(ctx, s.ID, roles, known)
 	w.mu.Lock()
 	if w.notices == nil {
@@ -160,6 +179,12 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 	w.mu.Unlock()
 
 	count := fmt.Sprintf("%d of %s online", online, plural(strconv.Itoa(total), "device"))
+	if planned > 0 {
+		count += fmt.Sprintf(", %d planned", planned)
+	}
+	if unguarded > 0 {
+		count += fmt.Sprintf(" (%d critical)", unguarded)
+	}
 	switch {
 	case len(roles) == 0:
 		return s.ID + " down no device has a fleet label in Home Assistant"
@@ -193,7 +218,7 @@ func (w *DeviceWatch) load(ctx context.Context, check string) (map[string]state.
 
 // update takes in what a device says now and returns what is known of it. What could not be saved is not known either, so the next check tries again and
 // a message is not sent twice.
-func (w *DeviceWatch) update(ctx context.Context, check, id, name, role string, here bool, reported time.Time, f hass.Fleet, known map[string]state.Device) state.Device {
+func (w *DeviceWatch) update(ctx context.Context, check, id, name, role string, here bool, covered signal, reported time.Time, f hass.Fleet, known map[string]state.Device) state.Device {
 	old, had := known[id]
 	v := old
 	v.Check, v.ID, v.Name = check, id, name
@@ -202,7 +227,10 @@ func (w *DeviceWatch) update(ctx context.Context, check, id, name, role string, 
 		events = append(events, state.DeviceEvent{Check: check, Device: id, Name: name, Event: what, At: at})
 	}
 	if !had { // one that should be on gets the grace first; one that is normally off is simply off
-		v.Online, v.Since = here || role != labelWake, f.Now
+		v.Online, v.Since = here && !covered.has(signalOnline) || role != labelWake, f.Now
+	}
+	if here && covered.has(signalOnline) { // it only seems to be there: nothing is learned from that
+		return v
 	}
 	switch {
 	case here && !v.Online:
@@ -217,7 +245,7 @@ func (w *DeviceWatch) update(ctx context.Context, check, id, name, role string, 
 		event(state.DeviceOffline, v.Since)
 	}
 	// Home Assistant writes every entity anew when it starts, so a report from then is only taken when nothing better is known.
-	if here && reported.After(v.Seen) && (v.Seen.IsZero() || reported.After(f.Start.Add(deviceSettle))) {
+	if here && !covered.has(signalReadings) && reported.After(v.Seen) && (v.Seen.IsZero() || reported.After(f.Start.Add(deviceSettle))) {
 		v.Seen = reported
 	}
 	if had && len(events) == 0 && v.Name == old.Name && v.Down.Equal(old.Down) && v.Seen.Sub(old.Seen) < deviceSeenEvery {
@@ -233,7 +261,7 @@ func (w *DeviceWatch) update(ctx context.Context, check, id, name, role string, 
 		}
 	}
 	known[id] = v
-	if role == labelWake && had && v.Online && !old.Online && w.Tell != nil {
+	if role == labelWake && had && v.Online && !old.Online && !covered.has(signalOffline) && w.Tell != nil {
 		w.Tell(name+" woke up", fmt.Sprintf("%s came online at %s. It had been off since %s.", name, stamp(v.Since), stamp(old.Since)))
 	}
 	return v

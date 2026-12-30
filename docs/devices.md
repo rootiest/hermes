@@ -65,6 +65,59 @@ a restart for an update, does not make it a second wake-up. A device that is on 
 Mistakes in the labels are notices too: a label on no device, one Hermes does not know, two of the first three on one device. When no device has any of the first three,
 the check is `down`: an empty list must not look like a healthy one.
 
+## Device windows
+
+A device window says that something about **one device** is known, so that it is not reported. It is separate from the [maintenance window](maintenance.md), which holds a
+whole host's messages. The commands run on the host that runs the check:
+
+```sh
+hermes devices open "Hall sensor" --covers offline --reason relocation --until-back --notes "moving to the attic"
+hermes devices open "Porch plug" --covers offline,bad-data --reason power --from 22:00 --for 3h
+hermes devices windows            # the open ones, with their numbers; --all: the closed ones too; --json
+hermes devices close "Hall sensor"   # or the number
+```
+
+On a `haos` host, run them from the SSH add-on, with the add-on's files as the home directory:
+
+```sh
+env HOME=/addon_configs/local_hermes /addons/hermes/hermes devices windows
+```
+
+A window is **timed** when it has an end (`--for 3h`, `--until 22:00`, `--until "2026-12-31 22:00"`), and can then also start later (`--from`). Without an end it is
+**open-ended**: it stays until it is closed, and a reminder is sent every week. Times are in the host's time zone and are shown in UTC.
+
+`--until-back` closes the window once the device has been away and then online for 30 minutes without a break, and says so in a message. It suits a device that is taken off
+and put back later. Leave it out for a device with a bad connection, which comes back many times.
+
+| `--covers` (one or more) | What is not reported |
+|---|---|
+| `offline` | the device is unavailable or silent |
+| `bad-data` | its readings are wrong: battery and silence are not judged, and its last report is not recorded |
+| `false-online` | it seems available when it is not: it does not count as online, and is no wake-up |
+| `low-battery` | its battery warnings |
+
+| `--reason` (one) | For |
+|---|---|
+| `maintenance` | work on the device or on something around it, changing batteries |
+| `malfunction` | the device does not work properly |
+| `relocation` | it is being moved to another place |
+| `battery` | a low or wrongly measured battery |
+| `power` | its mains power |
+| `signal` | its connection to the host or a relay |
+| `other` | anything else; needs `--notes` |
+
+Only what is covered is ignored: a device covered for `low-battery` still reports going offline. While a window is in force:
+
+- `/checks` counts the device as planned and not as online: `ct-devices up 12ms 7 of 8 devices online, 1 planned (1 critical)`.
+- `/notices` has a line for it, with its notes: `device Hall sensor planned: offline (relocation), until it is back: moving to the attic`. A critical device's line says that it
+  protects nothing meanwhile.
+- The history still records when the device went offline and came back.
+
+What is still wrong when a window ends is reported from then on. Closed windows are kept, so a gap in a device's history can be explained later.
+
+A new value for either table is one entry in `WindowCovers` or `WindowReasons` (`internal/probe/devicewindows.go`) and its line here. A value Hermes does not know holds
+nothing.
+
 ## What Hermes remembers
 
 Home Assistant writes every entity anew when it starts, so its own times then say that everything has just reported or has just gone. Hermes keeps its own record of each
@@ -89,4 +142,5 @@ hermes devices --json
 - A device that wakes up is noticed only if it joins the network and Home Assistant connects to it. Home Assistant retries an integration that failed to load at growing
   intervals, so that can take some minutes.
 - Zigbee2MQTT says that a device is unavailable only when its availability feature is on.
-- Known outages cannot be marked yet. That is the second part of #418.
+- An automation in Home Assistant that sends an alert of its own knows nothing of a device window.
+- Hermes does not record a reading a window calls bad; Home Assistant still does.

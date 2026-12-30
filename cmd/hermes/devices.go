@@ -37,8 +37,19 @@ func setUpDevices(w *probe.DeviceWatch, db *state.DB, notifier *notify.Engine, s
 
 // runDevices lists the smart home devices this host's devices checks watch, and when they went offline and came back (docs/devices.md).
 func runDevices(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "open":
+			return devicesOpen(args[1:], stdout, stderr)
+		case "close":
+			return devicesClose(args[1:], stdout, stderr)
+		case "windows":
+			return devicesWindows(args[1:], stdout, stderr)
+		}
+	}
 	fs := flag.NewFlagSet("devices", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, devicesUsage()) }
 	asJSON := fs.Bool("json", false, "print JSON")
 	limit := fs.Int("n", 20, "how many of the latest events to list (0: all)")
 	path := fs.String("state", defaultStatePath(), "the state database")
@@ -46,7 +57,7 @@ func runDevices(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 0 || *limit < 0 {
-		fmt.Fprintln(stderr, "usage: hermes devices [-n N] [--json] [--state FILE]")
+		fmt.Fprint(stderr, devicesUsage())
 		return 2
 	}
 	fail := func(err error) int {
@@ -78,7 +89,7 @@ func runDevices(args []string, stdout, stderr io.Writer) int {
 	if len(devices) == 0 {
 		fmt.Fprintln(stdout, "no devices are watched here yet")
 	}
-	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+	at := utcMinute
 	for _, d := range devices {
 		how := "online "
 		if !d.Online {

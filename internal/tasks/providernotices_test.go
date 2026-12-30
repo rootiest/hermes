@@ -26,6 +26,8 @@ type noticesNet struct {
 	broken  map[string]bool // whose reading of the feed fails
 	down    map[string]bool // who does not answer the other
 	refuse  bool            // the notifier takes nothing
+	mail    []notices.Entry
+	mailErr map[string]bool // whose reading of the mailbox fails
 	w       map[string]*noticesWatcher
 	page    map[string]string
 	pageErr error
@@ -48,7 +50,7 @@ func (n *noticesNet) say(entries ...string) {
 
 func newNoticesNet(t *testing.T) *noticesNet {
 	t.Helper()
-	n := &noticesNet{now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC), broken: map[string]bool{}, down: map[string]bool{}, w: map[string]*noticesWatcher{}, page: map[string]string{}}
+	n := &noticesNet{now: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC), broken: map[string]bool{}, down: map[string]bool{}, mailErr: map[string]bool{}, w: map[string]*noticesWatcher{}, page: map[string]string{}}
 	zone, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +68,12 @@ func newNoticesNet(t *testing.T) *noticesNet {
 					return nil, errors.New("it answered 503")
 				}
 				return []byte(n.feed), nil
+			},
+			Mail: func(context.Context, time.Time) (map[string][]notices.Entry, int, error) {
+				if n.mailErr[name] {
+					return nil, 0, errors.New("the mail server answered 401")
+				}
+				return map[string][]notices.Entry{"acme": n.mail}, 0, nil
 			},
 			Ask: func(ctx context.Context, h string) (*NoticesState, error) {
 				if n.down[h] {
@@ -276,5 +284,100 @@ func TestCurrentNotice(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %q, want %q", host, got, want)
 		}
+	}
+}
+
+func mailed(id, title, text, at string) notices.Entry {
+	when, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		panic(err)
+	}
+	return notices.Entry{ID: "mail:" + id, Title: title, Text: text, Updated: when, Mail: true}
+}
+
+// An email tells of the work first; the feed's entry when it starts is the same work, and its end is told.
+func TestProviderNoticesMailThenFeed(t *testing.T) {
+	n := newNoticesNet(t)
+	old := entry("0", "Maintenance Here", "Long ago.", "2026-11-01T00:00:00Z")
+	n.say(old)
+	n.mail = []notices.Entry{mailed("a", "Here Update: December 31 Maintenance", "Beginning at 7:00 AM ET on Thursday, December 31. All nodes are now back online.", at)}
+	a, b := n.run(t)
+	want(t, "the email", a, "notice | Acme maintenance: ATLAS")
+	want(t, "the email, second", b)
+	if !strings.Contains(n.w["first"].body, "Starts Thu 31 Dec 07:00 EST") {
+		t.Errorf("body: %s", n.w["first"].body)
+	}
+	a, b = n.run(t)
+	want(t, "again", append(a, b...))
+
+	n.now = time.Date(2026, 12, 31, 12, 30, 0, 0, time.UTC)
+	const text = "The following will go offline for maintenance shortly."
+	n.say(old, entry("1", "Here Electrical Maintenance", text, "2026-12-31T12:26:00Z"))
+	a, b = n.run(t)
+	want(t, "the feed has it", append(a, b...))
+	a, b = n.run(t)
+	want(t, "the feed has it still", append(a, b...))
+	n.say(old, entry("1", "Here Electrical Maintenance", text+" UPDATE: Maintenance is now fully completed.", "2026-12-31T12:26:00Z"))
+	a, b = n.run(t)
+	want(t, "over", a, "notice | Acme maintenance finished: ATLAS")
+	want(t, "over, second", b)
+	if len(n.page) != 0 {
+		t.Errorf("still on the page: %v", n.page)
+	}
+	a, b = n.run(t)
+	want(t, "after", append(a, b...))
+
+	// the next day's work is not the same
+	n.mail = append(n.mail, mailed("b", "Here Update: January 1 Maintenance", "Beginning at 7:00 AM ET on Friday, January 1.", "2026-12-31T20:00:00Z"))
+	a, _ = n.run(t)
+	want(t, "the next day", a, "notice | Acme maintenance: ATLAS")
+}
+
+func TestProviderNoticesFeedThenMail(t *testing.T) {
+	n := newNoticesNet(t)
+	n.say(entry("1", "Maintenance Here, from 18:00 CET", "Each server is restarted.", at))
+	a, _ := n.run(t)
+	want(t, "the feed", a, "notice | Acme maintenance: ATLAS")
+	n.mail = []notices.Entry{mailed("a", "Urgent maintenance today", "Beginning 6PM CET.", "2026-12-30T12:10:00Z")}
+	a, b := n.run(t)
+	want(t, "the email about it", append(a, b...))
+	n.mail = append(n.mail, mailed("b", "Maintenance moved", "It will start at 9PM CET.", "2026-12-30T12:20:00Z"))
+	a, _ = n.run(t)
+	want(t, "another time", a, "notice | Acme maintenance changed: ATLAS")
+
+	// both at once: one message
+	n = newNoticesNet(t)
+	n.say(entry("1", "Maintenance Here, from 18:00 CET", "Each server is restarted.", at))
+	n.mail = []notices.Entry{mailed("a", "Urgent maintenance today", "Beginning 6PM CET.", at)}
+	a, b = n.run(t)
+	want(t, "both at once", append(a, b...), "notice | Acme maintenance: ATLAS")
+	a, b = n.run(t)
+	want(t, "both, again", append(a, b...))
+}
+
+func TestProviderNoticesMailbox(t *testing.T) {
+	n := newNoticesNet(t)
+	n.say(entry("0", "Maintenance There", "Over.", at))
+	n.mail = []notices.Entry{mailed("a", "Maintenance Here", "Beginning at 7:00 AM ET on December 31.", at)}
+	n.mailErr["first"] = true
+	a, b := n.run(t)
+	want(t, "first cannot read it", a)
+	want(t, "the second stands in", b, "notice | Acme maintenance: ATLAS")
+	if p := n.w["first"].t.Problems(bg); len(p) != 0 {
+		t.Errorf("a problem at once: %q", p)
+	}
+	n.now = n.now.Add(25 * time.Hour)
+	n.run(t)
+	if p := n.w["first"].t.Problems(bg); len(p) != 1 || !strings.Contains(p[0], "mailbox") || !strings.Contains(p[0], "401") {
+		t.Errorf("problems after a day: %q", p)
+	}
+	if p := n.w["second"].t.Problems(bg); len(p) != 0 {
+		t.Errorf("the second's: %q", p)
+	}
+	n.mailErr["first"] = false
+	a, b = n.run(t)
+	want(t, "read again", append(a, b...))
+	if p := n.w["first"].t.Problems(bg); len(p) != 0 {
+		t.Errorf("problems once read: %q", p)
 	}
 }

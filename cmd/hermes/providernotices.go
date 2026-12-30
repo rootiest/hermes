@@ -84,6 +84,20 @@ func newProviderNotices(m *manifest.Manifest, self string, on func() bool, readO
 	t.Fetch = func(ctx context.Context, provider string) ([]byte, error) {
 		return fetchFeed(ctx, feeds, n.Providers[provider].Feed)
 	}
+	if b := n.Mailbox; b != nil {
+		t.Mail = func(ctx context.Context, since time.Time) (map[string][]notices.Entry, int, error) {
+			home, _ := os.UserHomeDir()
+			secrets, err := loadHostSecrets("", m.Hosts[self], home)
+			if err != nil {
+				return nil, 0, err
+			}
+			password, err := statusSecret(secrets, b.Secret)
+			if err != nil {
+				return nil, 0, err
+			}
+			return readProviderMail(ctx, feeds, n, password, since)
+		}
+	}
 	t.Ask = func(ctx context.Context, h string) (*tasks.NoticesState, error) {
 		return askProviderNotices(ctx, peers, peerBase(m.Hosts[h]))
 	}
@@ -156,6 +170,22 @@ func providerNoticer(m *manifest.Manifest, self string) (statuspage.Noticer, err
 		return nil, errors.New("this host has neither the status page token nor a host key to ask a host running the page")
 	}
 	return &statuspage.Relay{Hosts: statusHostsOf(m), Sign: hostSigner(k, self)}, nil
+}
+
+// readProviderMail reads the emails the providers sent to the manifest's mailbox.
+func readProviderMail(ctx context.Context, client *http.Client, n *manifest.ProviderNotices, password string, since time.Time) (map[string][]notices.Entry, int, error) {
+	senders, domains := map[string][]string{}, []string{}
+	for id, p := range n.Providers {
+		senders[id] = p.MailFrom
+		domains = append(domains, p.MailFrom...)
+	}
+	slices.Sort(domains)
+	ms, err := notices.Mailbox{URL: n.Mailbox.URL, User: n.Mailbox.User, Password: password, Client: client}.Read(ctx, slices.Compact(domains), since)
+	if err != nil {
+		return nil, 0, err
+	}
+	by, doubtful := notices.FromMail(ms, n.Mailbox.Server, senders)
+	return by, doubtful, nil
 }
 
 func fetchFeed(ctx context.Context, client *http.Client, url string) ([]byte, error) {

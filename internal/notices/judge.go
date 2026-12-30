@@ -48,7 +48,9 @@ type Notice struct {
 	// Unsure is why it is taken to touch them when it names no machine of ours.
 	Unsure     string
 	Start, End time.Time // zero: not found in the text
+	Day        time.Time // of an email that names no time: noon UTC of the day it names
 	Finished   bool
+	Mail       bool
 	// Marks are what makes it worth telling again when one is added: the times it names, the updates that change the plan and the hosts.
 	Marks []string
 }
@@ -76,15 +78,18 @@ func Judge(p Provider, hosts []Host, entries []Entry) []Notice {
 			continue
 		}
 		at[key] = len(out)
-		out = append(out, Notice{Provider: p.ID, IDs: []string{e.ID}, Title: e.Title, Link: e.Link, Text: e.Text, Updates: e.Updates, Updated: e.Updated})
+		out = append(out, Notice{Provider: p.ID, IDs: []string{e.ID}, Title: e.Title, Link: e.Link, Text: e.Text, Updates: e.Updates, Updated: e.Updated, Mail: e.Mail})
 	}
 	kept := out[:0]
 	for _, n := range out {
 		all := strings.Join(append([]string{n.Title, n.Text}, n.Updates...), "\n")
-		if n.Hosts, n.Unsure = touched(p, hosts, all); len(n.Hosts) == 0 {
+		if n.Hosts, n.Unsure = touched(p, hosts, n.Title, all); len(n.Hosts) == 0 {
 			continue
 		}
 		n.Start, n.End = window(n.Title+"\n"+n.Text, n.Updated)
+		if n.Mail && n.Start.IsZero() {
+			n.Day = day(n.Title+"\n"+n.Text, n.Updated)
+		}
 		n.Finished = finished(n)
 		n.Marks = marks(n)
 		kept = append(kept, n)
@@ -93,8 +98,9 @@ func Judge(p Provider, hosts []Host, entries []Entry) []Notice {
 }
 
 // touched is which hosts a text can be about. A host whose node is known is matched by it when the text names any; otherwise by its location when the text names
-// any; and a text that names neither is about every host at the provider. Where it is not certain, a notice too many is better than one missed.
-func touched(p Provider, hosts []Host, text string) (names []string, unsure string) {
+// any; and a text that names neither is about every host at the provider. A location in the title counts alone: the text of RackNerd's notices about one place
+// offers the others to move to. Where it is not certain, a notice too many is better than one missed.
+func touched(p Provider, hosts []Host, title, text string) (names []string, unsure string) {
 	nodes := map[string]bool{}
 	if p.Node != nil {
 		for _, n := range p.Node.FindAllString(text, -1) {
@@ -102,9 +108,14 @@ func touched(p Provider, hosts []Host, text string) (names []string, unsure stri
 		}
 	}
 	places := map[string]bool{}
-	for l, re := range p.Locations {
-		if re.MatchString(text) {
-			places[l] = true
+	for _, s := range []string{title, text} {
+		for l, re := range p.Locations {
+			if re.MatchString(s) {
+				places[l] = true
+			}
+		}
+		if len(places) > 0 {
+			break
 		}
 	}
 	for _, h := range hosts {
@@ -142,6 +153,7 @@ var (
 // filedDoneRE is Contabo's name for what is over ("Finished Maintenances: UK 1 Data Center").
 var (
 	filedDoneRE = regexp.MustCompile(`(?i)^finished\b`)
+	mailDoneRE  = regexp.MustCompile(`(?i)\b(?:completed?|finished|resolved|concluded)\b`)
 	emergencyRE = regexp.MustCompile(`(?i)\bemergency\b`)
 )
 
@@ -157,6 +169,9 @@ func saysDone(update string) bool {
 // finished says whether the work is over: the feed files it so, or the last update that says anything about its course says so. An update that ends one part and
 // moves the rest is no end.
 func finished(n Notice) bool {
+	if n.Mail {
+		return mailDoneRE.MatchString(n.Title) // its text tells of the work that is over and the work to come in one breath
+	}
 	if filedDoneRE.MatchString(n.Title) {
 		return true
 	}
@@ -191,10 +206,49 @@ func marks(n Notice) []string {
 	return slices.Sorted(maps.Keys(set))
 }
 
+// Ref is when the work is, as far as the notice says: its start, else the day it names, else when it was written.
+func (n Notice) Ref() time.Time {
+	switch {
+	case !n.Start.IsZero():
+		return n.Start
+	case !n.Day.IsZero():
+		return n.Day
+	}
+	return n.Updated
+}
+
+// day is the day a text names, at noon UTC; zero: none.
+func day(text string, written time.Time) time.Time {
+	m := dateRE.FindStringSubmatch(text)
+	if m == nil {
+		return time.Time{}
+	}
+	name, d := m[1], m[2]
+	if name == "" {
+		name, d = m[4], m[3]
+	}
+	t, err := time.Parse("January 2", name+" "+d)
+	if err != nil {
+		return time.Time{}
+	}
+	y := written.Year()
+	if m[5] != "" {
+		fmt.Sscan(m[5], &y)
+	}
+	t = time.Date(y, t.Month(), t.Day(), 12, 0, 0, 0, time.UTC)
+	if m[5] == "" && written.Sub(t) > 180*24*time.Hour {
+		t = t.AddDate(1, 0, 0) // written in December about January
+	}
+	return t
+}
+
+// Emergency says whether the title calls it one.
+func (n Notice) Emergency() bool { return emergencyRE.MatchString(n.Title) }
+
 // Until is when a notice nobody closes stops counting as current.
 func (n Notice) Until() time.Time {
 	last := n.Updated
-	for _, t := range []time.Time{n.Start, n.End} {
+	for _, t := range []time.Time{n.Start, n.End, n.Day} {
 		if t.After(last) {
 			last = t
 		}
@@ -217,12 +271,12 @@ func (n Notice) Urgent(now time.Time) bool {
 	}
 	// "shortly" says nothing about now when the notice also gives a start that is far off
 	return n.Start.IsZero() && urgentRE.MatchString(strings.Join(append([]string{n.Title, n.Text}, n.Updates...), "\n")) ||
-		emergencyRE.MatchString(n.Title)
+		n.Emergency()
 }
 
 const (
 	monthNames = `January|February|March|April|May|June|July|August|September|October|November|December`
-	clock      = `(\d{1,2}):(\d\d)(?: ?([AaPp][Mm]))?`
+	clock      = `(\d{1,2})(?::(\d\d))?(?: ?([AaPp][Mm])\b)?`
 	zoneNames  = `UTC|GMT|CEST|CET|Pacific(?: Time)?|P[SD]?T|Eastern(?: Time)?|E[SD]?T|Central(?: Time)?|C[SD]?T`
 )
 
@@ -260,7 +314,16 @@ func zone(name string) *time.Location {
 // window finds when the work is: the first clock time with a zone, on the first date the text names, else on the day it was written. What it cannot read it leaves
 // out; the message carries the text itself anyway.
 func window(text string, written time.Time) (start, end time.Time) {
-	for _, m := range windowRE.FindAllStringSubmatch(text, -1) {
+	for _, at := range windowRE.FindAllStringSubmatchIndex(text, -1) {
+		m := make([]string, len(at)/2)
+		for i := range m {
+			if at[2*i] >= 0 {
+				m[i] = text[at[2*i]:at[2*i+1]]
+			}
+		}
+		if m[2] == "" && m[3] == "" && m[7] == "" {
+			continue // a bare number is no time
+		}
 		z := m[4]
 		if z == "" {
 			z = m[8]
@@ -270,7 +333,7 @@ func window(text string, written time.Time) (start, end time.Time) {
 			continue
 		}
 		y, mo, d := written.In(loc).Date()
-		if dm := dateRE.FindStringSubmatch(text); dm != nil {
+		if dm := nearestDate(text, at[0], at[1]); dm != nil {
 			name, day := dm[1], dm[2]
 			if name == "" {
 				name, day = dm[4], dm[3]
@@ -285,6 +348,8 @@ func window(text string, written time.Time) (start, end time.Time) {
 			} else if t := time.Date(y, mo, d, 0, 0, 0, 0, loc); written.Sub(t) > 180*24*time.Hour {
 				y++ // written in December about January
 			}
+		} else if tomorrowRE.MatchString(text[max(0, at[0]-40):min(len(text), at[1]+40)]) {
+			d++
 		}
 		h, mi, ok := hour(m[1], m[2], m[3], m[7])
 		if !ok {
@@ -302,6 +367,27 @@ func window(text string, written time.Time) (start, end time.Time) {
 		return start, end
 	}
 	return start, end
+}
+
+var tomorrowRE = regexp.MustCompile(`(?i)\btomorrow\b`)
+
+// nearestDate is the date written nearest to a clock time: a text about work that moves from day to day names several.
+func nearestDate(text string, from, to int) []string {
+	var best []string
+	least := -1
+	for _, at := range dateRE.FindAllStringSubmatchIndex(text, -1) {
+		far := max(from-at[1], at[0]-to, 0)
+		if least >= 0 && far >= least {
+			continue
+		}
+		least, best = far, make([]string, len(at)/2)
+		for i := range best {
+			if at[2*i] >= 0 {
+				best[i] = text[at[2*i]:at[2*i+1]]
+			}
+		}
+	}
+	return best
 }
 
 // hour reads a clock time. "11:00 to 11:30 PM" gives the half of the day once: other is the second time's.

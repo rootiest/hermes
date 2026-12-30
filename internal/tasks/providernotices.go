@@ -26,6 +26,12 @@ const (
 	noticesUnreadable = 24 * time.Hour
 	// noticesKept is how long a notice that is over is remembered.
 	noticesKept = 60 * 24 * time.Hour
+	// noticesSame is how far apart an email and an entry of the feed may put the same work: less than from one day's work to the next.
+	noticesSame = 12 * time.Hour
+	// noticesMoved is how far another start has to be from the one told to be worth telling.
+	noticesMoved = time.Hour
+	// noticesMail is how far back the mailbox is read.
+	noticesMail = 30 * 24 * time.Hour
 	// noticesText is how much of a notice's own words a message carries.
 	noticesText = 900
 	// noticesPage is how much the status page is given before the link: its messages end at 500 characters.
@@ -36,6 +42,7 @@ const (
 type NoticesState struct {
 	Sending bool                  `json:"sending"` // the task is on: this watcher tells the owner
 	Feeds   map[string]FeedHealth `json:"feeds"`
+	Mailbox FeedHealth            `json:"mailbox,omitzero"` // reading the mailbox the providers' emails go to
 	Told    []ToldNotice          `json:"told"`
 }
 
@@ -55,8 +62,10 @@ type ToldNotice struct {
 	Hosts    []string  `json:"hosts"`
 	Marks    []string  `json:"marks"`
 	Finished bool      `json:"finished,omitempty"`
-	Until    time.Time `json:"until"` // when it stops counting as current if nobody closes it
-	At       time.Time `json:"at"`    // when the owner was last told
+	Until    time.Time `json:"until"`          // when it stops counting as current if nobody closes it
+	At       time.Time `json:"at"`             // when the owner was last told
+	Ref      time.Time `json:"ref,omitzero"`   // when the work is, as far as was told
+	Mail     bool      `json:"mail,omitempty"` // told from an email, and no entry of the feed joined to it yet
 	PageID   string    `json:"page_id,omitempty"`
 }
 
@@ -97,8 +106,10 @@ type ProviderNotices struct {
 	State     *state.DB
 	Now       func() time.Time
 	Fetch     func(ctx context.Context, provider string) ([]byte, error)
-	Ask       func(ctx context.Context, host string) (*NoticesState, error)
-	Send      func(ctx context.Context, severity, title, body, link string) error
+	// Mail reads the providers' emails since then, by provider, and counts those not proven to be from the provider they name; nil: there is no mailbox.
+	Mail func(ctx context.Context, since time.Time) (by map[string][]notices.Entry, doubtful int, err error)
+	Ask  func(ctx context.Context, host string) (*NoticesState, error)
+	Send func(ctx context.Context, severity, title, body, link string) error
 	// Post puts a notice on the status page until it ends and gives its id; Withdraw takes one off. The message has gone out by then, so a page that cannot be
 	// reached is logged and no more.
 	Post     func(ctx context.Context, text string, until time.Time) (id string, err error)
@@ -172,34 +183,22 @@ func (t *ProviderNotices) Plan(ctx context.Context) (Plan, error) {
 	t.pending = nil
 	var items []Item
 	var note []string
-	for _, p := range t.Providers {
-		entries, err := t.read(ctx, p.ID)
-		if ctx.Err() != nil {
-			return Plan{}, ctx.Err()
-		}
-		fh := st.Feeds[p.ID]
-		if err != nil {
-			if fh.FailingSince.IsZero() {
-				fh.FailingSince = now
-			}
-			fh.Error = cut(err.Error(), 200)
-			st.Feeds[p.ID] = fh
-			note = append(note, fmt.Sprintf("%s's feed could not be read: %s", p.Name, fh.Error))
-			continue
-		}
-		st.Feeds[p.ID] = FeedHealth{LastOK: now}
-		var tells string
+	judge := func(p notices.Provider, entries []notices.Entry, health func(*NoticesState) FeedHealth) (current int, tells string) {
 		for _, h := range t.Before {
-			if o := peers[h]; o != nil && o.Sending && now.Sub(o.Feeds[p.ID].LastOK) < noticesFresh {
+			if o := peers[h]; o != nil && o.Sending && now.Sub(health(o).LastOK) < noticesFresh {
 				tells = h
 				break
 			}
 		}
-		found := notices.Judge(p, t.Hosts[p.ID], entries)
-		current := 0
-		for _, n := range found {
+		for _, n := range notices.Judge(p, t.Hosts[p.ID], entries) {
 			if n.Current(now) {
 				current++
+			}
+			if tells == "" && st.index(n) < 0 {
+				if slices.ContainsFunc(t.pending, func(w pendingNotice) bool { return told(w.notice, now).describes(n) }) {
+					continue // this run tells of it already; the next one joins them
+				}
+				st.join(n)
 			}
 			if i := st.index(n); i >= 0 && n.Until().After(st.Told[i].Until) {
 				st.Told[i].Until = n.Until() // an update that changes nothing still says the work goes on
@@ -212,10 +211,45 @@ func (t *ProviderNotices) Plan(ctx context.Context) (Plan, error) {
 				items = append(items, Item{Kind: "provider-notice", ID: p.ID + "/" + n.IDs[0], Reason: w.severity + ": " + w.title})
 			}
 		}
+		return current, tells
+	}
+	say := func(what string, current int, tells string) {
+		s := fmt.Sprintf("%s: %d current", what, current)
 		if tells != "" {
-			note = append(note, fmt.Sprintf("%s: %d current, told by %s", p.Name, current, tells))
-		} else {
-			note = append(note, fmt.Sprintf("%s: %d current", p.Name, current))
+			s += ", told by " + tells
+		}
+		note = append(note, s)
+	}
+	for _, p := range t.Providers {
+		entries, err := t.read(ctx, p.ID)
+		if ctx.Err() != nil {
+			return Plan{}, ctx.Err()
+		}
+		st.Feeds[p.ID] = st.Feeds[p.ID].after(err, now)
+		if err != nil {
+			note = append(note, fmt.Sprintf("%s's feed could not be read: %s", p.Name, st.Feeds[p.ID].Error))
+			continue
+		}
+		current, tells := judge(p, entries, func(o *NoticesState) FeedHealth { return o.Feeds[p.ID] })
+		say(p.Name, current, tells)
+	}
+	if t.Mail != nil {
+		by, doubtful, err := t.Mail(ctx, now.Add(-noticesMail))
+		if ctx.Err() != nil {
+			return Plan{}, ctx.Err()
+		}
+		st.Mailbox = st.Mailbox.after(err, now)
+		if err != nil {
+			note = append(note, "the mailbox could not be read: "+st.Mailbox.Error)
+		}
+		for _, p := range t.Providers {
+			if len(by[p.ID]) > 0 {
+				current, tells := judge(p, by[p.ID], func(o *NoticesState) FeedHealth { return o.Mailbox })
+				say(p.Name+" by email", current, tells)
+			}
+		}
+		if doubtful > 0 {
+			note = append(note, fmt.Sprintf("%d email(s) left out: not proven to be from the provider they name", doubtful))
 		}
 	}
 	if !t.ReadOnly {
@@ -224,6 +258,49 @@ func (t *ProviderNotices) Plan(ctx context.Context) (Plan, error) {
 		}
 	}
 	return Plan{Items: items, Note: strings.Join(note, "; ")}, nil
+}
+
+// after is how reading goes once it has been tried again.
+func (f FeedHealth) after(err error, now time.Time) FeedHealth {
+	if err == nil {
+		return FeedHealth{LastOK: now}
+	}
+	if f.FailingSince.IsZero() {
+		f.FailingSince = now
+	}
+	f.Error = cut(err.Error(), 200)
+	return f
+}
+
+// told is a notice as it is noted once its message is out.
+func told(n notices.Notice, at time.Time) ToldNotice {
+	return ToldNotice{Provider: n.Provider, IDs: n.IDs, Title: n.Title, Link: n.Link, Hosts: n.Hosts, Marks: n.Marks, Finished: n.Finished,
+		Until: n.Until(), At: at, Ref: n.Ref(), Mail: n.Mail}
+}
+
+// describes says whether a notice from the other source, the feed for an email and an email for the feed, is about the same work: the same provider, a server of
+// ours in common, and about the same time.
+func (t ToldNotice) describes(n notices.Notice) bool {
+	return t.Provider == n.Provider && t.Mail != n.Mail && !t.Ref.IsZero() && t.Ref.Sub(n.Ref()).Abs() <= noticesSame && shares(t.Hosts, n.Hosts)
+}
+
+// join takes a notice for the work an earlier one from the other source told of. What it adds to that is not news, unless the work is over, moved by more than an
+// hour or touches another server of ours: that is left for weigh to tell.
+func (st *NoticesState) join(n notices.Notice) {
+	i := slices.IndexFunc(st.Told, func(o ToldNotice) bool { return !o.Finished && o.describes(n) })
+	if i < 0 {
+		return
+	}
+	o := &st.Told[i]
+	o.IDs = union(o.IDs, n.IDs)
+	o.Mail = false // the feed has it too
+	if o.Link == "" {
+		o.Link = n.Link
+	}
+	moved := !n.Start.IsZero() && n.Start.Sub(o.Ref).Abs() > noticesMoved
+	if !moved && !slices.ContainsFunc(n.Hosts, func(h string) bool { return !slices.Contains(o.Hosts, h) }) {
+		o.Marks = union(o.Marks, n.Marks)
+	}
 }
 
 func (t *ProviderNotices) read(ctx context.Context, provider string) ([]notices.Entry, error) {
@@ -249,6 +326,10 @@ func (st *NoticesState) adopt(o ToldNotice) {
 	mine := st.Told[i]
 	if !o.At.Before(mine.At) {
 		mine, o = o, mine
+	}
+	mine.Mail = mine.Mail && o.Mail
+	if mine.Link == "" {
+		mine.Link = o.Link
 	}
 	mine.IDs, mine.Marks = union(mine.IDs, o.IDs), union(mine.Marks, o.Marks)
 	st.Told[i] = mine
@@ -352,8 +433,8 @@ func (t *ProviderNotices) Apply(ctx context.Context, p Plan) ([]Outcome, error) 
 			out[i] = Outcome{State: state.ItemFailed, Err: err.Error()}
 			continue
 		}
-		told := ToldNotice{Provider: n.Provider, IDs: n.IDs, Title: n.Title, Link: n.Link, Hosts: n.Hosts, Marks: n.Marks, Finished: n.Finished,
-			Until: n.Until(), At: t.now(), PageID: w.pageID}
+		told := told(n, t.now())
+		told.PageID = w.pageID
 		st.adopt(told)
 		if err := t.save(ctx, st); err != nil { // before the page: a message must not go out twice because a page was slow
 			return nil, fmt.Errorf("the message went out, but that could not be noted: %w", err)
@@ -402,6 +483,10 @@ func (t *ProviderNotices) Problems(ctx context.Context) []string {
 		return []string{"provider-notices: " + err.Error()}
 	}
 	var out []string
+	if f := st.Mailbox; t.Mail != nil && !f.FailingSince.IsZero() && t.now().Sub(f.FailingSince) > noticesUnreadable {
+		out = append(out, fmt.Sprintf("provider-notices: the mailbox for the providers' emails has been unreadable since %s UTC, so what they announce by email is not told: %s",
+			f.FailingSince.UTC().Format("2006-01-02 15:04"), f.Error))
+	}
 	for _, p := range t.Providers {
 		if f := st.Feeds[p.ID]; !f.FailingSince.IsZero() && t.now().Sub(f.FailingSince) > noticesUnreadable {
 			out = append(out, fmt.Sprintf("provider-notices: %s's maintenance feed has been unreadable since %s UTC, so its maintenance is not announced: %s",

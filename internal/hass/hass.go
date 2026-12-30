@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package hass is a small client for Home Assistant's WebSocket API (/api/websocket): it signs in with a long-lived access token and sends the
-// few commands Hermes needs (the Repairs list, and ignoring an issue). It is for short exchanges: connect, send a command or two, close.
+// few commands Hermes needs (the Repairs list and ignoring an issue, the Bluetooth integration's state, the labelled devices). It is for short exchanges: connect, send a command or two, close.
 package hass
 
 import (
@@ -79,7 +79,7 @@ func ReadToken(path string) (string, error) {
 type Session struct {
 	conn *wsframe.Conn
 	id   int
-	// events, when set, collects the events of this session's own commands, by command id (Bluetooth)
+	// events, when set, collects the events of this session's own commands, by command id (Bluetooth, render)
 	events map[int][]json.RawMessage
 }
 

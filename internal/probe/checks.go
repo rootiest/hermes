@@ -37,6 +37,8 @@ type Env struct {
 	MatterNodes func(ctx context.Context, port string) (int, error)
 	// Bluetooth asks the Home Assistant at a check's target about its Bluetooth integration, and says how long the answer took.
 	Bluetooth func(ctx context.Context, target string) (hass.Bluetooth, time.Duration, error)
+	// Devices watches the devices labelled in Home Assistant; it keeps what it knows between runs.
+	Devices *DeviceWatch
 }
 
 // HAOSEnv is the environment of a Home Assistant OS host, which gives Hermes no Docker: net/http, and the Matter server's API for its nodes.
@@ -53,7 +55,8 @@ var dockerCheckTimeout = 15 * time.Second
 // DefaultEnv uses the docker CLI and net/http. home is where Hermes keeps its Home Assistant token.
 func DefaultEnv(home string) Env {
 	return Env{
-		Bluetooth: askBluetooth(home),
+		Bluetooth: askHome(home, (*hass.Session).Bluetooth),
+		Devices:   NewDeviceWatch(home),
 		Docker: func(ctx context.Context, args ...string) (string, error) {
 			ctx, cancel := context.WithTimeout(ctx, dockerCheckTimeout)
 			defer cancel()
@@ -100,7 +103,7 @@ func sortedChecks(m map[string]manifest.Check) []string {
 }
 
 // RunChecks runs the checks and returns the lines of /checks: "<id> up <n>ms <detail>", "<id> down <why>", or "<id> unknown <why>" when
-// what would know could not be asked (bluetooth). <n>ms is how long the
+// what would know could not be asked (bluetooth, devices). <n>ms is how long the
 // component took to answer (rounded up, at least 1), which the status page charts as its response time.
 func RunChecks(ctx context.Context, specs []CheckSpec, env Env) []string {
 	var out []string
@@ -116,6 +119,8 @@ func RunChecks(ctx context.Context, specs []CheckSpec, env Env) []string {
 			out = append(out, checkMQTT(ctx, s))
 		case manifest.CheckBluetooth:
 			out = append(out, checkBluetooth(ctx, env, s))
+		case manifest.CheckDevices:
+			out = append(out, env.Devices.Check(ctx, s))
 		default:
 			out = append(out, fmt.Sprintf("%s down unknown check kind %s", s.ID, s.Kind))
 		}

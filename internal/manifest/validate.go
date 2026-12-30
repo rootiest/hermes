@@ -176,18 +176,18 @@ func (m *Manifest) Validate() error {
 				if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
 					add(cw+".target", "mqtt needs host:port, got %q", c.Target)
 				}
-			case CheckBluetooth:
+			case CheckBluetooth, CheckDevices:
 				u, err := url.Parse(c.Target)
 				switch {
 				case h.Platform == PlatformHAOS:
 					if c.Target != TargetSupervisor {
-						add(cw+".target", "bluetooth on a %s host needs the target %s, got %q", PlatformHAOS, TargetSupervisor, c.Target)
+						add(cw+".target", "%s on a %s host needs the target %s, got %q", c.Kind, PlatformHAOS, TargetSupervisor, c.Target)
 					}
 				case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "":
-					add(cw+".target", "bluetooth needs Home Assistant's base http(s) URL, without a path or credentials")
+					add(cw+".target", "%s needs Home Assistant's base http(s) URL, without a path or credentials", c.Kind)
 				}
 			default:
-				add(cw+".kind", "must be z2m, otbr, matter, mqtt or bluetooth, got %q", c.Kind)
+				add(cw+".kind", "must be z2m, otbr, matter, mqtt, bluetooth or devices, got %q", c.Kind)
 			}
 		}
 		for _, jn := range sortedKeys(h.Jobs) {

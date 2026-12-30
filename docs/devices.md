@@ -1,0 +1,92 @@
+# Smart home devices
+
+The other checks watch what a smart home runs on. The `devices` check watches the devices behind it, through Home Assistant: which are offline, silent or low on
+battery, and which have woken up. Issue #418.
+
+```yaml
+hosts:
+  hestia:
+    checks:
+      ma-devices: {kind: devices, target: "http://127.0.0.1:8123"}   # Home Assistant's base URL; "supervisor" on a haos host
+```
+
+It signs in as the `bluetooth` check does ([manifest.md](manifest.md)): with the token in `~/.config/hermes/ha-token`, or the add-on's own on a `haos` host. It only
+reads. It runs every minute.
+
+## Choosing the devices
+
+Only devices with a label are watched. Create the labels in Home Assistant (Settings, Areas, labels & zones) with exactly these names, and put them on the **device**, not
+on its entities. The manifest does not change when a device is added.
+
+| Label | Meaning |
+|---|---|
+| `fleet-watch` | it should be online; a problem is a notice |
+| `fleet-critical` | it should be online; when it is offline the check is `down`, so the status page alerts |
+| `fleet-wake` | it is normally off; that it comes online is the event |
+| `fleet-silent-6h`, `fleet-silent-2d`, ... | beside one of the first two: it is also a problem when it reports nothing for that long (1 to 999 `h` or `d`) |
+
+Hermes goes by the label's id, which Home Assistant makes from the first name (`fleet_watch`) and keeps when the label is renamed.
+
+Phones, watches and trackers should have no label: this check is about devices, not about where people are.
+
+## What is reported
+
+| What | When |
+|---|---|
+| **Offline** | none of the device's entities has a state and at least one is `unavailable`, for 30 minutes. Buttons, events, scenes, updates and the like do not count, unless the device has nothing else |
+| **Silent** | it is online but has reported nothing for longer than its `fleet-silent-...` label says. Give that label only to devices that report on their own schedule, such as a thermometer: a button or a door contact can be quiet for days |
+| **Low battery** | a battery level under 20%, or a `battery` binary sensor that is on |
+| **Woke up** | a `fleet-wake` device came online |
+
+When a device is offline because its whole integration is not loaded, the integration is reported once, with the names of its devices.
+
+**On `/checks`** there is one line, with counts only. `fleet-wake` devices are not counted:
+
+```
+ma-devices up 12ms 23 of 25 devices online
+ct-devices down 1 critical device offline, 7 of 8 devices online
+ct-devices unknown Home Assistant is not answering
+```
+
+**On `/notices`** each problem has a line with the device's name:
+
+```
+device Porch plug offline since 2026-12-01 06:05 UTC
+device Hall sensor silent since 2026-12-01 00:00 UTC
+device Desk button has a low battery (it says so itself, at 57%)
+device Old TV awake since 2026-12-03 02:10 UTC
+integration smartthings is not loaded (setup_retry), offline with it: Dryer, Fridge
+label fleet_wach is not one Hermes knows
+```
+
+A wake-up is also **sent as a message** (severity `notice`), once. The notice stays while the device is on and for a day after. A dropout shorter than 30 minutes, such as
+a restart for an update, does not make it a second wake-up. A device that is on when it is first seen has not woken up.
+
+Mistakes in the labels are notices too: a label on no device, one Hermes does not know, two of the first three on one device. When no device has any of the first three,
+the check is `down`: an empty list must not look like a healthy one.
+
+## What Hermes remembers
+
+Home Assistant writes every entity anew when it starts, so its own times then say that everything has just reported or has just gone. Hermes keeps its own record of each
+device in its state database: online or offline since when, and when it last reported.
+
+- For 5 minutes after Home Assistant has started nothing is judged: the check is `unknown` and the status page keeps the last state. A report from that time does not end a
+  silence.
+- Reloading one integration also writes its entities anew. Hermes cannot tell that from a real report, so a silent device then counts as heard.
+- "Offline since" can be no older than the first time Hermes looked.
+- A device that loses its label is forgotten. Its events stay.
+
+Every time a device went offline (for longer than the 30 minutes) or came back is kept, with no time limit. On the host that runs the check:
+
+```sh
+hermes devices            # each device and since when, and the 20 latest events
+hermes devices -n 0       # every event
+hermes devices --json
+```
+
+## Limits
+
+- A device that wakes up is noticed only if it joins the network and Home Assistant connects to it. Home Assistant retries an integration that failed to load at growing
+  intervals, so that can take some minutes.
+- Zigbee2MQTT says that a device is unavailable only when its availability feature is on.
+- Known outages cannot be marked yet. That is the second part of #418.

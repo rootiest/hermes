@@ -18,8 +18,18 @@ func TestProviderNoticesValidation(t *testing.T) {
 		return "provider_notices: {hosts: " + hosts + ", time_zone: America/New_York, providers: {acme: {" + provider + "}}}\n"
 	}
 	const acme = `name: Acme, feed: "https://x.example/atom", match: "(?i)maintenance", ignore: website, node: '[A-Z]+\d+KVM', locations: {east: Ashburn}`
+	const box = "mailbox: {url: 'https://mail.example', user: hermes, secret: box, server: mx.example}, "
+	mail := func(box, from string) string {
+		return strings.Replace(section("[a]", acme+", mail_from: ["+from+"]"), "time_zone:", box+"time_zone:", 1)
+	}
 	for name, c := range map[string]struct{ yaml, want string }{
 		"good":              {hosts(task, at) + section("[a]", acme), ""},
+		"mailbox":           {hosts(task, at) + mail(box, "acme.example"), ""},
+		"no mailbox":        {hosts(task, at) + mail("", "acme.example"), "needs provider_notices.mailbox"},
+		"nothing to read":   {hosts(task, at) + mail(box, ""), "no provider has mail_from"},
+		"mail address":      {hosts(task, at) + mail(box, "help@acme.example"), "must be a domain"},
+		"mailbox, http":     {hosts(task, at) + mail(strings.Replace(box, "https", "http", 1), "acme.example"), "mailbox.url"},
+		"mailbox, server":   {hosts(task, at) + mail(strings.Replace(box, "mx.example", "''", 1), "acme.example"), "mailbox.server: is required"},
 		"no section":        {hosts(task, "ssh: [b]"), "a is not in provider_notices.hosts"},
 		"provider, nothing": {hosts("ssh: [a]", at), "needs the provider_notices section"},
 		"no hosts":          {hosts("ssh: [a]", at) + section("[]", acme), "at least one host"},

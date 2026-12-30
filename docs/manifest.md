@@ -140,19 +140,21 @@ hosts:
 
 ## `provider_notices`
 
-The hosting providers' maintenance feeds ([provider-notices.md](provider-notices.md)). The patterns are Go regular expressions, and case matters unless they start with `(?i)`.
+The hosting providers' maintenance feeds and emails ([provider-notices.md](provider-notices.md)). The patterns are Go regular expressions, and case matters unless they start with `(?i)`.
 
 | Field | |
 |---|---|
 | `hosts` | Required: the hosts that read the feeds, each with the `provider-notices` task in its `maintenance`. The first one whose own reading works tells the owner; put the next one at another provider |
 | `time_zone` | The IANA zone the messages give times in. Default UTC |
 | `providers` | Required: a map of id to provider, below |
+| `mailbox` | Optional: the mailbox the providers' emails go to, read over JMAP: `url` (the mail server's `https` address), `user`, `secret` (the name of its password in every watcher's [notify secrets file](notify.md)) and `server` (the name the mail server signs its `Authentication-Results` with). All four are required |
 
 | Provider field | |
 |---|---|
 | `name` | Required: the provider's name as the messages write it |
 | `feed` | Required: the `https` address of its status page's Atom feed |
-| `match` | Required: which titles are about maintenance |
+| `mail_from` | The domains its emails come from, which must also have signed them. Without it, its emails are not read. Needs `mailbox` |
+| `match` | Required: which titles, and which subjects of emails, are about maintenance |
 | `ignore` | Of those, the titles that are not about a server (its website, its client area) |
 | `node` | The names it gives its machines in a notice (`ASH124KVM`) |
 | `locations` | A map of our name for a data centre to what the notices call it, by name and by the machines there. List **every** data centre of the provider, not only ours: a notice that names none of the list is told for every server at the provider |
@@ -161,10 +163,12 @@ The hosting providers' maintenance feeds ([provider-notices.md](provider-notices
 provider_notices:
   hosts: [beta, gamma]
   time_zone: America/New_York
+  mailbox: {url: https://mail.example.org, user: hermes@example.org, secret: provider-mailbox, server: mx.example.org}
   providers:
     acme:
       name: Acme Hosting
       feed: https://status.acme.example/atom
+      mail_from: [acme.example]
       match: '(?i)maintenance|migration'
       ignore: '(?i)website|client area'
       node: '\b[A-Z]{3}\d{3}KVM\b'

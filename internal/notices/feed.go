@@ -30,6 +30,7 @@ type Entry struct {
 	Updated  time.Time
 	Text     string   // the notice as first written
 	Updates  []string // what was added to it since, each once
+	Mail     bool     // it came by email, and will not change
 }
 
 type atomFeed struct {

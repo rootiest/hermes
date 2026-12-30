@@ -146,7 +146,7 @@ The task's last run is also the `update-available` info finding, one per service
 
 ## `provider-notices`
 
-Reads the hosting providers' maintenance feeds and tells the owner once of each notice that can touch one of the servers, and again when it changes or ends. It has a page of its own: [provider-notices.md](provider-notices.md).
+Reads the hosting providers' maintenance feeds and emails and tells the owner once of each notice that can touch one of the servers, and again when it changes or ends. It has a page of its own: [provider-notices.md](provider-notices.md).
 
 ## `ha-repairs`
 

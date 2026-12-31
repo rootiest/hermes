@@ -306,6 +306,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		ready <- ln.Addr().String()
 	}
 	var hostProblems func(context.Context) []string // what /problems says, for a window that closes itself after a reboot
+	var hostChecks func() []string                  // and which of its component checks are not up; nil: it has none
 	if port := m.Hosts[self].HeartbeatPort; port > 0 {
 		// The heartbeat pages the status page reads (docs/rollout/heartbeat.md): unauthenticated and tailnet-only, like the heartbeat they replace.
 		hln, err := listenRetry(ctx, net.JoinHostPort(m.Hosts[self].Tailnet, strconv.Itoa(port)))
@@ -356,8 +357,13 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		}
 		env := probe.DefaultEnv(home)
 		setUpDevices(env.Devices, planned.DB, notifier, self)
+		specs := probe.ChecksFor(m.Hosts[self])
+		checks := probe.NewChecksCache(ctx, specs, env, time.Minute)
+		if len(specs) > 0 {
+			hostChecks = openChecks(checks.Lines)
+		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: probe.NewChecksCache(ctx, probe.ChecksFor(m.Hosts[self]), env, time.Minute).Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, diskProblems, health.Problems), Planned: planned.Lines, Notices: joinProblems(tasksNotices, env.Devices.Notices), Owners: owners, Net: netLatest}
+			Checks: checks.Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, diskProblems, health.Problems), Planned: planned.Lines, Notices: joinProblems(tasksNotices, env.Devices.Notices), Owners: owners, Net: netLatest}
 		hostProblems = pages.Problems
 		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -365,7 +371,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		defer hh.Close()
 		log.Printf("hermes: heartbeat pages on %s", hln.Addr())
 	}
-	go newRebootWatch(o.manifest, hostProblems).run(ctx) // a window opened with --until-reboot closes once the host is back and healthy
+	go newRebootWatch(o.manifest, hostProblems, hostChecks).run(ctx) // a window opened with --until-reboot closes once the host is back and healthy
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()

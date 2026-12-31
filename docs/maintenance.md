@@ -109,7 +109,9 @@ sudo systemctl reboot
   to `on` are kept there too, for when it closes; with `--until-reboot` they need `--to` (the notice's audience, when there is one).
 - **When the daemon starts** on a different boot with the window still open, it waits **2 minutes** (for Docker to start what it restarts, which `/problems` does not yet
   miss), then checks the host's own **`/problems`** every 30 seconds ([heartbeat.md](heartbeat.md)): the same page the status page reads, so "healthy" means what the
-  witness would see. Once it is empty on **two checks in a row**, the daemon does what `hermes maintenance done` does: closes the window, says in its log what it held,
+  witness would see. A host with component checks (**`/checks`**) also waits until none of them has been `down` or `unknown` for **2 minutes**: Home Assistant's devices are
+  `unknown` for its first 5 minutes, and the status page, which keeps their last state until then, needs three reads to believe that they are back. A window that closed
+  sooner would release the alert the page held. Once `/problems` is empty on **two checks in a row** and the checks are up, the daemon does what `hermes maintenance done` does: closes the window, says in its log what it held,
   withdraws the notice and posts the completion. A host with no heartbeat pages waits the 2 minutes alone.
 - **A host that is not healthy** keeps its window until the window's own end, and then alerts as usual about whatever is still wrong. Its notice leaves the page at that
   end too, and no completion is posted: "back" would not be true.
@@ -234,7 +236,7 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
   `cmd/hermes`, a notice through `on`, `status`, an extension and `done --complete`, a window with none touching no page, failures (window still opened and closed, a notice
   not withdrawn kept for the next `done`), the refusals, and the token or the host key choosing who posts.
 - Mh: `on --until-reboot` writes the record (boot id, completion), `status` says it and whether the host has rebooted, `on` again keeps it and a new window drops it, `done`
-  forgets it, the refusals and an unreadable boot id; the watch: nothing on the same boot, the settle time, closing after two clean `/problems` in a row, giving up at the
+  forgets it, the refusals and an unreadable boot id; the watch: nothing on the same boot, the settle time, closing after two clean `/problems` in a row, waiting for the component checks and the time after them, giving up at the
   window's end, stopping when done by hand, and closing as `done` does (window, notice, completion).
 - `cmd/hermes`: `on`, `status` (text and JSON), `active` and `off` through a window; refusals (no duration, seconds, over a day, not a duration, no command); `on` again extends;
   `off` reports only what this window held, grouped; an expired file is off; `hermes notify` end to end: held in a window and not sent, `critical` delivered, delivered after `off`.
@@ -251,7 +253,7 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
 - **A deploy that fails inside its own window** would be held (Mf is not built for this reason).
 - **A host can write on the public page.** Through the relay, any host of the manifest with its key can post a notice for any audience. It cannot touch another host's
   messages, wakes no app, and its notice withdraws itself within 7 days; the page logs who posted it (`by`). The same host can already page the owner with `POST /v1/notify`.
-- **A window that closes itself too soon.** `/problems` empty is the bar: a fault it does not report (an application that answers wrongly) is not waited for. The
+- **A window that closes itself too soon.** `/problems` empty and `/checks` all up is the bar: a fault they do not report (an application that answers wrongly) is not waited for. The
   2-minute settle covers containers Docker has not restarted yet; a host whose services take longer to come up should not use `--until-reboot`, or should check by hand.
 
 ## Not in this slice

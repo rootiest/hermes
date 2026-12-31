@@ -29,8 +29,9 @@ names keep Cloudflare's automatic TTL, since they never change. Clients that hol
 peer fallback (#157, #158).
 
 **Tokens** (made 2026-10-23, expire 2027-10-23): one per mover, Heracles, Atlas and Prometheus, at `~/.config/hermes/cloudflare-dns-token`.
-Each may edit DNS records and read zones and load balancers, in the five rootiest zones only, and only from its own public address. The Global
-API Key is never on a host.
+Each may edit DNS records and read zones and load balancers, in the five rootiest zones only, and only from its own public address. Daedalus's
+(2026-12-29, the same expiry) may edit DNS records and read the zone in `rootiest.dev` only: group C's target is there. The Global API Key is
+never on a host.
 
 ## Steps
 

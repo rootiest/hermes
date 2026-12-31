@@ -290,7 +290,9 @@ runs another `rootiest-hub:latest` build than Heracles does.
 - **A standing report-only run** every 30 minutes on a group's first backup raises drift findings (`standby-not-ready`, warn, for a failure;
   `standby-caveat`, info, for a warning) that clear when fixed, so it is found on a quiet day. When it finds **skew** that it did not find the
   run before (it appears, or changes), it also sends a warning notice ("heracles runs other images than atlas for group a") naming the
-  services and the command that fixes it; once per change, not every half hour. What it told is kept in `~/.local/share/hermes/standby-skew.json`,
+  services and the command that fixes it; once per change, not every half hour. New skew is told only when a **second look** 5 minutes later finds
+  the same: a deploy that ships one image to both hosts replaces the containers one host after the other, and a check in between used to tell a
+  difference that was gone seconds later (2026-12-30, `hub-support`). The drift finding shows from the first look. What it told is kept in `~/.local/share/hermes/standby-skew.json`,
   so a restart does not tell the same skew again. A run whose home could not be asked (`home`: a deploy restarting the home's Hermes) judges no
   skew, tells nothing and leaves what was told as it was; before 2026-12-02 it was told as skew ("atlas runs other images than heracles"), a
   false alarm at every deploy that restarted a home while its backup was checking.

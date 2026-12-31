@@ -259,7 +259,7 @@ func TestTheStandingCheckTellsOfSkewOncePerChange(t *testing.T) {
 		return standby.Report{Group: "a", Results: []standby.Result{{Service: "pocket-id", Check: "skew", Status: standby.Warn, Detail: d}}}
 	}
 	reports := make(chan standby.Report, 8)
-	for _, r := range []standby.Report{skew("one"), skew("one"), skew("two"), {Group: "a"}, skew("two")} {
+	for _, r := range []standby.Report{skew("one"), skew("one"), skew("one"), skew("two"), skew("two"), {Group: "a"}, skew("two"), skew("two")} {
 		reports <- r
 	}
 	var mu sync.Mutex
@@ -336,15 +336,67 @@ func TestTheStandingCheckIgnoresAnUnaskedHomeAndRemembersWhatItTold(t *testing.T
 	if told := run(unasked); len(told) != 0 {
 		t.Errorf("an unasked home was told as skew: %v", told)
 	}
-	if told := run(skew("one"), unasked, skew("one")); len(told) != 1 {
+	if told := run(skew("one"), unasked, skew("one"), skew("one")); len(told) != 1 {
 		t.Errorf("want the skew told once, an unasked home between changing nothing: %v", told)
 	}
 	// A restart (a deploy) with the same skew: not told again.
-	if told := run(unasked, skew("one")); len(told) != 0 {
+	if told := run(unasked, skew("one"), skew("one")); len(told) != 0 {
 		t.Errorf("a restart told the same skew again: %v", told)
 	}
-	if told := run(skew("two")); len(told) != 1 || !strings.Contains(told[0], "two") {
+	if told := run(skew("two"), skew("two")); len(told) != 1 || !strings.Contains(told[0], "two") {
 		t.Errorf("a change after a restart is told: %v", told)
+	}
+}
+
+// Skew that a second look does not find again (a deploy that had replaced the image on one host only) is never told, and the second look comes
+// after w.again, not at the next standing run.
+func TestTheStandingCheckTellsSkewOnlyWhenASecondLookFindsIt(t *testing.T) {
+	skew := func(d string) standby.Report {
+		return standby.Report{Group: "b", Results: []standby.Result{{Service: "hub/hub-support", Check: "skew", Status: standby.Warn, Detail: d}}}
+	}
+	clean := standby.Report{Group: "b"}
+	for _, tc := range []struct {
+		name    string
+		reports []standby.Report
+		want    []string
+	}{
+		{"gone at the second look", []standby.Report{skew("one"), clean}, nil},
+		{"still there", []standby.Report{skew("one"), skew("one")}, []string{"one"}},
+		{"another skew starts over", []standby.Report{skew("one"), skew("two"), skew("two")}, []string{"two"}},
+		{"back to what was told", []standby.Report{skew("one"), skew("one"), skew("two"), skew("one"), skew("two"), clean}, []string{"one"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var told []string
+			n := 0
+			w := &standbyWatch{latest: map[string]standby.Report{}, groups: []string{"b"}, every: time.Hour, first: time.Millisecond, again: time.Millisecond,
+				self: "atlas", homeOf: func(string) string { return "heracles" },
+				notify: func(_, body string) { told = append(told, body) }}
+			w.run = func(context.Context, string) (standby.Report, error) {
+				r := tc.reports[n]
+				if n++; n == len(tc.reports) {
+					cancel() // the last report is still judged, then Run ends
+				}
+				return r, nil
+			}
+			// a run that found nothing new waits w.every: shorten it only where a case goes on after one
+			if len(tc.reports) > 3 {
+				w.every = time.Millisecond
+			}
+			w.Run(ctx)
+			if n != len(tc.reports) {
+				t.Fatalf("%d of %d looks were made: the second look did not come early", n, len(tc.reports))
+			}
+			if len(told) != len(tc.want) {
+				t.Fatalf("told %q, want %q", told, tc.want)
+			}
+			for i, s := range tc.want {
+				if !strings.Contains(told[i], s) {
+					t.Errorf("told %q, want %q", told[i], s)
+				}
+			}
+		})
 	}
 }
 

@@ -293,14 +293,17 @@ type standbyWatch struct {
 	run    func(ctx context.Context, group string) (standby.Report, error)
 	every  time.Duration
 	first  time.Duration // before the first run; 2 minutes unless set
+	again  time.Duration // before the second look at new skew; standbySecondLook unless set
 	logf   func(string, ...any)
-	// notify tells the owner when the standby comes to run other images than the home (nil: nobody), once per change.
+	// notify tells the owner when the standby comes to run other images than the home (nil: nobody), once per change that a second look confirms.
 	notify func(title, body string)
 	self   string
 	homeOf func(group string) string
 	// told is the skew last told, by group; path keeps it across restarts ("": in memory only), so a deploy does not tell it again.
 	told map[string]string
 	path string
+	// seen is the skew found once and not told yet, by group. In memory only: a restart looks twice again.
+	seen map[string]string
 }
 
 // loadTold reads the skew already told; a missing or unreadable file is nothing told.
@@ -354,6 +357,10 @@ func skewOf(rep standby.Report) string {
 // standbyWatchEvery is how often the standing check runs.
 const standbyWatchEvery = 30 * time.Minute
 
+// standbySecondLook is how long after finding new skew the check runs again, to tell it only if it is still there: a deploy that ships one image to
+// both hosts replaces the containers one host after the other, and a check in between finds a difference that is gone a moment later.
+const standbySecondLook = 5 * time.Minute
+
 // drift is the findings of the latest reports: a failing check is a warning, a caveat (version skew, an image that would be pulled) is information.
 func (w *standbyWatch) drift() []catalog.Drift {
 	w.mu.Lock()
@@ -380,13 +387,18 @@ func (w *standbyWatch) drift() []catalog.Drift {
 	return out
 }
 
-// Run checks every group now and then every w.every until ctx ends.
+// Run checks every group now and then every w.every until ctx ends, and sooner (w.again) after a run that found new skew.
 func (w *standbyWatch) Run(ctx context.Context) {
 	first := w.first
 	if first == 0 {
 		first = 2 * time.Minute // the daemon has just started: let the catalog and the replica records settle first
 	}
+	again := w.again
+	if again == 0 {
+		again = standbySecondLook
+	}
 	w.loadTold()
+	w.seen = map[string]string{}
 	timer := time.NewTimer(first)
 	defer timer.Stop()
 	for {
@@ -395,6 +407,7 @@ func (w *standbyWatch) Run(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
+		next := w.every
 		for _, g := range w.groups {
 			rep, err := w.run(ctx, g)
 			if err != nil {
@@ -408,12 +421,20 @@ func (w *standbyWatch) Run(ctx context.Context) {
 			w.latest[g] = rep
 			w.mu.Unlock()
 			// A home that could not be asked (restarting in a deploy, or down) says nothing of skew: what was told stands until it answers.
-			if sk := skewOf(rep); homeAsked(rep) && sk != w.told[g] {
+			switch sk := skewOf(rep); {
+			case !homeAsked(rep):
+			case sk == w.told[g]:
+				delete(w.seen, g)
+			case sk != "" && sk != w.seen[g]: // new: told only if the second look finds the same
+				w.seen[g] = sk
+				next = min(next, again)
+			default:
 				if sk != "" && w.notify != nil {
 					home := w.homeOf(g)
 					w.notify(w.skewTitle(g),
 						sk+"\nA promotion would start them, and a newer version may migrate the data so that "+home+" cannot read it back. `hermes update services --sync-standby "+g+"` on "+w.self+" pulls "+home+"'s.")
 				}
+				delete(w.seen, g)
 				w.told[g] = sk
 				w.saveTold()
 			}
@@ -425,7 +446,7 @@ func (w *standbyWatch) Run(ctx context.Context) {
 				}
 			}
 		}
-		timer.Reset(w.every)
+		timer.Reset(next)
 	}
 }
 

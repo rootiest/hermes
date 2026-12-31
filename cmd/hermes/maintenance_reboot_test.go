@@ -201,7 +201,7 @@ func TestRebootWatchClosesAsDoneDoes(t *testing.T) {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
 	reboot("boot-2")
-	w := newRebootWatch("", nil)
+	w := newRebootWatch("", nil, nil)
 	w.statePath, w.settle, w.every = st, 0, time.Millisecond
 	w.now = func() time.Time { return maintT0.Add(5 * time.Minute) }
 	runWatch(t, w)
@@ -217,5 +217,49 @@ func TestRebootWatchClosesAsDoneDoes(t *testing.T) {
 	}
 	if r, _ := maintenance.ReadReboot(defaultMaintenancePath()); r != nil {
 		t.Errorf("the record stayed: %+v", r)
+	}
+}
+
+// A component that Home Assistant cannot vouch for yet keeps the window open although /problems is empty, and so does the time the status page needs to
+// believe that it is back.
+func TestRebootWatchWaitsForTheChecks(t *testing.T) {
+	w, reboot, finished := watchRig(t, func(context.Context) []string { return nil })
+	w.confirm = 2 * time.Minute
+	looks, lastOpen := 0, time.Time{}
+	w.checks = openChecks(func() []string {
+		looks++
+		var lines []string
+		switch {
+		case looks < 3: // not run yet
+		case looks < 20:
+			lines = []string{"ma-matter up 1ms 1 node", "ma-devices unknown Home Assistant has just started"}
+		case looks == 22: // up for a moment, then not
+			lines = []string{"ma-matter down container unhealthy", "ma-devices up 76ms 22 of 24 devices online"}
+		default:
+			return []string{"ma-matter up 1ms 1 node", "ma-devices up 76ms 22 of 24 devices online"}
+		}
+		lastOpen = w.now()
+		return lines
+	})
+	var closed time.Time
+	finish := w.finish
+	w.finish = func(r maintenance.Reboot) { closed = w.now(); finish(r) }
+	reboot("boot-2")
+	runWatch(t, w)
+	if len(*finished) != 1 {
+		t.Fatalf("finished: %+v", *finished)
+	}
+	if looks <= 22 || closed.Sub(lastOpen) < 2*time.Minute {
+		t.Errorf("closed after %d looks, %s after a check was last not up", looks, closed.Sub(lastOpen))
+	}
+}
+
+func TestRebootWatchKeepsTheWindowForACheckThatStaysDown(t *testing.T) {
+	w, reboot, finished := watchRig(t, func(context.Context) []string { return nil })
+	w.checks = openChecks(func() []string { return []string{"ma-zigbee down frontend not answering"} })
+	reboot("boot-2")
+	runWatch(t, w) // the clock reaches the window's end
+	if len(*finished) != 0 {
+		t.Errorf("a host with a check down closed its window: %+v", *finished)
 	}
 }

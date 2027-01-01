@@ -47,7 +47,8 @@
 # happens once, before any host: a signing that fails stops the deploy with nothing changed.
 #
 # Once every host has the release, deploy.sh installs it on this workstation too, as $HERMES_LOCAL_BIN (default ~/.local/bin/hermes; empty
-# turns this off), so the local hermes is never older than the fleet. A manifest-only deploy leaves it alone.
+# turns this off), so the local hermes is never older than the fleet. A manifest-only deploy leaves it alone. Both put the manifest the hosts now run in
+# $HERMES_LOCAL_MANIFEST (default ~/.config/hermes/manifest.yaml; empty turns this off), where the local hermes looks for one.
 #
 # Without -k or $HERMES_SIGN_KEY, deploy.sh finds the key. It reads the owner keys the canary pins (~/.config/hermes/owner.keys), then signs with
 #   1. the inserted YubiKey's SSH key, as $HERMES_YK_KEY prints it (default: the pinned yk-key in third_party/yk-key,
@@ -241,10 +242,33 @@ for h in "${want[@]}"; do
   if unlisted "$h"; then echo "deploy: warning: $h is not listed in the manifest's deploy_order" >&2; fi
 done
 
+# The manifest the local hermes reads when it is given none (hermes status, hermes devices windows --fleet) becomes the one just shipped: a copy made by hand
+# goes stale and then misses hosts. One with a signature beside it is a host's own, which only its installer replaces, and a link is left as it is. A
+# failure only warns.
+install_local_manifest() {
+  local dst was
+  dst=${HERMES_LOCAL_MANIFEST-$HOME/.config/hermes/manifest.yaml}
+  [ -n "$dst" ] || return 0
+  if [ -L "$dst" ] || [ -e "$dst.sig" ]; then
+    echo "deploy: note: $dst is a link or a host's signed manifest; left as it is"
+    return 0
+  fi
+  if cmp -s -- "$MANIFEST" "$dst"; then return 0; fi
+  was=none
+  [ ! -f "$dst" ] || was=$(sha256sum "$dst" | cut -c1-12)
+  if mkdir -p -- "$(dirname -- "$dst")" && install -m 600 "$MANIFEST" "$dst.new" && mv -f -- "$dst.new" "$dst"; then
+    echo "deploy: this workstation's manifest ($dst): $was -> $SUM"
+  else
+    rm -f -- "$dst.new"
+    echo "deploy: warning: could not write $dst; this workstation's manifest is still $was" >&2
+  fi
+}
+
 # This workstation's own hermes (manifest check, docs, the Pocket ID icon deploys) becomes the release just shipped, so it never lags the
 # fleet and refuses a manifest the hosts take. $HERMES_LOCAL_BIN names it (default ~/.local/bin/hermes; empty: leave it alone). A link there
 # (a host's, to its current release) is left as it is. A failure here only warns: every host already has the release.
 install_local() {
+  install_local_manifest
   [ "$MANIFEST_ONLY" != 1 ] || return 0
   local LOCAL_BIN was
   LOCAL_BIN=${HERMES_LOCAL_BIN-$HOME/.local/bin/hermes}

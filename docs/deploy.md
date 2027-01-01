@@ -131,6 +131,10 @@ has) and a host that already runs the release installs it again unchanged.
 manifest the hosts take. A manifest-only deploy leaves it alone, and so does a link at that path (a host's, to its `current`). A failure there
 only warns: the hosts already have the release.
 
+**And the manifest.** Every deploy, a manifest-only one too, puts the manifest it shipped in `~/.config/hermes/manifest.yaml` here (`$HERMES_LOCAL_MANIFEST`;
+empty turns it off), where the local `hermes` looks for one: `hermes status` and `hermes devices windows --fleet` find the hosts in it. Changes made to
+that file by hand are lost. A link there is left alone, and so is a manifest with a `.sig` beside it (a host's own).
+
 ## A manifest-only deploy
 
 Most manifest changes are a line of config (an icon target, a job, a note) for a Hermes every host already runs. `make deploy MANIFEST_ONLY=1`

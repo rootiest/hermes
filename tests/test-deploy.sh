@@ -8,6 +8,7 @@ REPO=$PWD
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export HERMES_LOCAL_BIN=$T/workstation/hermes # deploy.sh installs the release here: never the real ~/.local/bin/hermes
+export HERMES_LOCAL_MANIFEST=$T/workstation/config/manifest.yaml # and the manifest here: never the real ~/.config/hermes/manifest.yaml
 export HERMES_RELEASE_KEY=$T/no-release.key   # and signs with this workstation's release key only where a test makes one
 fail=0
 ok() { printf 'ok   %s\n' "$1"; }
@@ -512,6 +513,10 @@ rm -f "$D/ssh-opts.log"
 check "deploy: and installs the release as this workstation's hermes" \
   test "$("$HERMES_LOCAL_BIN" version 2>/dev/null)" = "hermes $V"
 check "deploy: and says what it replaced" grep -q "^deploy: this workstation's hermes ($HERMES_LOCAL_BIN): none -> $V\$" <<<"$out"
+check "deploy: and the manifest as this workstation's, readable by its owner only" \
+  test "$(sum12 "$HERMES_LOCAL_MANIFEST") $(stat -c %a "$HERMES_LOCAL_MANIFEST")" = "$(sum12 "$D/fleet.yaml") 600"
+check "deploy: and says so" grep -q "^deploy: this workstation's manifest ($HERMES_LOCAL_MANIFEST): none -> $(sum12 "$D/fleet.yaml")\$" <<<"$out"
+echo signed > "$HERMES_LOCAL_MANIFEST"; : > "$HERMES_LOCAL_MANIFEST.sig" # a host's own, for the next deploy
 
 # A just-run binary can stay busy for writing a moment after it exits (seen on Linux 7 over overlayfs: "Text file busy"), so each stub below
 # replaces the file instead of writing into it, as deploy.sh does.
@@ -520,6 +525,8 @@ printf '#!/bin/sh\necho "hermes before"\n' > "$HERMES_LOCAL_BIN"; chmod +x "$HER
 out=$(deploy) && r=0 || r=$?
 check "deploy: a workstation hermes of another version is replaced" \
   test "$r $("$HERMES_LOCAL_BIN" version) $(grep -c "): before -> $V\$" <<<"$out")" = "0 hermes $V 1"
+check "deploy: a manifest with a signature, a host's own, is left as it is" test "$(cat "$HERMES_LOCAL_MANIFEST")" = signed
+rm -f "$HERMES_LOCAL_MANIFEST" "$HERMES_LOCAL_MANIFEST.sig"
 
 mkdir -p "$T/workstation-link"
 rm -f -- "$HERMES_LOCAL_BIN"
@@ -530,7 +537,9 @@ check "deploy: a workstation hermes that is a link is left as it is" \
   test "$r $(readlink "$HERMES_LOCAL_BIN") $("$HERMES_LOCAL_BIN" version)" = "0 $T/workstation-link/hermes hermes linked"
 rm -f "$HERMES_LOCAL_BIN"
 
-out=$(HERMES_LOCAL_BIN='' deploy) && r=0 || r=$?
+rm -f "$HERMES_LOCAL_MANIFEST"
+out=$(HERMES_LOCAL_BIN='' HERMES_LOCAL_MANIFEST='' deploy) && r=0 || r=$?
+check "deploy: an empty HERMES_LOCAL_MANIFEST writes none here" test ! -e "$HERMES_LOCAL_MANIFEST"
 check "deploy: an empty HERMES_LOCAL_BIN installs nothing here" \
   test "$r $([ -e "$HERMES_LOCAL_BIN" ] && echo there || echo absent) $(grep -c "workstation's hermes" <<<"$out")" = "0 absent 0"
 rm -f "$D/ssh-opts.log"
@@ -947,7 +956,7 @@ rel() { find "$D/hosts/$1/.local/share/hermes/releases" -mindepth 1 -maxdepth 1 
 
 out=$(deploy -n -M -m "$D/fleet2.yaml") && r=0 || r=$?
 check "manifest only: a dry run asks every host and changes nothing" \
-  test "$r $(grep -c 'accepts it' <<<"$out") $(mf a1) $(find "$D/hosts" -path '*staging/manifest-*' | wc -l)" = "0 3 $(sum12 "$D/fleet.yaml") 0"
+  test "$r $(grep -c 'accepts it' <<<"$out") $(sum12 "$HERMES_LOCAL_MANIFEST") $(mf a1) $(find "$D/hosts" -path '*staging/manifest-*' | wc -l)" = "0 3 $(sum12 "$D/fleet.yaml") $(sum12 "$D/fleet.yaml") 0"
 
 rm -f -- "$HERMES_LOCAL_BIN"; printf '#!/bin/sh\necho "hermes kept"\n' > "$HERMES_LOCAL_BIN"; chmod +x "$HERMES_LOCAL_BIN"
 r1=$(restarts a1); rels=$(rel a1)
@@ -959,6 +968,7 @@ no_release() { ! grep -q '^deploy: hermes ' <<<"$out" && grep -q "^deploy: manif
 check "manifest only: no release is built or shipped, and the deploy says so" no_release
 check "manifest only: each daemon restarts once" test "$(restarts a1)" = "$((r1 + 1))"
 check "manifest only: and the deploy confirms the manifest on each host" grep -q "in use: h1=$S2 h2=$S2 h3=$S2" <<<"$out"
+check "manifest only: this workstation's manifest is replaced too" test "$(sum12 "$HERMES_LOCAL_MANIFEST")" = "$S2"
 check "manifest only: this workstation's hermes is left alone" test "$("$HERMES_LOCAL_BIN" version)" = "hermes kept"
 
 r1=$(restarts a1)

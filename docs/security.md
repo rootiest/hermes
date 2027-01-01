@@ -15,11 +15,24 @@ files that never enter git or the deploy.
 |---|---|---|
 | Tailscale (WireGuard) | Every byte between hosts is encrypted and authenticated to a node; the API binds only the tailnet address | It names the node, not the program on it that asks; a stolen node key is "that host" |
 | Tailscale identity (`whois`, tag, owner) | The API knows which manifest host or device a caller is; unknown callers get 403 | The same: it is the node, not the program |
-| **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key, which only Hermes can read (mode 0600 in its home). Bound to the method, path, body, target host, time and a nonce, so it cannot be replayed, redirected or altered. Reads of replicas and lent copies are signed the same way, and a host can require it ([below](#signed-reads)) | It does not encrypt (WireGuard does) |
-| **Owner signature on the manifest** | A host runs and installs only a manifest the owner signed (a FIDO2 key: a touch per deploy), never one signed before the one it runs. Protects the list of hosts, addresses and keys from a compromised Gitea, CI or working copy, and from an edit on a host | Someone who has the owner's account on a host can replace the binary too |
+| **Host key** (this document) | A write from another host must be signed with that host's own ed25519 key. Its file is mode 0600 for the owner's account; root can read it too, and so can any account that can become root ([below](#an-account-for-automation)). The signature is bound to the method, path, body, target host, time and a nonce, so the request cannot be replayed, redirected or altered. Reads of replicas and lent copies are signed the same way, and a host can require it ([below](#signed-reads)) | It does not encrypt (WireGuard does) |
+| **Owner signature on the manifest** | A host runs and installs only a manifest the owner signed (a FIDO2 key: a touch per deploy), never one signed before the one it runs. Protects the list of hosts, addresses and keys from a compromised Gitea, CI or working copy, and from an edit on a host | Someone who has the owner's account or root on a host (the docker group counts as root) can replace the binary and the pinned keys there |
 | **Release key and passkey** ([passkey-deploys.md](passkey-deploys.md)) | A release is signed whole, binaries included, by the workstation's ML-DSA-87 key as well as by the owner. A passkey (ML-DSA-87) lets the owner approve one from a phone; each host checks both signatures itself, and takes an approval once | A compromised workstation can describe a bad release as a good one |
 | **Host key on action tokens** | A button's token is signed by the host that issued it and checked against its manifest keys where it is pressed; nothing is shared, and removing a key voids that host's buttons only | |
 | Per-host service credentials | ntfy token, MQTT user, Mattermost webhook per host, each with the least access (write one topic); a Gitea token per host for the read-only `hermes` user, which can read only the repositories it is added to ([icons.md](icons.md#gitea-token)) | |
+
+## An account for automation
+
+An account for scripts or other automation often needs Docker, `systemctl` or the package manager. One that is in the docker group, or may run `systemctl` or a
+package manager through sudo without a password, can become root on its host: count it as root.
+
+- **What it can do there:** read the host key and every other secret, replace the binary and the pinned keys, run any Hermes command, and change the journal.
+- **What still holds:** it cannot sign a release, since neither the owner's keys nor the release key belongs on a host. Every other host still checks each
+  release and each signed write itself. With a host key it can ask of the others what that one host may, and no more, and the key is replaced with a line in
+  the manifest ([Runbooks](#runbooks)). If the same account exists on every host, the signatures protect the transport and the repository, not the hosts from
+  that account.
+- **Who ran what:** `journalctl -t sudo --since today` shows the account, the folder and the command of each sudo. What is done through Docker is not in it, and
+  root can erase it, so it is a help, not proof.
 
 ## Who made the commits
 

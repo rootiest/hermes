@@ -72,7 +72,7 @@ run() {
     cp "$T/hermes-$v" "$stage/hermes"
     cp "$REPO/deploy/haos/config.yaml" "$REPO/deploy/haos/Dockerfile" "$stage/"
   fi
-  PATH="$T/bin:$PATH" HA="$T/bin/ha" CURL="$T/bin/curl" HAOS_ADDON_DIR="$T/addons/hermes" HAOS_HOME="$T/home" HEALTH_WAIT=3 \
+  PATH="$T/bin:$PATH" HA="$T/bin/ha" CURL="$T/bin/curl" HAOS_ADDON_DIR="$T/addons/hermes" HAOS_HOME="$T/home" HAOS_BIN_DIR="$T/usrbin" HEALTH_WAIT=3 \
     MANIFEST_ONLY=$only VERSION=$v SHA256=${sha:-$(sha256sum "$T/hermes-$v" | cut -d' ' -f1)} HEARTBEAT_PORT=8098 \
     bash "$stage/install-haos.sh" 2>&1
 }
@@ -94,6 +94,12 @@ check "  the Supervisor installed and started it" test "$(sup version) $(sup sta
 check "  the manifest is in the add-on's home" cmp -s "$T/m1.yaml" "$T/home/.config/hermes/manifest.yaml"
 check "  a copy of the release is kept for checks" test "$("$T/home/.local/share/hermes/current/hermes" version)" = "hermes h1"
 check "  it reports the manifest in use" grep -q "^install: hermes h1 reports manifest $(sum "$T/m1.yaml") in use$" <<<"$out"
+# shellcheck disable=SC2016 # expanded when it runs
+printf '#!/bin/sh\necho "$HOME $*"\n' >"$T/echo-home"; chmod +x "$T/echo-home"
+mv "$T/addons/hermes/hermes" "$T/real"; cp "$T/echo-home" "$T/addons/hermes/hermes"
+check "  hermes is a command that runs it in the add-on's home" test "$("$T/usrbin/hermes" devices 'a b')" = "$T/home devices a b"
+mv "$T/real" "$T/addons/hermes/hermes"
+rm "$T/usrbin/hermes"; echo mine >"$T/usrbin/hermes" # somebody else's command
 
 # 3. update to a new version and manifest
 : > "$T/ha.log"
@@ -101,6 +107,8 @@ check "  a binary without a changelog leaves none" test ! -e "$T/addons/hermes/C
 check "  and without the Supervisor's token Home Assistant is not asked" test ! -e "$T/core.log"
 out=$(SUPERVISOR_TOKEN=s3cret run h2 "$T/m2.yaml") && r=0 || r=$?
 check "an update succeeds" test "$r" = 0
+check "  a hermes command that is not the installer's is left alone" test "$(cat "$T/usrbin/hermes")" = mine
+rm "$T/usrbin/hermes"
 check "  Home Assistant is asked to look at the version again" grep -q 'update.hermes_update' "$T/core.log"
 check "  with the token on stdin, not on the command line" test "$(grep -c '^header = "Authorization: Bearer s3cret"$' "$T/core.log") $(grep -c s3cret "$T/core.log")" = "1 1"
 check "  the changelog from the binary is in the add-on's folder" test "$(head -1 "$T/addons/hermes/CHANGELOG.md")" = "## h2"
@@ -113,6 +121,7 @@ check "  the manifest is replaced, the old one kept" test "$(sum "$T/home/.confi
 rm -f "$T/core.log"
 out=$(SUPERVISOR_TOKEN=s3cret run h2 "$T/m2.yaml") && r=0 || r=$?
 check "the same release again restarts it" test "$r" = 0
+check "  and puts back a link that is gone" test "$(readlink "$T/usrbin/hermes")" = "$T/home/bin/hermes"
 check "  and Home Assistant has nothing to look at" test ! -e "$T/core.log"
 check "  without an update" bash -c "! grep -q 'apps update' '$T/ha.log' && grep -q '^apps restart' '$T/ha.log'"
 
@@ -162,7 +171,7 @@ signed_run() {
   cp "$REPO/deploy/haos/install-haos.sh" "$T/hermes-h2" "$REPO/deploy/haos/config.yaml" "$REPO/deploy/haos/Dockerfile" "$stage/"
   mv "$stage/hermes-h2" "$stage/hermes"
   cp "$T/m2.yaml" "$stage/manifest.yaml"; cp "$T/m2.yaml.sig" "$stage/manifest.yaml.sig"
-  PATH="$T/bin:$PATH" HA="$T/bin/ha" CURL="$T/bin/curl" HAOS_ADDON_DIR="$T/addons/hermes" HAOS_HOME="$T/home" HEALTH_WAIT=3 \
+  PATH="$T/bin:$PATH" HA="$T/bin/ha" CURL="$T/bin/curl" HAOS_ADDON_DIR="$T/addons/hermes" HAOS_HOME="$T/home" HAOS_BIN_DIR="$T/usrbin" HEALTH_WAIT=3 \
     VERSION=h2 SHA256="$(sha256sum "$T/hermes-h2" | cut -d' ' -f1)" HEARTBEAT_PORT=8098 bash "$stage/install-haos.sh" 2>&1
 }
 out=$(signed_run) && r=0 || r=$?

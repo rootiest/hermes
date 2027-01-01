@@ -84,12 +84,27 @@ The add-on has no access to Docker or the Supervisor API, and asks for none.
 5. asks Home Assistant to look at the add-on's version again (`homeassistant.update_entity` for `update.hermes_update`). Home Assistant does so only
    every 15 minutes by itself, and until then offers an update that is already installed. If that does not work the install stands all the same.
 
+6. makes `hermes` a command in the SSH add-on ([below](#the-hermes-command)).
+
 **Nothing has to be updated in Home Assistant.** The update it shows for Hermes while a deploy runs is that deploy. Its **changelog** lists the last 30
 merges, one section for each version. `deploy/changelog.sh` makes it from the git history when Hermes is built. It is inside the signed binary
 (`hermes release changelog`), and the installer puts it in `/addons/hermes/CHANGELOG.md`.
 
 If any of that fails, it puts back the add-on folder, the manifest pair and the version the Supervisor ran. A manifest-only deploy (`-M`) changes
 only the manifest pair and restarts the add-on. It does nothing when the add-on already runs that manifest.
+
+### The `hermes` command
+
+`ssh talos 'hermes devices windows --all'` works as on any other host. The installer writes `/addon_configs/local_hermes/bin/hermes`, which runs the
+release with the add-on's home as `HOME`, and links it as `/usr/local/bin/hermes`. A file there that is not a link is left alone.
+
+The script stays, but the link is in the SSH add-on's own container and is gone when that add-on restarts or is updated, until the next deploy. To have it
+made at every start, add this once to `init_commands` in the SSH add-on's configuration:
+
+```yaml
+init_commands:
+  - ln -sfn /addon_configs/local_hermes/bin/hermes /usr/local/bin/hermes
+```
 
 ### Passed on by a courier
 

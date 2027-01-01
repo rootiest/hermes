@@ -36,6 +36,8 @@ func devicesUsage() string {
                                                        open a device window: what it covers is known and not reported
        hermes devices close DEVICE|NUMBER              close a device's window
        hermes devices windows [--all] [--json]         the open windows; --all: the closed ones too
+       hermes devices windows --fleet [--manifest FILE] [--all] [--json]
+                                                       the windows of every host, from any machine on the tailnet
 
 DEVICE is a name or an id from hermes devices. Without --for and --until a window is open-ended: it stays until it is closed, with a reminder every week.
 --until-back closes it once the device has gone and is steadily online again. TIME is 22:00 (the next one), "2026-12-31 22:00" (this host's time zone) or
@@ -329,11 +331,16 @@ func devicesWindows(args []string, stdout, stderr io.Writer) int {
 	fs, path := deviceFlags("windows", stderr)
 	all := fs.Bool("all", false, "the closed ones too")
 	asJSON := fs.Bool("json", false, "print JSON")
+	fleet := fs.Bool("fleet", false, "the windows of every host, not only this machine's")
+	manifestPath := fs.String("manifest", "", "with --fleet: the manifest that names the hosts (default: ~/.config/hermes/manifest.yaml, then /etc/hermes/manifest.yaml)")
 	if rest, err := parseMixed(fs, args); err != nil {
 		return 2
 	} else if len(rest) > 0 {
 		fmt.Fprintln(stderr, "hermes: devices windows takes no arguments, only flags")
 		return 2
+	}
+	if *fleet {
+		return fleetDeviceWindows(*manifestPath, *all, *asJSON, stdout, stderr)
 	}
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
@@ -363,7 +370,7 @@ func devicesWindows(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if len(list) == 0 {
-		fmt.Fprintln(stdout, "no device windows")
+		fmt.Fprintln(stdout, "no device windows on this machine; --fleet lists every host's")
 	}
 	now := devicesNow()
 	for _, w := range list {

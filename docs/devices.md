@@ -83,11 +83,12 @@ hermes devices windows            # the open ones, with their numbers; --all: th
 hermes devices close "Hall sensor"   # or the number
 ```
 
-On a `haos` host, run them from the SSH add-on, with the add-on's files as the home directory:
+`hermes devices windows --fleet` lists the windows of every host, from any machine on the tailnet, each line starting with the host's name. It takes `--all` and `--json` too, and
+only reads: a window is opened and closed on its own host, and the numbers are each host's own. The hosts come from this machine's manifest (or `--manifest FILE`); a note says
+when a host runs another one, since hosts may then be missing from the list. A host that does not answer is named, the others are still listed, and the command exits 1. It reads
+`/devices/windows.json` of the [heartbeat pages](heartbeat.md), so a host without a `heartbeat_port` is left out.
 
-```sh
-env HOME=/addon_configs/local_hermes /addons/hermes/hermes devices windows
-```
+On a `haos` host, run them from the SSH add-on, where `hermes` is [a command too](haos.md#the-hermes-command).
 
 A window is **timed** when it has an end (`--for 3h`, `--until 22:00`, `--until "2026-12-31 22:00"`), and can then also start later (`--from`). Without an end it is
 **open-ended**: it stays until it is closed, and a reminder is sent every week. Times are in the host's time zone and are shown in UTC.

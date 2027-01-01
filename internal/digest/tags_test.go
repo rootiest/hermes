@@ -26,6 +26,7 @@ func TestWhatHermesKnowsIsFixed(t *testing.T) {
 	}{
 		"an alert that no longer holds":    {History{Notifications: []Note{{Created: early, Severity: "warn", Title: "x", Fixed: true}}}, Fixed},
 		"an alert nothing is known of":     {History{Notifications: []Note{{Created: early, Severity: "warn", Title: "x"}}}, Broken},
+		"one of two with a title holds":    {History{Notifications: []Note{{Created: early, Severity: "warn", Title: "x"}, {Created: late, Severity: "warn", Title: "x", Fixed: true}}}, Broken},
 		"a task that works again":          {History{Runs: []state.Run{{Task: "prune", Started: early, Status: state.StatusFailed}}, Healthy: []string{"prune"}}, Fixed},
 		"a task that still fails":          {History{Runs: []state.Run{{Task: "prune", Started: early, Status: state.StatusFailed}}}, Broken},
 		"an update that worked later":      {History{Runs: []state.Run{upd(early, state.ItemFailed, "rolled-back: x"), upd(late, state.ItemDone, "")}}, Fixed},

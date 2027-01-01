@@ -44,6 +44,29 @@ type History struct {
 // HeldKey is the state database key (the policy-state table) under which the update task keeps Held.
 const HeldKey = "task:update:held"
 
+// AdvisoriesKey is the state database key (the policy-state table) under which the update task keeps the SecurityNotices it sent.
+const AdvisoriesKey = "task:update:advisories"
+
+// SecurityNotice is a warning of the update task that told only of security advisories, and which of those still cover a version that runs. The
+// task brings it up to date after each run, and the warning is fixed once Open is empty.
+type SecurityNotice struct {
+	Title string            `json:"title"`
+	From  time.Time         `json:"from"` // it was sent between From and To
+	To    time.Time         `json:"to"`
+	Open  map[string]string `json:"open"` // the image each advisory was told of, by the advisory's key
+}
+
+// markSecurity marks the messages whose security advisories are all gone as fixed.
+func (h *History) markSecurity(notices []SecurityNotice) {
+	for i, n := range h.Notifications {
+		for _, s := range notices {
+			if n.Source == h.Host+"/update" && n.Title == s.Title && !n.Created.Before(s.From) && !n.Created.After(s.To) {
+				h.Notifications[i].Fixed = len(s.Open) == 0
+			}
+		}
+	}
+}
+
 // Note is one notification as a history carries it.
 type Note struct {
 	Created         time.Time `json:"created"`
@@ -93,6 +116,14 @@ func Collect(ctx context.Context, db *state.DB, self string, since, now time.Tim
 		}
 		h.Notifications = append(h.Notifications, Note{Created: m.Created, Source: m.Source, Severity: m.Severity, Key: m.Key, Title: m.Title, Body: body,
 			Status: m.Status, SuppressedCount: m.SuppressedCount})
+	}
+	sb, _, err := db.LoadShadow(ctx, AdvisoriesKey)
+	if err != nil {
+		return nil, err
+	}
+	var notices []SecurityNotice
+	if sb != nil && json.Unmarshal(sb, &notices) == nil {
+		h.markSecurity(notices)
 	}
 	events, err := db.FailoverEvents(ctx, "", h.Since, 0)
 	if err != nil {

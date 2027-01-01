@@ -39,6 +39,9 @@ const findingsTTL = time.Minute
 // announcedKey is the state database key (the policy-state table) that holds what the update task's digests have already said.
 const announcedKey = "task:update:announced"
 
+// advisoryPrefix starts the key of a security advisory's line.
+const advisoryPrefix = "advisory:"
+
 // maxUpdateDigest keeps the digest well inside ntfy's 4 KB limit.
 const maxUpdateDigest = 3500
 
@@ -250,6 +253,7 @@ func (t *updateTask) Apply(ctx context.Context, p tasks.Plan) ([]tasks.Outcome, 
 // digestLine is one line of the digest; key, when set, is what makes it said once (announced).
 type digestLine struct {
 	section, text, key string
+	item               string // a security advisory's image
 }
 
 // The digest's sections, in the order it shows them.
@@ -275,6 +279,8 @@ func (t *updateTask) Report(ctx context.Context, run state.Run) {
 	announced := t.announced(ctx)
 	lines, seen := t.digestLines(run)
 	t.saveHeld(ctx, lines)
+	notices := t.securityNotices(ctx, run)
+	defer func() { t.saveSecurityNotices(ctx, notices) }()
 	var fresh []digestLine
 	for _, l := range lines {
 		if t.quiet && l.section != secAdvisories && l.section != "Rolled back" && l.section != "Failed, needs a person" {
@@ -296,11 +302,15 @@ func (t *updateTask) Report(ctx context.Context, run state.Run) {
 	}
 	severity, title := t.digestHead(run, fresh)
 	body := digestText(fresh)
+	from := t.now()
 	if err := t.send(ctx, severity, title, body); err != nil {
 		if t.logf != nil {
 			t.logf("task update: the digest was not sent (%v): %s: %s", err, title, strings.ReplaceAll(body, "\n", " | "))
 		}
 		return
+	}
+	if n, ok := securityNotice(title, from, t.now(), fresh); ok {
+		notices = append(notices, n)
 	}
 	for _, l := range fresh {
 		if l.key != "" {
@@ -354,7 +364,8 @@ func (t *updateTask) digestLines(run state.Run) ([]digestLine, map[string]bool) 
 	}
 	for _, hp := range t.planR.Plans {
 		for _, l := range securityLines(hp.Items) {
-			once(secAdvisories, "advisory:"+l.key, l.text)
+			once(secAdvisories, advisoryPrefix+l.key, l.text)
+			out[len(out)-1].item = l.item
 		}
 		for _, l := range notKept(hp.Items) {
 			once(secNotKept, "notkept:"+l.service+":"+l.paths, fmt.Sprintf("%s: an update keeps no copy of %s, so a rollback could not put it back", l.service, l.paths))
@@ -460,6 +471,89 @@ func (t *updateTask) saveHeld(ctx context.Context, lines []digestLine) {
 	b, _ := json.Marshal(held)
 	if err := t.db.SaveShadow(ctx, digest.HeldKey, b, t.now()); err != nil && t.logf != nil {
 		t.logf("task update: keeping the held updates for the digest: %v", err)
+	}
+}
+
+// securityNotice is the record of a digest just sent, when security advisories are all that made it a warning: one that also tells of a failed
+// or rolled back update is not fixed by a version.
+func securityNotice(title string, from, to time.Time, lines []digestLine) (digest.SecurityNotice, bool) {
+	// the message's own time lies between the two; the state database keeps whole seconds
+	n := digest.SecurityNotice{Title: title, From: from.Truncate(time.Second), To: to.Add(time.Second), Open: map[string]string{}}
+	for _, l := range lines {
+		switch l.section {
+		case secAdvisories:
+			n.Open[strings.TrimPrefix(l.key, advisoryPrefix)] = l.item
+		case "Rolled back", "Failed, needs a person":
+			return n, false
+		}
+	}
+	return n, len(n.Open) > 0
+}
+
+// securityNotices are the notices sent so far, without the advisories that this run saw no longer apply. Only an image the run could judge
+// closes one: an advisory stays open when the run made no plan, when its image was not in it or could not be checked, and when the update that
+// fixes it did not go through.
+func (t *updateTask) securityNotices(ctx context.Context, run state.Run) []digest.SecurityNotice {
+	if t.db == nil {
+		return nil
+	}
+	b, _, err := t.db.LoadShadow(ctx, digest.AdvisoriesKey)
+	if err != nil {
+		if t.logf != nil {
+			t.logf("task update: reading the security notices: %v", err)
+		}
+		return nil
+	}
+	var all, out []digest.SecurityNotice
+	if b != nil {
+		_ = json.Unmarshal(b, &all)
+	}
+	judged, open := map[string]bool{}, map[string]bool{}
+	if t.planR != nil {
+		done := map[string]bool{}
+		for _, it := range run.Items {
+			done[it.ID] = run.Applied && it.Outcome == state.ItemDone
+		}
+		for _, hp := range t.planR.Plans {
+			for _, it := range hp.Items {
+				if it.Action == update.HomePair {
+					continue // another host judges it
+				}
+				label := itemLabel(it)
+				was, seen := judged[label]
+				judged[label] = (was || !seen) && it.Unchecked == "" && it.Action != update.HomeUnknown
+				for _, l := range securityLines([]update.HomeItem{it}) {
+					open[l.key] = true
+				}
+				for _, a := range it.Advisories {
+					if a.Taken && !a.Settled() && !done[label] {
+						open[it.Service+":"+a.ID] = true
+					}
+				}
+			}
+		}
+	}
+	for _, n := range all {
+		if n.To.Before(t.now().Add(-digest.MaxWindow)) {
+			continue // no history reaches back to it
+		}
+		for key, item := range n.Open {
+			if judged[item] && !open[key] {
+				delete(n.Open, key)
+			}
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+func (t *updateTask) saveSecurityNotices(ctx context.Context, notices []digest.SecurityNotice) {
+	if t.db == nil || notices == nil {
+		return // none, or they could not be read: what is stored stays
+	}
+	b, _ := json.Marshal(notices)
+	if err := t.db.SaveShadow(ctx, digest.AdvisoriesKey, b, t.now()); err != nil && t.logf != nil {
+		t.logf("task update: keeping the security notices: %v", err)
 	}
 }
 

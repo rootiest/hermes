@@ -40,7 +40,9 @@ week without any is clean; the summary says how many are fixed and ignored.
 
 - **`[Broken]`**: the default. Nothing says it is fixed.
 - **`[Fixed]`**: Hermes knows that it no longer holds (a task's last run worked, the service was updated since, the failover group was moved home again, the standby
-  runs its home's images again), or you said so. If it happens again after you said so, it is broken again.
+  runs its home's images again, none of a security notice's advisories covers a version that runs any more), or you said so. If it happens again after you said so, it is broken again.
+  A security notice is looked at again by each scheduled [update](tasks.md) run. It stays broken while one of its advisories still applies or could not be
+  checked, and when the same message also told of a failed or rolled back update.
 - **`[Ignored]`**: you put it off, for 30 days unless you say how long. A critical issue cannot be ignored, and one that becomes critical is broken again.
 
 On the witness, `hermes issues` lists the last 7 days' issues with their IDs, and `hermes issues fixed ID`, `ignore [--days N] ID` and `broken ID` (takes

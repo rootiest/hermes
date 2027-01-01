@@ -1096,7 +1096,8 @@ func printHomePlan(w io.Writer, p update.HomePlan) {
 }
 
 // securityLine is one advisory that covers a version that runs; key names it, by service, so that a project's several images say it once.
-type securityLine struct{ key, text string }
+// item is the image it was found on.
+type securityLine struct{ key, item, text string }
 
 // securityLines are the items' advisories. One the plan's update fixes is left out: it says so again if the update does not go through. So is a
 // copy's of a pair that another host updates and reports, and one the manifest accepts while it has no fix (acceptedLines). An accepted one that
@@ -1122,7 +1123,7 @@ func securityLines(items []update.HomeItem) []securityLine {
 				key += ":fixed"
 				text += " (accepted in the manifest while it had no fix)"
 			}
-			out = append(out, securityLine{key, text + " " + a.URL})
+			out = append(out, securityLine{key, itemLabel(it), text + " " + a.URL})
 		}
 	}
 	return out

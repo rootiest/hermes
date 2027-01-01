@@ -152,7 +152,7 @@ func Render(in Input) Report {
 				order = append(order, k)
 			}
 			g.n++
-			g.last, g.sev, g.fixed = n.Created, maxSev(g.sev, n.Severity), n.Fixed
+			g.last, g.sev, g.fixed = n.Created, maxSev(g.sev, n.Severity), n.Fixed && (g.n == 1 || g.fixed) // two with one title can tell of different things
 		}
 		for _, k := range order {
 			g := groups[k]

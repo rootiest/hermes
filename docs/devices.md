@@ -40,13 +40,19 @@ Phones, watches and trackers should have no label: this check is about devices, 
 
 When a device is offline because its whole integration is not loaded, the integration is reported once, with the names of its devices.
 
-**On `/checks`** there is one line, with counts only. `fleet-wake` devices are not counted:
+**On `/checks`** there is one line, with counts only. The second number is always every device watched; `fleet-wake` devices are not counted:
 
 ```
-ma-devices up 12ms 23 of 25 devices online
-ct-devices down 1 critical device offline, 7 of 8 devices online
+ma-devices up 12ms 25 of 25 devices online
+ma-devices up 12ms 2 of 25 devices offline
+ct-devices up 12ms 1 of 8 devices offline (planned)
+ct-devices down 1 of 8 devices offline (critical)
+ct-devices down 3 of 8 devices offline (1 critical, 1 planned)
 ct-devices unknown Home Assistant is not answering
 ```
+
+A word in brackets without a number speaks for all that are offline. A device counts as offline at once, and as critical only after the 30 minutes. One that is offline under a
+[window](#device-windows) is planned, never critical. The status page colours the numbers: green when all are online, yellow when every offline device is planned, red otherwise.
 
 **On `/notices`** each problem has a line with the device's name:
 
@@ -108,7 +114,8 @@ and put back later. Leave it out for a device with a bad connection, which comes
 
 Only what is covered is ignored: a device covered for `low-battery` still reports going offline. While a window is in force:
 
-- `/checks` counts the device as planned and not as online: `ct-devices up 12ms 7 of 8 devices online, 1 planned (1 critical)`.
+- `/checks` counts the device as offline and planned while it is away, or while it only seems to be there (`false-online`): `ct-devices up 12ms 1 of 8 devices offline (planned)`.
+  One that is there with `bad-data` counts as online.
 - `/notices` has a line for it, with its notes: `device Hall sensor planned: offline (relocation), until it is back: moving to the attic`. A critical device's line says that it
   protects nothing meanwhile.
 - The history still records when the device went offline and came back.

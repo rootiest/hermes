@@ -234,9 +234,9 @@ func TestRebootWatchWaitsForTheChecks(t *testing.T) {
 		case looks < 20:
 			lines = []string{"ma-matter up 1ms 1 node", "ma-devices unknown Home Assistant has just started"}
 		case looks == 22: // up for a moment, then not
-			lines = []string{"ma-matter down container unhealthy", "ma-devices up 76ms 22 of 24 devices online"}
+			lines = []string{"ma-matter down container unhealthy", "ma-devices up 76ms 2 of 24 devices offline"}
 		default:
-			return []string{"ma-matter up 1ms 1 node", "ma-devices up 76ms 22 of 24 devices online"}
+			return []string{"ma-matter up 1ms 1 node", "ma-devices up 76ms 2 of 24 devices offline"}
 		}
 		lastOpen = w.now()
 		return lines

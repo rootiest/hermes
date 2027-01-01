@@ -41,12 +41,12 @@ func TestTimedDeviceWindow(t *testing.T) {
 	r.after(time.Hour)
 	r.set("leak", "unavailable")
 	planned := "device leak planned: offline (maintenance), until 2026-12-01 05:00 UTC: new pump; it is critical and protects nothing meanwhile"
-	r.check("up 12ms 1 of 2 devices online, 1 planned (1 critical)", planned)
+	r.check("up 12ms 1 of 2 devices offline (planned)", planned)
 	r.after(2 * time.Hour)
 	r.restart()
-	r.check("up 12ms 1 of 2 devices online, 1 planned (1 critical)", planned)
+	r.check("up 12ms 1 of 2 devices offline (planned)", planned)
 	r.after(2 * time.Hour) // over, and it is still away
-	r.check("down 1 critical device offline, 1 of 2 devices online", "device leak offline since 2026-12-01 01:00 UTC")
+	r.check("down 1 of 2 devices offline (critical)", "device leak offline since 2026-12-01 01:00 UTC")
 	all, _ := r.w.Store.(*state.DB).DeviceWindows(context.Background())
 	if len(all) != 1 || all[0].ClosedHow != state.WindowEnded || !all[0].Closed.Equal(all[0].Ends) {
 		t.Errorf("history %+v", all)
@@ -66,12 +66,12 @@ func TestDeviceWindowCoversOnlyItsOwn(t *testing.T) {
 		here       string // and while it is there, silent and low on battery
 		hereNotice []string
 	}{
-		{"", "0 of 1 device online", []string{offline}, "1 of 1 device online", []string{silent, battery}},
-		{"offline", "0 of 1 device online, 1 planned", nil, "1 of 1 device online", []string{battery}},
-		{"bad-data", "0 of 1 device online", []string{offline}, "0 of 1 device online, 1 planned", nil},
-		{"false-online", "0 of 1 device online", []string{offline}, "0 of 1 device online, 1 planned", []string{silent, battery}},
-		{"low-battery", "0 of 1 device online", []string{offline}, "1 of 1 device online", []string{silent}},
-		{"nonsense", "0 of 1 device online", []string{offline}, "1 of 1 device online", []string{silent, battery}},
+		{"", "1 of 1 device offline", []string{offline}, "1 of 1 device online", []string{silent, battery}},
+		{"offline", "1 of 1 device offline (planned)", nil, "1 of 1 device online", []string{battery}},
+		{"bad-data", "1 of 1 device offline", []string{offline}, "1 of 1 device online", nil},
+		{"false-online", "1 of 1 device offline", []string{offline}, "1 of 1 device offline (planned)", []string{silent, battery}},
+		{"low-battery", "1 of 1 device offline", []string{offline}, "1 of 1 device online", []string{silent}},
+		{"nonsense", "1 of 1 device offline", []string{offline}, "1 of 1 device online", []string{silent, battery}},
 	} {
 		for _, away := range []bool{true, false} {
 			r := newFleetRig(t)
@@ -130,13 +130,13 @@ func TestDeviceWindowUntilBack(t *testing.T) {
 		r.after(time.Hour)
 	}
 	r.set("leak", "unavailable")
-	r.check("up 12ms 0 of 1 device online, 1 planned", note)
+	r.check("up 12ms 1 of 1 device offline (planned)", note)
 	r.after(72 * time.Hour)
 	r.set("leak", "1")
 	r.check("up 12ms 1 of 1 device online", note)
 	r.after(20 * time.Minute)
 	r.set("leak", "unavailable") // not steady yet
-	r.check("up 12ms 0 of 1 device online, 1 planned", note)
+	r.check("up 12ms 1 of 1 device offline (planned)", note)
 	r.after(20 * time.Minute)
 	r.set("leak", "1")
 	r.check("up 12ms 1 of 1 device online", note)
@@ -154,9 +154,9 @@ func TestDeviceWindowUntilBack(t *testing.T) {
 		t.Errorf("told %q", r.told)
 	}
 	r.set("leak", "unavailable")
-	r.check("up 12ms 0 of 1 device online")
+	r.check("up 12ms 1 of 1 device offline")
 	r.after(time.Hour)
-	r.check("up 12ms 0 of 1 device online", "device leak offline since 2026-12-04 04:11 UTC")
+	r.check("up 12ms 1 of 1 device offline", "device leak offline since 2026-12-04 04:11 UTC")
 }
 
 func TestOpenEndedDeviceWindowIsBroughtToMind(t *testing.T) {

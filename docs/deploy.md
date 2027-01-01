@@ -97,7 +97,8 @@ deploy: note: this checkout (feat/deploy-from-main) differs from origin/main; it
 ```
 
 `MANIFEST=` (`-m`) and `LOCAL=1` (`-w`) ship exactly the file or working tree you point at, with a warning that it is not `main`: for testing,
-and for the break-glass case below.
+and for the break-glass case below. `MANIFEST=` leaves out the commit check ([security.md](security.md#who-made-the-commits)) of rootiest-infra, `LOCAL=1`
+that of hermes.
 
 ### How it installs
 

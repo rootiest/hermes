@@ -1,5 +1,6 @@
 # Common tasks. `make test` is what CI runs.
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# The commit's ID, never a tag's name: this goes into a shell command as it is.
+VERSION ?= $(shell git describe --always --dirty --exclude='*' 2>/dev/null || echo dev)
 CHANGELOG = $(shell deploy/changelog.sh | base64 -w0)
 
 .PHONY: build test deploy pin vendor-yk-key clean

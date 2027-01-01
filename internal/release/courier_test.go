@@ -83,7 +83,7 @@ printf '{\n  "ok": true,\n  "version": "%s",\n  "manifest": "%s"\n}\n' "$v" "$(s
 	f.t.host = &Host{Self: "t", Version: "old1", Platform: here, Site: site, Root: root, ManifestPath: filepath.Join(home, ".config/hermes/manifest.yaml"),
 		KeysPath: filepath.Join(home, ".config/hermes/owner.keys"), Now: f.clock.now, Start: func(_ context.Context, _, stage string) error {
 			cmd := exec.Command("bash", filepath.Join(stage, "run-install.sh"), "start")
-			cmd.Env = append(os.Environ(), "HERMES_HAOS=1", "HAOS_HOME="+home, "HAOS_ADDON_DIR="+filepath.Join(home, "addon"), "HA="+home+"/bin/ha", "CURL="+home+"/bin/curl", "HEALTH_WAIT=3")
+			cmd.Env = append(os.Environ(), "HERMES_HAOS=1", "HAOS_HOME="+home, "HAOS_ADDON_DIR="+filepath.Join(home, "addon"), "HAOS_BIN_DIR="+filepath.Join(home, "usrbin"), "HA="+home+"/bin/ha", "CURL="+home+"/bin/curl", "HEALTH_WAIT=3")
 			return cmd.Run()
 		}}
 	m, err := manifest.Parse(strings.NewReader(haosNew))

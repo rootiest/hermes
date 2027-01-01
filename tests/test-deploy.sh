@@ -666,7 +666,7 @@ cat > "$D/bin/ssh" <<EOF
 args=("\$@"); opts=(); while [ "\${1:-}" = -o ]; do opts+=("\$2"); shift 2; done
 case \$1 in
   ha*) printf '%s\\n' "\${opts[@]}" >> "$D/ssh-opts.log"; h=$D/hosts/\$1; shift; mkdir -p "\$h"; cd "\$h" || exit 255
-    exec env HOME="\$h" HERMES_HAOS=1 HA=$D/bin/ha CURL=$D/bin/curl-haos HAOS_ADDON_DIR="\$h/addons/hermes" HAOS_HOME="\$h/home" HEALTH_WAIT=6 "\$@" ;;
+    exec env HOME="\$h" HERMES_HAOS=1 HA=$D/bin/ha CURL=$D/bin/curl-haos HAOS_ADDON_DIR="\$h/addons/hermes" HAOS_HOME="\$h/home" HAOS_BIN_DIR="\$h/usrbin" HEALTH_WAIT=6 "\$@" ;;
 esac
 exec "$D/bin/ssh.plain" "\${args[@]}"
 EOF

@@ -11,6 +11,7 @@
 # Layout:
 #   /addons/hermes/{hermes,Dockerfile,config.yaml}   the local add-on the Supervisor builds (the one before kept in <home>/.local/share/hermes/addon.prev)
 #   /addon_configs/local_hermes                       the add-on's home (its /config): .config/hermes/{manifest.yaml,.sig,owner.keys,...}, .local/share/hermes
+#   <home>/bin/hermes, linked from /usr/local/bin     the hermes command for the SSH add-on's shell
 #   <home>/.local/share/hermes/current/hermes         a copy of the release, for a manifest-only deploy's check
 set -euo pipefail
 unset CDPATH
@@ -20,6 +21,7 @@ HEARTBEAT_PORT=${HEARTBEAT_PORT:?HEARTBEAT_PORT is required: a haos host serves 
 SLUG=${HAOS_SLUG:-local_hermes}
 ADDON=${HAOS_ADDON_DIR:-/addons/hermes}
 HOMEDIR=${HAOS_HOME:-/addon_configs/$SLUG}
+BIN_DIR=${HAOS_BIN_DIR:-/usr/local/bin}
 CONFIG=$HOMEDIR/.config/hermes
 ROOT=$HOMEDIR/.local/share/hermes
 # the add-on folder being built and the one before it: outside /addons, where the Supervisor would take any folder for an add-on
@@ -45,6 +47,21 @@ refresh_ha() {
     say "install: Home Assistant was not told, and may offer the update for up to 15 minutes more"
 }
 addon_state() { "$HA" apps info "$SLUG" --raw-json 2>/dev/null | jq -r '.data.state // empty' 2>/dev/null || true; }
+
+# link_command: make hermes a command in the SSH add-on, with the add-on's home as HOME. The script is in that home, which stays; the link is in the SSH
+# add-on's own container, which does not, so that add-on's init_commands makes it again (docs/haos.md).
+link_command() {
+  local cli=$HOMEDIR/bin/hermes link=$BIN_DIR/hermes
+  mkdir -p "$HOMEDIR/bin" "$BIN_DIR" || return 1
+  # shellcheck disable=SC2016 # expanded when the command runs
+  printf '#!/bin/sh\n# written by install-haos.sh (hermes docs/haos.md)\nHOME="%s" exec "%s/hermes" "$@"\n' "$HOMEDIR" "$ADDON" >"$cli.new" || return 1
+  chmod 755 "$cli.new" && mv -f "$cli.new" "$cli" || return 1
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    say "install: $link is not a link of this installer's and is left alone; the command is $cli"
+    return 0
+  fi
+  ln -sfn "$cli" "$link"
+}
 
 # ---- verify before touching anything ------------------------------------------------------------------------------------------
 if [ "$MANIFEST_ONLY" = 1 ]; then
@@ -227,5 +244,6 @@ while read -r r; do
   [ "$n" -le "$KEEP" ] || [ "$r" = "$cur" ] || rm -rf "${ROOT:?}/releases/$r"
 done < <(ls -1t "$ROOT/releases")
 rm -f "$STAGE/hermes" "$STAGE/manifest.yaml" "$STAGE/manifest.yaml.sig"
+link_command || say "install: the hermes command could not be put in $BIN_DIR; Hermes runs all the same"
 say "install: hermes $VERSION runs as the add-on $SLUG (was ${had_version:-not installed})"
 say "install: hermes $VERSION reports manifest $in_use in use"

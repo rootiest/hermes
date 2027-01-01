@@ -25,10 +25,11 @@ const (
 type signal uint
 
 const (
-	signalOffline  signal = 1 << iota // the device is unavailable or silent
-	signalReadings                    // what it reports
-	signalOnline                      // that it is available
-	signalBattery                     // its battery warnings
+	signalOffline     signal = 1 << iota // the device is unavailable or silent
+	signalReadings                       // what it reports
+	signalOnline                         // that it is available
+	signalBattery                        // its battery warnings
+	signalTemperature                    // that a temperature is past its limit
 )
 
 // has says whether any of the signals is among them.
@@ -46,6 +47,7 @@ var WindowCovers = []WindowCover{
 	{"bad-data", "its readings are wrong: they are neither judged nor recorded", signalReadings},
 	{"false-online", "it seems available when it is not: its being online is not believed", signalOnline},
 	{"low-battery", "its battery warnings", signalBattery},
+	{"temperature", "its temperatures are too low or too high", signalTemperature},
 }
 
 // WindowReason is a category of why a device window is opened.

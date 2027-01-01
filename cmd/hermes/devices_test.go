@@ -49,8 +49,8 @@ func TestDevicesCommand(t *testing.T) {
 ma  offline since 2026-12-01 07:00 UTC  TV
 
 latest events
-2026-12-01 07:00 UTC  offline  TV (ma)
-2026-12-01 06:00 UTC  online   TV (ma)
+2026-12-01 07:00 UTC  offline   TV (ma)
+2026-12-01 06:00 UTC  online    TV (ma)
 `
 	if got := run(0); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)

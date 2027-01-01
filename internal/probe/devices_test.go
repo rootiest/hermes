@@ -26,9 +26,11 @@ type fleetRig struct {
 	start  time.Time
 	now    time.Time
 	labels map[string][]string
+	sensor map[string][]string // labels on entities
 	dev    map[string]*hass.FleetDevice
 	err    error
 	told   []string
+	alerts []string
 }
 
 func newFleetRig(t *testing.T) *fleetRig {
@@ -45,10 +47,19 @@ func (r *fleetRig) restart() {
 	}
 	r.t.Cleanup(func() { db.Close() })
 	r.w = &DeviceWatch{Store: db, Tell: func(title, body string) { r.told = append(r.told, title+": "+body) },
+		Alert: func(title, body string, urgent bool) {
+			if urgent {
+				title = "URGENT " + title
+			}
+			r.alerts = append(r.alerts, title+": "+body)
+		},
 		Ask: func(context.Context, string) (hass.Fleet, time.Duration, error) {
 			f := hass.Fleet{Start: r.start, Now: r.now}
 			for l, ids := range r.labels {
 				f.Labels = append(f.Labels, hass.FleetLabel{Label: l, Devices: ids})
+			}
+			for l, ids := range r.sensor {
+				f.Labels = append(f.Labels, hass.FleetLabel{Label: l, Entities: ids})
 			}
 			for _, d := range r.dev {
 				f.Devices = append(f.Devices, *d)
@@ -337,6 +348,14 @@ func TestDevicesWhenHomeAssistantIsAway(t *testing.T) {
 type failingStore struct {
 	DeviceStore
 	fail bool
+}
+
+func (f *failingStore) AddDeviceEvent(ctx context.Context, e state.DeviceEvent) error {
+	if f.fail {
+		f.fail = false
+		return errors.New("disk full")
+	}
+	return f.DeviceStore.AddDeviceEvent(ctx, e)
 }
 
 func (f *failingStore) SaveDevice(ctx context.Context, d state.Device, ev ...state.DeviceEvent) error {

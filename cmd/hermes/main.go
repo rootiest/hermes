@@ -108,7 +108,7 @@ Commands:
   update archives [--verify]   what updates keep in ~/.hermes-update to roll back with; --verify reads each archive through (docs/rollout/failover.md)
   update resolve [--yes] <service>|<group>   what a failed update holds; --yes releases it once a person has put it right (docs/rollout/failover.md)
   notify [check|log]         send a notification, check the notifiers, or read the log of what was sent (docs/notify.md)
-  devices                   the smart home devices watched here, and when they went offline and came back (docs/devices.md)
+  devices                   the smart home devices watched here, and when they went offline, came back or got too cold or too warm (docs/devices.md)
                             devices open|close|windows: say that something about a device is known, so it is not reported
   maintenance on|off|status  hold this host's notifications below critical during planned work; ends by itself (docs/maintenance.md)
   status post|list|delete|sync   write on the status page's Recent events list, for an audience you name (docs/status-messages.md)

@@ -14,9 +14,11 @@ import (
 // FleetEntity is what one entity of a watched device says.
 type FleetEntity struct {
 	ID          string  `json:"id"`
+	Name        string  `json:"name"` // with its device's name, mostly
 	State       string  `json:"state"`
 	Reported    float64 `json:"reported"`    // last_reported, in epoch seconds; starts over when Home Assistant does
 	Class       string  `json:"class"`       // its device class
+	Unit        string  `json:"unit"`        // its unit of measurement
 	Integration string  `json:"integration"` // the domain of the integration it comes from
 	Entry       string  `json:"entry"`       // the state of that integration's config entry: loaded, setup_retry, ...
 }
@@ -28,10 +30,11 @@ type FleetDevice struct {
 	Entities []FleetEntity `json:"entities"`
 }
 
-// FleetLabel is a label whose id starts with fleet_, and the ids of the devices that carry it.
+// FleetLabel is a label whose id starts with fleet_, and the ids of the devices and of the entities that carry it themselves.
 type FleetLabel struct {
-	Label   string   `json:"label"`
-	Devices []string `json:"devices"`
+	Label    string   `json:"label"`
+	Devices  []string `json:"devices"`
+	Entities []string `json:"entities"`
 }
 
 // Fleet is every fleet label and labelled device. Start is when Home Assistant started, near enough: the oldest change of state it knows.
@@ -45,13 +48,13 @@ type Fleet struct {
 // few kB. A label's id is made from its name when it is created (fleet-watch: fleet_watch) and stays when it is renamed.
 const fleetTemplate = `{%- set ns = namespace(on=[], d=[]) -%}
 {%- for l in labels()|select('match', '^fleet_')|list -%}
-{%- set ns.on = ns.on + [{'label': l, 'devices': label_devices(l)|list}] -%}
+{%- set ns.on = ns.on + [{'label': l, 'devices': label_devices(l)|list, 'entities': label_entities(l)|list}] -%}
 {%- endfor -%}
 {%- for d in ns.on|map(attribute='devices')|sum(start=[])|unique -%}
 {%- set e = namespace(l=[]) -%}
 {%- for x in device_entities(d) -%}{%- set s = states[x] -%}{%- if s is not none -%}{%- set c = config_entry_id(x) -%}
-{%- set e.l = e.l + [{'id': x, 'state': s.state|string|truncate(40, true, ''), 'reported': as_timestamp(s.last_reported),
-'class': s.attributes.device_class|default('', true)|string, 'integration': (config_entry_attr(c, 'domain')|string if c else ''),
+{%- set e.l = e.l + [{'id': x, 'name': s.name|string, 'state': s.state|string|truncate(40, true, ''), 'reported': as_timestamp(s.last_reported),
+'class': s.attributes.device_class|default('', true)|string, 'unit': s.attributes.unit_of_measurement|default('', true)|string, 'integration': (config_entry_attr(c, 'domain')|string if c else ''),
 'entry': (config_entry_attr(c, 'state')|string if c else '')}] -%}
 {%- endif -%}{%- endfor -%}
 {%- set ns.d = ns.d + [{'id': d, 'name': (device_attr(d, 'name_by_user') or device_attr(d, 'name') or '')|string, 'entities': e.l}] -%}

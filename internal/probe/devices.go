@@ -51,6 +51,8 @@ var passiveDomains = []string{"button", "event", "image", "notify", "scene", "st
 type DeviceStore interface {
 	Devices(ctx context.Context, check string) ([]state.Device, error)
 	SaveDevice(ctx context.Context, d state.Device, events ...state.DeviceEvent) error
+	AddDeviceEvent(ctx context.Context, e state.DeviceEvent) error
+	WrongTemps(ctx context.Context, check string) ([]state.DeviceEvent, error)
 	ForgetDevice(ctx context.Context, check, id string) error
 	OpenDeviceWindows(ctx context.Context, check string) ([]state.DeviceWindow, error)
 	CloseDeviceWindow(ctx context.Context, id int64, at time.Time, how string) (bool, error)
@@ -64,7 +66,10 @@ type DeviceWatch struct {
 	Store DeviceStore              // nil: nothing is remembered across a restart of Hermes
 	Tell  func(title, body string) // sends a message: a device woke up, a window closed by itself or is still open; nil: none is sent
 
+	Alert func(title, body string, urgent bool) // sends a warning: a temperature is past its limit; urgent: a house is freezing; nil: none is sent
+
 	known map[string]map[string]state.Device // by check, then by device
+	temps map[string]map[string]sensorTemp   // the sensors past a limit, by check, then by entity
 
 	mu      sync.Mutex
 	notices map[string][]string
@@ -105,6 +110,8 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		return s.ID + " unknown the state database cannot be read"
 	}
 	roles, limits, notices := deviceLabels(f)
+	tempLimits, misplaced := sensorLimits(f, roles)
+	notices = append(notices, misplaced...)
 	windows, err := w.windows(ctx, s.ID, f.Now)
 	if err != nil {
 		log.Printf("%s: %v", s.ID, err)
@@ -165,6 +172,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		if b := deviceBattery(d); b != "" && !covered.has(signalBattery|signalReadings) {
 			notices = append(notices, "device "+name+" has a low battery"+b)
 		}
+		notices = append(notices, w.temperatures(ctx, s.ID, name, d, tempLimits, covered, f.Now)...)
 	}
 	for in, names := range failed {
 		slices.Sort(names)
@@ -172,6 +180,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 	}
 	notices = append(notices, windowNotices(windows, roles)...)
 	w.forget(ctx, s.ID, roles, known)
+	w.dropTemps(ctx, s.ID, tempLimits, f.Now)
 	w.mu.Lock()
 	if w.notices == nil {
 		w.notices, w.at = map[string][]string{}, map[string]time.Time{}
@@ -222,7 +231,7 @@ func (w *DeviceWatch) load(ctx context.Context, check string) (map[string]state.
 	if k := w.known[check]; k != nil {
 		return k, nil
 	}
-	k := map[string]state.Device{}
+	k, temps := map[string]state.Device{}, map[string]sensorTemp{}
 	if w.Store != nil {
 		list, err := w.Store.Devices(ctx, check)
 		if err != nil {
@@ -231,11 +240,18 @@ func (w *DeviceWatch) load(ctx context.Context, check string) (map[string]state.
 		for _, v := range list {
 			k[v.ID] = v
 		}
+		wrong, err := w.Store.WrongTemps(ctx, check)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range wrong {
+			temps[e.Device] = sensorTemp{side: e.Event, from: e.At, told: true, name: e.Name}
+		}
 	}
 	if w.known == nil {
-		w.known = map[string]map[string]state.Device{}
+		w.known, w.temps = map[string]map[string]state.Device{}, map[string]map[string]sensorTemp{}
 	}
-	w.known[check] = k
+	w.known[check], w.temps[check] = k, temps
 	return k, nil
 }
 
@@ -317,6 +333,7 @@ func deviceLabels(f hass.Fleet) (roles map[string]string, limits map[string]time
 	for _, l := range f.Labels {
 		on[l.Label] = l.Devices
 		switch {
+		case sensorLabel(l.Label): // sensorLimits has them
 		case !slices.Contains(deviceRoles, l.Label) && !labelSilent.MatchString(l.Label):
 			notices = append(notices, "label "+l.Label+" is not one Hermes knows")
 		case len(l.Devices) == 0:

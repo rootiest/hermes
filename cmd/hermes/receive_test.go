@@ -297,6 +297,7 @@ func (a *directAsker) Status(_ context.Context, _, group, ref string) (api.Recei
 func TestAReceiveTheHomesRestartInterruptedIsResumed(t *testing.T) {
 	for _, finished := range []bool{false, true} { // the restart in the middle of the step, or just after the plan ended
 		gate := make(chan struct{})
+		installing := make(chan struct{}, 2) // the install step has begun, once per run of it
 		first, _ := testReceiver(t, "atlas", gate)
 		stop, stopped := context.WithCancel(context.Background())
 		first.ctx = stop
@@ -306,6 +307,7 @@ func TestAReceiveTheHomesRestartInterruptedIsResumed(t *testing.T) {
 				{Name: "stage", Do: func(context.Context) error { ran = append(ran, "stage"); return nil }},
 				{Name: "install", Do: func(ctx context.Context) error {
 					ran = append(ran, "install")
+					installing <- struct{}{}
 					select {
 					case <-gate:
 						return nil
@@ -320,6 +322,7 @@ func TestAReceiveTheHomesRestartInterruptedIsResumed(t *testing.T) {
 			if n != 2 {
 				return
 			}
+			waitFor(t, func() bool { return len(installing) > 0 }) // "stage" is recorded as done a moment before the install begins
 			if finished {
 				close(gate)
 			}

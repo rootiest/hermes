@@ -95,7 +95,7 @@ func (w *DeviceWatch) Notices(context.Context) []string {
 	return out
 }
 
-// Check runs a devices check. The line has counts only; the devices' names are in the notices.
+// Check runs a devices check. The line has counts, and names only the sensors whose temperature is wrong; the other names are in the notices.
 func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 	f, took, err := w.Ask(ctx, s.Target)
 	if err != nil {
@@ -118,6 +118,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		return s.ID + " unknown the state database cannot be read"
 	}
 	var total, online, critical, planned int
+	var temps tempTally
 	failed := map[string][]string{} // devices offline because their integration is not loaded, by integration
 	for _, d := range f.Devices {
 		role := roles[d.ID]
@@ -172,7 +173,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		if b := deviceBattery(d); b != "" && !covered.has(signalBattery|signalReadings) {
 			notices = append(notices, "device "+name+" has a low battery"+b)
 		}
-		notices = append(notices, w.temperatures(ctx, s.ID, name, d, tempLimits, covered, f.Now)...)
+		notices = append(notices, w.temperatures(ctx, s.ID, name, d, tempLimits, covered, f.Now, &temps)...)
 	}
 	for in, names := range failed {
 		slices.Sort(names)
@@ -188,7 +189,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 	w.notices[s.ID], w.at[s.ID] = notices, time.Now()
 	w.mu.Unlock()
 
-	count := deviceCount(total, total-online, critical, planned)
+	count := deviceCount(total, total-online, critical, planned) + temps.line(len(tempLimits))
 	switch {
 	case len(roles) == 0:
 		return s.ID + " down no device has a fleet label in Home Assistant"

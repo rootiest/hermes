@@ -94,7 +94,7 @@ The manifest section is read by Hermes strictly, so **deploy this version of Her
 1. **The token.** `openssl rand -hex 32`, then `STATUS_MESSAGE_TOKEN=<it>` in `~/docker/hub/.env` on Heracles and Atlas (the same on both), `STATUS_TAILNET_ADDR` already set, and recreate `hub-status` ([rootiest-hub docs/deploy.md](https://git.rootiest.dev/rootiest/rootiest-hub/src/branch/main/docs/deploy.md)).
 2. **The manifest.** The [`status_page`](manifest.md#status_page) section.
 3. **The secret, wherever `hermes status` will run.** In that machine's `~/.config/hermes/notify-secrets.yaml` (mode 0600), under `notifiers:`, `status-messages: <the token>`. `deploy/notify-secrets.sh --force` rewrites that file from the bash scripts' credentials and would drop it.
-4. **On a workstation**, which is a device and not a host, Hermes also needs the manifest: copy it to `~/.config/hermes/manifest.yaml`, or pass `--manifest`.
+4. **On a workstation**, which is a device and not a host, Hermes also needs the manifest: `make deploy` keeps `~/.config/hermes/manifest.yaml` current on the workstation it runs on ([deploy.md](deploy.md)). On another one, copy it there, or pass `--manifest`.
 
 For the Mattermost command as well:
 

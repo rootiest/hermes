@@ -26,16 +26,24 @@ func setUpDevices(w *probe.DeviceWatch, db *state.DB, notifier *notify.Engine, s
 	if notifier == nil {
 		return
 	}
-	w.Tell = func(title, body string) {
+	send := func(severity, title, body string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if _, err := notifier.Send(ctx, notify.Message{Source: self + "/devices", Severity: string(manifest.SeverityNotice), Title: title, Body: body}); err != nil {
+		if _, err := notifier.Send(ctx, notify.Message{Source: self + "/devices", Severity: severity, Title: title, Body: body}); err != nil {
 			log.Printf("devices: notifying: %v", err)
 		}
 	}
+	w.Tell = func(title, body string) { send(manifest.SeverityNotice, title, body) }
+	w.Alert = func(title, body string, urgent bool) {
+		severity := manifest.SeverityWarn
+		if urgent {
+			severity = manifest.SeverityCritical
+		}
+		send(severity, title, body)
+	}
 }
 
-// runDevices lists the smart home devices this host's devices checks watch, and when they went offline and came back (docs/devices.md).
+// runDevices lists the smart home devices this host's devices checks watch, and when they went offline and came back or a temperature passed a limit (docs/devices.md).
 func runDevices(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
@@ -105,7 +113,7 @@ func runDevices(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "\nlatest events")
 	}
 	for _, e := range events {
-		fmt.Fprintf(stdout, "%s  %-7s  %s (%s)\n", at(e.At), e.Event, e.Name, e.Check)
+		fmt.Fprintf(stdout, "%s  %-8s  %s (%s)\n", at(e.At), e.Event, e.Name, e.Check)
 	}
 	return 0
 }

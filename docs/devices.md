@@ -1,7 +1,7 @@
 # Smart home devices
 
 The other checks watch what a smart home runs on. The `devices` check watches the devices behind it, through Home Assistant: which are offline, silent or low on
-battery, and which have woken up. Issue #418.
+battery, which have woken up, and which report a temperature that is impossible, too low or too high. Issue #418.
 
 ```yaml
 hosts:
@@ -16,7 +16,7 @@ reads. It runs every minute.
 ## Choosing the devices
 
 Only devices with a label are watched. Create the labels in Home Assistant (Settings, Areas, labels & zones) with exactly these names, and put them on the **device**, not
-on its entities. The manifest does not change when a device is added.
+on its entities; only the [labels for temperatures](#temperatures) go on a sensor. The manifest does not change when a device is added.
 
 | Label | Meaning |
 |---|---|
@@ -29,6 +29,22 @@ Hermes goes by the label's id, which Home Assistant makes from the first name (`
 
 Phones, watches and trackers should have no label: this check is about devices, not about where people are.
 
+### Temperatures
+
+These go on the temperature **sensor** (the entity), of a device that has `fleet-watch` or `fleet-critical`:
+
+| Label | Meaning |
+|---|---|
+| `fleet-indoor` | it measures a room: under 10 °C (50 °F) is too cold |
+| `fleet-low-33f`, `fleet-low-5c`, `fleet-low-minus-10f`, ... | under this is too cold. On a `fleet-indoor` sensor it replaces the 10 °C |
+| `fleet-high-40f`, `fleet-high-5c`, ... | over this is too warm |
+
+A limit is a whole number of up to three digits with its unit, `c` or `f`, whatever unit the sensor has. Below zero it is written `minus-10`, because Home Assistant drops a minus
+sign from a label's id. A refrigerator takes `fleet-low-33f` and `fleet-high-40f` on the fridge's sensor and `fleet-high-10f` on the freezer's. Of two limits on the same side
+the stricter counts.
+
+Which sensors need a limit cannot be guessed, hence the labels: a device in a room may also report its chip, the air outside or a thermostat's range as a temperature.
+
 ## What is reported
 
 | What | When |
@@ -36,6 +52,8 @@ Phones, watches and trackers should have no label: this check is about devices, 
 | **Offline** | none of the device's entities has a state and at least one is `unavailable`, for 30 minutes. A `connectivity` binary sensor that is off counts as `unavailable`: it keeps its state while the device is disconnected. Buttons, events, scenes, updates and the like do not count, unless the device has nothing else |
 | **Silent** | it is online but has reported nothing for longer than its `fleet-silent-...` label says. Give that label only to devices that report on their own schedule, such as a thermometer: a button or a door contact can be quiet for days |
 | **Low battery** | a battery level under 20%, or a `battery` binary sensor that is on |
+| **Impossible temperature** | a temperature sensor of the device reads -40 °C (-40 °F) or less, or more than 300 °C (572 °F): that is a fault, whatever it measures. For a `fleet-indoor` sensor the limits are -20 °C (-4 °F) and 60 °C (140 °F) |
+| **Too cold**, **too warm** | a temperature sensor is past its limit for 10 minutes, so a door that is opened for a moment is not reported. It ends 0.5 °C (0.9 °F) inside the limit |
 | **Woke up** | a `fleet-wake` device came online |
 
 When a device is offline because its whole integration is not loaded, the integration is reported once, with the names of its devices.
@@ -60,6 +78,8 @@ A word in brackets without a number speaks for all that are offline. A device co
 device Porch plug offline since 2026-12-01 06:05 UTC
 device Hall sensor silent since 2026-12-01 00:00 UTC
 device Desk button has a low battery (it says so itself, at 57%)
+device Hall sensor reports an impossible temperature (sensor.hall_temperature: -196.6 °F)
+Hall sensor temperature too cold since 2026-12-01 03:10 UTC (48.2 °F)
 device Old TV awake since 2026-12-03 02:10 UTC
 integration smartthings is not loaded (setup_retry), offline with it: Dryer, Fridge
 label fleet_wach is not one Hermes knows
@@ -67,6 +87,9 @@ label fleet_wach is not one Hermes knows
 
 A wake-up is also **sent as a message** (severity `notice`), once. The notice stays while the device is on and for a day after. A dropout shorter than 30 minutes, such as
 a restart for an update, does not make it a second wake-up. A device that is on when it is first seen has not woken up.
+
+A temperature past its limit is **sent as a message** too, once, with severity `warn`; a `fleet-indoor` room that is too cold is `critical`, because pipes can freeze. A `notice`
+follows when it is right again. The check stays `up`: its line is about which devices are online. An impossible temperature is a notice only, and is not compared with the limits.
 
 Mistakes in the labels are notices too: a label on no device, one Hermes does not know, two of the first three on one device. When no device has any of the first three,
 the check is `down`: an empty list must not look like a healthy one.
@@ -99,9 +122,10 @@ and put back later. Leave it out for a device with a bad connection, which comes
 | `--covers` (one or more) | What is not reported |
 |---|---|
 | `offline` | the device is unavailable or silent |
-| `bad-data` | its readings are wrong: battery and silence are not judged, and its last report is not recorded |
+| `bad-data` | its readings are wrong: battery, temperature and silence are not judged, and its last report is not recorded |
 | `false-online` | it seems available when it is not: it does not count as online, and is no wake-up |
 | `low-battery` | its battery warnings |
+| `temperature` | its temperatures are too low or too high, such as in a room that is not heated for a while |
 
 | `--reason` (one) | For |
 |---|---|
@@ -137,7 +161,8 @@ device in its state database: online or offline since when, and when it last rep
 - "Offline since" can be no older than the first time Hermes looked.
 - A device that loses its label is forgotten. Its events stay.
 
-Every time a device went offline (for longer than the 30 minutes) or came back is kept, with no time limit. On the host that runs the check:
+Every time a device went offline (for longer than the 30 minutes) or came back, and every time a temperature passed its limit (`too-low`, `too-high`) or was right again (`right`), is kept, with no time
+limit. On the host that runs the check:
 
 ```sh
 hermes devices            # each device and since when, and the 20 latest events
@@ -149,6 +174,9 @@ hermes devices --json
 
 - A device that wakes up is noticed only if it joins the network and Home Assistant connects to it. Home Assistant retries an integration that failed to load at growing
   intervals, so that can take some minutes.
+- A refrigerator may report the temperature on its display, which stays at the one that was set until it is well off. Its limits are then best close to that.
+- A sensor that is offline, or whose reading is stuck, says nothing about the temperature. Give a battery thermometer a `fleet-silent-...` label too.
+- A wrong temperature that is possible, such as a room at 30 °C that is at 20 °C, is not noticed.
 - Zigbee2MQTT says that a device is unavailable only when its availability feature is on.
 - An automation in Home Assistant that sends an alert of its own knows nothing of a device window.
 - Hermes does not record a reading a window calls bad; Home Assistant still does.

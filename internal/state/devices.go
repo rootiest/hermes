@@ -5,6 +5,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
@@ -25,7 +26,14 @@ const (
 	DeviceOnline  = "online"
 )
 
-// DeviceEvent is a device going offline (for longer than the grace) or coming back.
+// Events of a temperature sensor with limits. Their device is the sensor's entity id, which has a dot where a device's id has none.
+const (
+	TempLow   = "too-low"
+	TempHigh  = "too-high"
+	TempRight = "right" // within its limits again
+)
+
+// DeviceEvent is a device going offline (for longer than the grace) or coming back, or a temperature passing a limit.
 type DeviceEvent struct {
 	Check  string    `json:"check"`
 	Device string    `json:"device"`
@@ -67,7 +75,7 @@ func (d *DB) SaveDevice(ctx context.Context, v Device, events ...DeviceEvent) er
 		return err
 	}
 	for _, e := range events {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO device_events (chk, device, name, event, at) VALUES (?, ?, ?, ?, ?)`, e.Check, e.Device, e.Name, e.Event, unixOf(e.At)); err != nil {
+		if err := addDeviceEvent(ctx, tx, e); err != nil {
 			return err
 		}
 	}
@@ -80,12 +88,34 @@ func (d *DB) ForgetDevice(ctx context.Context, check, id string) error {
 	return err
 }
 
+// AddDeviceEvent keeps an event that changes nothing else.
+func (d *DB) AddDeviceEvent(ctx context.Context, e DeviceEvent) error {
+	return addDeviceEvent(ctx, d.db, e)
+}
+
+func addDeviceEvent(ctx context.Context, x interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, e DeviceEvent) error {
+	_, err := x.ExecContext(ctx, `INSERT INTO device_events (chk, device, name, event, at) VALUES (?, ?, ?, ?, ?)`, e.Check, e.Device, e.Name, e.Event, unixOf(e.At))
+	return err
+}
+
+// WrongTemps are the latest event of each sensor of a check whose temperature is too low or too high.
+func (d *DB) WrongTemps(ctx context.Context, check string) ([]DeviceEvent, error) {
+	return d.deviceEvents(ctx, `WHERE event <> ? AND id IN (SELECT MAX(id) FROM device_events WHERE chk = ? AND event IN (?, ?, ?) GROUP BY device)`,
+		TempRight, check, TempLow, TempHigh, TempRight)
+}
+
 // DeviceEvents are the latest events, newest first; limit 0 is all of them.
 func (d *DB) DeviceEvents(ctx context.Context, limit int) ([]DeviceEvent, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := d.db.QueryContext(ctx, `SELECT chk, device, name, event, at FROM device_events ORDER BY at DESC, id DESC LIMIT ?`, limit)
+	return d.deviceEvents(ctx, `ORDER BY at DESC, id DESC LIMIT ?`, limit)
+}
+
+func (d *DB) deviceEvents(ctx context.Context, which string, args ...any) ([]DeviceEvent, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT chk, device, name, event, at FROM device_events `+which, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -45,7 +45,7 @@ func TestDeviceWindowCommands(t *testing.T) {
 			t.Errorf("got  %s\nwant %s", got, want)
 		}
 	}
-	is(run(0, "windows"), "no device windows")
+	is(run(0, "windows"), "no device windows on this machine; --fleet lists every host's")
 	is(run(0, "open", "hall SENSOR", "--covers", "offline", "--reason", "relocation", "--until-back", "--notes", "to the\nattic"),
 		"opened #1 Hall sensor: offline (relocation), since 2026-12-30 23:30 UTC, until it is back; to the attic")
 	is(run(0, "open", "--covers", "offline,bad-data,offline", "--reason", "power", "--from", "22:00", "--for", "3h", "d2"),

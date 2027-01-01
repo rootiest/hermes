@@ -5,6 +5,7 @@ package probe
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"git.rootiest.dev/rootiest/hermes/internal/catalog"
 	"git.rootiest.dev/rootiest/hermes/internal/manifest"
+	"git.rootiest.dev/rootiest/hermes/internal/state"
 )
 
 // staleAfter is how old the last scan may be before the pages say so: the bash heartbeat used five minutes for its report.
@@ -51,13 +53,15 @@ type Server struct {
 	// Notices supplies the lines of /notices: what the status page shows without alerting (a scheduled job that is due, within its grace);
 	// nil: the page is empty.
 	Notices func(context.Context) []string
+	// DeviceWindows supplies /devices/windows.json: the open device windows, or with all the closed ones too; nil: no devices check runs here.
+	DeviceWindows func(ctx context.Context, all bool) ([]state.DeviceWindow, error)
 	// Net supplies /net.json: the connectivity probe's last measurement (docs/netprobe.md), nil before the first; a nil Net (a host that does not run
 	// the probe) answers 404.
 	Net func() []byte
 	Now func() time.Time
 }
 
-// Handler returns the handler for /, /problems, /notices, /vitals, /health, /checks, /maintenance, /net.json and /backup/.
+// Handler returns the handler for /, /problems, /notices, /vitals, /health, /checks, /maintenance, /devices/windows.json, /net.json and /backup/.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /net.json", func(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 			_, _ = w.Write(b)
 		}
 	})
+	mux.HandleFunc("GET /devices/windows.json", s.deviceWindows)
 	mux.HandleFunc("GET /{$}", s.index)
 	mux.HandleFunc("GET /index.html", s.index)
 	mux.HandleFunc("GET /problems", s.problems)
@@ -107,6 +112,32 @@ func (s *Server) Handler() http.Handler {
 		mux.Handle("GET /backup/", s.Backups.Handler())
 	}
 	return mux
+}
+
+// DeviceWindowsPage is /devices/windows.json, which hermes devices windows --fleet reads from every host (docs/devices.md).
+type DeviceWindowsPage struct {
+	Host     string               `json:"host"`
+	Manifest string               `json:"manifest,omitempty"` // the SHA-256 of the manifest in use, so that a reader with another one knows
+	Watching bool                 `json:"watching"`           // a devices check runs here
+	Windows  []state.DeviceWindow `json:"windows"`
+}
+
+func (s *Server) deviceWindows(w http.ResponseWriter, r *http.Request) {
+	page := DeviceWindowsPage{Host: s.Self, Watching: s.DeviceWindows != nil, Windows: []state.DeviceWindow{}}
+	if v := s.Source.Latest(); v != nil && v.Snapshot != nil {
+		page.Manifest = v.Snapshot.Host.ManifestSHA256
+	}
+	if s.DeviceWindows != nil {
+		list, err := s.DeviceWindows(r.Context(), r.URL.Query().Get("all") == "1")
+		if err != nil {
+			http.Error(w, "reading the device windows: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		page.Windows = append(page.Windows, list...)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(page)
 }
 
 func (s *Server) now() time.Time {

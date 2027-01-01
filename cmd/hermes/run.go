@@ -363,7 +363,7 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 			hostChecks = openChecks(checks.Lines)
 		}
 		pages := &probe.Server{Source: w, Manifest: m, Self: self, Home: home, Online: probe.NewOnlineCache(ctx, nil).Get, Backups: backups,
-			Checks: checks.Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, diskProblems, health.Problems), Planned: planned.Lines, Notices: joinProblems(tasksNotices, env.Devices.Notices), Owners: owners, Net: netLatest}
+			Checks: checks.Lines, Extra: joinProblems(tasksProblems, updates, deciders, notifyProblems, behind.Problems, replicaProblems, readOnlyProblems, diskProblems, health.Problems), Planned: planned.Lines, Notices: joinProblems(tasksNotices, env.Devices.Notices), Owners: owners, DeviceWindows: deviceWindowsOf(m.Hosts[self], planned.DB), Net: netLatest}
 		hostProblems = pages.Problems
 		historyProblems.Store(&hostProblems)
 		hh := &http.Server{Handler: pages.Handler(), ReadHeaderTimeout: 10 * time.Second}

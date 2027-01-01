@@ -106,16 +106,16 @@ func TestDeviceOfflineAfterTheGrace(t *testing.T) {
 	r.add(labelCritical, "leak")
 	r.check("up 12ms 2 of 2 devices online")
 	r.set("lamp", "unavailable")
-	r.check("up 12ms 1 of 2 devices online")
+	r.check("up 12ms 1 of 2 devices offline")
 	r.after(29 * time.Minute)
-	r.check("up 12ms 1 of 2 devices online")
+	r.check("up 12ms 1 of 2 devices offline")
 	r.restart() // the grace goes on over a restart of Hermes
 	r.after(time.Minute)
-	r.check("up 12ms 1 of 2 devices online", "device lamp offline since 2026-12-01 00:00 UTC")
+	r.check("up 12ms 1 of 2 devices offline", "device lamp offline since 2026-12-01 00:00 UTC")
 	r.set("leak", "unavailable")
-	r.check("up 12ms 0 of 2 devices online", "device lamp offline since 2026-12-01 00:00 UTC")
+	r.check("up 12ms 2 of 2 devices offline", "device lamp offline since 2026-12-01 00:00 UTC")
 	r.after(30 * time.Minute)
-	r.check("down 1 critical device offline, 0 of 2 devices online", "device lamp offline since 2026-12-01 00:00 UTC", "device leak offline since 2026-12-01 00:30 UTC")
+	r.check("down 2 of 2 devices offline (1 critical)", "device lamp offline since 2026-12-01 00:00 UTC", "device leak offline since 2026-12-01 00:30 UTC")
 	r.set("lamp", "1")
 	r.set("leak", "1")
 	r.check("up 12ms 2 of 2 devices online")
@@ -142,7 +142,7 @@ func TestDeviceBlipLeavesNoTrace(t *testing.T) {
 		r.check("up 12ms 1 of 1 device online")
 		r.after(20 * time.Minute)
 		r.set("leak", "unavailable")
-		r.check("up 12ms 0 of 1 device online")
+		r.check("up 12ms 1 of 1 device offline")
 		r.after(20 * time.Minute)
 	}
 	if ev := r.events(); len(ev) != 0 {
@@ -166,13 +166,13 @@ func TestDeviceOfflineOverARestartOfHomeAssistant(t *testing.T) {
 	r.set("lamp", "2")
 	r.check("up 12ms 1 of 1 device online")
 	r.set("lamp", "unavailable")
-	r.check("up 12ms 0 of 1 device online")
+	r.check("up 12ms 1 of 1 device offline")
 	r.after(time.Hour)
-	r.check("up 12ms 0 of 1 device online", "device lamp offline since 2026-12-01 06:05 UTC")
+	r.check("up 12ms 1 of 1 device offline", "device lamp offline since 2026-12-01 06:05 UTC")
 	r.start = r.now
 	r.after(time.Hour)
 	r.restart()
-	r.check("up 12ms 0 of 1 device online", "device lamp offline since 2026-12-01 06:05 UTC")
+	r.check("up 12ms 1 of 1 device offline", "device lamp offline since 2026-12-01 06:05 UTC")
 }
 
 func TestDeviceThatWakesUp(t *testing.T) {
@@ -282,9 +282,9 @@ func TestDevicesOfAFailedIntegrationAreOneNotice(t *testing.T) {
 		r.add(labelWatch, n, hass.FleetEntity{ID: "sensor." + n, Integration: "smartthings", Entry: "setup_retry"})
 		r.set(n, "unavailable")
 	}
-	r.check("up 12ms 0 of 2 devices online")
+	r.check("up 12ms 2 of 2 devices offline")
 	r.after(time.Hour)
-	r.check("up 12ms 0 of 2 devices online", "integration smartthings is not loaded (setup_retry), offline with it: dryer, fridge")
+	r.check("up 12ms 2 of 2 devices offline", "integration smartthings is not loaded (setup_retry), offline with it: dryer, fridge")
 }
 
 func TestDeviceLabelMistakes(t *testing.T) {
@@ -324,9 +324,9 @@ func TestDevicesWhenHomeAssistantIsAway(t *testing.T) {
 	r := newFleetRig(t)
 	r.add(labelWatch, "lamp")
 	r.set("lamp", "unavailable")
-	r.check("up 12ms 0 of 1 device online")
+	r.check("up 12ms 1 of 1 device offline")
 	r.after(time.Hour)
-	r.check("up 12ms 0 of 1 device online", "device lamp offline since 2026-12-01 00:00 UTC")
+	r.check("up 12ms 1 of 1 device offline", "device lamp offline since 2026-12-01 00:00 UTC")
 	r.err = errors.New("connection refused")
 	r.check("unknown Home Assistant is not answering", "device lamp offline since 2026-12-01 00:00 UTC") // for five minutes
 	r.w.at["x"] = time.Now().Add(-staleAfter - time.Second)
@@ -362,5 +362,25 @@ func TestDeviceWakeUpThatCouldNotBeSavedIsToldOnce(t *testing.T) {
 	r.check("up 12ms 0 of 0 devices online", "device tv awake since 2026-12-01 01:01 UTC")
 	if len(r.told) != 1 || !strings.HasPrefix(r.told[0], "tv woke up") {
 		t.Errorf("told %q", r.told)
+	}
+}
+
+func TestDeviceCount(t *testing.T) {
+	for _, c := range []struct {
+		total, offline, critical, planned int
+		want                              string
+	}{
+		{7, 0, 0, 0, "7 of 7 devices online"},
+		{1, 0, 0, 0, "1 of 1 device online"},
+		{0, 0, 0, 0, "0 of 0 devices online"},
+		{7, 1, 0, 0, "1 of 7 devices offline"},
+		{7, 2, 0, 2, "2 of 7 devices offline (planned)"},
+		{7, 2, 2, 0, "2 of 7 devices offline (critical)"},
+		{7, 2, 0, 1, "2 of 7 devices offline (1 planned)"},
+		{7, 3, 1, 1, "3 of 7 devices offline (1 critical, 1 planned)"},
+	} {
+		if got := deviceCount(c.total, c.offline, c.critical, c.planned); got != c.want {
+			t.Errorf("%+v: %q", c, got)
+		}
 	}
 }

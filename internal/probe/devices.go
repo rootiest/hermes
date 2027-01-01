@@ -110,7 +110,7 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 		log.Printf("%s: %v", s.ID, err)
 		return s.ID + " unknown the state database cannot be read"
 	}
-	var total, online, critical, planned, unguarded int
+	var total, online, critical, planned int
 	failed := map[string][]string{} // devices offline because their integration is not loaded, by integration
 	for _, d := range f.Devices {
 		role := roles[d.ID]
@@ -132,12 +132,10 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 			continue
 		}
 		total++
+		expected := !here && covered.has(signalOffline) || here && covered.has(signalOnline) // it counts as offline, and a window says so
 		switch {
-		case !here && covered.has(signalOffline), here && covered.has(signalOnline|signalReadings):
+		case expected:
 			planned++
-			if role == labelCritical {
-				unguarded++
-			}
 		case here:
 			online++
 		}
@@ -147,6 +145,9 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 			}
 			if role == labelCritical {
 				critical++
+				if expected { // it was lost before it only seemed to be back: the worse of the two is told
+					planned--
+				}
 			}
 			if in := failedIntegration(d); in != "" {
 				failed[in] = append(failed[in], name)
@@ -178,20 +179,42 @@ func (w *DeviceWatch) Check(ctx context.Context, s CheckSpec) string {
 	w.notices[s.ID], w.at[s.ID] = notices, time.Now()
 	w.mu.Unlock()
 
-	count := fmt.Sprintf("%d of %s online", online, plural(strconv.Itoa(total), "device"))
-	if planned > 0 {
-		count += fmt.Sprintf(", %d planned", planned)
-	}
-	if unguarded > 0 {
-		count += fmt.Sprintf(" (%d critical)", unguarded)
-	}
+	count := deviceCount(total, total-online, critical, planned)
 	switch {
 	case len(roles) == 0:
 		return s.ID + " down no device has a fleet label in Home Assistant"
 	case critical > 0:
-		return fmt.Sprintf("%s down %s offline, %s", s.ID, plural(strconv.Itoa(critical), "critical device"), count)
+		return s.ID + " down " + count
 	}
 	return fmt.Sprintf("%s up %dms %s", s.ID, ms(took), count)
+}
+
+// deviceCount is the check's line: "7 of 7 devices online", or how many are offline and, in brackets, what is known of them: "1 of 7 devices offline (planned)".
+// critical ones are offline with no window for it, and for longer than the grace. A word without a number speaks for all that are offline. The status page reads
+// this line to colour it (rootiest-hub, internal/status/devices.go).
+func deviceCount(total, offline, critical, planned int) string {
+	of := " of " + plural(strconv.Itoa(total), "device")
+	if offline == 0 {
+		return strconv.Itoa(total) + of + " online"
+	}
+	line := strconv.Itoa(offline) + of + " offline"
+	switch {
+	case critical == offline:
+		return line + " (critical)"
+	case planned == offline:
+		return line + " (planned)"
+	}
+	var what []string
+	if critical > 0 {
+		what = append(what, fmt.Sprintf("%d critical", critical))
+	}
+	if planned > 0 {
+		what = append(what, fmt.Sprintf("%d planned", planned))
+	}
+	if len(what) == 0 {
+		return line
+	}
+	return line + " (" + strings.Join(what, ", ") + ")"
 }
 
 // load returns what is known of a check's devices, from the store the first time.

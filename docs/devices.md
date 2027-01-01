@@ -58,7 +58,7 @@ Which sensors need a limit cannot be guessed, hence the labels: a device in a ro
 
 When a device is offline because its whole integration is not loaded, the integration is reported once, with the names of its devices.
 
-**On `/checks`** there is one line, with counts only. The second number is always every device watched; `fleet-wake` devices are not counted:
+**On `/checks`** there is one line. The second number is always every device watched; `fleet-wake` devices are not counted:
 
 ```
 ma-devices up 12ms 25 of 25 devices online
@@ -68,6 +68,18 @@ ct-devices down 1 of 8 devices offline (critical)
 ct-devices down 3 of 8 devices offline (1 critical, 1 planned)
 ct-devices unknown Home Assistant is not answering
 ```
+
+When sensors have [limits](#temperatures), what they say follows, parted by semicolons. This is the one place that names a sensor outside `/notices`, and only while its temperature
+is wrong:
+
+```
+ma-devices up 12ms 25 of 25 devices online; 6 of 6 temperatures in range
+ma-devices up 12ms 25 of 25 devices online; 1 of 6 temperatures out of range; Refrigerator Freezer temperature too high: 12 °F
+ct-devices up 12ms 1 of 8 devices offline (planned); 1 of 2 temperatures in range (1 unknown)
+```
+
+The second number is every sensor with a limit. One is `unknown` while it cannot be judged: it is offline, has no reading or an impossible one, or a window covers it. It is out of range once it has
+been past its limit for the 10 minutes. An impossible temperature of any sensor is named too (`Hall temperature impossible: -196.6 °F`).
 
 A word in brackets without a number speaks for all that are offline. A device counts as offline at once, and as critical only after the 30 minutes. One that is offline under a
 [window](#device-windows) is planned, never critical. The status page colours the numbers: green when all are online, yellow when every offline device is planned, red otherwise.

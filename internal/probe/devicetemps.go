@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -182,8 +183,41 @@ func sensorLimits(f hass.Fleet, roles map[string]string) (limits map[string]temp
 	return limits, notices
 }
 
-// temperatures judges the temperatures of a device that is online, and returns its notices.
-func (w *DeviceWatch) temperatures(ctx context.Context, check, device string, d hass.FleetDevice, limits map[string]tempLimits, covered signal, now time.Time) []string {
+// tempTally is what the check's line says of the temperatures: of the sensors with limits, how many are within them and how many are not (the rest cannot
+// be told), and a line for each temperature that is wrong.
+type tempTally struct {
+	within, out int
+	wrong       []string
+}
+
+func (t *tempTally) add(name, what string) {
+	t.wrong = append(t.wrong, strings.ReplaceAll(name, ";", ",")+" "+what) // a semicolon is what parts the line
+}
+
+// line is the part of the check's line about temperatures, after the count of devices: "; 6 of 6 temperatures in range", or
+// "; 1 of 6 temperatures out of range; Freezer temperature too high: 12 °F". It is empty when no sensor has limits and none is wrong. The status page reads
+// it (rootiest-hub, internal/status/devices.go).
+func (t *tempTally) line(total int) string {
+	var b strings.Builder
+	if total > 0 {
+		n, how := t.within, "in"
+		if t.out > 0 {
+			n, how = t.out, "out of"
+		}
+		fmt.Fprintf(&b, "; %d of %s %s range", n, plural(strconv.Itoa(total), "temperature"), how)
+		if unknown := total - t.within - t.out; unknown > 0 {
+			fmt.Fprintf(&b, " (%d unknown)", unknown)
+		}
+	}
+	slices.Sort(t.wrong)
+	for _, l := range t.wrong {
+		b.WriteString("; " + l)
+	}
+	return b.String()
+}
+
+// temperatures judges the temperatures of a device that is online, adds them to the tally and returns its notices.
+func (w *DeviceWatch) temperatures(ctx context.Context, check, device string, d hass.FleetDevice, limits map[string]tempLimits, covered signal, now time.Time, tally *tempTally) []string {
 	var notices []string
 	for _, e := range d.Entities {
 		if !thermometer(e) {
@@ -196,6 +230,7 @@ func (w *DeviceWatch) temperatures(ctx context.Context, check, device string, d 
 		}
 		if ok && impossible(c, limit.indoor) {
 			notices = append(notices, "device "+device+" reports an impossible temperature ("+e.ID+": "+degrees(c, e.Unit)+")")
+			tally.add(sensorName(e), "impossible: "+degrees(c, e.Unit))
 			ok = false // it says nothing about the limits either
 		}
 		if !limited {
@@ -212,10 +247,19 @@ func (w *DeviceWatch) temperatures(ctx context.Context, check, device string, d 
 		}
 		if t := w.temps[check][e.ID]; t.told {
 			line := sensorName(e) + " " + sideWords(t.side) + " since " + stamp(t.from)
+			what := "too low"
+			if t.side == state.TempHigh {
+				what = "too high"
+			}
 			if ok {
 				line += " (" + degrees(c, e.Unit) + ")"
+				what += ": " + degrees(c, e.Unit)
 			}
 			notices = append(notices, line)
+			tally.out++
+			tally.add(sensorName(e), what)
+		} else if ok {
+			tally.within++
 		}
 	}
 	return notices

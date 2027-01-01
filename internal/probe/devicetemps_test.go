@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,11 +75,17 @@ func tempRig(t *testing.T) *fleetRig {
 	r.add(labelWatch, "hall", temp("sensor.hall", "Hall temperature", "°F"))
 	r.sensor = map[string][]string{labelIndoor: {"sensor.hall"}}
 	r.set("hall", "66")
-	r.check(allOn)
+	r.check(inRange)
 	return r
 }
 
-const allOn = "up 12ms 1 of 1 device online"
+const (
+	allOn   = "up 12ms 1 of 1 device online"
+	inRange = allOn + "; 1 of 1 temperature in range"
+	bothIn  = allOn + "; 2 of 2 temperatures in range"
+	unknown = allOn + "; 0 of 1 temperature in range (1 unknown)"
+	tooCold = allOn + "; 1 of 1 temperature out of range; Hall temperature too low"
+)
 
 func (r *fleetRig) run() { r.w.Check(context.Background(), CheckSpec{ID: "x", Kind: "devices"}) }
 
@@ -92,26 +99,26 @@ func (r *fleetRig) messages(alerts, told []string) {
 func TestRoomThatTurnsCold(t *testing.T) {
 	r := tempRig(t)
 	r.set("hall", "49.9")
-	r.check(allOn)
+	r.check(inRange)
 	r.after(9 * time.Minute)
-	r.check(allOn)
+	r.check(inRange)
 	r.set("hall", "50") // a window was open
-	r.check(allOn)
+	r.check(inRange)
 	r.set("hall", "48")
 	r.after(time.Minute)
-	r.check(allOn)
+	r.check(inRange)
 	r.after(tempGrace)
-	r.check(allOn, "Hall temperature too cold since 2026-12-01 00:10 UTC (48 °F)")
+	r.check(tooCold+": 48 °F", "Hall temperature too cold since 2026-12-01 00:10 UTC (48 °F)")
 	r.restart() // one message, over a restart too
 	r.set("hall", "50.5")
-	r.check(allOn, "Hall temperature too cold since 2026-12-01 00:10 UTC (50.5 °F)")
+	r.check(tooCold+": 50.5 °F", "Hall temperature too cold since 2026-12-01 00:10 UTC (50.5 °F)")
 	r.set("hall", "-196.6") // a fault is not the end of it
-	r.check(allOn, "Hall temperature too cold since 2026-12-01 00:10 UTC", "device hall reports an impossible temperature (sensor.hall: -196.6 °F)")
+	r.check(allOn+"; 1 of 1 temperature out of range; Hall temperature impossible: -196.6 °F; Hall temperature too low", "Hall temperature too cold since 2026-12-01 00:10 UTC", "device hall reports an impossible temperature (sensor.hall: -196.6 °F)")
 	r.after(time.Hour)
 	r.set("hall", "51")
-	r.check(allOn)
+	r.check(inRange)
 	r.restart()
-	r.check(allOn)
+	r.check(inRange)
 	r.messages([]string{"URGENT Hall temperature is too cold: Hall temperature is 48 °F and has been under 50 °F since 2026-12-01 00:10 UTC. Check the heating: pipes can freeze."},
 		[]string{"Hall temperature is right again: Hall temperature is 51 °F. It had been too cold since 2026-12-01 00:10 UTC."})
 	if got, want := r.events(), []string{"Hall temperature too-low 12-01 00:10", "Hall temperature right 12-01 01:20"}; !slices.Equal(got, want) {
@@ -128,21 +135,21 @@ func TestRefrigerator(t *testing.T) {
 		r.dev["fridge"].Entities[1].State = freezer
 	}
 	set("35", "-2")
-	r.check(allOn)
+	r.check(bothIn)
 	set("46", "5") // the door is open
-	r.check(allOn)
+	r.check(bothIn)
 	r.after(5 * time.Minute)
 	set("40", "10")
-	r.check(allOn)
+	r.check(bothIn)
 	set("41", "12")
-	r.check(allOn)
+	r.check(bothIn)
 	r.after(tempGrace)
-	r.check(allOn, "Fridge too warm since 2026-12-01 00:05 UTC (41 °F)", "Freezer too warm since 2026-12-01 00:05 UTC (12 °F)")
+	r.check(allOn+"; 2 of 2 temperatures out of range; Freezer too high: 12 °F; Fridge too high: 41 °F", "Fridge too warm since 2026-12-01 00:05 UTC (41 °F)", "Freezer too warm since 2026-12-01 00:05 UTC (12 °F)")
 	set("31", "-2") // repaired, and set too cold: one ends, then the other begins
-	r.check(allOn)
-	r.check(allOn)
+	r.check(bothIn)
+	r.check(bothIn)
 	r.after(tempGrace)
-	r.check(allOn, "Fridge too cold since 2026-12-01 00:15 UTC (31 °F)")
+	r.check(allOn+"; 1 of 2 temperatures out of range; Fridge too low: 31 °F", "Fridge too cold since 2026-12-01 00:15 UTC (31 °F)")
 	r.messages([]string{"Fridge is too warm: Fridge is 41 °F and has been over 40 °F since 2026-12-01 00:05 UTC.",
 		"Freezer is too warm: Freezer is 12 °F and has been over 10 °F since 2026-12-01 00:05 UTC.",
 		"Fridge is too cold: Fridge is 31 °F and has been under 33 °F since 2026-12-01 00:15 UTC."},
@@ -154,23 +161,23 @@ func TestImpossibleTemperatureIsNotCold(t *testing.T) {
 	r := tempRig(t)
 	r.set("hall", "-196.6")
 	bad := "device hall reports an impossible temperature (sensor.hall: -196.6 °F)"
-	r.check(allOn, bad)
+	r.check(unknown+"; Hall temperature impossible: -196.6 °F", bad)
 	r.after(time.Hour)
-	r.check(allOn, bad)
+	r.check(unknown+"; Hall temperature impossible: -196.6 °F", bad)
 	r.messages(nil, nil)
 }
 
 func TestTemperatureThatCouldNotBeSavedIsToldOnce(t *testing.T) {
 	r := tempRig(t)
 	r.set("hall", "40")
-	r.check(allOn)
+	r.check(inRange)
 	r.after(tempGrace)
 	r.w.Store = &failingStore{r.w.Store, true}
-	r.check(allOn)
+	r.check(inRange)
 	r.after(time.Minute)
 	line := "Hall temperature too cold since 2026-12-01 00:00 UTC (40 °F)"
-	r.check(allOn, line)
-	r.check(allOn, line)
+	r.check(tooCold+": 40 °F", line)
+	r.check(tooCold+": 40 °F", line)
 	if len(r.alerts) != 1 {
 		t.Errorf("alerts %q", r.alerts)
 	}
@@ -190,10 +197,13 @@ func TestTemperatureUnderAWindow(t *testing.T) {
 		if len(r.alerts) != 0 {
 			t.Errorf("%s: alerts under the window: %q", covers, r.alerts)
 		}
+		if line := r.w.Check(context.Background(), CheckSpec{ID: "x", Kind: "devices"}); !strings.HasSuffix(line, "; 0 of 1 temperature in range (1 unknown)") {
+			t.Errorf("%s: %q", covers, line)
+		}
 		r.after(15 * time.Minute)
-		r.check(allOn)
+		r.check(inRange)
 		r.after(tempGrace)
-		r.check(allOn, "Hall temperature too cold since 2026-12-01 01:00 UTC (40 °F)")
+		r.check(tooCold+": 40 °F", "Hall temperature too cold since 2026-12-01 01:00 UTC (40 °F)")
 		if len(r.alerts) != 1 {
 			t.Errorf("%s: alerts after the window: %q", covers, r.alerts)
 		}
@@ -238,11 +248,11 @@ func TestRoomWithALimitOfItsOwn(t *testing.T) {
 	r.sensor["fleet_low_45f"] = []string{"sensor.hall"} // replaces the room's, though it is lower
 	r.sensor["fleet_low_40f"] = []string{"sensor.hall"}
 	r.set("hall", "47")
-	r.check(allOn)
+	r.check(inRange)
 	r.after(time.Hour)
-	r.check(allOn)
+	r.check(inRange)
 	r.set("hall", "44")
-	r.check(allOn)
+	r.check(inRange)
 	r.after(time.Hour)
-	r.check(allOn, "Hall temperature too cold since 2026-12-01 01:00 UTC (44 °F)")
+	r.check(tooCold+": 44 °F", "Hall temperature too cold since 2026-12-01 01:00 UTC (44 °F)")
 }

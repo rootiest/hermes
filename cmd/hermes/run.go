@@ -371,7 +371,12 @@ func runDaemon(ctx context.Context, o runOptions, ready chan<- string) error {
 		defer hh.Close()
 		log.Printf("hermes: heartbeat pages on %s", hln.Addr())
 	}
-	go newRebootWatch(o.manifest, hostProblems, hostChecks).run(ctx) // a window opened with --until-reboot closes once the host is back and healthy
+	reboots, plans := newRebootWatch(o.manifest, hostProblems, hostChecks), newPlanWatch(o.manifest)
+	go func() {
+		plans.tick()        // first: a window it opens now was not open when the host rebooted
+		go reboots.run(ctx) // a window opened with --until-reboot closes once the host is back and healthy
+		plans.run(ctx)      // and a planned one opens when its time comes
+	}()
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- hs.Serve(ln) }()

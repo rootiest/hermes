@@ -36,7 +36,7 @@ var completionCommands = []compCmd{
 	{"job", "run a cron job and record that it ran", []string{"run", "list"}},
 	{"notify", "send a notification, check the notifiers, read the log", []string{"check", "log"}},
 	{"devices", "the smart home devices watched on this host, and when they went offline and came back", []string{"open", "close", "windows"}},
-	{"maintenance", "hold notifications below critical during planned work", []string{"on", "off", "status", "active"}},
+	{"maintenance", "hold notifications below critical during planned work", []string{"on", "done", "off", "status", "active", "cancel", "history"}},
 	{"status", "messages on the status page's Recent events list", []string{"post", "list", "delete", "sync"}},
 	{"failover", "the failover groups: status, decisions, drills, holds", []string{"check", "report", "install-root", "plan", "ask", "check-standby", "archives", "takeover", "drill", "fence", "self-fence", "move", "plans", "resolve", "hold", "release", "status", "events"}},
 	{"placement", "who serves each failover group", nil},

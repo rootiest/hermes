@@ -154,7 +154,7 @@ func (r *rebootWatch) close(rec maintenance.Reboot) {
 	nf := noticeFlags{notice: ptr(""), to: ptr(strings.Join(rec.To, ",")), severity: ptr(manifest.SeverityNotice), complete: ptr(rec.Complete), forD: &forD,
 		manifest: ptr(r.manifest), secrets: ptr(""), untilReboot: ptr(false)}
 	out := logWriter{}
-	if code := maintenanceOff(r.path, r.now(), r.statePath, nf, out, out); code != 0 {
+	if code := maintenanceOff(r.path, r.now(), r.statePath, maintenance.EndedReboot, nf, out, out); code != 0 {
 		log.Printf("hermes: maintenance: closing the window after the reboot exited %d", code)
 	}
 }

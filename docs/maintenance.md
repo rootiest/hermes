@@ -56,7 +56,10 @@ until=; { read -r until _ < ~/.config/hermes/maintenance; } 2>/dev/null
 hermes maintenance on 30m restarting docker   # hold this host's notifications below critical for 30 minutes (1m to 24h; 30m, 2h, 1d)
 hermes maintenance on 30m --notice TEXT --to public [--until-reboot --complete TEXT] reason   # and say so on the status page; see below
 hermes maintenance done [--complete TEXT]     # end it now: off, plus withdrawing its notice and posting that the work is done
-hermes maintenance status [--json]            # is a window open, until when, since when, why, and how many messages it has held
+hermes maintenance status [--json]            # is a window open, until when, since when, why, how many messages it has held, and what is planned
+hermes maintenance on 2h --from 22:00 reason  # plan a window that opens by itself; see below
+hermes maintenance cancel 3                   # forget planned window #3
+hermes maintenance history [-n N] [--json]    # the windows that have ended, and what they held; see below
 hermes maintenance off                        # end it now, and print what it held
 hermes maintenance active                     # exit 0 in a window, 1 outside one (for scripts)
 ```
@@ -66,6 +69,33 @@ first, at most ten kinds; `hermes notify log` has every one. A window that ran o
 next `on` or `off`. All times are UTC, like the notification log. `--state FILE` points at another state database (the default is the daemon's).
 
 The daemon needs no restart: the engine reads the file at each send, so a window opened or closed with the CLI applies to a daemon that is already running.
+
+## Planning a window
+
+Work that is known ahead, such as a provider's maintenance tonight, needs nobody at a terminal when it begins:
+
+```sh
+hermes maintenance on 2h --from "2026-12-31 22:00" --notice "Atlas may restart" --to public provider maintenance
+hermes maintenance status       # planned: #1 from 2026-12-31 22:00 UTC for 2h0m0s: provider maintenance; notice for public: Atlas may restart
+hermes maintenance cancel 1
+```
+
+- **`--from TIME`** is `22:00` (the next one), `"2026-12-31 22:00"` in the host's time zone, or RFC 3339, as for [device windows](devices.md#device-windows), at most 90 days
+  ahead. Everything else `on` takes works as usual: the duration counts from the start, a notice is posted when the window opens, and `--until-reboot` waits for a
+  reboot after that.
+- **Nothing is held before it opens.** Plans are in `~/.config/hermes/maintenance.planned`, a JSON file of Hermes's own. The daemon writes the window file when the time comes
+  (up to 15 seconds late), so the bash monitors, the status page and `active` see an ordinary window. A plan does not touch a window that is open now.
+- **Two planned windows cannot overlap.** When a window is open as a planned one starts, the planned one takes it over: its reason, its notice and the later of the two
+  ends. An update run, which ends its own window when it is done, leaves that one alone.
+- **The daemon has to run.** If it was off at the start, it opens the window late, until the planned end. If the end has passed too, the window is not opened, and the history
+  says so. A plan file that cannot be read opens nothing, and the log and `status` say so.
+
+## History
+
+`hermes maintenance history` lists the windows that have ended, the newest first: when each began, how long it was open, how it ended (closed by hand, after the reboot, or
+its time was up), its reason, and how many messages it held, with a line for each kind. The last 200 are kept, in `~/.config/hermes/maintenance.history`, so they outlast the
+notification log, which is pruned after two weeks. The windows Hermes opens itself to update services are left out: there is one every night, and `hermes tasks history` has
+those runs.
 
 ## A notice on the status page
 
@@ -225,6 +255,14 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
 | 9 | Who clears a message | The pages, at its `until` ([status-messages.md](status-messages.md#messages-that-withdraw-themselves)): every notice ends with its window, so it goes even if the host never comes back |
 | 10 | What "back and healthy" means | The host's own `/problems` empty on two checks in a row, after 2 minutes: what the status page itself reads. Unhealthy until the window's end means no completion is posted |
 
+Planning and history (#419), on 2026-12-31:
+
+| # | Question | Decision |
+|---|---|---|
+| 11 | Who opens a planned window | The daemon, by writing the window file at the start. The file keeps its meaning, "open now", so no monitor and no status page has to change |
+| 12 | Where plans and history are kept | In files beside the window, not the state database: a new schema would keep an older Hermes from starting after a rollback |
+| 13 | Longer, open-ended or partial windows | Not decided. Every window still ends within 24 hours of its start and covers the whole host |
+
 ## Tests
 
 - `internal/maintenance`: no file is no window; open, read and close (and the exact line a bash monitor reads); an expired window is inactive but reported; replacing a window and
@@ -240,6 +278,9 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
   window's end, stopping when done by hand, and closing as `done` does (window, notice, completion).
 - `cmd/hermes`: `on`, `status` (text and JSON), `active` and `off` through a window; refusals (no duration, seconds, over a day, not a duration, no command); `on` again extends;
   `off` reports only what this window held, grouped; an expired file is off; `hermes notify` end to end: held in a window and not sent, `critical` delivered, delivered after `off`.
+- Planning and history: plans in order, each taken once, numbers never given twice, overlaps and limits refused, an unreadable file left alone, plans added at the same time
+  all kept; a planned window that opens at its time with its notice and the boot of that moment, opens late, is missed, or takes over an open one; the history's entries
+  (by hand, by time, replaced by a new window), what it held and nothing later, and no update windows.
 - obsidian-livesync `tests/test-monitor-maintenance.sh`: see Mb.
 
 ## Risks
@@ -258,5 +299,5 @@ Mg and Mh (#263), on 2026-11-18, after rolling kernel reboots of all five hosts 
 
 ## Not in this slice
 
-Fleet-wide windows, a window on a schedule, a window opened from the API or from a notification button (a button would have to be a signed action; see [rollout/failover.md](rollout/failover.md)), holding
+Fleet-wide windows, a window that repeats on a schedule, a window opened from the API or from a notification button (a button would have to be a signed action; see [rollout/failover.md](rollout/failover.md)), holding
 `critical`, and any change to what the heartbeat's `/problems` reports (a host in maintenance still lists a stopped container: that page says what is wrong, not whether anyone minds).

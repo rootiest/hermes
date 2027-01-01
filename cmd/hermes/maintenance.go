@@ -53,15 +53,19 @@ func useMaintenance(e *notify.Engine) {
 	}
 }
 
-const maintenanceUsage = `usage: hermes maintenance on <duration> [--notice TEXT --to AUDIENCE [--severity LEVEL]] [--until-reboot [--complete TEXT [--for D]]] [reason...]
+const maintenanceUsage = `usage: hermes maintenance on <duration> [--from TIME] [--notice TEXT --to AUDIENCE [--severity LEVEL]] [--until-reboot [--complete TEXT [--for D]]] [reason...]
                                                   hold this host's notifications below critical for 1m to 24h (30m, 2h, 1d), and say so on the status page
+                                                  --from: plan it, to open by itself at TIME; an open window is left as it is
+       hermes maintenance cancel <number>         forget a planned window
        hermes maintenance done [--complete TEXT [--for D] [--to AUDIENCE]]
                                                   end the window now, say what it held, withdraw its notice, and post that the work is done
        hermes maintenance off                     the same as done
-       hermes maintenance status [--json]         is a window open, until when, its notice, and what it has held
+       hermes maintenance status [--json]         is a window open, until when, its notice, what it has held, and what is planned
+       hermes maintenance history [-n N] [--json] the windows that have ended, why they were open and what they held
        hermes maintenance active                  exit status 0 while a window is open, 1 when not (for scripts)
 
 A window is per host and ends by itself. Messages of severity critical, messages with buttons and messages another host relayed here are sent as usual.
+TIME is 22:00 (the next one), "2026-12-31 22:00" (this host's time zone) or RFC 3339, at most 90 days ahead.
 --notice posts TEXT on the status page for AUDIENCE (public, signed-in, groups) until the window ends; on again moves it to the new end. --severity: info, notice (the
 default), warn, critical. --complete posts TEXT for --for (default 3h, at most 7d), to the notice's audience unless --to says otherwise. A host without the status page's
 token has a host running the page do it. --until-reboot: once this host has rebooted and its /problems is empty, the daemon closes the window as done does, posting
@@ -151,7 +155,9 @@ func runMaintenance(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("maintenance "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	statePath := fs.String("state", defaultStatePath(), "the state database, for the count of what a window held")
-	asJSON := fs.Bool("json", false, "status: print JSON")
+	asJSON := fs.Bool("json", false, "status, history: print JSON")
+	limit := fs.Int("n", 20, "history: how many windows to list (0: all)")
+	from := fs.String("from", "", "on: when the window opens (default: now)")
 	nf := addNoticeFlags(fs)
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
@@ -174,13 +180,19 @@ func runMaintenance(args []string, stdout, stderr io.Writer) int {
 	now := maintNow()
 	switch sub {
 	case "on":
-		return maintenanceOn(path, now, rest, nf, stdout, stderr)
+		return maintenanceOn(path, *statePath, now, rest, *from, set["from"], nf, stdout, stderr)
 	case "off", "done":
 		if len(rest) > 0 {
 			fmt.Fprintf(stderr, "hermes: maintenance %s takes no arguments, only flags\n\n%s", sub, maintenanceUsage)
 			return 2
 		}
-		return maintenanceOff(path, now, *statePath, nf, stdout, stderr)
+		code := maintenanceOff(path, now, *statePath, maintenance.EndedByHand, nf, stdout, stderr)
+		printPlans(path, stdout, stderr)
+		return code
+	case "cancel":
+		return maintenanceCancel(path, rest, stdout, stderr)
+	case "history":
+		return maintenanceHistory(path, *limit, *asJSON, stdout, stderr)
 	case "status":
 		return maintenanceStatus(path, now, *statePath, *asJSON, stdout, stderr)
 	case "active":
@@ -202,9 +214,9 @@ func runMaintenance(args []string, stdout, stderr io.Writer) int {
 
 // misplacedNoticeFlag refuses a status page flag given to a command that does not use it, so that a typo is not silently a window with no notice.
 func misplacedNoticeFlag(sub string, set map[string]bool) string {
-	allowed := map[string][]string{"on": {"notice", "to", "severity", "manifest", "secrets", "until-reboot", "complete", "for"}, "off": {"complete", "for", "to", "manifest", "secrets"}}
+	allowed := map[string][]string{"on": {"from", "notice", "to", "severity", "manifest", "secrets", "until-reboot", "complete", "for"}, "off": {"complete", "for", "to", "manifest", "secrets"}}
 	allowed["done"] = allowed["off"]
-	for _, name := range []string{"notice", "to", "severity", "complete", "for", "manifest", "secrets", "until-reboot"} {
+	for _, name := range []string{"from", "notice", "to", "severity", "complete", "for", "manifest", "secrets", "until-reboot"} {
 		if set[name] && !slices.Contains(allowed[sub], name) {
 			return fmt.Sprintf("--%s is not a flag of maintenance %s", name, sub)
 		}
@@ -222,7 +234,7 @@ func misplacedNoticeFlag(sub string, set map[string]bool) string {
 	return ""
 }
 
-func maintenanceOn(path string, now time.Time, rest []string, nf noticeFlags, stdout, stderr io.Writer) int {
+func maintenanceOn(path, statePath string, now time.Time, rest []string, from string, planned bool, nf noticeFlags, stdout, stderr io.Writer) int {
 	if len(rest) == 0 {
 		fmt.Fprint(stderr, "hermes: maintenance on needs a duration (30m, 2h, 1d)\n\n"+maintenanceUsage)
 		return 2
@@ -245,13 +257,29 @@ func maintenanceOn(path string, now time.Time, rest []string, nf noticeFlags, st
 			fmt.Fprintf(stderr, "hermes: %v\n", err)
 			return 2
 		}
+	}
+	reason := strings.Join(rest[1:], " ")
+	if planned {
+		return maintenancePlan(path, now, from, d, reason, notice, reboot, stdout, stderr)
+	}
+	if reboot != nil {
 		if reboot.BootID, err = maintenance.BootID(); err != nil {
 			fmt.Fprintf(stderr, "hermes: --until-reboot cannot tell one boot from the next, so nothing was opened: %v\n", err)
 			return 1
 		}
 	}
+	return openWindow(path, statePath, now, d, reason, notice, reboot, nf, stdout, stderr)
+}
+
+// openWindow opens a window, or extends the open one, with its notice and its record for a reboot.
+func openWindow(path, statePath string, now time.Time, d time.Duration, reason string, notice *maintenance.Notice, reboot *maintenance.Reboot, nf noticeFlags, stdout, stderr io.Writer) int {
 	prev, _ := maintenance.Read(path, now)
-	st, err := maintenance.Open(path, now, d, strings.Join(rest[1:], " "))
+	if prev.Expired { // the new window replaces its file
+		if err := rememberWindow(path, statePath, prev, prev.Until, maintenance.EndedByTime); err != nil {
+			fmt.Fprintf(stderr, "hermes: the earlier window is not in the history: %v\n", err)
+		}
+	}
+	st, err := maintenance.Open(path, now, d, reason)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
@@ -369,7 +397,7 @@ func noticeOn(path string, extended bool, st maintenance.State, notice *maintena
 	return code
 }
 
-func maintenanceOff(path string, now time.Time, statePath string, nf noticeFlags, stdout, stderr io.Writer) int {
+func maintenanceOff(path string, now time.Time, statePath, how string, nf noticeFlags, stdout, stderr io.Writer) int {
 	if *nf.forD <= 0 || *nf.forD > statuspage.MaxRelayUntil {
 		fmt.Fprintf(stderr, "hermes: --for is between a second and %s, not %s\n", statuspage.MaxRelayUntil, *nf.forD)
 		return 2
@@ -396,7 +424,7 @@ func maintenanceOff(path string, now time.Time, statePath string, nf noticeFlags
 			return 2
 		}
 	}
-	code := closeWindow(path, now, statePath, stdout, stderr)
+	code := closeWindow(path, now, statePath, how, stdout, stderr)
 	if err := maintenance.ClearReboot(path); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 	}
@@ -444,7 +472,7 @@ func noticeOff(path string, now time.Time, old *maintenance.Notice, to []string,
 
 func ptr[T any](v T) *T { return &v }
 
-func closeWindow(path string, now time.Time, statePath string, stdout, stderr io.Writer) int {
+func closeWindow(path string, now time.Time, statePath, how string, stdout, stderr io.Writer) int {
 	st, err := maintenance.Read(path, now)
 	if err != nil {
 		fmt.Fprintf(stderr, "hermes: %v (removing the file anyway)\n", err)
@@ -452,6 +480,13 @@ func closeWindow(path string, now time.Time, statePath string, stdout, stderr io
 	if err := maintenance.Close(path); err != nil {
 		fmt.Fprintf(stderr, "hermes: %v\n", err)
 		return 1
+	}
+	ended := now
+	if st.Expired {
+		ended, how = st.Until, maintenance.EndedByTime
+	}
+	if err := rememberWindow(path, statePath, st, ended, how); err != nil {
+		fmt.Fprintf(stderr, "hermes: the window is not in the history: %v\n", err)
 	}
 	if !st.Active {
 		fmt.Fprintln(stdout, "maintenance was not on")
@@ -484,14 +519,19 @@ func maintenanceStatus(path string, now time.Time, statePath string, asJSON bool
 	if !st.Active {
 		reboot = nil // a record a closed window left behind means nothing
 	}
+	plans, planErr := maintenance.Plans(path)
 	if asJSON {
+		if planErr != nil {
+			fmt.Fprintf(stderr, "hermes: the planned windows cannot be read: %v\n", planErr)
+		}
 		return printJSON(stdout, stderr, struct {
 			maintenance.State
-			File   string              `json:"file"`
-			Held   int                 `json:"held"`
-			Notice *maintenance.Notice `json:"notice,omitempty"`
-			Reboot *maintenance.Reboot `json:"until_reboot,omitempty"`
-		}{st, path, held, notice, reboot})
+			File    string              `json:"file"`
+			Held    int                 `json:"held"`
+			Notice  *maintenance.Notice `json:"notice,omitempty"`
+			Reboot  *maintenance.Reboot `json:"until_reboot,omitempty"`
+			Planned []maintenance.Plan  `json:"planned,omitempty"`
+		}{st, path, held, notice, reboot, plans})
 	}
 	defer func() {
 		if notice != nil {
@@ -507,6 +547,7 @@ func maintenanceStatus(path string, now time.Time, statePath string, asJSON bool
 			}
 			fmt.Fprintln(stdout, line)
 		}
+		printPlans(path, stdout, stderr)
 	}()
 	switch {
 	case st.Active:
@@ -547,6 +588,14 @@ func printHeld(w io.Writer, statePath string, since time.Time) {
 		fmt.Fprintln(w, "held: 0")
 		return
 	}
+	fmt.Fprintf(w, "held: %d\n", len(msgs))
+	for _, k := range heldKinds(msgs) {
+		fmt.Fprintf(w, "  %s\n", k)
+	}
+}
+
+// heldKinds is the messages a window held by what they were, one line for each kind, the latest first, at most ten.
+func heldKinds(msgs []state.NotifyMessage) []string {
 	type group struct {
 		line string
 		n    int
@@ -572,18 +621,18 @@ func printHeld(w io.Writer, statePath string, since time.Time) {
 		list = append(list, g)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].last.After(list[j].last) })
-	fmt.Fprintf(w, "held: %d\n", len(msgs))
+	var out []string
 	for i, g := range list {
 		if i == 10 {
-			fmt.Fprintf(w, "  ... and %d more kinds (hermes notify log)\n", len(list)-i)
+			out = append(out, fmt.Sprintf("... and %d more kinds (hermes notify log)", len(list)-i))
 			break
 		}
-		times := ""
 		if g.n > 1 {
-			times = fmt.Sprintf(" x%d", g.n)
+			g.line += fmt.Sprintf(" x%d", g.n)
 		}
-		fmt.Fprintf(w, "  %s%s\n", g.line, times)
+		out = append(out, g.line)
 	}
+	return out
 }
 
 func firstLine(s string) string {

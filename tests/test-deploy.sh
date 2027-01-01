@@ -492,7 +492,7 @@ chmod +x "$D/bin/"*
 # deploys after it then find it cached.
 make build >/dev/null
 deploy() {
-  DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY=${SK:-} \
+  DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=0.1 DEPLOY_POLL_MAX=${PMAX:-30} HERMES_SIGN_KEY=${SK:-} \
     HERMES_YK_KEY=${YK-} HERMES_SIGN_KEY_DIR=${SKD:-$D/nokeys} \
     ${YKDEFAULT:+env -u HERMES_YK_KEY} \
     timeout 120 bash deploy/deploy.sh -w -m "$D/fleet.yaml" "$@" 2>&1 # a deploy that never ends fails the test instead of hanging it
@@ -628,7 +628,7 @@ check "deploy: once a host has it, a refusal is tried again" test "$r $(all_have
 
 rm -rf "$D/hosts"; mkdir -p "$D/hosts/a1"
 touch "$D/hosts/a1/slow"
-out=$(PMAX=1 deploy h1) && r=0 || r=$?
+out=$(PMAX=2 deploy h1) && r=0 || r=$?
 check "deploy: an install that outlasts a round is followed, not started again" \
   test "$r $(all_have a1 && echo yes) $(restarts a1) $(grep -q 'has not finished' <<<"$out" && echo followed)" = "0 yes 1 followed"
 
@@ -687,7 +687,7 @@ hosts:
   t1: {tailnet: 100.64.0.9, role: standalone, platform: haos, heartbeat_port: 8098, ssh: [ha1]}
 EOF
 deploy_haos() {
-  HERMES_HAOS_ARCH=amd64 DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=1 HERMES_SIGN_KEY='' HERMES_YK_KEY='' \
+  HERMES_HAOS_ARCH=amd64 DEPLOY_SSH=$D/bin/ssh DEPLOY_SCP=$D/bin/scp DEPLOY_WAIT=0 DEPLOY_POLL=0.1 HERMES_SIGN_KEY='' HERMES_YK_KEY='' \
     HERMES_SIGN_KEY_DIR=$D/nokeys timeout 120 bash deploy/deploy.sh -w -m "$D/fleet-haos.yaml" "$@" 2>&1
 }
 rm -rf "$D/hosts" "$D/ssh-opts.log"

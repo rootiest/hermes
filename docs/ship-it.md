@@ -34,9 +34,10 @@ name; anything left out uses that step's defaults.
 
 ## verify-it
 - `CI` runs `./tests/run-tests.sh` on Gitea for every PR and every push to `main`, in the
-  `hermes-ci` image. It takes about five minutes.
-- `CI image` runs only when `go.mod`, `go.sum`, `ci/` or its own workflow changes. It builds on
-  the `docker` runner.
+  `hermes-ci` image. The tests take about four minutes: that is measured in a local run on the
+  workstation (3 min 41 s, with other work going on), not in CI, which can take longer.
+- `CI image` runs only when `go.mod`, `go.sum`, `ci/`, `tests/run-tests.sh` or its own workflow
+  changes. It builds on the `docker` runner.
 - Both are skipped on the GitHub mirror.
 - `CI` runs one at a time per branch or PR: a newer push cancels the run it supersedes. A
   cancelled run of a superseded commit is not a failure. Judge the newest commit.

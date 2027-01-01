@@ -577,10 +577,9 @@ attempt() {
     running | "done "*) ;;
     *) echo "   $h: the install could not be started (${st:-no answer})"; return 2 ;;
   esac
-  local waited=0
-  while [ "$st" = running ] && [ "$waited" -lt "$POLL_MAX" ]; do
+  local began=$SECONDS
+  while [ "$st" = running ] && [ $((SECONDS - began)) -lt "$POLL_MAX" ]; do
     sleep "$POLL"
-    waited=$((waited + POLL))
     st=$("$SSH" "${SSH_OPTS[@]}" "$alias" env bash "$stage/run-install.sh" status 2>/dev/null) || true
     case $st in "done "*) ;; *) st=running ;; esac # unreachable, or no answer: the install goes on without us; keep looking until POLL_MAX
   done

@@ -10,7 +10,8 @@ if [ -n "$unformatted" ]; then
   exit 1
 fi
 go vet ./...
-go test -race ./...
+# Our code is checked for races. The SQLite driver (modernc.org) is not: with it checked too, it takes three quarters of the time.
+go test -race -gcflags='modernc.org/...=-race=false' ./...
 go build -o /dev/null ./cmd/hermes
 bash -n tests/run-tests.sh
 bash -n deploy/deploy.sh

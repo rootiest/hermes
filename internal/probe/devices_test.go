@@ -238,6 +238,9 @@ func TestDeviceBatteries(t *testing.T) {
 
 func TestDeviceHere(t *testing.T) {
 	e := func(id, st string) hass.FleetEntity { return hass.FleetEntity{ID: id, State: st} }
+	link := func(id, st string) hass.FleetEntity {
+		return hass.FleetEntity{ID: id, State: st, Class: "connectivity"}
+	}
 	for name, c := range map[string]struct {
 		es   []hass.FleetEntity
 		want bool
@@ -250,10 +253,26 @@ func TestDeviceHere(t *testing.T) {
 		"buttons only, there":             {[]hass.FleetEntity{e("button.a", "unknown")}, true},
 		"buttons only, gone":              {[]hass.FleetEntity{e("button.a", "unavailable")}, false},
 		"unknown sensor, button gone":     {[]hass.FleetEntity{e("sensor.a", "unknown"), e("button.a", "unavailable")}, true},
+		"disconnected, the rest gone":     {[]hass.FleetEntity{link("binary_sensor.a", "off"), e("sensor.b", "unavailable")}, false},
+		"disconnected, nothing else":      {[]hass.FleetEntity{link("binary_sensor.a", "off")}, false},
+		"disconnected, but it reports":    {[]hass.FleetEntity{link("binary_sensor.a", "off"), e("sensor.b", "4")}, true},
+		"connected, the rest gone":        {[]hass.FleetEntity{link("binary_sensor.a", "on"), e("sensor.b", "unavailable")}, true},
+		"another sensor that is off":      {[]hass.FleetEntity{e("binary_sensor.a", "off"), e("sensor.b", "unavailable")}, true},
+		"a connectivity switch is off":    {[]hass.FleetEntity{link("switch.a", "off"), e("sensor.b", "unavailable")}, true},
 	} {
 		if got := deviceHere(hass.FleetDevice{Entities: c.es}); got != c.want {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+func TestDeviceReportedLeavesOutALostConnection(t *testing.T) {
+	d := hass.FleetDevice{Entities: []hass.FleetEntity{
+		{ID: "sensor.a", State: "4", Reported: 1000},
+		{ID: "binary_sensor.a", State: "off", Class: "connectivity", Reported: 2000},
+	}}
+	if got := deviceReported(d); !got.Equal(hass.Epoch(1000)) {
+		t.Errorf("last report %v, want that of the sensor", got)
 	}
 }
 

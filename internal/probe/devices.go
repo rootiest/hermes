@@ -344,13 +344,19 @@ func passive(e hass.FleetEntity) bool {
 	return slices.Contains(passiveDomains, domain)
 }
 
-// deviceHere says whether a device is available: one of its entities has a state, or none says it is unavailable. An unknown state says neither.
+// gone says whether an entity tells that its device is away. Besides an unavailable one that is a connectivity sensor that is off: Home Assistant keeps
+// its state while the device is disconnected, so the state alone is no sign of life.
+func gone(e hass.FleetEntity) bool {
+	return e.State == "unavailable" || e.State == "off" && e.Class == "connectivity" && strings.HasPrefix(e.ID, "binary_sensor.")
+}
+
+// deviceHere says whether a device is available: one of its entities has a state, or none says it is away. An unknown state says neither.
 func deviceHere(d hass.FleetDevice) bool {
 	count := func(all bool) (states, away int) {
 		for _, e := range d.Entities {
 			switch {
 			case !all && passive(e):
-			case e.State == "unavailable":
+			case gone(e):
 				away++
 			case e.State != "unknown":
 				states++
@@ -369,7 +375,7 @@ func deviceHere(d hass.FleetDevice) bool {
 func deviceReported(d hass.FleetDevice) time.Time {
 	var at float64
 	for _, e := range d.Entities {
-		if !passive(e) && e.State != "unavailable" && e.State != "unknown" {
+		if !passive(e) && !gone(e) && e.State != "unknown" {
 			at = max(at, e.Reported)
 		}
 	}

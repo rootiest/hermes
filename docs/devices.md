@@ -33,7 +33,7 @@ Phones, watches and trackers should have no label: this check is about devices, 
 
 | What | When |
 |---|---|
-| **Offline** | none of the device's entities has a state and at least one is `unavailable`, for 30 minutes. Buttons, events, scenes, updates and the like do not count, unless the device has nothing else |
+| **Offline** | none of the device's entities has a state and at least one is `unavailable`, for 30 minutes. A `connectivity` binary sensor that is off counts as `unavailable`: it keeps its state while the device is disconnected. Buttons, events, scenes, updates and the like do not count, unless the device has nothing else |
 | **Silent** | it is online but has reported nothing for longer than its `fleet-silent-...` label says. Give that label only to devices that report on their own schedule, such as a thermometer: a button or a door contact can be quiet for days |
 | **Low battery** | a battery level under 20%, or a `battery` binary sensor that is on |
 | **Woke up** | a `fleet-wake` device came online |

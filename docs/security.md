@@ -5,8 +5,9 @@ Status: per-host credentials for ntfy and MQTT, host identity keys and signed wr
 ## The rule
 
 **Every host has credentials of its own, and nothing secret is shared between hosts.** A leaked, stolen or retired host is revoked alone, and the cost of a
-rotation is that one host plus a line in the manifest. The manifest holds only addresses, secret *names* and public keys; secret values live on each host in
-mode-0600 files that never enter git or the deploy.
+rotation is that one host plus a line in the manifest. Of what Hermes itself uses, the one exception is the token of the status page (`status-messages`):
+everything that posts there has the same. The manifest holds only addresses, secret *names* and public keys; secret values live on each host in mode-0600
+files that never enter git or the deploy.
 
 ## What protects what
 
@@ -121,15 +122,51 @@ With the switch on, a key is rotated as always ([Runbooks](#runbooks)): every ho
 
 **Revoke a host** (it is lost, leaked or retired)
 
-1. Hermes: remove its `keys` from the manifest and deploy. From then on every other host refuses what it signs, requests and buttons alike. (Removing the host from the manifest also
-   removes it from the Tailscale allowlist.)
-2. ntfy: `docker exec ntfy ntfy token list hermes`, then `docker exec ntfy ntfy token remove hermes <token>` for `hermes-<host>` (and
-   `scripts-<host>` if it has one). Runs on Heracles; Atlas's copy follows with the user.db sync.
-3. MQTT: on Hestia remove the `hermes-<host>` line from `/etc/mosquitto/passwd` and its two lines from `/etc/mosquitto/acl.failover`, then
-   `sudo systemctl reload mosquitto`.
-4. Tailscale: remove the node in the admin console.
+What a host can do rests on four things: its machine on the tailnet, its entry in the manifest, its own signed manifest (it keeps acting on that by itself), and
+the credentials on its disk. End all four. The order depends on who has the host.
 
-None of this touches the other hosts.
+*Lost, or in someone else's hands: first what works at once.*
+
+1. Tailscale: remove the machine in the admin console. Do not only take a tag away: with a tag of `access.device_tags` left it would count as one of your devices.
+   If the tailnet is locked and this host may sign nodes, take its key out of the lock too (`tailscale lock remove <key>` on another signing node).
+2. DNS: revoke its DNS token, if it has one.
+3. If it is the home of a failover group: the group's decider asks you and promotes the backup once the tailnet does not reach the home **and** nothing answers
+   at its public address ([failover.md](rollout/failover.md)). No command does it by hand. So if the host still answers there, switch it off at its provider. If
+   it is a decider, look that the group still has one.
+4. The manifest: remove the host and deploy. If it must stay for now (`hermes manifest check` refuses, or it will come back), replace its key instead:
+   `hermes keys init --key <a new file>`, put the public key in its `keys`, delete the file, deploy. Do not only remove `keys`.
+5. Every credential in the list below.
+
+*Retired, and still yours: first what the others depend on.*
+
+1. Move what it does (services, failover group, witness) and check the copies.
+2. See that no failover request is open: taking its key out voids the buttons it signed, also those it passed on for another host.
+3. The manifest: remove the host and deploy.
+4. On the host: stop Hermes and disable it, then stop the containers. It no longer gets deploys, so until then it runs its tasks and sends alerts from its last
+   manifest.
+5. Every credential in the list below.
+6. Erase its disk while you can still log in, then remove the machine from Tailscale, then end the contract.
+
+*Credentials a host can hold.* The manifest names most of them. The values are on the host, most of them in `~/.config/hermes/`.
+
+| Credential | Shared? | Revoke it |
+|---|---|---|
+| `host.key` | no | it goes out of the manifest with the host, or is replaced there, as above |
+| ntfy tokens (`hermes-<host>`, `scripts-<host>`) | no | `ntfy token list hermes`, then `ntfy token remove hermes <token>`, in ntfy's container on its home |
+| MQTT user `hermes-<host>` | no | on **every** broker in `notifiers`: its line in the password file and its block in the ACL, then a reload |
+| Mattermost bot token or webhook | no | the bot's tokens, or the webhooks, in Mattermost |
+| app passwords for mail (to send it, to read the providers' mailbox), key of an outside mail service | no | at the mail server, at the service |
+| `status-messages` | **yes**, every host and device that posts | a new token on the page's hosts and everywhere else that has it ([status-messages.md](status-messages.md#setting-it-up)) |
+| `status-command` | no | a new token of the slash command in Mattermost |
+| `gitea-token` | no | the applications of the `hermes` user in Gitea |
+| `cloudflare-dns-token`, `cloudflare-token` | no | the Cloudflare dashboard. Also take its address out of the address filters of other tokens |
+| `courier.key` | no | its line in the SSH add-on of the host it carries to, and its name in `release.couriers` ([haos.md](haos.md#passed-on-by-a-courier)) |
+| `ha-token` | no | the user's tokens in Home Assistant |
+| backup keys | no | the storage key, at the provider. The password of its repository only if others share it |
+| what its services held (`.env` files) | look | each service's own secrets, when the same file now runs elsewhere |
+| SSH: its host key, private keys of people and jobs on it | look | their lines in the other hosts' `authorized_keys`; a `@revoked` line for a host certificate that has leaked |
+
+`owner.keys` and `release.key.pub` are public keys: nothing to revoke. When you cannot tell whose a token is, revoke it too: a new one takes a minute.
 
 **Pin the owner keys on a host** (once; again only to change them)
 

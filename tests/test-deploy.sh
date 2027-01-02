@@ -842,6 +842,39 @@ own() { TMPDIR=$W/tmp HERMES_BIN=$REPO/bin/hermes HERMES_RELEASE_KEY=$D/release.
 left() { echo "$(find "$W/tmp" -mindepth 1 | wc -l) $(git -C "$W/checkout" worktree list | wc -l)"; }
 out=$(own) && r=0 || r=$?
 check "own script: the same one goes on by itself" test "$r $(grep -c 'takes over' <<<"$out") $(grep -c 'dry run, nothing changed' <<<"$out") $(left)" = "0 0 1 0 1"
+# What ships is the commit that was checked, of both repositories, whatever the name origin/main says by then. Each has a commit `later`, without files.
+og init "$W/infra"; mkdir "$W/infra/manifest"; cp "$D/fleet-a.yaml" "$W/infra/manifest/manifest.yaml"
+og -C "$W/infra" add -A; og -C "$W/infra" commit -m checked
+for r in checkout infra; do
+  og -C "$W/$r" update-ref refs/remotes/origin/main HEAD
+  git -C "$W/$r" -c user.name=t -c user.email=t@example.org commit-tree --no-gpg-sign -p HEAD -m later "$(git -C "$W/$r" hash-object -t tree -w /dev/null)" >"$W/later-$r"
+done
+mkdir -p "$W/bin"; cat > "$W/bin/git" <<EOF
+#!/bin/sh
+# origin/main moves to \`later\` just before deploy.sh reads the repository: the checkout's with the worktree, rootiest-infra's with the manifest.
+case " \$* " in
+  *" worktree add "*) "$(command -v git)" -C "$W/checkout" update-ref refs/remotes/origin/main "$(cat "$W/later-checkout")" ;;
+  *" show "*) "$(command -v git)" -C "$W/infra" update-ref refs/remotes/origin/main "$(cat "$W/later-infra")" ;;
+esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$W/bin/git"
+own_infra() { # as own, with the manifest from a repository
+  env -u HERMES_MANIFEST TMPDIR="$W/tmp" HERMES_BIN="$REPO/bin/hermes" HERMES_RELEASE_KEY="$D/release.key" HERMES_INFRA="$W/infra" \
+    bash "$W/checkout/deploy/deploy.sh" -M -a -n -c h2 2>&1
+}
+shipped() { # the exit status, the two commits it named and the manifest's sum
+  echo "$r $(grep -c 'from origin/main ([0-9a-f]* one)' <<<"$out") $(grep -c 'from rootiest-infra origin/main ([0-9a-f]* checked)' <<<"$out")" \
+    "$(grep -c "manifest $(sha256sum "$D/fleet-a.yaml" | cut -c1-12) only to: " <<<"$out")"
+}
+at() { git -C "$W/$1" rev-parse refs/remotes/origin/main; }
+out=$(PATH=$W/bin:$PATH own_infra) && r=0 || r=$?
+check "own script: the checked commits are the ones that ship" test "$(shipped)" = "0 1 1 1"
+check "own script: and origin/main did move meanwhile" test "$(at checkout) $(at infra)" = "$(cat "$W/later-checkout") $(cat "$W/later-infra")"
+for r in checkout infra; do og -C "$W/$r" update-ref refs/remotes/origin/main HEAD; og -C "$W/$r" tag origin/main "$(cat "$W/later-$r")"; done
+out=$(own_infra) && r=0 || r=$?
+check "own script: the checked commits are the ones that ship, with a tag of the same name" test "$(shipped)" = "0 1 1 1"
+og -C "$W/checkout" tag -d origin/main
 # shellcheck disable=SC2016 # the script's text, not ours
 sed -i 's/^REPO=$PWD$/&; echo "NEWER in $REPO"/' "$W/first/deploy/deploy.sh"
 og -C "$W/first" commit -am two; og -C "$W/first" push "$W/origin" HEAD:main
@@ -871,6 +904,9 @@ check "changelog: a merge is a section headed by its version alone, with the pul
   test "$(head -3 <<<"$out")" = "$(printf "## %s\n\n- feat: it's | new (#7), %s" "$(git -C "$G" describe --always)" "$(git -C "$G" log -1 --date=short --format=%ad)")"
 check "changelog: and the commits inside it are left out" test "$(grep -c '^## ' <<<"$out") $(grep -c wip <<<"$out")" = "2 0"
 check "changelog: make build puts it in the binary" test "$(bin/hermes release changelog)" = "$(deploy/changelog.sh)"
+cp Makefile "$G/"; gg tag v9; gg tag --no-sign -a -m v10 v10 # one of each kind
+check "make build: the version is the commit" \
+  grep -qF "main.version=$(git -C "$G" rev-parse --short HEAD) " < <(env -u VERSION -u MAKEFLAGS make -C "$G" -n build 2>/dev/null)
 
 # Stopped, it takes the release back from the hosts: a signal to deploy.sh alone reaches `hermes release deploy`, and a closed terminal ends that as Ctrl-C does.
 mkdir -p "$D/hang"

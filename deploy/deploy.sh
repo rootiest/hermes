@@ -140,7 +140,7 @@ if [ "$LOCAL" = 0 ] && [ -z "$src" ]; then
   fetch "$REPO"
   verify_commits "$REPO" || exit 1 # before origin/main's deploy.sh takes over
   src=$tmp/src
-  git worktree add -q --detach "$src" origin/main
+  git worktree add -q --detach "$src" "$verified" # the commit that was checked: the name origin/main can move meanwhile
   if ! cmp -s "$HERE/deploy.sh" "$src/deploy/deploy.sh" || ! cmp -s "$HERE/owner-ssh.sh" "$src/deploy/owner-ssh.sh" ||
     ! cmp -s "$HERE/verify-commits.sh" "$src/deploy/verify-commits.sh"; then
     if grep -q HERMES_DEPLOY_SRC "$src/deploy/deploy.sh"; then
@@ -157,8 +157,8 @@ if [ -z "$MANIFEST" ]; then
   [ -d "$INFRA/.git" ] || { echo "deploy: no rootiest-infra checkout at $INFRA (set \$HERMES_INFRA, or use -m)" >&2; exit 1; }
   fetch "$INFRA"
   verify_commits "$INFRA" wkd || exit 1
-  git -C "$INFRA" show origin/main:manifest/manifest.yaml >"$tmp/manifest.yaml"
-  from_manifest="manifest: rootiest-infra origin/main ($(git -C "$INFRA" log -1 --format='%h %s' origin/main))"
+  git -C "$INFRA" show "$verified:manifest/manifest.yaml" >"$tmp/manifest.yaml"
+  from_manifest="manifest: rootiest-infra origin/main ($(git -C "$INFRA" log -1 --format='%h %s' "$verified"))"
   echo "deploy: ${from_manifest/:/ from}"
   cmp -s "$tmp/manifest.yaml" "$INFRA/manifest/manifest.yaml" ||
     echo "deploy: note: $INFRA/manifest/manifest.yaml differs from origin/main ($(git -C "$INFRA" branch --show-current || true)); it is not shipped"
@@ -178,7 +178,7 @@ if [ "$LOCAL" = 0 ]; then
     echo "deploy: hermes from origin/main ($(git -C "$src" log -1 --format='%h %s'))"
   fi
   from_hermes="hermes: origin/main ($(git -C "$src" log -1 --format='%h %s'))"
-  if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  if [ "$(git rev-parse HEAD)" != "$(git -C "$src" rev-parse HEAD)" ] || [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "deploy: note: this checkout ($(git branch --show-current || true)) differs from origin/main; it is not shipped (-w ships it)"
   fi
   cd -- "$src"

@@ -22,17 +22,24 @@ mode-0600 files that never enter git or the deploy.
 
 ## Who made the commits
 
-A deploy ships `origin/main` of two repositories on Gitea, and the owner's approval names commits, not what is in them. So `deploy.sh` first checks every
-commit that is new since the last deploy ([`deploy/verify-commits.sh`](../deploy/verify-commits.sh)): it must be signed with a key in
-`~/.config/hermes/commit-signers.asc` on the workstation, or be a merge that adds nothing to its parents, or touch only `wkd/` of rootiest-infra, which is
-not shipped. Gitea signs the merges it makes, but that key proves nothing when Gitea is what was broken into, so a merge is made again and compared
-instead. Anything else, or a rewritten `main`, stops the deploy before a line of it is run, and it says which commits.
+A deploy ships `origin/main` of two repositories on Gitea. So `deploy.sh` first checks every commit that is new since the last deploy
+([`deploy/verify-commits.sh`](../deploy/verify-commits.sh)): it must carry a good OpenPGP signature of a key in `~/.config/hermes/commit-signers.asc` on the
+workstation (a signing subkey counts for its key; an expired or revoked key does not), or be a merge of two parents that adds nothing to them, or touch only
+`wkd/` of rootiest-infra, which is not shipped. Gitea signs the merges it makes, but that key proves nothing when Gitea is what was broken into, so a merge is
+made again and compared instead. Anything else, a rewritten `main`, a shallow clone or an error of git stops the deploy, and it says which commits and why.
+The commit that was checked is the one that is shipped.
 
-- **Turning it on:** `gpg --export --armor <fingerprint> > ~/.config/hermes/commit-signers.asc`. Without the file nothing is checked. The first deploy takes
-  what is on `main` as good; from then on `refs/hermes/verified` in each checkout is the last commit checked.
-- **A merge with a conflict solved in Gitea's web editor** is stopped: solve conflicts in a signed commit on the branch.
+- **Turning it on:** `gpg --export --armor <fingerprint> > ~/.config/hermes/commit-signers.asc`. Export it again after a new subkey, a new expiry date or a
+  revocation.
+- **The first deploy** takes what is on `main` as good; from then on `refs/hermes/verified` in each checkout is the last commit checked. To have the history
+  checked instead, set the mark to a commit you trust first: `git update-ref refs/hermes/verified <commit>` (hermes is signed since `4798fff`, rootiest-infra
+  from its first commit).
+- **Merge with a merge commit.** A squash, a rebase or an edit on Gitea's website makes a commit that Gitea signs, and that does not count. Solve conflicts in
+  a signed commit on the branch.
 - **What it does not cover:** a checkout pulled by hand before the deploy, whose own `deploy.sh` is then the one that runs, and `-w` and `-m`, which ship
-  local files. A stolen signing key passes.
+  local files. A stolen signing key passes. A good signature says where a commit was made, not that somebody read it: read what you approve.
+- **Replacing the key:** export the old and the new key into the file together, and take the old one out after the last commit it signed was checked. An empty
+  file stops every deploy; without the file nothing is checked.
 
 ## Host identity keys
 

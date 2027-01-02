@@ -44,6 +44,14 @@ name; anything left out uses that step's defaults.
 
 ## merge-it
 - Merge method: merge commit.
+- `main` is protected on Gitea: no direct push, no force push, and a PR merges once
+  `CI / test (pull_request)` is green. Squash and rebase are switched off, because the commits
+  they make are not signed by their author and a deploy refuses them.
+- Merge what was reviewed: `gt pr merge <n> --merge --match-head-commit <sha>`. Not `--auto`: it
+  also merges what was pushed after the review.
+- When no runner can run the check, run `make test` and ask the maintainer. Only with their word
+  for that PR: add `--admin`. On the website, also from a phone: tick "Merge without waiting for
+  requirements to be met (bypass rules)", then merge and confirm.
 - Always ask before merging. An approval covers the head commit CI checked; a new push needs a
   new approval.
 - **Batch independent PRs.** When none of the PRs is stacked on another, and each is mergeable

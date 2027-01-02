@@ -134,7 +134,8 @@ It does not hold against:
 
 - **a compromised workstation.** It can build a bad release and describe it as a good one, and the page shows what it is told. The digest on both ends
   proves that the page and the deploy speak of the same release, not that the release is good. The hardware-token deploy has the same limit.
-- **the owner's account on a host.** Whoever has it, over SSH for one, can replace anything there.
+- **the owner's account on a host.** Whoever has it, over SSH for one, can replace anything there. The same goes for root, and for any account in the docker
+  group or with root tools it may run without a password ([security.md](security.md#an-account-for-automation)).
 - the order. The statement names the hosts, but that the canary goes first, and alone, is the workstation's doing.
 - **the security key's own weaknesses.** RS-Key's chip (RP2350) is not a secure element, so someone who holds the key may be able to extract its secrets,
   and its ML-DSA support is marked experimental.

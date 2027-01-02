@@ -3,7 +3,7 @@
 ## Workflow
 
 1. Branch off `main` before the first edit (`feat/...`, `fix/...`, `docs/...`, `chore/...`).
-   Never commit to or push `main`.
+   Never commit to or push `main`; Gitea refuses it.
 2. Commit continuously with Conventional Commits subjects: `type(scope): description`.
 3. Keep unrelated fixes on their own branch and commit.
 4. Run `./tests/run-tests.sh` before pushing. The pre-push hook (`.githooks/pre-push`)

@@ -1,6 +1,6 @@
 # Builds the CI image (ci/Dockerfile) and pushes it to the Gitea container registry; ci.yml runs in it once this exists.
-# Runs on the `docker` label, the only runner label whose job containers get the host's docker socket
-# (atlas-dock on Atlas); runners serving `ubuntu-latest` set docker_host: "-" so PR code there cannot reach it.
+# Runs on the `docker` label, the only one whose job containers get a docker socket: that of a runner that only takes this label.
+# Runners serving `ubuntu-latest` set docker_host: "-" so PR code there cannot reach one.
 # Needs the repository secret REGISTRY_TOKEN (a Gitea token that can write packages) to push; pull requests build and test only.
 # GitHub sees this file through the mirror; the guard skips it there.
 name: CI image
@@ -11,12 +11,14 @@ on:
       - go.mod
       - go.sum
       - ci/**
+      - tests/run-tests.sh
       - .github/workflows/ci-image.yml
   pull_request:
     paths:
       - go.mod
       - go.sum
       - ci/**
+      - tests/run-tests.sh
       - .github/workflows/ci-image.yml
   # Weekly rebuild re-warms the build cache against current code and picks up Debian security updates.
   schedule:

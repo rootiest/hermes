@@ -323,8 +323,8 @@ can send, and any host can ask another to relay; a message that cannot be sent w
 - **Golden tests** replay the bash policy's 18 scenarios against the Go policy.
 - **Shell tests** for the deploy and install scripts and the restic job, in a sandbox.
 - **Live drills** remain, as confirmation of what the simulator already covers (`hermes failover drill`).
-- CI runs on every pull request: `gofmt`, `go vet`, `go test -race ./...` (simulator and golden tests included), a build, `bash -n` and
-  `shellcheck`, and the shell tests.
+- CI runs on every pull request: `gofmt`, `go vet`, `go test -race` (simulator and golden tests included; the SQLite
+  driver is not checked for races), a build, `bash -n` and `shellcheck`, and the shell tests.
 
 ## 12. Repositories, build and deploy
 

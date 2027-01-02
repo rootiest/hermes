@@ -27,7 +27,7 @@ jobs:
     needs: pick
     runs-on: ${{ needs.pick.outputs.runner }}
     # The warm CI image (ci/, built by ci-image.yml): Go from go.mod, shellcheck and node, with module and build caches already warm (race and plain), so the pure-Go
-    # SQLite driver is not recompiled with the race detector on every run (that froze Iolaus on 2026-10-16 when it ran uncached on a 1 GB runner).
+    # SQLite driver is not recompiled on every run (that froze Iolaus on 2026-10-16 when it ran uncached, with the race detector on, on a 1 GB runner).
     container:
       image: git.rootiest.dev/rootiest/hermes-ci:latest
     steps:

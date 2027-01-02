@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # CI image for Hermes: the Go toolchain from go.mod, shellcheck, node (actions/checkout runs on it), and warm module and build caches, so a CI
-# run skips the module downloads and the slow compile of the pure-Go SQLite driver (modernc.org/sqlite and libc), which `go test -race` would
-# otherwise rebuild with race instrumentation on every run, taking minutes on the small runners. Build from the repository root:
+# run skips the module downloads and the slow compile of the pure-Go SQLite driver (modernc.org/sqlite and libc), which would
+# otherwise be built again on every run, taking minutes on the small runners. Build from the repository root:
 #   docker build -f ci/Dockerfile -t hermes-ci .
 
 # actions/checkout runs on node inside the job container, so the image needs one on PATH.
